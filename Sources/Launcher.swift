@@ -223,8 +223,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.appearance = Appearance.current.style
         let window = LauncherWindow.make(root: PickerView(state: state), delegate: self)
         window.center()
-        // A new name lets the taller default apply once now that recent chats are listed.
-        window.setFrameAutosaveName("ClaudeOMLXChats")
+        // A new name lets the taller default apply once: the real toolbar is higher than the one the
+        // pictures are drawn with, and the third recent chat sat against the bottom bar.
+        window.setFrameAutosaveName("ClaudeOMLXWindow4")
         self.window = window
         // Open chats follow the app between light and dark, also the ones that are not shown.
         state.terminals.setTheme(.of(dark: TerminalTheme.isDark(NSApp.effectiveAppearance)))

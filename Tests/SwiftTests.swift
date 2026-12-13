@@ -2377,7 +2377,7 @@ extension Tests {
               && !TerminalTheme.isDark(NSAppearance(named: .aqua)!), "Contrast is counted as WCAG does, and the theme follows the appearance")
 
         let display = CGRect(x: 0, y: 0, width: 1440, height: 875)
-        check(LauncherLayout.roomy(CGRect(x: 300, y: 200, width: 836, height: 624), within: display) == CGRect(x: 300, y: 144, width: 1000, height: 680)
+        check(LauncherLayout.roomy(CGRect(x: 300, y: 200, width: 836, height: 660), within: display) == CGRect(x: 300, y: 180, width: 1000, height: 680)
               && LauncherLayout.roomy(CGRect(x: 100, y: 100, width: 1200, height: 800), within: display) == CGRect(x: 100, y: 100, width: 1200, height: 800)
               && LauncherLayout.roomy(CGRect(x: 900, y: 10, width: 742, height: 482), within: display) == CGRect(x: 440, y: 0, width: 1000, height: 680)
               && LauncherLayout.roomy(CGRect(x: 0, y: 0, width: 742, height: 482), within: CGRect(x: 0, y: 25, width: 900, height: 600)) == CGRect(x: 0, y: 25, width: 900, height: 600),

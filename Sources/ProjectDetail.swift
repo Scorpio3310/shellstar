@@ -8,7 +8,8 @@ struct Feedback: View {
         if !state.notice.isEmpty {
             HStack(spacing: 6) {
                 Image(systemName: "info.circle").accessibilityHidden(true)
-                Text(state.notice).lineLimit(2)
+                // oMLX explains a refused load at some length. The tooltip has what does not fit.
+                Text(state.notice).lineLimit(3).help(state.notice)
                 if state.notice.contains("undo") {
                     Button("Undo") { state.undo() }.buttonStyle(.link)
                 }
@@ -28,6 +29,72 @@ struct TierIssue: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// A model's state, memory and speed, with the button that loads or unloads it.
+struct ModelStatus: View {
+    let state: PickerState
+    let model: Model
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if state.loading(model) {
+                ProgressView().controlSize(.small)
+                // The estimate counts down, so the line is drawn again every second.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(state.progress(model, at: context.date)).monospacedDigit()
+                }
+            } else if state.unloading(model) {
+                ProgressView().controlSize(.small)
+                Text("Unloading…")
+            } else {
+                let facts = state.facts(model)
+                HStack(spacing: 5) {
+                    Image(systemName: "circle.fill").font(.caption2).accessibilityHidden(true)
+                        .foregroundStyle(model.blocked || facts.first == "Too large" ? .orange
+                                         : model.loaded ? .green : Color.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        ForEach((1 ... facts.count).reversed(), id: \.self) { count in
+                            Text(facts.prefix(count).joined(separator: " · ")).lineLimit(1)
+                        }
+                    }
+                    .monospacedDigit()
+                }
+                .help(state.explanation(model))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(facts.joined(separator: ", "))
+                // The button is a little taller than the row's text. The row keeps the height of its neighbours.
+                Button(model.loaded ? "Unload" : "Load") { state.toggleLoaded(model.id) }
+                    .controlSize(.small).padding(.vertical, -2).disabled(!state.canChange(model))
+                    .help(model.loaded ? "Free the memory this model uses (L)"
+                          : "Load the model now, so that the first reply starts sooner (L)")
+            }
+        }
+    }
+}
+
+/// Asks before an unload that would stop a reply. The window and the model list each carry one,
+/// so that the question appears over whichever of them asked.
+struct UnloadConfirmation: ViewModifier {
+    let state: PickerState
+    let screen: Screen
+    /// The question fades out after it has been answered. It keeps its title until then.
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: state.unloadRequest?.id, initial: true) { _, id in if let id { name = id } }
+            .alert("Unload \(state.unloadRequest?.id ?? name)?", isPresented: Binding(
+                get: { state.unloadRequest != nil && state.screen == screen },
+                set: { if !$0 { state.cancelUnload() } }), presenting: state.unloadRequest) { request in
+                // The button hands back the request it was shown for: closing the question may reach
+                // the window before the button does.
+                Button("Unload", role: .destructive) { state.confirmUnload(request) }
+                Button("Cancel", role: .cancel) { state.cancelUnload() }
+            } message: { request in
+                Text(request.message)
+            }
     }
 }
 
@@ -54,12 +121,7 @@ struct ProjectDetail: View {
                     .help(state.chosen?.limit.map { "\($0.formatted()) tokens · Managed by oMLX" } ?? "Managed by oMLX")
                     LabeledContent {
                         if let model = state.chosen {
-                            HStack(spacing: 5) {
-                                Image(systemName: "circle.fill").font(.caption2).accessibilityHidden(true)
-                                    .foregroundStyle(model.blocked ? .orange : model.loaded ? .green : Color.secondary)
-                                Text(model.blocked ? "Unavailable" : model.availability)
-                            }
-                            .help(model.blocked ? model.reason : model.availability)
+                            ModelStatus(state: state, model: model)
                         } else {
                             Text(!ready ? "Waiting for oMLX" : state.modelID.isEmpty ? "No model selected" : "Unavailable")
                         }
@@ -126,9 +188,20 @@ struct ProjectDetail: View {
             }.disabled(!available).buttonStyle(.plain).help(project.path)
                 .accessibilityHint("Shows the folder in Finder")
             if !available { Text("Folder unavailable").font(.callout).foregroundStyle(.orange) }
+            else if let repository = state.repository {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.branch").font(.caption).accessibilityHidden(true)
+                    Text(repository.summary).lineLimit(1).truncationMode(.middle)
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                .help(repository.detached ? "Detached HEAD at \(repository.branch)" : "Git branch \(repository.branch)")
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel((repository.detached ? "Detached HEAD at " : "Git branch ") + repository.summary)
+            }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 6).padding(.bottom, 20)
+        // The git line takes half of its height from the space under the header, so the rows move little.
+        .padding(.top, 6).padding(.bottom, available && state.repository != nil ? 10 : 20)
         .textCase(nil)
     }
 

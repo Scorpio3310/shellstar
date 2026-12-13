@@ -46,6 +46,7 @@ struct PickerView: View {
         .modifier(NativeSearch(text: $state.search, focused: $state.searching,
                                placement: .sidebar, prompt: "Search Projects"))
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
+        .modifier(UnloadConfirmation(state: state, screen: .projects))
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
     }
@@ -84,6 +85,10 @@ struct PickerView: View {
                     }
                     Button("Show in Finder", systemImage: "folder") { state.reveal(item) }
                         .disabled(!state.available(item.path))
+                    Button(state.title(.editor), systemImage: "chevron.left.forwardslash.chevron.right") {
+                        state.openInEditor(item)
+                    }
+                    .disabled(state.editor == nil || !state.available(item.path))
                     Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") {
                         state.edit(item, remove: false)
                     }

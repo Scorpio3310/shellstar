@@ -17,7 +17,7 @@
 
 shopt -s extglob
 
-VERSION="0.1"
+VERSION="0.2"
 APP_TITLE="Claude × oMLX"
 
 # ── paths ───────────────────────────────────────────────────────────────────

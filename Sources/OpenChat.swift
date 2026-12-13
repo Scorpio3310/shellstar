@@ -195,6 +195,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // The shell has just been collected, so its number still names its group and its session.
         if let leader { leftovers = ProcessTree.members(of: leader.pid, in: ProcessTree.table()) }
         leader = nil
+        // A program that was killed has put nothing back, and the terminal stays to be read.
+        view.feed(text: TerminalReset.sequence(alternate: view.terminalInputStateSnapshot()?.isAlternateBuffer ?? false))
         phase = .ended(exitCode)
         ended(self)
     }

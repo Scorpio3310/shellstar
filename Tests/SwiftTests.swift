@@ -2623,6 +2623,73 @@ extension Tests {
               "Both are gone soon after the two seconds, with what they printed last still unread")
         check(await until(.seconds(4)) { masters() == ptys && !terminals.busy }, "Their pseudo-terminals are closed, and nothing is still being ended")
 
+        // MARK: A program that is killed puts nothing back
+
+        let csi = "\u{1B}["
+        check(TerminalReset.sequence(alternate: false) == csi + "?2026l" + csi + "<99u" + TerminalReset.modes.map { csi + "?\($0)l" }.joined() + csi + "?25h"
+              && TerminalReset.sequence(alternate: true).hasPrefix(csi + "?2026l" + csi + "<99u" + csi + "?1049l" + csi + "<99u" + csi + "?9l")
+              && TerminalReset.modes.contains(1000) && TerminalReset.modes.contains(1006) && TerminalReset.modes.contains(2004),
+              "Putting a terminal back closes a held display, leaves the other screen, clears the keyboard protocol on both, and ends mouse reports and bracketed paste")
+        // What the sequence does to a terminal is asked of the terminal itself, by a program that still runs.
+        // SwiftTerm reports the other screen as mode 47, and knows no answer for 1049.
+        let asking = try project("Asking", #"""
+        echo READY
+        while IFS= read -r cmd; do
+          case "$cmd" in
+            on) printf '\033[?1049h\033[2J\033[H\033[>1u\033[?2004h\033[?1000h\033[?1006h\033[?25l\033[?2026h' ;;
+            ask)
+              stty -icanon -echo min 0 time 20
+              for mode in 25 2026 47 2004 1000; do
+                printf '\033[?%s$p' "$mode"
+                printf 'mode%s\n' "$(dd bs=64 count=1 2>/dev/null | tr -d '\033')"
+              done
+              printf '\033[?u'
+              printf 'keys%s\n' "$(dd bs=64 count=1 2>/dev/null | tr -d '\033')"
+              stty icanon echo
+              echo ASKED ;;
+          esac
+        done
+        """#)
+        let asked = try open(asking)
+        check(await until { screen(asked).contains("READY") }, "One more chat is running")
+        asked.view.send(txt: "on\nask\n")
+        check(await until { screen(asked).contains("ASKED") }
+              && ["mode[?25;2$y", "mode[?2026;1$y", "mode[?47;1$y", "mode[?2004;1$y", "mode[?1000;1$y", "keys[?1u"].allSatisfy(screen(asked).contains),
+              "A program takes the other screen, the mouse and the keyboard protocol, hides the cursor and holds the display, and the terminal says so")
+        asked.view.feed(text: TerminalReset.sequence(alternate: true))
+        asked.view.send(txt: "ask\n")
+        check(await until { screen(asked).contains("ASKED") }
+              && ["READY", "mode[?25;1$y", "mode[?2026;2$y", "mode[?47;2$y", "mode[?2004;2$y", "mode[?1000;2$y", "keys[?0u"].allSatisfy(screen(asked).contains),
+              "After the sequence the terminal answers that all of it is off, from its first screen")
+        picker.requestClose(asked)
+        picker.confirmClose()
+
+        let untidy = try project("Untidy", #"""
+        seq 1 300
+        echo BEFORE-THE-SCREEN
+        IFS= read -r go
+        printf '\033[?1049h\033[2J\033[HINSIDE-THE-SCREEN\033[>1u\033[?2004h\033[?1004h\033[?1000h\033[?1006h\033[?25l\033[?2026h'
+        IFS= read -r never
+        """#)
+        let mess = try open(untidy)
+        /// A letter for each thing that is on: the other screen, mouse reports, the keyboard protocol, bracketed paste, focus reports.
+        func taken() -> String {
+            guard let state = mess.view.terminalInputStateSnapshot() else { return "?" }
+            let mouse = state.mouseMode != .off, keys = !state.keyboardEnhancementFlags.isEmpty
+            return (state.isAlternateBuffer ? "A" : "") + (mouse ? "M" : "") + (keys ? "K" : "") + (state.bracketedPasteMode ? "P" : "")
+                + (state.focusReportingEnabled ? "F" : "")
+        }
+        check(await until { screen(mess).contains("BEFORE-THE-SCREEN") } && taken().isEmpty,
+              "A terminal starts on its first screen, with nothing asked of the mouse or the keyboard")
+        mess.view.send(txt: "go\n")
+        check(await until { taken() == "AMKPF" && screen(mess).contains("INSIDE-THE-SCREEN") } && !screen(mess).contains("BEFORE-THE-SCREEN"),
+              "This program takes the other screen as well, and all the rest")
+        if let pid = number(untidy, "pid"), pid > 1 { kill(pid, SIGKILL) }
+        check(await until { mess.over } && mess.phase == .ended(nil) && mess.outcome == "Chat ended by a signal", "It is killed, and the chat says so")
+        check(taken().isEmpty && screen(mess).contains("BEFORE-THE-SCREEN") && screen(mess).contains("\n150") && !screen(mess).contains("INSIDE-THE-SCREEN"),
+              "The terminal is put back for reading: the first screen with all that was printed, and a mouse that selects text")
+        picker.requestClose(mess)
+
         // MARK: Attention
 
         let quiet = try project("Quiet", console), loud = try project("Loud", console)

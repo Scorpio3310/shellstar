@@ -179,6 +179,25 @@ enum TerminalKeys {
     }
 }
 
+/// What a program leaves switched on when it is killed, and what switches it off again. The text in
+/// the terminal stays, so that the chat can be read, selected and copied under the bar that says it ended.
+enum TerminalReset {
+    /// Mouse reporting and its encodings, focus reports and bracketed paste.
+    static let modes = [9, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 2004]
+    /// What to feed the terminal. `alternate`: the program was on the other screen, which has no scrollback.
+    static func sequence(alternate: Bool) -> String {
+        let csi = "\u{1B}["
+        // A synchronized update that was never closed holds the display, so it is closed first.
+        var parts = [csi + "?2026l"]
+        // The kitty keyboard protocol is kept for each screen. Taking back more than was asked for clears it.
+        if alternate { parts += [csi + "<99u", csi + "?1049l"] }
+        parts.append(csi + "<99u")
+        parts += modes.map { csi + "?\($0)l" }
+        parts.append(csi + "?25h")
+        return parts.joined()
+    }
+}
+
 enum TerminalFont {
     static let sizes = 10 ... 24
     static let standard = 13

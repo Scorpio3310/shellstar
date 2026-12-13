@@ -87,7 +87,7 @@ struct ModelBrowser: View {
                 if let model = highlighted {
                     Button(model.loaded ? "Unload" : "Load") { state.toggleLoaded(model.id) }
                         .disabled(!state.canChange(model))
-                        .help(model.loaded ? "Free the memory this model uses (L)" : "Load the model now (L)")
+                        .help(state.hint(model))
                 }
                 if let ceiling = state.catalog.ceiling {
                     Text("\(Catalog.share(state.catalog.used, of: ceiling)) in use")

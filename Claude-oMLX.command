@@ -25,7 +25,13 @@ CONFIG_DIR="${OCL_CONFIG_DIR:-$HOME/.config/omlx-claude-launcher}"
 CONFIG_FILE="$CONFIG_DIR/config"
 RECENTS_FILE="$CONFIG_DIR/recent-folders"
 PINS_FILE="$CONFIG_DIR/pinned-folders"
-HERE="$(cd "$(dirname "$0")" && pwd)"
+MODELS_FILE="$CONFIG_DIR/project-models.json"
+STATE_LOCK="$CONFIG_DIR/state.lock"
+START_DIR=$PWD   # a relative folder argument means "from where I ran this", not from home
+SELF=$0
+# Started through a symlink (say ~/bin/claude-omlx): the helper sits next to the real file.
+if [ -L "$SELF" ]; then SELF=$(realpath "$SELF" 2>/dev/null) || SELF=$0; fi
+HERE="$(cd "$(dirname "$SELF")" && pwd)"
 APP_DIR="$(cd "$HERE/../.." && pwd)"
 if [ ! -x "$APP_DIR/Contents/MacOS/Launcher" ]; then APP_DIR="$HERE/build/Claude-oMLX-$VERSION.app"; fi
 HELPER="$APP_DIR/Contents/MacOS/Launcher"
@@ -40,6 +46,7 @@ TOOL="claude"
 MODEL=""
 PROJECT_ROOTS=""
 MAX_RECENTS=15
+MIN_SESSION=10
 WINDOW_SIZE="120x34"
 THEME="sunset"
 ANIMATE=1
@@ -54,7 +61,8 @@ esac
 
 E=$'\033'
 SEL=0; TOP=0; IT_N=0; NPINS=0; TOAST=""; IN_ALT=0; UI_ON=0; STTY_SAVED=""
-SERVER_UP=0; HAS_GIT=""
+SERVER_UP=0; HAS_GIT=""; MODELS_NOTE=""; MODELS_KEPT=""; MODELS_TRIED=0
+RUN_DIR=""; RUN_STAMP=0; RUN_T0=0
 LAST_RM_P=""; LAST_RM_T=0; LAST_RM_I=0
 FIRST_DRAW=1
 
@@ -72,12 +80,14 @@ BANNER=(
 # ════════════════════════════════════════════════════════════════════════════
 
 write_default_config() {
-  local roots="" d
+  local roots="" d tmp
   for d in "$HOME/Sites" "$HOME/Projects" "$HOME/Developer" "$HOME/Code" "$HOME/Documents/Projekti"; do
     [ -d "$d" ] && roots="${roots:+$roots:}\$HOME${d#"$HOME"}"
   done
   [ -z "$roots" ] && roots='$HOME'
-  cat > "$CONFIG_FILE" <<EOF
+  # Written whole and then moved into place: the app, or a second window, may read it at any moment.
+  tmp=$(mktemp "$CONFIG_DIR/config.XXXXXX" 2>/dev/null) || return 1
+  cat > "$tmp" <<EOF
 # ${APP_TITLE} launcher — settings
 # Legacy config. M saves a separate choice for each folder in project-models.json.
 
@@ -96,6 +106,10 @@ PROJECT_ROOTS="$roots"
 # How many recent folders to remember (pinned ones don't count)
 MAX_RECENTS=15
 
+# A folder joins the recent list when its session ends normally, or once it has run this many
+# seconds (so Ctrl+C or a closed window still counts, and a launch that oMLX refuses does not).
+MIN_SESSION=10
+
 # Grow the Terminal window to at least COLUMNSxROWS on start. Empty = leave it alone.
 WINDOW_SIZE="120x34"
 
@@ -111,14 +125,45 @@ MOUSE=1
 # App for "open in editor" (e). Empty = first found: Cursor, Visual Studio Code, Zed, Nova, Sublime Text.
 EDITOR_APP=""
 EOF
+  mv -n "$tmp" "$CONFIG_FILE"; rm -f "$tmp"
+}
+
+# The config is shell and runs with your rights. Read it only when nobody else can have written it:
+# it has to be your file, and not writable by group or others. A symlink is judged by its target.
+check_config() {
+  local owner mode who why="" fix
+  read -r owner mode who <<< "$(stat -L -f '%u %Lp %Su' "$CONFIG_FILE" 2>/dev/null)"
+  printf -v fix 'chmod go-w %q' "$CONFIG_FILE"
+  case "$owner$mode" in ''|*[!0-9]*) why="its owner and permissions cannot be read"; fix="ls -l${fix#chmod go-w}" ;; esac
+  if [ -z "$why" ] && [ "$owner" != "$(id -u)" ]; then
+    why="it belongs to $who, not to you"; printf -v fix 'sudo chown "$USER" %q' "$CONFIG_FILE"
+  fi
+  if [ -z "$why" ] && (( 8#$mode & 8#022 )); then why="group or others can write to it (mode $mode)"; fi
+  # An access list can grant the same, and the mode does not show it.
+  if [ -z "$why" ] && ls -Llde "$CONFIG_FILE" 2>/dev/null | grep -v " user:$who " |
+       grep -Eq '^ *[0-9]+: .* allow .*(write|append|chown)'; then
+    why="its access list lets someone else change it"; printf -v fix 'chmod -N %q' "$CONFIG_FILE"
+  fi
+  [ -z "$why" ] && return 0
+  pretty "$CONFIG_FILE"
+  printf '\n  Not reading the settings in %s\n  because %s.\n\n' "$PRETTY" "$why"
+  printf '  That file is run as shell commands, so it has to be yours, and yours alone to change.\n'
+  printf '  Look at what it contains. If it is as you left it, repair it and start again:\n\n'
+  printf '    %s\n\n  press any key to close' "$fix"
+  read_key
+  printf '\n'
+  exit 1
 }
 
 init_config() {
   mkdir -p "$CONFIG_DIR"
   [ -f "$CONFIG_FILE" ] || write_default_config
-  # The v2 configuration is user-owned Bash. Only source it from the launcher config directory.
-  # shellcheck source=/dev/null
-  . "$CONFIG_FILE"
+  # No file (the folder is not writable): the defaults above apply.
+  if [ -e "$CONFIG_FILE" ]; then
+    check_config
+    # shellcheck source=/dev/null
+    . "$CONFIG_FILE"
+  fi
   LEGACY_MODEL=$MODEL
   if [ -z "${OMLX_BASE_PATH:-}" ] && [ -r "$HOME/Library/Application Support/oMLX/base-path" ]; then
     IFS= read -r OMLX_BASE_PATH < "$HOME/Library/Application Support/oMLX/base-path" || :
@@ -127,14 +172,18 @@ init_config() {
   [ -n "${OCL_OMLX_CLI:-}" ] && OMLX_CLI=$OCL_OMLX_CLI
   [ -n "$PROJECT_ROOTS" ] || PROJECT_ROOTS=$HOME
   case $MAX_RECENTS in ''|*[!0-9]*) MAX_RECENTS=15 ;; esac
+  case $MIN_SESSION in ''|*[!0-9]*) MIN_SESSION=10 ;; esac
+  MIN_SESSION=$((10#$MIN_SESSION))   # "08" is eight, not a broken octal number
   ROOTS=()
   local r
   local IFS=':'
+  set -f   # split on ":" only: a root such as "Projects [old]" is a name, not a pattern
   for r in $PROJECT_ROOTS; do
     case $r in "~") r=$HOME ;; "~/"*) r="$HOME/${r#\~/}" ;; esac
-    r=${r%/}
+    [ "$r" != "/" ] && r=${r%/}
     [ -n "$r" ] && ROOTS+=("$r")
   done
+  set +f
   [ ${#ROOTS[@]} -gt 0 ] || ROOTS=("$HOME")
 }
 
@@ -142,11 +191,12 @@ set_config() {  # KEY VALUE
   local key=$1 val=$2 tmp
   val=${val//\\/\\\\}; val=${val//\"/\\\"}; val=${val//\$/\\\$}; val=${val//\`/\\\`}
   if grep -q "^$key=" "$CONFIG_FILE" 2>/dev/null; then
-    tmp=$(mktemp "$CONFIG_DIR/config.XXXXXX") || return 1
+    tmp=$(mktemp "$CONFIG_DIR/config.XXXXXX" 2>/dev/null) || return 1
+    # -f: with a terminal on stdin, mv stops to ask before replacing a file that is read-only or locked.
     K="$key" L="$key=\"$val\"" awk 'index($0, ENVIRON["K"] "=") == 1 { print ENVIRON["L"]; next } { print }' \
-      "$CONFIG_FILE" > "$tmp" && mv "$tmp" "$CONFIG_FILE"
+      "$CONFIG_FILE" > "$tmp" && mv -f "$tmp" "$CONFIG_FILE" 2>/dev/null || { rm -f "$tmp"; return 1; }
   else
-    printf '%s="%s"\n' "$key" "$val" >> "$CONFIG_FILE"
+    printf '%s="%s"\n' "$key" "$val" 2>/dev/null >> "$CONFIG_FILE"
   fi
 }
 
@@ -165,7 +215,9 @@ load_recents() {
       [0-9]*$'\t'*) t=${line%%$'\t'*}; p=${line#*$'\t'} ;;
     esac
     case $t in *[!0-9]*) t=0; p=$line ;; esac
+    t=$((10#$t))   # "089" is not an octal number
     [ "$p" != "/" ] && p=${p%/}
+    listable "$p" || continue
     dup=0
     for ((j=0; j<${#REC_P[@]}; j++)); do [ "${REC_P[j]}" = "$p" ] && { dup=1; break; }; done
     [ $dup = 1 ] && continue
@@ -177,8 +229,12 @@ load_pins() {
   PIN_P=()
   [ -f "$PINS_FILE" ] || return 0
   local l
-  while IFS= read -r l || [ -n "$l" ]; do [ -n "$l" ] && PIN_P+=("$l"); done < "$PINS_FILE"
+  while IFS= read -r l || [ -n "$l" ]; do listable "$l" && PIN_P+=("$l"); done < "$PINS_FILE"
 }
+
+# The app lists absolute paths without control characters and nothing else. Do the same here:
+# such a line can only come from a damaged file, and an escape character in it would redraw the screen.
+listable() { [[ $1 == /* && $1 != *[[:cntrl:]]* ]]; }
 
 is_pinned() {
   local i
@@ -215,14 +271,14 @@ select_path() {
 toggle_pin() {
   ((IT_N)) || return
   local p=${IT_P[SEL]}
-  "$HELPER" --edit toggle "$p" || { TOAST="Could not update pins"; return 1; }
+  "$HELPER" --edit toggle "$p" 2>/dev/null || { TOAST="Could not update pins"; return 1; }
   build_items; select_path "$p"
 }
 
 remove_item() {
   ((IT_N)) || return
   local p=${IT_P[SEL]}
-  "$HELPER" --edit remove "$p" || { TOAST="Could not update history"; return 1; }
+  "$HELPER" --edit remove "$p" 2>/dev/null || { TOAST="Could not update history"; return 1; }
   LAST_RM_P=$p; LAST_RM_T=${IT_T[SEL]}; LAST_RM_I=-1
   ((IT_PIN[SEL])) && LAST_RM_I=$SEL
   TOAST="${MUT}Removed from history   ${KEYC}u${MUT} undo${RST}"
@@ -231,7 +287,7 @@ remove_item() {
 
 undo_remove() {
   [ -n "$LAST_RM_P" ] || { TOAST="Nothing to undo"; return; }
-  "$HELPER" --restore "$LAST_RM_P" "$LAST_RM_T" "$LAST_RM_I" || { TOAST="Could not restore project"; return 1; }
+  "$HELPER" --restore "$LAST_RM_P" "$LAST_RM_T" "$LAST_RM_I" 2>/dev/null || { TOAST="Could not restore project"; return 1; }
   build_items; select_path "$LAST_RM_P"
   TOAST="${GOOD}Restored${RST}"
   LAST_RM_P=""
@@ -256,8 +312,9 @@ pad()     { local n=$(( $2 - ${#1} )); ((n < 0)) && n=0; printf -v PADDED '%s%*s
 set_title() { printf '%s]0;%s\a' "$E" "$1"; }
 
 trunc_end() {
-  if (( ${#1} <= $2 )); then TRUNC=$1
-  elif (( $2 <= 1 )); then TRUNC=${1:0:$2}
+  if (( $2 <= 0 )); then TRUNC=""   # a window too narrow for this column: a negative length ends the script
+  elif (( ${#1} <= $2 )); then TRUNC=$1
+  elif (( $2 == 1 )); then TRUNC=${1:0:1}
   else TRUNC="${1:0:$(($2-1))}…"
   fi
 }
@@ -315,33 +372,57 @@ is_offline() {  # a folder on an external drive that isn't plugged in
   esac
 }
 
+# Claude Code names a project's folder after its path, with every character other than an ASCII
+# letter or digit replaced by "-". It counts as JavaScript does: an emoji is two characters. Done on
+# bytes, because in a UTF-8 locale bash 3.2 lets [a-z] match accented letters as well.
+chat_dir() {  # PATH → CHATDIR
+  local LC_ALL=C s=$1
+  s=${s//[$'\xf0'-$'\xf7'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']/--}
+  s=${s//[$'\xc0'-$'\xef']*([$'\x80'-$'\xbf'])/-}
+  CHATDIR="$CLAUDE_PROJECTS/${s//[^a-zA-Z0-9]/-}"
+}
+
 chat_info() {  # PATH → CHATS (Claude Code conversations started there), CHAT_T (newest)
-  local d="$CLAUDE_PROJECTS/${1//[^a-zA-Z0-9]/-}"
   CHATS=0; CHAT_T=0
-  set -- "$d"/*.jsonl
+  chat_dir "$1"
+  set -- "$CHATDIR"/*.jsonl
   [ -e "$1" ] || return 0
   CHATS=$#
   CHAT_T=$(stat -f %m "$@" 2>/dev/null | sort -rn | head -1)
   case $CHAT_T in ''|*[!0-9]*) CHAT_T=0 ;; esac
 }
 
-clean_path() {  # whatever the user typed or dragged in → CLEANED (absolute) or ""
+abs_dir() {  # a path as the shell passed it → CLEANED: absolute, one spelling per folder, or ""
   local s=$1
+  CLEANED=""
+  [ -n "$s" ] || return
+  case $s in /*) ;; *) s="$START_DIR/$s" ;; esac
+  [ -f "$s" ] && s=$(dirname "$s")
+  # "x/", "x/." and "//x" name the same folder as "x". The model and the history are kept per spelling.
+  if [ -d "$s" ]; then s=$(cd "$s" 2>/dev/null && pwd); fi
+  case $s in //*) s="/${s##+(/)}" ;; esac
+  [ "$s" != "/" ] && s=${s%/}
+  CLEANED=$s
+}
+
+clean_path() {  # whatever the user typed or dragged in → CLEANED (absolute) or ""
+  local s=$1 head out=""
   s=${s#"${s%%[! ]*}"}; s=${s%"${s##*[! ]}"}
   if [[ $s == \'*\' || $s == \"*\" ]]; then s=${s:1:${#s}-2}; fi
   [[ $s == *\\* ]] && s=$(printf '%s' "$s" | sed 's/\\\(.\)/\1/g')
   case $s in
     "~") s=$HOME ;;
     "~/"*) s="$HOME/${s#\~/}" ;;
-    file://*) s=${s#file://}; s=${s//%20/ } ;;
-    /*) ;;
-    "") CLEANED=""; return ;;
-    *) s="$HOME/$s" ;;
+    file://*)  # a URL: every %XX is one byte of the name, not just %20
+      s=${s#file://}; s=${s#localhost}
+      while [[ $s == *%[0-9A-Fa-f][0-9A-Fa-f]* ]]; do
+        head=${s%%\%[0-9A-Fa-f][0-9A-Fa-f]*}
+        printf -v out '%s%s%b' "$out" "$head" "\\x${s:${#head}+1:2}"
+        s=${s:${#head}+3}
+      done
+      s=$out$s ;;
   esac
-  [ -f "$s" ] && s=$(dirname "$s")
-  [ "$s" != "/" ] && s=${s%/}
-  if [ -d "$s" ]; then s=$(cd "$s" 2>/dev/null && pwd); fi
-  CLEANED=$s
+  abs_dir "$s"
 }
 
 find_editor() {
@@ -368,11 +449,22 @@ open_editor() {
 # ════════════════════════════════════════════════════════════════════════════
 
 check_server() {
-  local data kind a b c d
+  local data kind a b c d was=""
   SAVED_PATHS=(); SAVED_IDS=()
   MODEL_IDS=(); MODEL_INFOS=(); MODEL_OK=(); MODEL_ALIASES=()
   SERVER_STATE="invalid"; STATUS_TEXT="Check launcher settings"; SERVER_UP=0
-  data=$("$HELPER" --snapshot "$TOOL") || return 1
+  if [ -e "$MODELS_FILE" ]; then was=$(models_id); fi
+  # The helper's own complaints go to stderr and would be drawn over the menu.
+  if ! data=$("$HELPER" --snapshot "$TOOL" 2>/dev/null); then
+    # It gives up when it cannot read the per-folder models, and the menu must not hang on that file.
+    # Whether the helper reads it is the only test: a check of the JSON made here could disagree.
+    [ -n "$was" ] && ((!MODELS_TRIED)) || return 1
+    if ! park_models "$was"; then STATUS_TEXT="Cannot read project-models.json"; return 1; fi
+    data=$("$HELPER" --snapshot "$TOOL" 2>/dev/null) || { unpark_models; return 1; }
+    if [ -n "$MODELS_KEPT" ]; then
+      MODELS_NOTE="Saved models unreadable, kept as ${MODELS_KEPT##*/}"; TOAST="${WARN}${MODELS_NOTE}${RST}"
+    fi
+  fi
   while IFS=$'\t' read -r kind a b c d; do
     case $kind in
       status) SERVER_STATE=$a; STATUS_TEXT=$b ;;
@@ -382,6 +474,38 @@ check_server() {
   done <<< "$data"
   if [ "$SERVER_STATE" = ready ]; then SERVER_UP=1; fi
   return 0
+}
+
+models_id() { stat -f '%i %m %z' "$MODELS_FILE" 2>/dev/null; }   # changes whenever the file is replaced
+
+# Move the file the helper could not read aside, whole and under a new name, so that nothing is lost
+# and M can save again. Never edited, overwritten or deleted. The app takes the same lock for its own
+# writes, and the file is looked at once more inside it: the app may have just put a good one there.
+park_models() {
+  local kept mask rc=1
+  MODELS_KEPT=""
+  mask=$(umask); umask 077   # for the lock file, when this is what creates it
+  {
+    if lockf -s -t 5 9; then
+      rc=0
+      if [ "$(models_id)" = "$1" ]; then
+        # A name nothing has, and mv -n: an earlier copy is never replaced either.
+        kept=$(mktemp -u "$MODELS_FILE.unreadable-XXXXXX") && mv -n "$MODELS_FILE" "$kept" &&
+          [ ! -e "$MODELS_FILE" ] && MODELS_KEPT=$kept || rc=1
+      fi
+    fi
+  } 2>/dev/null 9>>"$STATE_LOCK"
+  umask "$mask"
+  return $rc
+}
+
+# The helper still fails, so that file was not the reason. Back where it was, unless a new one is
+# there, and not tried again: the next refresh would only move it back and forth.
+unpark_models() {
+  MODELS_TRIED=1
+  [ -n "$MODELS_KEPT" ] || return 0
+  { lockf -s -t 5 9 && [ ! -e "$MODELS_FILE" ] && mv -n "$MODELS_KEPT" "$MODELS_FILE"; } 2>/dev/null 9>>"$STATE_LOCK"
+  MODELS_KEPT=""
 }
 
 resolve_model() {
@@ -430,7 +554,7 @@ set_interface() {
   pick_list "Settings" "When opening the app" "save" 0 || return 1
   local kind=window
   ((PL_PICK == 1)) && kind=terminal
-  if "$HELPER" --interface "$kind"; then
+  if "$HELPER" --interface "$kind" 2>/dev/null; then
     TOAST="${GOOD}✓${RST} Next launch: ${PL_LABEL[PL_PICK]}"
   else TOAST="Could not save your preference"; fi
 }
@@ -509,7 +633,9 @@ setup_greeting() {
 }
 
 # ── frame building: everything is drawn into FRAME, then printed in one go ──
-emit()  { FRAME+="$1$E[K"$'\n'; FLINES=$((FLINES+1)); }
+# A frame taller than the window would scroll it, and a click would then land on another row than
+# the one drawn there. Lines that do not fit are left out; the callers put what matters first.
+emit()  { ((FLINES < ROWS)) && FRAME+="$1$E[K"$'\n'; FLINES=$((FLINES+1)); }
 flush() { printf '%s' "$E[H${FRAME%$'\n'}$E[J"; }
 
 build_keys() {  # "key|label" … → KEYLINES, wrapped to the window width
@@ -555,6 +681,7 @@ header_full() {
 }
 
 header_compact() {
+  ((ROWS >= 12)) || return 0   # a window this low keeps its rows for the list
   emit ""
   subtitle_line "${ACC}${BOLD}✻ CLAUDE${RST} ${ACC2}× oMLX${RST}"
   emit ""
@@ -722,13 +849,17 @@ mouse_off() { printf '%s[?1000l%s[?1006l' "$E" "$E"; }
 ui_enter() {  # full-screen menu mode
   if ((IN_ALT == 0)); then tput smcup 2>/dev/null; IN_ALT=1; fi
   stty -echo -icanon 2>/dev/null
+  # Ctrl+Z here would hand a hidden cursor, mouse reporting and the other screen to the shell behind us.
+  stty susp undef dsusp undef 2>/dev/null
   tput civis 2>/dev/null
+  printf '%s[?7l' "$E"   # no wrapping: a line that is too long is cut, it does not push the frame up
   mouse_on
   UI_ON=1
 }
 
 ui_input() {  # still full-screen, but typing works normally
   mouse_off
+  printf '%s[?7h' "$E"
   [ -n "$STTY_SAVED" ] && stty "$STTY_SAVED" 2>/dev/null
   tput cnorm 2>/dev/null
   UI_ON=0
@@ -740,8 +871,11 @@ ui_leave() {  # back to the normal terminal
 }
 
 cleanup() {
+  trap '' HUP INT QUIT TERM   # once is enough: a second signal must not cut this short
   ui_leave
   set_title ""
+  # A session cut off by a closed window or a kill still counts, by the same rule as any other.
+  record_run 1
 }
 
 quit() {
@@ -792,13 +926,15 @@ read_key_raw() {  # [timeout seconds]
               while IFS= read -rsn1 -t 1 ch; do seq+=$ch; case $ch in M|m) break ;; esac; done
               MEV=${seq: -1}; seq=${seq%?}
               MB=${seq%%;*}; seq=${seq#*;}; MX=${seq%%;*}; MY=${seq#*;}
-              KEY=MOUSE ;;
+              KEY=MOUSE
+              # MY indexes the row map. Anything but three numbers is not a report (pasted text, a cut-off sequence).
+              case "$MB|$MX|$MY" in *[!0-9\|]*|\|*|*\|\|*|*\|) KEY=ESCSEQ ;; esac ;;
             M)    # old X10 mouse: ESC [ M b x y (each byte + 32)
               IFS= read -rsn1 -t 1 k4; MB=$(( $(printf '%d' "'$k4") - 32 ))
               IFS= read -rsn1 -t 1 k4; MX=$(( $(printf '%d' "'$k4") - 32 ))
               IFS= read -rsn1 -t 1 k4; MY=$(( $(printf '%d' "'$k4") - 32 ))
               MEV=M; ((MB == 3)) && MEV=m
-              KEY=MOUSE ;;
+              KEY=MOUSE; ((MB < 0 || MX < 1 || MY < 1)) && KEY=ESCSEQ ;;
             [0-9])
               seq=$k3
               while IFS= read -rsn1 -t 1 ch; do seq+=$ch; case $ch in '~'|[A-Za-z]) break ;; esac; done
@@ -984,7 +1120,7 @@ OSA
 
 browse() {  # → PICKED
   local root line t p count=0 where
-  local -a lines
+  local -a dirs
   PL_LABEL=(); PL_INFO=(); PL_VAL=(); PL_START=0
   NOW=$(date +%s)
   # every non-hidden folder in the project roots, newest first
@@ -994,7 +1130,13 @@ browse() {  # → PICKED
     PL_LABEL+=("$DNAME"); PL_VAL+=("$p")
     if ((${#ROOTS[@]} > 1)); then PL_INFO+=("$AGO  ·  $PRETTY"); else PL_INFO+=("$AGO"); fi
     count=$((count+1))
-  done < <(for root in "${ROOTS[@]}"; do [ -d "$root" ] && stat -f '%m%t%N' "$root"/*/ 2>/dev/null; done | sort -rn)
+  done < <(for root in "${ROOTS[@]}"; do
+             # One line per folder. A name with a line break in it would read as two folders, and
+             # Claude Code is not started in a folder with control characters anyway.
+             dirs=()
+             for p in "$root"/*/; do [[ $p != *[[:cntrl:]]* ]] && dirs+=("$p"); done
+             ((${#dirs[@]})) && stat -f '%m%t%N' "${dirs[@]}" 2>/dev/null
+           done | sort -rn)
   where=""
   for root in "${ROOTS[@]}"; do pretty "$root"; where="${where:+$where, }$PRETTY"; done
   if ((count == 0)); then TOAST="${WARN}No folders in ${where}${RST} ${MUT}— set PROJECT_ROOTS in the config${RST}"; return 1; fi
@@ -1043,7 +1185,7 @@ pick_model() {
   pick_list "Model" "for $DNAME" "use" 0 || return 1
   if [ "${MODEL_OK[PL_PICK]}" != 1 ]; then TOAST="${WARN}${MODEL_INFOS[PL_PICK]}${RST}"; return 1; fi
   MODEL=${MODEL_IDS[PL_PICK]}
-  if ! "$HELPER" --assign "$path" "$MODEL"; then TOAST="Cannot save project model"; return 1; fi
+  if ! "$HELPER" --assign "$path" "$MODEL" 2>/dev/null; then TOAST="Cannot save project model"; return 1; fi
   SAVED_PATHS=("$path" "${SAVED_PATHS[@]}"); SAVED_IDS=("$MODEL" "${SAVED_IDS[@]}")
   model_info
   TOAST="${GOOD}✓${RST} Saved for $DNAME"
@@ -1064,14 +1206,17 @@ pick_tool() {
   PL_START=$cur
   pick_list "Tool" "what oMLX starts in the folder · install codex or opencode and they show up here" "use" 0 || return 1
   TOOL=${PL_VAL[PL_PICK]}
-  set_config TOOL "$TOOL"
   check_server
   TOAST="${GOOD}✓${RST} ${MUT}Tool: ${TXT}${PL_LABEL[PL_PICK]}${RST}"
+  # The choice holds for this window either way. Say so when it will not be there next time.
+  set_config TOOL "$TOOL" || TOAST="${WARN}Tool: ${PL_LABEL[PL_PICK]}, for now. Could not save it in the config.${RST}"
 }
 
 show_help() {
   term_size; FRAME=""; FLINES=0
-  header_compact
+  local roomy=0
+  ((ROWS >= 30)) && roomy=1   # in a standard 24-row window the keys come first and the extras go
+  ((roomy)) && header_compact
   hk() { pad "$1" 13; emit "    ${KEYC}${PADDED}${RST}${MUT}$2${RST}"; }
   emit "  ${BOLD}${WHITE}Keys${RST}"
   hk "⏎  1–9"   "start in the selected / numbered folder  (or click a row twice)"
@@ -1089,15 +1234,20 @@ show_help() {
   hk "q"        "quit"
   emit ""
   emit "  ${BOLD}${WHITE}Files${RST}"
-  pretty "$CONFIG_FILE";  hk "settings" "$PRETTY  (theme, project folders, window size…)"
+  pretty "$CONFIG_FILE"
+  if ((17 + ${#PRETTY} + 40 <= COLS)); then hk "settings" "$PRETTY  (theme, project folders, window size…)"
+  else hk "settings" "$PRETTY"; fi
   pretty "$RECENTS_FILE"; hk "history"  "$PRETTY"
   emit ""
   emit "  ${BOLD}${WHITE}From a shell${RST}"
   hk "<folder>" "Claude-oMLX.command ~/Sites/my-app   starts right away"
   hk "--last"   "Claude-oMLX.command --last          reopens the newest folder"
-  emit ""
-  emit "  ${FAINT}Tip: to close the window when you quit, set Terminal › Settings › Profiles › Shell › When the shell exits.${RST}"
-  emit ""
+  if ((roomy)); then
+    emit ""
+    emit "  ${FAINT}Tip: to close the window when you quit, set “When the shell exits” in${RST}"
+    emit "  ${FAINT}Terminal › Settings › Profiles › Shell.${RST}"
+  fi
+  ((FLINES + 1 < ROWS)) && emit ""
   emit "  ${FAINT}press any key${RST}"
   flush
   read_key
@@ -1126,10 +1276,23 @@ launch_card() {  # DIR MODE NOTE [SESSION]
   printf '%s%s\n' "$E[H$E[2J" "${FRAME%$'\n'}"
 }
 
+# The recent list follows what was really used. A launch counts when the tool ended normally or
+# stayed up for MIN_SESSION seconds, however it ended: Ctrl+C, an error, a closed window. One that
+# ends sooner with an error never started — oMLX refused it, or the tool is not installed — and
+# leaves the list as it was. Time is the only thing that tells the two apart: oMLX replaces itself
+# with the tool, so both report through one exit status. Its checks give up after 3 + 5 seconds.
+record_run() {  # EXITCODE, for the launch noted in RUN_DIR
+  local dir=$RUN_DIR
+  [ -n "$dir" ] || return 0
+  RUN_DIR=""
+  (( $1 == 0 || SECONDS - RUN_T0 >= MIN_SESSION )) || return 0
+  "$HELPER" --record "$dir" "$RUN_STAMP" "$MAX_RECENTS"
+}
+
 start_session() {  # DIR [new|continue|resume] [validated window selection] [session id to resume]
-  local dir=$1 mode=${2:-new} note="" rc t0 stamp preferred=${3:-} session=${4:-}
+  local dir=$1 mode=${2:-new} note="" rc t0 preferred=${3:-} session=${4:-}
   local -a args
-  if [ ! -d "$dir" ] || [[ $dir == *[[:cntrl:]]* ]]; then TOAST="Can't open that folder"; return 1; fi
+  if [ ! -d "$dir" ] || [[ $dir != /* || $dir == *[[:cntrl:]]* ]]; then TOAST="Can't open that folder"; return 1; fi
   ui_leave
   if ! ensure_server; then
     printf '\n  %spress any key to go back%s' "$FAINT" "$RST"; read_key
@@ -1147,27 +1310,30 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     if [ "$mode" != new ] && [ "$TOOL" != claude ]; then note="Continue and resume require Claude Code"; mode=new; fi
     dname "$dir"; set_title "✻ $DNAME"
     [ "$mode" = resume ] || session=""
-    launch_card "$dir" "$mode" "$note" "$session"
+    launch_card "$dir" "$mode" "${note:-$MODELS_NOTE}" "$session"
+    MODELS_NOTE=""
     args=(launch "$TOOL" --model "$MODEL")
     case $mode in
       continue) args+=(-- --continue) ;;
       resume)   args+=(-- --resume); [ -n "$session" ] && args+=("$session") ;;
     esac
     session=""  # Resuming again from the end-of-session menu opens Claude Code's own list.
-    stamp=$(date +%s); t0=$SECONDS
-    trap ':' INT
+    RUN_STAMP=$(date +%s); RUN_T0=$SECONDS; t0=$RUN_T0; RUN_DIR=$dir
+    # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
+    trap ':' INT QUIT
     ( cd "$dir" && exec "$OMLX_CLI" "${args[@]}" )
     rc=$?
-    trap on_int INT
+    trap on_int INT; trap 'exit 131' QUIT
     set_title "$APP_TITLE"
-    if ((rc == 0)); then
-      "$HELPER" --record "$dir" "$stamp" "$MAX_RECENTS" || printf '  Could not save history.\n'
-    fi
+    record_run "$rc" || printf '  Could not save history.\n'
     AGAIN=""
     after_session "$dir" "$rc" $(( SECONDS - t0 ))
     [ -n "$AGAIN" ] || break
     mode=$AGAIN
-    ensure_server || return 1
+    if ! ensure_server; then
+      printf '\n  %spress any key to go back%s' "$FAINT" "$RST"; read_key
+      return 1
+    fi
     model_info
     if ((CAN_USE == 0)); then TOAST="Model unavailable. Press M to choose another."; return 1; fi
   done
@@ -1204,11 +1370,15 @@ open_shell() {  # DIR
   set_title "$DNAME — shell"
   printf '\n  %s✻%s Shell in %s%s%s — type %sexit%s to go back to the launcher.\n\n' \
     "$ACC" "$RST" "$BOLD" "$PRETTY" "$RST" "$KEYC" "$RST"
-  trap ':' INT
+  trap ':' INT QUIT
   ( cd "$dir" && exec "${SHELL:-/bin/zsh}" -l )
-  trap on_int INT
+  trap on_int INT; trap 'exit 131' QUIT
   set_title "$APP_TITLE"
 }
+
+# Back to the quick window. Without -n: the app quits when it hands a launch to Terminal, but it may
+# have been opened again since, and then `open` brings that copy forward instead of starting a second.
+open_app() { open "$APP_DIR" --args --window; }
 
 back_to_menu() {  # [PATH to select]
   build_items
@@ -1221,9 +1391,10 @@ back_to_menu() {  # [PATH to select]
 #  Main loop
 # ════════════════════════════════════════════════════════════════════════════
 
-menu_loop() {
+menu_loop() {  # [PATH to select first]
   local dirty=1 polls=0 lastsize="" p i
   build_items
+  [ -n "${1:-}" ] && select_path "$1"
   ui_enter
   term_size; lastsize="$COLS:$ROWS"
   if ((FIRST_DRAW)); then
@@ -1246,10 +1417,10 @@ menu_loop() {
         if ((polls % 3 == 0)); then
           check_server; dirty=1
         fi ;;
-      UP|k)   if ((SEL > 0)); then SEL=$((SEL-1)); else SEL=$((IT_N-1)); fi ;;
+      UP|k)   if ((SEL > 0)); then SEL=$((SEL-1)); elif ((IT_N)); then SEL=$((IT_N-1)); fi ;;
       DOWN|j) if ((SEL < IT_N-1)); then SEL=$((SEL+1)); else SEL=0; fi ;;
       HOME|PGUP) SEL=0 ;;
-      END|PGDN)  SEL=$((IT_N-1)) ;;
+      END|PGDN)  ((IT_N)) && SEL=$((IT_N-1)) ;;
       MOUSE)
         dirty=0
         if [ "$MEV" = M ]; then
@@ -1288,7 +1459,7 @@ menu_loop() {
         if new_project; then start_session "$PICKED" new; back_to_menu "$PICKED"; fi ;;
       m|M) pick_model "$p" ;;
       ,) set_interface ;;
-      g|G) if open -n "$APP_DIR" --args --window; then quit; else TOAST="Could not open window"; fi ;;
+      g|G) if open_app; then quit; else TOAST="Could not open window"; fi ;;
       t|T) pick_tool ;;
       '?'|h|H) show_help ;;
       q|Q|ESC) quit ;;
@@ -1320,13 +1491,33 @@ resize_window() {
   fi
 }
 
+# The app's hand-off: --native <new|continue|resume> <folder> <model> [session]. It is checked whole,
+# before anything else happens, and what does not fit is refused rather than guessed at.
+check_native() {
+  (( $# == 4 || $# == 5 )) || return 1
+  case $2 in new|resume|continue) ;; *) return 1 ;; esac
+  # An absolute folder. A model name that cannot be read as an option. Nothing unprintable.
+  [[ $3 == /* && $3 != *[[:cntrl:]]* && $4 != -* && $4 != *[[:cntrl:]]* ]] || return 1
+  # The quick window may name one chat. Only a session id is passed on to Claude Code.
+  if (( $# == 5 )); then
+    [ "$2" = resume ] && [[ $5 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1
+  fi
+}
+
 main() {
   case "${1:-}" in
     -h|--help) usage; exit 0 ;;
     -v|--version) echo "$APP_TITLE launcher $VERSION"; exit 0 ;;
+    --native) check_native "$@" || { echo "Claude-oMLX.command: --native arguments refused" >&2; exit 2; } ;;
   esac
   if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
 
+  # From here on every way out, signals included, puts the terminal back as it was.
+  STTY_SAVED=$(stty -g 2>/dev/null)
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 131' QUIT   # bash 3.2 skips the EXIT trap when Ctrl+\ kills it
+  trap 'exit 143' TERM
   local original_mask=$(umask)
   umask 077
   init_config
@@ -1337,36 +1528,32 @@ main() {
   fi
   setup_theme; build_banner; setup_greeting
   xcode-select -p >/dev/null 2>&1 && command -v git >/dev/null 2>&1 && HAS_GIT=1
-  STTY_SAVED=$(stty -g 2>/dev/null)
-  trap cleanup EXIT
   trap on_int INT
-  trap 'exit 129' HUP
-  trap 'exit 143' TERM
   set_title "$APP_TITLE"
   resize_window
 
   [ -x "$OMLX_CLI" ] || fatal "oMLX's command-line tool isn't at $OMLX_CLI" \
     "Install oMLX in /Applications, or point OMLX_CLI in $CONFIG_FILE at it."
-  if [ "${1:-}" = --native ] && (( $# == 4 || $# == 5 )); then
-    case $2 in new|resume|continue) ;; *) exit 2 ;; esac
-    # The quick window may name one chat. Only a session id is passed on to Claude Code.
-    if (( $# == 5 )); then
-      [ "$2" = resume ] && [[ $5 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || exit 2
+  local target=""
+  if [ "${1:-}" = --native ]; then
+    if ! start_session "$3" "$2" "$4" "${5:-}" && [ -n "$TOAST" ]; then
+      # Nothing was started and nothing said why yet. Say it before the window goes back to the app.
+      printf '\n  %s%s%s\n\n  %spress any key to go back%s' "$WARN" "$TOAST" "$RST" "$FAINT" "$RST"; read_key
+      TOAST=""
     fi
-    start_session "$3" "$2" "$4" "${5:-}"
-    if open -n "$APP_DIR" --args --window; then exit 0; fi
+    if open_app; then exit 0; fi
   elif [ -n "${1:-}" ]; then
-    local target=""
     case $1 in
       -l|--last) load_recents; target=${REC_P[0]:-} ;;
-      /*) if [ -d "$1" ]; then target=$1; else clean_path "$1"; target=$CLEANED; fi ;;
-      *) clean_path "$1"; target=$CLEANED ;;
+      # The shell has already unquoted it, so first as written. If that is no folder, as it would be
+      # typed or dragged in: another program may pass "~/x" or a file:// URL untouched.
+      *) abs_dir "$1"; [ -d "$CLEANED" ] || clean_path "$1"; target=$CLEANED ;;
     esac
-    if [ -n "$target" ] && [ -d "$target" ]; then start_session "$target" new; SEL=0
-    else TOAST="${BAD}Couldn't open project${RST}"; fi
+    if [ -n "$target" ] && [ -d "$target" ]; then start_session "$target" new
+    else target=""; TOAST="${BAD}Couldn't open project${RST}"; fi
   fi
   check_server
-  menu_loop
+  menu_loop "$target"
 }
 
 main "$@"

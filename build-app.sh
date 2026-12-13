@@ -6,6 +6,13 @@ mkdir -p build
 # Info.plist holds the version. The Terminal menu repeats it so that it also runs outside the app.
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
 grep -q "^VERSION=\"$version\"$" Claude-oMLX.command || { echo "Claude-oMLX.command is not version $version" >&2; exit 1; }
+# The icon is compiled from AppIcon.icon, the Icon Composer document. Only Xcode has the compiler.
+actool=$(xcrun --find actool 2>/dev/null) || {
+    echo "actool not found, so the app icon cannot be compiled." >&2
+    echo "It is part of Xcode, not of the Command Line Tools. Install Xcode, then run:" >&2
+    echo "    sudo xcode-select -s /Applications/Xcode.app" >&2
+    exit 1
+}
 work=$(mktemp -d "$PWD/build/compile.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 app="$work/Claude-oMLX-$version.app"
@@ -20,8 +27,19 @@ swiftc -swift-version 6 -parse-as-library -O -target "$target" -module-cache-pat
     Sources/*.swift -o "$app/Contents/MacOS/Launcher"
 cp Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
-# The compiled form of AppIcon.icon. Rebuild both files with actool after changing the artwork.
-cp Assets/AppIcon.icns Assets/Assets.car "$resources/"
+# Every path is absolute. actool hands the work to a daemon that outlives it, and that daemon reads
+# a relative path from the folder it was first started in: another project's AppIcon.icon, if one is there.
+minimum=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)
+"$actool" "$PWD/AppIcon.icon" --compile "$resources" --app-icon AppIcon --platform macosx --target-device mac \
+    --minimum-deployment-target "$minimum" --errors --warnings \
+    --output-partial-info-plist "$work/icon.plist" > "$work/actool.log" || { cat "$work/actool.log" >&2; exit 1; }
+# actool succeeds without writing an icon when the name is not the document's. It also reports the
+# Info.plist keys the icon needs. Info.plist has them by hand, so they are compared, not merged.
+[[ -s "$resources/Assets.car" && -s "$resources/AppIcon.icns" ]] || { echo "actool wrote no icon" >&2; cat "$work/actool.log" >&2; exit 1; }
+for key in CFBundleIconFile CFBundleIconName; do
+    [[ "$(/usr/libexec/PlistBuddy -c "Print :$key" "$work/icon.plist")" == "$(/usr/libexec/PlistBuddy -c "Print :$key" Info.plist)" ]] \
+        || { echo "Info.plist: $key is not what the compiled icon needs" >&2; exit 1; }
+done
 cp Claude-oMLX.command "$resources/"
 chmod +x "$resources/Claude-oMLX.command"
 codesign --force --sign - "$app"

@@ -1,11 +1,13 @@
 """Run the real Terminal menu in a disposable PTY without launching oMLX or Claude."""
 from pathlib import Path
+from urllib.parse import quote
 import fcntl
 import json
 import os
 import pty
 import re
 import select
+import signal
 import struct
 import subprocess
 import tempfile
@@ -20,6 +22,8 @@ APP = ROOT / f"build/Claude-oMLX-{VERSION}.app/Contents"
 HELPER = APP / "MacOS/Launcher"
 assert HELPER.is_file(), "Build the app first"
 ANSI = re.compile(rb"\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\a]*\a)")
+# One menu frame as the script draws it: cursor home, the lines, erase to the end of the screen.
+FRAME = re.compile(rb"\x1b\[H((?:(?!\x1b\[H).)*?)\x1b\[J", re.S)
 def executable(path, text):
     path.write_text("#!/bin/bash\n" + text)
     path.chmod(0o700)
@@ -28,8 +32,12 @@ with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     one = root / "Project 'One' $1"
     two = root / "Projekt Čaj"
+    three = root / "Emoji 😀 mapa"
+    work = root / "work"
+    many = root / "many"
     config = root / "config"
-    for directory in (one, two, config, root / "Contents/Resources", root / "Contents/MacOS", root / "bin"):
+    for directory in (one, two, three, work / "sub dir", many, config, root / "Contents/Resources",
+                      root / "Contents/MacOS", root / "bin"):
         directory.mkdir(parents=True)
     env = dict(os.environ, HOME=temp, TERM="xterm-256color", OCL_CONFIG_DIR=str(config),
                OCL_OMLX_CLI=str(root / "fake-omlx"), OCL_TEST_HELPER=str(HELPER),
@@ -41,31 +49,54 @@ with tempfile.TemporaryDirectory() as temp:
     assert source == (ROOT / "Claude-oMLX.command").read_bytes(), "Stale build"
     script.write_bytes(source)
     script.chmod(0o700)
+    # Like the real helper, the stand-in gives no snapshot when the saved models cannot be read.
     executable(root / "Contents/MacOS/Launcher", r'''
 if [ "$1" != --snapshot ]; then exec "$OCL_TEST_HELPER" "$@"; fi
 if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; exit; fi
+if [ -e "$HOME/refuse" ]; then exit 1; fi
+if [ -e "$HOME/swap" ]; then mv "$HOME/swap" "$OCL_CONFIG_DIR/project-models.json"; exit 1; fi
+saved=$("$OCL_TEST_HELPER" --snapshot "$2") || exit 1
 printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\nmodel\tQwen3.8\t256K · On disk · estimated\t1\n'
-"$OCL_TEST_HELPER" --snapshot "$2" | grep '^saved' || true
+printf '%s\n' "$saved" | grep '^saved' || true
 ''')
     env["OCL_OMLX_SETTINGS"] = str(root / "fixture")
     (root / "fixture").write_text('{"server":{"port":99999}}')
+    # "slow" outlasts MIN_SESSION, "hang" runs until the file goes, "fail" ends with an error.
     executable(root / "fake-omlx", r'''
+if [ "$*" = "launch list" ]; then printf '  %s (installed)\n' "claude    Claude Code" "codex     Codex CLI"; exit; fi
 printf '%s\t%s\n' "$PWD" "$*" >> "$HOME/launches"
+if [ -e "$HOME/slow" ]; then sleep 2.3; fi
+while [ -e "$HOME/hang" ]; do sleep 0.1; done
 if [ -e "$HOME/fail" ]; then exit 13; fi
 exit 0
 ''')
     executable(root / "bin/open", 'printf "%s\\n" "$*" >> "$HOME/opened"')
-    (config / "config").write_text('MODEL=""\nWINDOW_SIZE=""\nANIMATE=0\nMOUSE=0\n')
+    settings = 'MODEL=""\nWINDOW_SIZE=""\nANIMATE=0\nMOUSE=0\nMIN_SESSION=2\n'
+    (config / "config").write_text(settings)
     recents = config / "recent-folders"
-    original = f"113\t{one}\n105\t{two}\n"
+    models = config / "project-models.json"
+    # The last two lines are what a damaged file could hold. Neither is a folder to offer.
+    original = f"113\t{one}\n105\t{two}\n99\t{three}\n50\trelative/path\n40\t/tmp/esc\x1b[2Jname\n"
     recents.write_text(original)
-    def start(*args):
-        global master, proc
+    def chats(path, count):
+        # Claude Code's folder for a project: one "-" for each UTF-16 unit that is not an ASCII letter or digit.
+        name = "".join(c if c.isascii() and c.isalnum() else "-" * (2 if ord(c) > 0xFFFF else 1) for c in str(path))
+        (root / "claude/projects" / name).mkdir(parents=True)
+        for n in range(count):
+            (root / "claude/projects" / name / f"{n}.jsonl").write_text("{}\n")
+    chats(two, 1)
+    chats(three, 2)
+    def start(*args, cwd=temp, size=(24, 80), run=script):
+        global master, proc, raw
+        raw = b""
         master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH',24,80,0,0))
-        proc = subprocess.Popen([str(script), *args], env=env, stdin=slave, stdout=slave, stderr=slave, cwd=temp)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH',size[0],size[1],0,0))
+        # PWD as a shell would pass it. Without it bash asks the system, which answers /private/var for /var.
+        proc = subprocess.Popen([str(run), *args], env=dict(env, PWD=str(cwd)), stdin=slave, stdout=slave,
+                                stderr=slave, cwd=cwd)
         os.close(slave)
     def wait_for(needle):
+        global raw
         data = b""
         end = time.monotonic() + 8
         while time.monotonic() < end and select.select([master], [], [], max(0,end-time.monotonic()))[0]:
@@ -76,8 +107,11 @@ exit 0
             if not chunk:
                 break
             data += chunk
+            raw += chunk
             if needle.encode() in data:
-                assert b"command not found" not in data and b"bad array" not in data
+                # ": line " is how bash reports an error from inside the script.
+                assert b"command not found" not in data and b"bad array" not in data and b": line " not in data
+                assert b"syntax error" not in data and b"Launcher:" not in data
                 return ANSI.sub(b"",data).decode(errors="replace")
         proc.kill()
         raise AssertionError((needle, ANSI.sub(b"",data).decode(errors="replace")[-1400:]))
@@ -86,33 +120,48 @@ exit 0
         os.write(master,key.encode())
         if needle:
             return wait_for(needle)
-    def stop():
+    def stop(code=0):
         # macOS can block stty/tcsetattr waiting for the terminal to drain.
+        global raw
         end = time.monotonic() + 6
         while proc.poll() is None and time.monotonic() < end:
             if select.select([master], [], [], 0.1)[0]:
                 try:
-                    if not os.read(master,65536):
+                    chunk = os.read(master,65536)
+                    if not chunk:
                         break
+                    raw += chunk
                 except OSError:
                     break
         if proc.poll() is None and time.monotonic() >= end:
             proc.kill()
-        assert proc.wait(timeout=2) == 0
+        assert proc.wait(timeout=2) == code, proc.returncode
+        modes = termios.tcgetattr(master)
         os.close(master)
+        return modes
     def args():
         return (root / "launches").read_text().splitlines()[-1].split("\t")
+    def launches():
+        return len((root / "launches").read_text().splitlines())
+    def newest():
+        stamp, path = recents.read_text().splitlines()[0].split("\t")
+        return int(stamp), path
 
     start()
     first = wait_for("settings")
     assert "oMLX" in first and "Choose model" in first
+    assert "Emoji" in first and "relative" not in first and "escname" not in first
+    print("PASS  Lines that are not folders are left out of the list")
     press("m","256K")
     press("1","Saved for")
-    press("j","Choose model")
+    assert "1 chat " in press("j","Choose model")
     press("m","256K")
     press("2","Saved for")
-    assert json.loads((config/"project-models.json").read_text()) == {str(one):"Qwen4",str(two):"Qwen3.8"}
+    assert json.loads(models.read_text()) == {str(one):"Qwen4",str(two):"Qwen3.8"}
     print("PASS  M saves a different model in each project")
+    press("j","2 chats")
+    press("k","1 chat ")
+    print("PASS  Chats are found for folders with accents and emoji in the name")
     press("\r","session ended")
     assert args() == [str(two),"launch claude --model Qwen3.8"]
     press("\r","settings")
@@ -129,8 +178,30 @@ exit 0
     press("1","Next launch")
     assert (config/"interface").read_text().strip() == "window"
     print("PASS  Comma switches the default in both directions")
+    press("t","Tool")
+    press("2","Tool: Codex CLI")
+    assert 'TOOL="codex"' in (config/"config").read_text()
+    subprocess.run(["/usr/bin/chflags","uchg",str(config/"config")], check=True)   # "Locked" in Finder
+    press("t","Tool")
+    assert "Could not save" in press("1","Tool: Claude Code")
+    subprocess.run(["/usr/bin/chflags","nouchg",str(config/"config")], check=True)
+    assert 'TOOL="codex"' in (config/"config").read_text() and not list(config.glob("config.*"))
+    press("t","Tool")
+    press("1","Tool: Claude Code")
+    assert (config/"config").read_text() == settings + 'TOOL="claude"\n'
+    print("PASS  T saves the tool, and says so when it cannot")
+    press("p","Open a folder")
+    press("file://" + quote(str(two)) + "\r","session ended")
+    assert args()[0] == str(two)
+    press("\r","settings")
+    press("p","Open a folder")
+    press("Projekt\\ Čaj \r","session ended")
+    assert args()[0] == str(two)
+    print("PASS  A typed path may be a file URL or a dragged, escaped name")
     press("q")
     stop()
+
+    # History follows what really ran. Changed on purpose: exit status 0 used to be the only way in.
     before = recents.read_bytes()
     (root/"fail").touch()
     start(str(one))
@@ -138,8 +209,8 @@ exit 0
     assert args() == [str(one),"launch claude --model Qwen4"]
     press("q")
     stop()
-    (root/"fail").unlink()
     assert recents.read_bytes() == before
+    (root/"fail").unlink()
     (root/"loading").touch()
     start(str(one))
     wait_for("Loading models")
@@ -147,15 +218,175 @@ exit 0
     press("q")
     stop()
     assert recents.read_bytes() == before
-    print("PASS  Failed and loading launches do not reorder history")
     (root/"loading").unlink()
+    print("PASS  A launch that fails at once, or never starts, does not reorder history")
+    (root/"fail").touch()
+    (root/"slow").touch()
+    start(str(one))
+    wait_for("exited with code 13")
+    press("q")
+    stop()
+    (root/"slow").unlink()
+    assert newest()[1] == str(one) and newest()[0] > 113
+    (root/"hang").touch()
+    count = launches()
+    start(str(two))
+    while launches() == count:
+        time.sleep(0.05)
+    time.sleep(2.3)
+    proc.send_signal(signal.SIGHUP)
+    (root/"hang").unlink()
+    stop(129)
+    (root/"fail").unlink()
+    assert newest()[1] == str(two)
+    print("PASS  A session that ran counts however it ended: an error, or a closed window")
+
+    start("sub dir", cwd=work)
+    wait_for("for sub dir")
+    press("1","session ended")
+    assert args()[0] == str(work/"sub dir")
+    press("q")
+    stop()
+    start(".", cwd=work/"sub dir")
+    wait_for("session ended")
+    assert args() == [str(work/"sub dir"),"launch claude --model Qwen4"]
+    press("q")
+    stop()
+    start(str(one) + "/")
+    wait_for("session ended")
+    assert args() == [str(one),"launch claude --model Qwen4"]
+    press("q")
+    stop()
+    print("PASS  A relative folder is taken from where the command ran, and a trailing slash changes nothing")
+    odd = work/"it's a \\~ 'folder'"
+    odd.mkdir()
+    for given, folder in ((odd.name, odd), ("~/" + two.name, two), ("file://" + quote(str(two)), two)):
+        start(given, cwd=work)
+        if folder == odd:
+            wait_for("for it's")
+            press("1")
+        wait_for("session ended")
+        press("q")
+        stop()
+        assert args()[0] == str(folder), given
+    print("PASS  An argument is a folder name as written first, and only then a typed path, ~/… or file URL")
+    (config/"pinned-folders").write_text(f"{two}\n")
+    start(str(one))
+    wait_for("session ended")
+    assert "› ~/Project 'One'" in press("\r","settings")
+    press("q")
+    stop()
+    (config/"pinned-folders").unlink()
+    print("PASS  After a direct launch the menu opens on that folder, pinned ones or not")
+    link = root/"bin/claude-omlx"
+    link.symlink_to(script)
+    start(run=link)
+    wait_for("settings")
+    press("q")
+    stop()
+    print("PASS  The script finds its helper when it is started through a symlink")
+
+    # A file that cannot be read must stay as it is, somewhere, and must not take the menu down.
+    good = models.read_bytes()
+    for damaged in (b'{"/tmp/x": "Qwen4", \n', b'{"/tmp/x": 1}', b'["/tmp/x"]', b'{"/tmp/x" = "Qwen4";}',
+                    b'{"/tmp/x": "\xff"}', b" \n", None):
+        models.write_bytes(damaged or good)
+        if damaged is None:
+            models.chmod(0)
+        start()
+        first = wait_for("settings")
+        assert "Online" not in first and "oMLX" in first and "Choose model" in first, first
+        assert "Check launcher" not in first and "Cannot read" not in first and "Could not read" not in first
+        copies = [f for f in config.iterdir() if f.name.startswith("project-models.json.")]
+        if copies:  # set aside by the script (the app may come to do this itself, in its own way)
+            assert "Saved models unreadable, kept as project-models.json.unreadable-" in first
+        press("m","256K")
+        press("1","Saved for")
+        press("q")
+        stop()
+        assert json.loads(models.read_text()) == {str(one):"Qwen4"}
+        for f in copies:
+            f.chmod(0o600)
+        assert any(f.read_bytes() == (damaged or good) for f in config.iterdir() if f != models)
+        for f in copies:
+            f.unlink()
+    models.write_bytes(good)
+    print("PASS  Unreadable model choices are kept aside, never overwritten, and the menu still works")
+    (root/"refuse").touch()
+    start()
+    assert "Check launcher" in wait_for("settings")
+    press("j","Projekt")
+    press("q")
+    stop()
+    (root/"refuse").unlink()
+    assert models.read_bytes() == good and not [f for f in config.iterdir() if "unreadable" in f.name]
+    # The app saves a good file just after the helper failed on a bad one: that one is not to be moved.
+    models.write_bytes(b"{")
+    (root/"swap").write_bytes(good)
+    start()
+    assert "Check launcher" not in wait_for("settings")
+    press("q")
+    stop()
+    assert models.read_bytes() == good and not [f for f in config.iterdir() if "unreadable" in f.name]
+    print("PASS  A helper that fails for another reason, or a file replaced meanwhile, leaves good choices alone")
+
+    # The config is run as shell. It is read only when nobody else could have written it.
+    (config/"config").write_text(settings + 'touch "$HOME/sourced"\n')
+    (config/"config").chmod(0o664)
+    start()
+    assert "group or others can write" in wait_for("press any key to close")
+    press("x")
+    stop(1)
+    (config/"config").chmod(0o644)
+    subprocess.run(["/bin/chmod","+a","everyone allow write",str(config/"config")], check=True)
+    start()
+    assert "access list" in wait_for("press any key to close")
+    press("x")
+    stop(1)
+    subprocess.run(["/bin/chmod","-N",str(config/"config")], check=True)
+    (config/"config").rename(config/"mine")
+    if os.stat("/etc/hosts").st_uid != os.getuid():
+        (config/"config").symlink_to("/etc/hosts")
+        start("--native","new",str(one),"Qwen4")
+        assert "belongs to root" in wait_for("press any key to close")
+        press("x")
+        stop(1)
+        (config/"config").unlink()
+    assert not (root/"sourced").exists()
+    (config/"mine").rename(config/"config")
+    (config/"config").chmod(0o644)
+    start()
+    wait_for("settings")
+    press("q")
+    stop()
+    assert (root/"sourced").exists()
+    (config/"config").unlink()
+    start()
+    wait_for("settings")
+    press("q")
+    stop()
+    assert (config/"config").stat().st_mode & 0o777 == 0o600 and "MIN_SESSION=10" in (config/"config").read_text()
+    (config/"config").write_text(settings)
+    print("PASS  A config that others could have written is not run")
+
     start("--native","continue",str(one),"Qwen4")
     wait_for("session ended")
     assert args() == [str(one),"launch claude --model Qwen4 -- --continue"]
     press("\r")
     stop()
-    assert "--window" in (root/"opened").read_text()
+    # No -n: `open` then brings a running copy forward instead of starting a second one.
+    assert (root/"opened").read_text().splitlines()[-1] == f"{root} --args --window"
     print("PASS  Native launch handoff and return to app")
+    start()
+    wait_for("settings")
+    press("g")
+    stop()
+    start("--native","new",str(root/"gone"),"Qwen4")
+    wait_for("Can't open that folder")
+    press("\r")
+    stop()
+    assert (root/"opened").read_text().splitlines() == [f"{root} --args --window"] * 3
+    print("PASS  Going back to the app never asks for a second copy, and says why nothing started")
     session = "0f8fad5b-d9cb-469f-a165-70867728950e"
     start("--native","resume",str(one),"Qwen4",session)
     assert "resuming the selected chat" in wait_for("session ended")
@@ -165,12 +396,18 @@ exit 0
     press("\r")
     stop()
     for bad in (["--native","resume",str(one),"Qwen4","--dangerously-skip-permissions"],
-                ["--native","continue",str(one),"Qwen4",session]):
-        count = len((root / "launches").read_text().splitlines())
+                ["--native","continue",str(one),"Qwen4",session],
+                ["--native","resume",str(one),"Qwen4",session + "\n"],
+                ["--native","new",str(one)],
+                ["--native","new",str(one),"Qwen4",session,"more"],
+                ["--native","shell",str(one),"Qwen4"],
+                ["--native","new","work","Qwen4"],
+                ["--native","new",str(one),"--dangerously-skip-permissions"]):
+        count = launches()
         start(*bad)
-        assert proc.wait(timeout=8) == 2 and len((root / "launches").read_text().splitlines()) == count
-        os.close(master)
-    print("PASS  Resume passes only a session id to Claude Code")
+        stop(2)
+        assert launches() == count, bad
+    print("PASS  Resume passes only a session id to Claude Code, and a hand-off that does not fit is refused whole")
     start("--last")
     wait_for("session ended")
     assert args() == [str(one),"launch claude --model Qwen4"]
@@ -178,3 +415,53 @@ exit 0
     stop()
     print("PASS  --last reuses the saved model")
 
+    # Every way out puts the terminal back: echo and line input, cursor, mouse, wrapping, the main screen.
+    (config/"config").write_text(settings.replace("MOUSE=0","MOUSE=1"))
+    for sent, code in ((signal.SIGTERM,143),(signal.SIGHUP,129),(signal.SIGQUIT,131),(signal.SIGINT,0)):
+        start()
+        wait_for("settings")
+        menu = termios.tcgetattr(master)
+        assert not menu[3] & (termios.ECHO | termios.ICANON) and menu[6][termios.VSUSP] == b"\xff"
+        assert all(mode in raw for mode in (b"\x1b[?1049h",b"\x1b[?25l",b"\x1b[?1000h",b"\x1b[?7l"))
+        shown = len(raw)
+        proc.send_signal(sent)
+        after = stop(code)
+        assert all(mode in raw[shown:] for mode in (b"\x1b[?1049l",b"\x1b[?25h",b"\x1b[?1000l",b"\x1b[?1006l",b"\x1b[?7h")), sent
+        assert after[3] & termios.ECHO and after[3] & termios.ICANON and after[6][termios.VSUSP] == b"\x1a", sent
+    (config/"config").write_text(settings)
+    print("PASS  TERM, HUP, QUIT and INT all restore the terminal, and Ctrl+Z cannot suspend the menu")
+
+    # A frame is never taller than the window: it would scroll, and a click would hit another row.
+    for size in ((24,80),(11,40),(7,28),(2,6)):
+        start(size=size)
+        wait_for("\x1b[J")
+        for key in ("j","k","?"," ","m","2",",","1","x","u"):
+            press(key,"\x1b[J")
+        press("q")
+        stop()
+        frames = FRAME.findall(raw)
+        assert len(frames) > 8 and all(frame.count(b"\n") < size[0] for frame in frames), size
+    print("PASS  Menus, pickers and help fit windows down to 2 rows of 6 columns")
+    recents.write_text("".join(f"{900 - n}\t/nowhere/dir-{n:03d}\n" for n in range(300)))
+    start()
+    wait_for("settings")
+    press("\x1b[F","dir-299")
+    press("k","dir-298")
+    press("\x1b[H","dir-000")
+    press("q")
+    stop()
+    for n in range(300):
+        (many / f"dir-{n:03d}").mkdir()
+    (many / "x [1] *").mkdir()
+    (many / "two\nlines").mkdir()
+    (config/"config").write_text(settings + f'PROJECT_ROOTS="{many}"\n')
+    start()
+    wait_for("settings")
+    press("b","301 folders")
+    press("x [","x [▏")
+    press("\r","for x [1] *")
+    press("1","session ended")
+    assert args()[0] == str(many/"x [1] *")
+    press("q")
+    stop()
+    print("PASS  Long lists scroll, and Browse skips a name that is not one line")

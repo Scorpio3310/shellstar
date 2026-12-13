@@ -1181,8 +1181,8 @@ struct Tests {
             for _ in 0 ..< 500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
         }
         let desk = state(store), delegate = AppDelegate(forceWindow: true, state: desk)
-        var fronted: [NSWindow] = []
-        delegate.front = { fronted.append($0) }
+        var fronted: [NSWindow] = [], launches: [Bool] = []
+        delegate.front = { fronted.append($0); launches.append($1) }
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         guard let window = fronted.first else { fatalError("FAILED: The app delegate makes a window") }
         check(fronted.count == 1 && !window.isVisible && window.delegate === delegate && desk.projects.map(\.path) == [paths[0], paths[1]],
@@ -1220,9 +1220,10 @@ struct Tests {
         let quiet = Store(temp.appendingPathComponent("idle-settings"))
         try quiet.setTerminal(true)
         let idle = AppDelegate(forceWindow: false, state: state(quiet))
-        idle.front = { fronted.append($0) }
+        idle.front = { fronted.append($0); launches.append($1) }
         check(idle.applicationShouldHandleReopen(app, hasVisibleWindows: false) && fronted.count == 3 && fronted[2] !== window
               && !fronted[2].isVisible, "Reopening a copy that has no window yet makes one")
+        check(launches == [true, false, false], "Only the window of a launch comes forward whatever is in front. A window that is called back asks")
 
         // Another copy that reaches the same settings folder through a symlink.
         let link = temp.appendingPathComponent("desk-link")
@@ -1231,7 +1232,7 @@ struct Tests {
         check(aliased.dir.path != store.dir.path && WindowClaim.take(aliased) == nil && WindowClaim.key(aliased) == WindowClaim.key(store),
               "A copy that comes through a symlink is refused the window, and names the settings folder as the first copy does")
         let second = AppDelegate(forceWindow: true, state: state(aliased))
-        second.front = { _ in fatalError("FAILED: A second copy must not put up a window") }
+        second.front = { _, _ in fatalError("FAILED: A second copy must not put up a window") }
         let shown = fronted.count, quits = app.quits
         second.application(app, open: [URL(fileURLWithPath: paths[3])])
         try await wait { fronted.count > shown && app.quits > quits }
@@ -2865,7 +2866,7 @@ extension Tests {
                                fetch: { _ in result }, services: inert, setup: setup)
         let delegate = AppDelegate(forceWindow: true, state: desk)
         var windows: [NSWindow] = [], questions: [String] = [], answer = false
-        delegate.front = { windows.append($0) }
+        delegate.front = { window, _ in windows.append(window) }
         delegate.confirm = { questions.append($0); return answer }
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         // The window of the checks is never on a screen, so it has no room to make.

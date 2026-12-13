@@ -146,10 +146,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Set while `leave` waits. Whoever asks for the window in that time takes it back.
     private var leaving = false
     /// Puts a window on screen, in front of the others. The checks replace it, because they must never show one.
-    var front: (NSWindow) -> Void = { window in
+    /// `launch` is the app's first window. Whoever started the app wants to see it, so it comes forward
+    /// whatever is in front, also when a command-line program started it and no app gave way. Later the
+    /// app only asks: a window that is called back must not take the keyboard from work in another app.
+    var front: (_ window: NSWindow, _ launch: Bool) -> Void = { window, launch in
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        guard launch else { NSApp.activate(); return }
+        NSApp.activate(ignoringOtherApps: true)
+        // An app that has just become a regular one is not always heard at once.
+        DispatchQueue.main.async { if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) } }
     }
     /// Asks before chats that run in the window are cut off. The checks replace it, because they must never show an alert.
     var confirm: (_ question: String) -> Bool = { question in
@@ -177,7 +183,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The Terminal menu opens the app again when a session ends. A copy that is still running gets this
     /// and no arguments: its window comes forward, or is made, and shows what the session changed.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if window == nil { present(force: true) } else { showWindow() }
+        // The app is running already, so this is not a launch: the window is made, and only asks to come forward.
+        if window == nil { present(force: true, launch: false) } else { showWindow() }
         return true
     }
     func applicationDidBecomeActive(_ notification: Notification) { renew() }
@@ -207,7 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             catch { state.notice = error.localizedDescription; present(force: true) }
         }
     }
-    private func present(force: Bool = false) {
+    private func present(force: Bool = false, launch: Bool = true) {
         if window != nil { showWindow(); return }
         if !force && !forceWindow && state.store.terminal { sendToTerminal([]); return }
         guard let claim = WindowClaim.take(state.store) else { handOver(); return }
@@ -252,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(summoned(_:)), name: Self.show, object: WindowClaim.key(state.store),
             suspensionBehavior: .deliverImmediately)
-        front(window)
+        front(window, launch)
         window.makeFirstResponder(nil)
         state.begin()
     }
@@ -260,7 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func showWindow() {
         guard let window else { return }
         leaving = false
-        front(window)
+        front(window, false)
         renew()
     }
     @objc private func summoned(_ note: Notification) {

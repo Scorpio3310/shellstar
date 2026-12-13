@@ -108,13 +108,25 @@ final class OpenChats {
         end(chat.discard())
         report()
     }
-    private func end(_ targets: ProcessTree.Targets) {
-        guard !targets.isEmpty else { return }
-        let task = Task { _ = await ProcessTree.end(targets) }
+    private func end(_ retired: OpenChat.Retired) {
+        guard !retired.targets.isEmpty else { return }
+        let task = Task {
+            _ = await ProcessTree.end(retired.targets)
+            await OpenChats.collected(retired.view)
+        }
         ending.append(task)
         Task {
             await task.value
             ending.removeAll { $0 == task }
+        }
+    }
+    /// Keeps a closed chat's terminal until SwiftTerm has collected its shell and closed the
+    /// pseudo-terminal, which it does a moment after the shell has ended. See `OpenChat.Retired`.
+    private static func collected(_ view: LocalProcessTerminalView?) async {
+        guard let view else { return }
+        let clock = ContinuousClock(), limit = clock.now + .seconds(1)
+        while (view.process.running || view.process.windingDown) && clock.now < limit {
+            try? await Task.sleep(for: .milliseconds(20))
         }
     }
     /// Closes every chat at once. Their processes are ended in the background, and `closeAll` waits for that.

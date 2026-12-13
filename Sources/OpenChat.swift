@@ -119,9 +119,20 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         phase = .ended(nil)
         ended(self)
     }
+    /// What a terminal that was taken down leaves to do.
+    struct Retired {
+        /// The processes that have to end with it.
+        var targets = ProcessTree.Targets()
+        /// The terminal itself, which has to stay until they have ended. SwiftTerm reads what a program
+        /// prints for as long as its view lives, and closes the pseudo-terminal once it has collected
+        /// the shell. A view that goes first leaves the pseudo-terminal open with nobody reading, and
+        /// macOS holds a process that exits with output unread there, where no signal reaches it.
+        var view: LocalProcessTerminalView?
+    }
+
     /// Starts the chat again in the same place, with a new terminal. Returns what the run before
     /// left behind, for the caller to end.
-    func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, fontSize: Int, theme: TerminalTheme) -> ProcessTree.Targets {
+    func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, fontSize: Int, theme: TerminalTheme) -> Retired {
         let old = discard()
         self.launch = launch
         self.mode = mode
@@ -134,9 +145,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         adopt(view, theme: theme)
         return old
     }
-    /// Takes the terminal down for good and returns the processes that have to end with it.
+    /// Takes the terminal down for good and returns what is left to do about it.
     /// The chat itself is done after this, unless `restart` gives it a new run.
-    func discard() -> ProcessTree.Targets {
+    func discard() -> Retired {
         var targets = ProcessTree.Targets(leftovers: leftovers)
         if let leader, phase == .running { targets.leaders = [leader] }
         launch = nil
@@ -148,7 +159,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         view.processDelegate = nil
         view.removeFromSuperview()
         _ = view.updateUiClosed()
-        return targets
+        return Retired(targets: targets, view: targets.leaders.isEmpty ? nil : view)
     }
 
     func setFont(_ size: Int) { view.font = TerminalFont.font(size) }

@@ -2251,6 +2251,11 @@ extension Tests {
         container.show(chat, view: chat.view, theme: terminals.theme)
         return (window, container)
     }
+    /// How many pseudo-terminals this process holds open, counted by their controlling ends.
+    static func masters() -> Int {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return (0 ..< min(getdtablesize(), 4096)).count { fcntl($0, F_GETPATH, &path) == 0 && strcmp(path, "/dev/ptmx") == 0 }
+    }
     static func resident() -> Int {
         var info = mach_task_basic_info()
         var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
@@ -2588,6 +2593,36 @@ extension Tests {
               "Quitting ends every process of every chat: it asks for two seconds, then no longer asks")
         check(terminals.quitQuestion == nil, "With no chat left there is nothing to ask before quitting")
 
+        // A program that goes on printing while it is told to end, and takes no word for it. macOS holds a
+        // process that exits with output unread for as long as the other end of its terminal is open, where
+        // no signal reaches it. Nothing here keeps the chat or its terminal view once the chat is closed.
+        let flooding = try project("Flooding", #"""
+        trap '' HUP TERM
+        while :; do echo 'a line that nobody is going to read any more ...............................'; done
+        """#)
+        let pouring = try project("Pouring", #"""
+        trap '' HUP TERM
+        yes 'the tool prints, and the script only waits for it ...............................' &
+        echo $! > "$3/tool"
+        wait
+        """#)
+        let ptys = masters()
+        func flood(_ folder: URL, _ word: String) async throws -> Bool {
+            let chat = try open(folder)
+            let printed = await until { screen(chat).contains(word) }
+            let held = masters()
+            terminals.close(chat)
+            return printed && held > ptys
+        }
+        let alone = try await flood(flooding, "nobody"), waited = try await flood(pouring, "the tool prints")
+        let writers = [number(flooding, "pid"), number(pouring, "pid"), number(pouring, "tool")]
+        check(alone && waited && writers.allSatisfy { $0 != nil && !gone($0) } && terminals.chats.isEmpty,
+              "Two chats print without end, ignore SIGHUP and SIGTERM, and are closed while they print")
+        let flooded = ContinuousClock().now
+        check(await until(.seconds(6)) { writers.allSatisfy(gone) } && ContinuousClock().now - flooded < .seconds(3.5),
+              "Both are gone soon after the two seconds, with what they printed last still unread")
+        check(await until(.seconds(4)) { masters() == ptys && !terminals.busy }, "Their pseudo-terminals are closed, and nothing is still being ended")
+
         // MARK: Attention
 
         let quiet = try project("Quiet", console), loud = try project("Loud", console)
@@ -2613,6 +2648,8 @@ extension Tests {
         }
         active.update { $0 = false }
         bounces = 0
+        // SwiftTerm passes on one bell in a tenth of a second, and this chat rang a moment ago.
+        try await Task.sleep(for: .milliseconds(150))
         shownChat.view.send(txt: "bell\n")
         check(await until { shownChat.attention } && bounces == 1 && badges.last == 1, "With the app in the background, the shown chat is marked as well")
         active.update { $0 = true }

@@ -57,6 +57,8 @@ final class FakeServer: Sendable {
     /// What the next loads and unloads answer. When it is empty they work.
     let script = Mutex<[Outcome]>([])
     let active = Mutex<Int?>(0)
+    /// The question about requests waits while this is true, as oMLX's answer can for seconds.
+    let asking = Mutex(false)
     /// A load waits while this is true, as a real one does for minutes.
     let held = Mutex(false)
     /// A model that was asked to go behind a 202, and how many more answers still list it as loaded.
@@ -89,7 +91,10 @@ final class FakeServer: Sendable {
         var services = base
         services.load = { await self.change(.load, $0) }
         services.unload = { await self.change(.unload, $0) }
-        services.activity = { self.active.withLock { $0 } }
+        services.activity = {
+            while self.asking.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+            return self.active.withLock { $0 }
+        }
         return services
     }
 }
@@ -165,6 +170,10 @@ struct Tests {
         let nowhere = temp.appendingPathComponent("no-omlx.json")
         try Data(#"{"server":{"host":"127.0.0.1","port":1}}"#.utf8).write(to: nowhere)
         setenv("OCL_OMLX_SETTINGS", nowhere.path, 1)
+        // "Start oMLX" runs this. A check puts a stand-in there.
+        setenv("OCL_OMLX_CLI", temp.appendingPathComponent("omlx-cli").path, 1)
+        // As in an app started from a shell that has git's variables set.
+        setenv("GIT_AUTHOR_NAME", "Leftover", 1)
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))
@@ -172,6 +181,10 @@ struct Tests {
         }
         // The first to ask decides what the application object is. No check runs the real one.
         _ = TestApp.shared
+        // Standard input that stays open and never ends, like a terminal's. Whatever the checks or the app
+        // start must not read it: a program that did would wait for ever.
+        var ends: [Int32] = [0, 0]
+        precondition(pipe(&ends) == 0 && dup2(ends[0], 0) == 0)
         // The checks wait for saves and launches, which finish on the main actor. Keep its run loop turning.
         Task {
             do { try await run(temp) } catch { fatalError("FAILED: \(error)") }
@@ -186,7 +199,7 @@ struct Tests {
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         _ = NSApplication.shared
         var services = inert
-        // The first project is in a repository with three changed files. The others are plain folders.
+        // The first project is in a repository with three changes. The others are plain folders.
         services.repository = { $0.hasSuffix("/claude-omlx-launcher") ? Repository(branch: "main") : nil }
         services.changes = { _ in 3 }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
@@ -243,7 +256,7 @@ struct Tests {
                 // The row's button gives way to a spinner while the model is on its way in, and only then.
                 check(controls.contains { $0 is NSProgressIndicator } == state.loading(model),
                       "Model Status shows a spinner only while the model loads · " + name)
-                check(state.repository?.summary == "main · 3 changed files", "The branch and its changes are in the header · " + name)
+                check(state.repository?.summary == "main · 3 changes", "The branch and its changes are in the header · " + name)
             }
             if name.hasPrefix("Chats") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
@@ -453,6 +466,7 @@ struct Tests {
         let shell = Process(), pipe = Pipe()
         shell.executableURL = URL(fileURLWithPath:"/bin/bash")
         shell.arguments = [wrapper.path]
+        shell.standardInput = FileHandle.nullDevice
         shell.standardOutput = pipe
         try shell.run(); shell.waitUntilExit()
         let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding:.utf8)
@@ -980,6 +994,13 @@ struct Tests {
         check(picker.title(.editor) == "Open in Visual Studio Code" && opened.get().last == [project.path, "Visual Studio Code"]
               && picker.notice.contains("Visual Studio Code") && picker.notice.contains("EDITOR_APP"),
               "EDITOR_APP is read from the config, and an editor that does not open is named")
+        // The Terminal menu runs the config as shell, where a plain value may be quoted either way or not at all.
+        let quoted = Store(temp.appendingPathComponent("quoted"))
+        try fm.createDirectory(at: quoted.dir, withIntermediateDirectories: false)
+        try "TOOL='codex'\nMODEL=plain\nEDITOR_APP='My $HOME/Editor'\nOMLX_CLI=\"$HOME/bin/omlx-cli\"\nOTHER='x'\n"
+            .write(to: quoted.file("config"), atomically: true, encoding: .utf8)
+        check(quoted.config == ["TOOL": "codex", "MODEL": "plain", "EDITOR_APP": "My $HOME/Editor", "OMLX_CLI": home + "/bin/omlx-cli"],
+              "A value in single quotes is read as the shell reads it: without the quotes, and with $HOME left as written")
         picker.searching = true
         await send("e")
         picker.searching = false
@@ -997,6 +1018,7 @@ struct Tests {
               "Without an editor the command stays in the menu, disabled")
 
         try await models(temp)
+        try await server(temp)
         try await repositories(temp)
         try await usage(temp, catalog: result)
         try await late(temp, catalog: result)
@@ -1283,6 +1305,12 @@ struct Tests {
                                       tool: "claude", settings: LocalSettings(), defaultID: "")
         check(plain.ceiling == nil && plain.used == 0 && plain.loadRate == nil && plain.models[0].memory == nil && plain.models[0].loaded,
               "An oMLX that reports no memory still lists its models")
+        let helped = try Catalog.parse(Data(#"""
+            {"models":[{"id":"a","loaded":true},{"id":"e","model_type":"embedding","loaded":true},{"id":"h","is_helper":true,"loaded":true},
+                       {"id":"x","is_hidden":true},{"id":"r","model_type":"reranker","loaded":false}]}
+            """#.utf8), tool: "claude", settings: LocalSettings(), defaultID: "")
+        check(helped.models.map(\.id) == ["a"] && helped.unlisted == 2 && plain.unlisted == 0 && parsed.unlisted == 0,
+              "Loaded models that the list leaves out are counted: they answer requests too")
         check(Catalog.bytes(512 << 20) == "512 MB" && Catalog.bytes(19756849561) == "18.4 GB" && Catalog.bytes(48 * gb) == "48 GB"
               && Catalog.bytes(0) == "0 MB" && Catalog.share(512 << 20, of: 48 * gb) == "512 MB of 48 GB"
               && Catalog.share(19756849561, of: 48 * gb) == "18.4 of 48 GB", "Memory is written in the units oMLX uses")
@@ -1350,9 +1378,12 @@ struct Tests {
         check(await Catalog.change(.load, "a/b?c d#e", settings: local) == .failed("Model 'a/b?c d#e' is already being loaded"),
               "The model id travels as one percent-encoded path segment")
         check(await Catalog.activity(settings: local) == 3, "Requests in flight are read from /api/status")
+        // An error page can have the same fields. Read as an answer it would say nothing is in flight, and unload without asking.
+        stub.answers.withLock { $0["GET /api/status"] = (503, #"{"active_requests":0,"waiting_requests":0}"#) }
+        check(await Catalog.activity(settings: local) == nil, "An answer that is not 200 says nothing about requests")
         var asked = stub.asked.withLock { $0 }
         check(asked.filter { !$0.hasPrefix("GET /health") }.allSatisfy { $0.hasSuffix("| Authorization: Bearer test-key") }
-              && asked.contains("GET /health") && asked.count == 9, "The key goes with every request except the health check")
+              && asked.contains("GET /health") && asked.count == 10, "The key goes with every request except the health check")
         if case .failed(let text) = await Catalog.change(.load, "moved", settings: local) {
             check(text.contains("307") && !stub.asked.withLock { $0.contains { $0.contains("/elsewhere") } }, "A redirect is not followed")
         } else { fatalError("FAILED: A redirect is not followed") }
@@ -1399,9 +1430,27 @@ struct Tests {
               "Its tooltip adds what is in use, and that a load may push another model out")
         await window.refresh()
         check(window.enabled(.load) && window.title(.load) == "Load Model" && window.canChange(current("idle"))
-              && !window.canChange(current("warming")) && !window.canChange(current("small")) && window.canChange(current("tiny"))
+              && !window.canChange(current("warming")) && !window.canChange(current("small"))
               && !window.explanation(current("idle")).contains("unload another"),
-              "Load applies to a model on disk. One that is loading is left alone, and one too small for Claude Code can only be unloaded")
+              "Load applies to a model on disk. One that is loading is left alone, and so is one too small for Claude Code")
+        // oMLX does one thing at a time. An unload asked for while "warming" loads would wait behind that load,
+        // longer than the app waits for an answer, and be reported as failed although oMLX still does it.
+        let free = "Free the memory this model uses (L)", wait = "oMLX is loading a model. Unload this one when that has finished."
+        window.toggleLoaded("big")
+        window.show(.models)
+        window.highlightedModel = "big"
+        press("l")
+        window.show(.projects)
+        check(!window.canChange(current("big")) && !window.canChange(current("tiny")) && window.hint(current("big")) == wait
+              && window.hint(current("idle")) == "Load the model now (L)" && window.hint(current("idle"), load: "Sooner") == "Sooner"
+              && window.transitions.isEmpty && calls().isEmpty,
+              "While oMLX loads a model, no other can be unloaded: not by the button, not by L, and the tooltip says why")
+        // The rest is tried without that load, until the checks that are about it.
+        func set(_ model: Model) { fake.catalog.withLock { list in list.models[list.models.firstIndex { $0.id == model.id }!] = model } }
+        fake.catalog.withLock { $0.mark("warming", loaded: false) }
+        await window.refresh()
+        check(window.canChange(current("big")) && window.canChange(current("tiny")) && window.hint(current("big")) == free,
+              "When the load has finished they can, also one too small for Claude Code, which can only be unloaded")
 
         // A load that takes a while.
         fake.held.withLock { $0 = true }
@@ -1412,9 +1461,11 @@ struct Tests {
         window.perform(.load)
         window.toggleLoaded("idle")
         press("l")
+        window.toggleLoaded("big")
         try await Task.sleep(for: .milliseconds(60))
-        check(calls() == ["load idle"] && window.enabled(.newChat) && window.transitions["idle"] == .loading,
-              "A second request for the same model is ignored, and a chat can still be started")
+        check(calls() == ["load idle"] && window.enabled(.newChat) && window.transitions["idle"] == .loading
+              && !window.canChange(current("big")) && window.hint(current("big")) == wait && window.canChange(current("huge")),
+              "A second request for the same model is ignored, and so is an unload of another. A chat can still be started")
         fake.held.withLock { $0 = false }
         await window.settled()
         check(window.chosen?.loaded == true && window.chosen?.estimated == false && window.transitions.isEmpty
@@ -1438,10 +1489,12 @@ struct Tests {
         fake.active.withLock { $0 = 2 }
         window.perform(.load)
         await window.settled()
-        check(window.unloadRequest == UnloadRequest(id: "idle", active: 2) && window.unloadRequest?.message.contains("2 requests") == true
-              && window.unloadRequest?.message.contains("Claude Code session") == true && window.transitions["idle"] == .checking
+        // "big" and "tiny" are loaded too, and oMLX counts the requests for all of them together.
+        check(window.unloadRequest == UnloadRequest(id: "idle", active: 2, shared: true) && window.transitions["idle"] == .checking
+              && window.unloadRequest?.message == "oMLX is answering 2 requests right now. If any is for this model, unloading stops that reply, "
+                  + "which can cut off a running Claude Code session."
               && !window.canChange(current("idle")) && calls().last == "load idle",
-              "With requests in flight it asks in plain words, and has sent nothing yet")
+              "With requests in flight it asks in plain words, without saying they are this model's, and has sent nothing yet")
         window.cancelUnload()
         check(window.unloadRequest == nil && window.transitions.isEmpty && window.chosen?.loaded == true && calls().last == "load idle",
               "Cancel leaves the model loaded")
@@ -1464,9 +1517,84 @@ struct Tests {
               "While the question is up, Return and Escape are its own")
         window.cancelUnload()
         window.confirmUnload(question)
+        window.confirmUnload(question)
         await window.settled()
-        check(calls().last == "unload idle" && window.chosen?.loaded == false && window.transitions.isEmpty,
-              "An answer counts even when the question was taken down a moment before it")
+        check(calls().suffix(2) == ["load idle", "unload idle"] && window.chosen?.loaded == false && window.transitions.isEmpty,
+              "An answer counts even when the question was taken down a moment before it, and counts once when it comes twice")
+        // The only loaded model: a request can only be its own.
+        let others = [current("big"), current("tiny")]
+        fake.catalog.withLock { $0.mark("big", loaded: false); $0.mark("tiny", loaded: false) }
+        window.perform(.load)
+        await window.settled()
+        window.perform(.load)
+        await window.settled()
+        check(window.unloadRequest == UnloadRequest(id: "idle", active: 2)
+              && window.unloadRequest?.message == "oMLX is answering 2 requests right now. Unloading the model stops any reply in progress, "
+                  + "which can cut off a running Claude Code session.", "With one model loaded the question says what unloading stops")
+        window.cancelUnload()
+        fake.catalog.withLock { $0.unlisted = 1 }
+        await window.refresh()
+        window.perform(.load)
+        await window.settled()
+        check(window.unloadRequest == UnloadRequest(id: "idle", active: 2, shared: true), "A loaded helper or embedding model is another model")
+        // A load that begins while the question is up: in oMLX's own window, or with the first prompt of a chat.
+        let raised = window.unloadRequest
+        var busy = window.catalog
+        busy.models[busy.models.firstIndex { $0.id == "huge" }!].loading = true
+        window.apply(busy)
+        window.confirmUnload(raised)
+        await window.settled()
+        check(calls().last == "load idle" && window.chosen?.loaded == true && window.transitions.isEmpty && window.unloadRequest == nil
+              && window.notice == "idle is still loaded: oMLX began to load a model. Unload when that has finished.",
+              "An answer that arrives after oMLX began a load is not sent, and the window says so")
+        // The same while oMLX is still being asked about its requests.
+        fake.catalog.withLock { $0.unlisted = 0 }
+        others.forEach(set)
+        await window.refresh()
+        fake.asking.withLock { $0 = true }
+        window.perform(.load)
+        window.apply(busy)
+        fake.asking.withLock { $0 = false }
+        await window.settled()
+        check(calls().last == "load idle" && window.transitions.isEmpty && window.unloadRequest == nil
+              && window.notice.hasPrefix("idle is still loaded: oMLX began to load"), "Nor is an unload sent when the load began just before it")
+        await window.refresh()
+
+        // oMLX can take seconds to say what it is answering, and the window is not held meanwhile.
+        fake.asking.withLock { $0 = true }
+        window.perform(.load)
+        check(window.transitions["idle"] == .checking && window.unloadRequest == nil, "While oMLX is asked, the model is marked and nothing is shown")
+        press("r")
+        fake.asking.withLock { $0 = false }
+        await window.settled()
+        check(window.screen == .chats && window.unloadRequest == nil && window.transitions.isEmpty && calls().last == "load idle"
+              && window.notice == "idle is still loaded: oMLX may be answering a request. Choose Unload again to decide.",
+              "A question whose screen has gone is not raised over another: the model stays, and a line says why")
+        _ = window.key(escape)
+        check(window.screen == .projects, "And the keys of that screen still work")
+        let second = temp.appendingPathComponent("Memory two")
+        try fm.createDirectory(at: second, withIntermediateDirectories: false)
+        window.open([folder, second])
+        await window.settled()
+        let here = window.projects.first { $0.path == folder.path }!, there = window.projects.first { $0.path.hasSuffix("Memory two") }!
+        fake.asking.withLock { $0 = true }
+        window.perform(.load)
+        window.select(there)
+        fake.asking.withLock { $0 = false }
+        await window.settled()
+        check(window.path == there.path && window.unloadRequest == nil && window.transitions.isEmpty && calls().last == "load idle"
+              && window.notice.hasPrefix("idle is still loaded"), "The same when another project was selected meanwhile")
+        window.select(here)
+        fake.active.withLock { $0 = 0 }
+        fake.asking.withLock { $0 = true }
+        window.perform(.load)
+        window.show(.models)
+        fake.asking.withLock { $0 = false }
+        await window.settled()
+        check(calls().last == "unload idle" && window.chosen?.loaded == false && window.screen == .models && window.notice.isEmpty,
+              "With nothing in flight there is no question, and the unload goes ahead wherever the window is by then")
+        window.show(.projects)
+        fake.active.withLock { $0 = 2 }
         window.perform(.load)
         await window.settled()
         fake.active.withLock { $0 = nil }
@@ -1474,7 +1602,11 @@ struct Tests {
         await window.settled()
         check(window.unloadRequest?.id == "idle" && window.unloadRequest?.active == nil
               && window.unloadRequest?.message.contains("did not say") == true, "No answer about requests is not taken for none")
-        check(UnloadRequest(id: "x", active: 1).message.contains("a request right now"), "One request is called one request")
+        check(UnloadRequest(id: "x", active: 1).message.contains("a request right now")
+              && UnloadRequest(id: "x", active: 1, shared: true).message
+                  == "oMLX is answering a request right now. If it is for this model, unloading stops that reply, which can cut off a running Claude Code session."
+              && UnloadRequest(id: "x", active: nil, shared: true).message.contains("did not say whether it is answering a request. If one is for this model"),
+              "One request is called one request, and with several models loaded it may be another's")
         window.show(.models)
         check(window.unloadRequest == nil && window.transitions.isEmpty && window.chosen?.loaded == true && calls().last == "load idle",
               "A question that loses its window is withdrawn")
@@ -1499,6 +1631,8 @@ struct Tests {
               "An unload that is refused says why and leaves the model loaded")
 
         // A load that began elsewhere: in oMLX's own window, or with the first prompt of a chat.
+        set(model("warming"))
+        await window.refresh()
         check(window.loading(current("warming")) && window.progress(current("warming"), at: now) == "Loading… about 10 s left"
               && window.progress(current("warming"), at: now.addingTimeInterval(25)) == "Loading… longer than usual",
               "A load started elsewhere shows the same line, counted from when oMLX began it")
@@ -1515,6 +1649,7 @@ struct Tests {
               && PickerState.progress(elapsed: 36, usual: 37.5) == "Loading… about 5 s left"
               && PickerState.progress(elapsed: 90, usual: 37.5) == "Loading… longer than usual",
               "The estimate is a time, rounded, and admits when it has run out. It is never a percentage")
+        fake.catalog.withLock { $0.mark("warming", loaded: false) }
         await window.refresh()
 
         // L in the window and in the model list.
@@ -1526,17 +1661,34 @@ struct Tests {
         press("l")
         await window.settled()
         check(calls().last == "unload big" && window.screen == .models && !current("big").loaded, "In the model list, L acts on the highlighted model")
+        let sent = calls().count
         window.modelSearching = true
         press("l")
         await window.settled()
         window.modelSearching = false
-        check(calls().last == "unload big" && calls().count == 16, "L typed into the search loads nothing")
+        check(calls().last == "unload big" && calls().count == sent, "L typed into the search loads nothing")
         window.show(.projects)
         window.apply(Catalog(state: .offline))
         check(!window.enabled(.load), "Without oMLX there is nothing to load")
         await window.refresh()
         window.saved[folder.path] = nil
         check(window.chosen == nil && !window.enabled(.load) && window.title(.load) == "Load Model", "Without a model the command is there, disabled")
+    }
+
+    /// "Start oMLX" runs oMLX's command-line tool. Here a stand-in is at the place the environment names.
+    static func server(_ temp: URL) async throws {
+        let note = temp.appendingPathComponent("omlx-cli-ran").path
+        try "#!/bin/sh\n{ echo \"$@\"; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
+            .write(to: URL(fileURLWithPath: env["OCL_OMLX_CLI"]!), atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env["OCL_OMLX_CLI"]!)
+        let window = PickerState(store: Store(temp.appendingPathComponent("server-settings")), handoff: { _ in }, chats: { _ in [] },
+                                 fetch: { _ in Catalog(state: .offline) }, services: inert)
+        window.startServer()
+        window.startServer()
+        check(window.starting, "Start oMLX says that it is starting")
+        for _ in 0 ..< 400 where window.starting { try await Task.sleep(for: .milliseconds(10)) }
+        check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\nend\n" && !window.starting,
+              "It runs oMLX's own tool once, with nothing for it to read from the app's input")
     }
 
     // MARK: Git
@@ -1575,8 +1727,9 @@ struct Tests {
               && Git.head(String(repeating: "a", count: 64))?.detached == true && Git.head("abc123") == nil && Git.head("") == nil,
               "HEAD is a branch, another ref, or a full hash, and anything else is not trusted")
         check(Repository(branch: "main").summary == "main" && Repository(branch: "main", changes: 0).summary == "main · no changes"
-              && Repository(branch: "main", changes: 1).summary == "main · 1 changed file"
-              && Repository(branch: "main", changes: 12).summary == "main · 12 changed files", "The line names the branch and counts the changes")
+              && Repository(branch: "main", changes: 1).summary == "main · 1 change"
+              && Repository(branch: "main", changes: 12).summary == "main · 12 changes",
+              "The line names the branch and counts the changes, which are not all files: a new folder is one")
 
         // Finding git without running the stand-in that offers to install the developer tools.
         func script(_ name: String, _ body: String) throws -> String {
@@ -1589,8 +1742,8 @@ struct Tests {
         let notes = root.appendingPathComponent("bin/notes").path, link = root.appendingPathComponent("bin/link").path
         try fm.createSymbolicLink(atPath: link, withDestinationPath: "/usr/bin/git")
         let record = root.appendingPathComponent("bin/arguments").path
-        let three = try script("three", "printf '%s\\n' \"$@\" \"lazy=$GIT_NO_LAZY_FETCH prompt=$GIT_TERMINAL_PROMPT\" > '\(record)'\n"
-                               + "printf ' M a.swift\\n?? b.swift\\nR  c -> d\\n'")
+        let three = try script("three", "{ printf '%s\\n' \"$@\"; env | grep '^GIT_' | sort; test /dev/stdin -ef /dev/null && echo end; }"
+                               + " > '\(record)'\nprintf ' M a.swift\\n?? b.swift\\nR  c -> d\\n'")
         check(!Git.candidates.contains("/usr/bin/git") && Git.candidates.allSatisfy { $0.hasPrefix("/") && $0.hasSuffix("/bin/git") }
               && Git.candidates.contains("/Library/Developer/CommandLineTools/usr/bin/git") && Git.candidates.contains("/opt/homebrew/bin/git"),
               "/usr/bin/git is never asked: the Command Line Tools, Xcode and Homebrew are looked in directly")
@@ -1598,12 +1751,43 @@ struct Tests {
               && Git.tool(among: [notes, link]) == nil && Git.tool(among: []) == nil,
               "The first real executable is taken, and a link back to /usr/bin/git is not one")
         let repo = root.appendingPathComponent("repo").path
-        let counted = await Git.changes(repo, tool: three)
-        let arguments = (try? String(contentsOfFile: record, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
-        check(counted == 3 && arguments == ["-C", repo, "-c", "core.fsmonitor=false", "--no-optional-locks",
-                                            "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "status", "--porcelain", "--", ".",
-                                            "lazy=1 prompt=0"],
+        func recorded() -> [String] {
+            defer { try? fm.removeItem(atPath: record) }
+            return (try? String(contentsOfFile: record, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
+        }
+        let question = ["--git-dir=\(repo)/.git", "--work-tree=\(repo)", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null",
+                        "--no-optional-locks", "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                        "status", "--porcelain", "--ignore-submodules=dirty", "--", "."]
+        var counted = await Git.changes(repo + "/src/deep", tool: three)
+        check(counted == 3 && Array(recorded().prefix(question.count + 2)) == ["-C", repo + "/src/deep"] + question,
               "Changes are the lines of git status, asked for this folder, with the repository's own helper programs switched off")
+        counted = await Git.changes(repo, tool: three)
+        check(counted == 3 && Array(recorded().dropFirst(question.count + 2)) == ["GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "end"]
+              && env["GIT_AUTHOR_NAME"] == "Leftover",
+              "git gets none of the app's own GIT_ variables, no fetching, no prompt, and nothing to read")
+        let tree = root.appendingPathComponent("tree").path
+        check(Git.question(tree)?.prefix(4) == ["-C", tree, "--git-dir=\(repo)/.git/worktrees/tree", "--work-tree=\(tree)"]
+              && Git.question(root.path + "/plain") == nil && Git.question(root.path + "/stray") == nil,
+              "git is told which repository to read, and is not asked where there is none")
+        // A repository that belongs to someone else. git refuses those when it finds them itself.
+        counted = await Git.changes(repo, tool: three, user: geteuid() + 1)
+        check(counted == nil && recorded().isEmpty && Git.question(repo, user: geteuid() + 1) == nil,
+              "A repository owned by another user is not handed to git")
+        // Attributes that make git store other bytes than the file holds. Without them such a file reads as changed.
+        check(["*.psd filter=lfs diff=lfs merge=lfs -text", "*.bat text eol=crlf", "*.c ident", "*.txt working-tree-encoding=UTF-16",
+               "# note\n\n[attr]big filter=lfs\n*.bin big", "a\tfilter=crypt"].allSatisfy(Git.converts)
+              && !["", "* text=auto", "*.sh text eol=lf", "*.png binary", "# *.psd filter=lfs", "filter=lfs", "ident -text",
+                   "*.md diff=markdown merge=union", "*.x -filter !ident"].contains(where: Git.converts),
+              "Attributes that convert a file are told from those that only describe it")
+        let lfs = root.appendingPathComponent("lfs")
+        try write("ref: refs/heads/main\n", "lfs/.git/HEAD")
+        try write("* text=auto\n", "lfs/.gitattributes")
+        counted = await Git.changes(lfs.path + "/src", tool: three)
+        check(counted == 3 && !recorded().isEmpty, "A repository that only marks its text files is counted")
+        try write("* text=auto\n*.psd filter=lfs diff=lfs merge=lfs -text\n", "lfs/.gitattributes")
+        counted = await Git.changes(lfs.path + "/src", tool: three)
+        check(counted == nil && recorded().isEmpty && Git.repository(lfs.path + "/src") == Repository(branch: "main"),
+              "One that converts files shows its branch without a count, because the count would be wrong")
         let clean = try script("clean", "exit 0"), failing = try script("failing", "echo ' M a.swift'; exit 128")
         let many = try script("many", "yes ' M Sources/a-file-with-a-rather-long-name.swift' | head -n 40000")
         let slow = try script("slow", "exec sleep 30")
@@ -1621,56 +1805,196 @@ struct Tests {
         abandoned.cancel()
         check(await abandoned.value == nil && clock.now - start < .seconds(3), "So is one whose project is no longer on show")
         if let real = Git.tool() {
-            let made = root.appendingPathComponent("made")
-            try fm.createDirectory(at: made.appendingPathComponent("docs"), withIntermediateDirectories: true)
-            let create = Process()
-            create.executableURL = URL(fileURLWithPath: real)
-            create.arguments = ["-c", "init.defaultBranch=trunk", "init", "-q", made.path]
-            create.standardOutput = FileHandle.nullDevice
-            create.standardError = FileHandle.nullDevice
-            try create.run()
-            create.waitUntilExit()
-            for name in ["a.txt", "b.txt", "docs/c.txt"] { try "x".write(to: made.appendingPathComponent(name), atomically: true, encoding: .utf8) }
-            check(create.terminationStatus == 0 && Git.repository(made.path) == Repository(branch: "trunk")
-                  && Git.repository(made.path + "/docs") == Repository(branch: "trunk"), "A repository made by the git on this Mac is read the same way")
-            counts = [await Git.changes(made.path), await Git.changes(made.path + "/docs")]
-            check(counts == [3, 1], "That git counts two new files and a new folder, and inside the folder only what is there")
-            // A repository can name programs in its config: one that watches files, one that filters their
-            // contents. Counting the changes of a folder that was just dropped on the window must run neither.
-            let marker = root.appendingPathComponent("bin/ran").path
-            let probe = try script("probe", "echo ran >> '\(marker)'\ncat")
-            func git(_ arguments: String...) -> Bool {
+            // git as the person would run it, without the app's switches, and with settings of its own
+            // so that the owner's stay out of it.
+            func git(_ folder: URL, lazy: Bool = false, _ arguments: String...) -> Bool {
                 let task = Process()
                 task.executableURL = URL(fileURLWithPath: real)
-                task.arguments = ["-C", made.path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                                  "-c", "commit.gpgsign=false"] + arguments
-                // The owner's own git settings stay out of it.
-                task.environment = ["HOME": root.path, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "PATH": "/usr/bin:/bin"]
+                task.arguments = ["-C", folder.path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                  "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=trunk", "-c", "protocol.file.allow=always"] + arguments
+                task.environment = ["HOME": root.path, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "PATH": "/usr/bin:/bin",
+                                    "GIT_NO_LAZY_FETCH": lazy ? "0" : "1"]
+                task.standardInput = FileHandle.nullDevice
                 task.standardOutput = FileHandle.nullDevice
                 task.standardError = FileHandle.nullDevice
                 do { try task.run() } catch { return false }
                 task.waitUntilExit()
                 return task.terminationStatus == 0
             }
-            try "*.txt filter=probe\n".write(to: made.appendingPathComponent(".gitattributes"), atomically: true, encoding: .utf8)
-            let prepared = git("add", ".") && git("commit", "-q", "-m", "one")
-                && git("config", "filter.probe.clean", "'\(probe)'") && git("config", "core.fsmonitor", "'\(probe)'")
-            // The same size as before, so that only the contents can tell git the file has changed.
-            try "y".write(to: made.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
-            let after = await Git.changes(made.path)
-            check(prepared && after == 1 && !fm.fileExists(atPath: marker),
-                  "A changed file is counted without running the programs the repository's config names")
-            check(git("status", "--porcelain") && fm.fileExists(atPath: marker),
-                  "Those programs do run for a plain git status, so the check above would notice")
+            /// A repository with three committed files.
+            func repository(_ name: String) throws -> URL {
+                let made = root.appendingPathComponent(name)
+                try fm.createDirectory(at: made.appendingPathComponent("docs"), withIntermediateDirectories: true)
+                for name in ["a.txt", "b.txt", "docs/c.txt"] { try "x".write(to: made.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+                guard git(made, "init", "-q"), git(made, "add", "."), git(made, "commit", "-q", "-m", "one") else { fatalError("FAILED: git \(name)") }
+                return made
+            }
+            let made = root.appendingPathComponent("made")
+            try fm.createDirectory(at: made.appendingPathComponent("docs"), withIntermediateDirectories: true)
+            for name in ["a.txt", "b.txt", "docs/c.txt"] { try "x".write(to: made.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+            check(git(made, "init", "-q") && Git.repository(made.path) == Repository(branch: "trunk")
+                  && Git.repository(made.path + "/docs") == Repository(branch: "trunk"), "A repository made by the git on this Mac is read the same way")
+            counts = [await Git.changes(made.path), await Git.changes(made.path + "/docs")]
+            check(counts == [3, 1], "That git counts two new files and a new folder, and inside the folder only what is there")
+
+            // A repository can name programs for git to run. Counting the changes of a folder that was just
+            // dropped on the window must run none of them. Each case first shows that a plain `git status` does.
+            let marker = root.appendingPathComponent("bin/ran").path
+            // A filter copies what it is given. The other programs are only noted.
+            let probe = "'" + (try script("probe", "echo ran >> '\(marker)'\ncat")) + "'"
+            let once = "'" + (try script("once", "echo ran >> '\(marker)'")) + "'"
+            func runs(_ action: () async -> Void) async -> Bool {
+                try? fm.removeItem(atPath: marker)
+                await action()
+                return fm.fileExists(atPath: marker)
+            }
+            /// What the app counts there, whether that ran the program, and whether a plain `git status` runs it.
+            func tried(_ folder: URL, lazy: Bool = false) async -> [String] {
+                let plain = await runs { _ = git(folder, lazy: lazy, "status", "--porcelain") }
+                var count: Int?
+                let ours = await runs { count = await Git.changes(folder.path) }
+                return [plain ? "plain git runs it" : "plain git does not run it", ours ? "the app runs it" : "the app does not",
+                        count.map { "\($0) counted" } ?? "no count"]
+            }
+            func safe(_ count: String) -> [String] { ["plain git runs it", "the app does not", count] }
+            /// The same size as before, so that only the contents can tell git the file has changed.
+            func change(_ file: URL) throws { try "y".write(to: file, atomically: true, encoding: .utf8) }
+
+            // A file watcher in the config, and a filter chosen by attributes in a folder below the top.
+            var case1 = try repository("watched")
+            try "*.txt filter=probe\n".write(to: case1.appendingPathComponent("docs/.gitattributes"), atomically: true, encoding: .utf8)
+            _ = git(case1, "config", "core.fsmonitor", probe)
+            check(await tried(case1) == safe("1 counted"), "A file watcher named in the repository's config is not run")
+            _ = git(case1, "config", "--unset", "core.fsmonitor")
+            try "[core]\n\tfsmonitor = \(probe)\n".write(to: case1.appendingPathComponent(".git/more"), atomically: true, encoding: .utf8)
+            _ = git(case1, "config", "include.path", "more")
+            check(await tried(case1) == safe("1 counted"), "Nor one named in a file that the config includes")
+            _ = git(case1, "config", "--unset", "include.path")
+            _ = git(case1, "config", "filter.probe.clean", probe)
+            try change(case1.appendingPathComponent("docs/c.txt"))
+            check(await tried(case1) == safe("2 counted"), "Nor is a filter that a .gitattributes inside the folder chooses")
+            // The same filter, chosen where git has no switch for it.
+            case1 = try repository("private")
+            try "*.txt filter=probe\n".write(to: case1.appendingPathComponent(".git/info/attributes"), atomically: true, encoding: .utf8)
+            _ = git(case1, "config", "filter.probe.clean", probe)
+            try change(case1.appendingPathComponent("a.txt"))
+            check(await tried(case1) == safe("no count") && Git.question(case1.path) == nil && Git.repository(case1.path)?.branch == "trunk",
+                  "With attributes in the repository's own info folder git is not started at all, and the branch is still shown")
+            try "".write(to: case1.appendingPathComponent(".git/info/attributes"), atomically: true, encoding: .utf8)
+            counts = [await Git.changes(case1.path)]
+            check(counts == [1], "An empty file there is no reason to hold back")
+            // A linked worktree shares that file with the repository it comes from.
+            try "*.txt filter=probe\n".write(to: case1.appendingPathComponent(".git/info/attributes"), atomically: true, encoding: .utf8)
+            let linked = root.appendingPathComponent("linked")
+            _ = git(case1, "worktree", "add", "-q", linked.path, "-b", "side")
+            try change(linked.appendingPathComponent("a.txt"))
+            check(await tried(linked) == safe("no count") && Git.repository(linked.path)?.branch == "side",
+                  "The same in a linked worktree, whose attributes are in the repository it shares")
+            // The file that names the shared repository, read as git reads it: all of it but the line ends is the name.
+            // Here the name ends in a Unicode line separator, and a folder without one has no attributes to find.
+            let shared = root.appendingPathComponent("shared\u{2028}"), decoy = root.appendingPathComponent("shared")
+            try fm.copyItem(at: case1.appendingPathComponent(".git"), to: shared)
+            try fm.copyItem(at: shared, to: decoy)
+            try fm.removeItem(at: decoy.appendingPathComponent("info/attributes"))
+            let pointer = case1.appendingPathComponent(".git/worktrees/linked/commondir")
+            try (shared.path + "\r\n").write(to: pointer, atomically: true, encoding: .utf8)
+            check(await tried(linked) == safe("no count"), "The shared repository is the one git would take, to the letter")
+            try (decoy.path + "\r\n").write(to: pointer, atomically: true, encoding: .utf8)
+            counts = [await Git.changes(linked.path)]
+            // Bytes that are not text are read as this mark. A folder that has the mark in its name is not where git would go.
+            let marked = root.appendingPathComponent("shared\u{FFFD}")
+            try fm.copyItem(at: decoy, to: marked)
+            try (marked.path + "\n").write(to: pointer, atomically: true, encoding: .utf8)
+            check(counts == [1] && Git.question(linked.path) == nil, "A name that may not be the one git reads is not followed")
+            try "../..\n".write(to: pointer, atomically: true, encoding: .utf8)
+            // The file that holds a person's own attributes, moved by the repository's config.
+            case1 = try repository("moved")
+            try "*.txt filter=probe\n".write(to: case1.appendingPathComponent(".git/chosen"), atomically: true, encoding: .utf8)
+            _ = git(case1, "config", "core.attributesFile", case1.path + "/.git/chosen")
+            _ = git(case1, "config", "filter.probe.clean", probe)
+            try change(case1.appendingPathComponent("a.txt"))
+            check(await tried(case1) == safe("1 counted"), "An attributes file that the repository's config names is not read")
+            // A submodule has a repository of its own, with its own attributes and filters.
+            let outer = try repository("outer"), library = try repository("library")
+            _ = git(outer, "submodule", "--quiet", "add", library.path, "lib")
+            _ = git(outer, "commit", "-q", "-m", "two")
+            let inner = outer.appendingPathComponent(".git/modules/lib")
+            try "*.txt filter=probe\n".write(to: inner.appendingPathComponent("info/attributes"), atomically: true, encoding: .utf8)
+            _ = git(outer.appendingPathComponent("lib"), "config", "filter.probe.clean", probe)
+            try change(outer.appendingPathComponent("lib/a.txt"))
+            check(await tried(outer) == safe("0 counted"), "git is not sent into a submodule, where that repository's settings would apply")
+            check(await tried(outer.appendingPathComponent("lib")) == safe("no count"), "Asked for the submodule itself, its attributes hold git back")
+            _ = git(outer.appendingPathComponent("lib"), "commit", "-q", "--allow-empty", "-m", "three")
+            counts = [await Git.changes(outer.path)]
+            check(counts == [1], "A submodule that is at another commit still counts as one change")
+
+            // A hook runs when git writes down what it found. Nothing is written here.
+            case1 = try repository("hooked")
+            try "#!/bin/sh\necho ran >> '\(marker)'\n".write(to: case1.appendingPathComponent(".git/hooks/post-index-change"), atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: case1.path + "/.git/hooks/post-index-change")
+            // A new date and the old contents: git reads the file, finds it unchanged and wants to note the date.
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86400)], ofItemAtPath: case1.path + "/a.txt")
+            // The app first. It leaves the note unwritten, so the plain git after it still has it to write.
+            var hooked: Int?
+            let quiet = await runs { hooked = await Git.changes(case1.path) }
+            let plain = await runs { _ = git(case1, "status", "--porcelain") }
+            check(!quiet && hooked == 0 && plain, "A hook that a plain git status sets off is not run by the count")
+
+            // A clone that left the files' contents behind fetches them when it needs them, through the
+            // program its config names. Comparing a renamed file needs them.
+            let source = root.appendingPathComponent("source"), partial = root.appendingPathComponent("partial")
+            try fm.createDirectory(at: source, withIntermediateDirectories: false)
+            let lines = (1 ... 200).map { "line \($0)" }.joined(separator: "\n")
+            try lines.write(to: source.appendingPathComponent("long.txt"), atomically: true, encoding: .utf8)
+            var prepared = git(source, "init", "-q") && git(source, "add", ".") && git(source, "commit", "-q", "-m", "one")
+                && git(source, "config", "uploadpack.allowFilter", "true")
+                && git(root, lazy: true, "clone", "-q", "--no-checkout", "--filter=blob:none", "file://" + source.path, partial.path)
+                && git(partial, "read-tree", "HEAD") && git(partial, "rm", "-q", "--cached", "long.txt")
+            try (lines + "\nand one more").write(to: partial.appendingPathComponent("renamed.txt"), atomically: true, encoding: .utf8)
+            prepared = prepared && git(partial, "add", "renamed.txt") && git(partial, "config", "remote.origin.uploadpack", once)
+            let fetching = await tried(partial, lazy: true)
+            check(prepared && fetching == safe("no count"),
+                  "A clone without its files' contents does not fetch them through the program its config names")
+
+            // git is told which repository to read. Left to search, it can find another one than the app looked at.
+            case1 = try repository("around")
+            try "*.txt filter=probe\n".write(to: case1.appendingPathComponent(".git/info/attributes"), atomically: true, encoding: .utf8)
+            _ = git(case1, "config", "filter.probe.clean", probe)
+            // A folder inside with a `.git` that has a HEAD and nothing else. The app reads a branch there, git walks on up.
+            try write("ref: refs/heads/decoy\n", "around/docs/.git/HEAD")
+            try change(case1.appendingPathComponent("docs/c.txt"))
+            check(await tried(case1.appendingPathComponent("docs")) == safe("no count") && Git.repository(case1.path + "/docs")?.branch == "decoy",
+                  "A .git that git itself would pass over does not send it to the repository above")
+            // A link inside a harmless repository that leads to a folder of that one. git goes by where the link leads.
+            let host = try repository("host")
+            try fm.createDirectory(at: case1.appendingPathComponent("deep"), withIntermediateDirectories: false)
+            try fm.createSymbolicLink(at: host.appendingPathComponent("way"), withDestinationURL: case1.appendingPathComponent("deep"))
+            check(await tried(host.appendingPathComponent("way")) == safe("1 counted") && Git.repository(host.path + "/way")?.branch == "trunk",
+                  "Nor does a link in the path: the count is of the repository the folder is in")
+            // A config that says the files are somewhere else.
+            let other = root.appendingPathComponent("elsewhere")
+            try fm.createDirectory(at: other, withIntermediateDirectories: false)
+            for name in ["one", "two", "three"] { try "x".write(to: other.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+            _ = git(host, "config", "core.worktree", other.path)
+            counts = [await Git.changes(host.path)]
+            check(counts == [1], "A config that points at another folder does not get that folder counted")
         } else {
             print("SKIP  No git on this Mac: the count against a real repository was not checked")
         }
 
         // The window: the branch at once, the count when git has answered.
         let known = Shared<[String: (Repository?, Int?)]>([:])
+        /// git that takes its time over one folder, and whether it has been asked.
+        let held = Shared(""), waiting = Shared(false)
         var services = inert
         services.repository = { known.get()[$0]?.0 }
-        services.changes = { known.get()[$0]?.1 }
+        services.changes = { path in
+            while held.get() == path {
+                waiting.set(true)
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return known.get()[path]?.1
+        }
         let a = repo, b = root.appendingPathComponent("plain").path, c = root.appendingPathComponent("detached").path
         known.set([a: (Repository(branch: "main"), 3), c: (Repository(branch: "8f3b2a9", detached: true), nil)])
         let window = PickerState(store: Store(temp.appendingPathComponent("git-settings")), handoff: { _ in }, chats: { _ in [] },
@@ -1678,7 +2002,7 @@ struct Tests {
         window.open([a, b, c].map { URL(fileURLWithPath: $0) })
         await window.settled()
         check(window.path == a && window.repository == Repository(branch: "main", changes: 3)
-              && window.repository?.summary == "main · 3 changed files", "The selected project shows its branch and its changes")
+              && window.repository?.summary == "main · 3 changes", "The selected project shows its branch and its changes")
         window.select(Project(path: b))
         await window.settled()
         check(window.repository == nil, "A plain folder shows neither")
@@ -1695,6 +2019,20 @@ struct Tests {
         window.reload()
         await window.settled()
         check(window.repository?.summary == "release · no changes", "Reload reads the branch again")
+        // git can take seconds over a large repository, and the selection does not wait for it.
+        held.set(a)
+        known.update { $0[a] = (Repository(branch: "release"), 9) }
+        window.reload()
+        for _ in 0 ..< 400 where !waiting.get() { try await Task.sleep(for: .milliseconds(5)) }
+        window.select(Project(path: c))
+        await window.settled()
+        held.set("")
+        try await Task.sleep(for: .milliseconds(80))
+        check(waiting.get() && window.path == c && window.repository == Repository(branch: "8f3b2a9", detached: true),
+              "A count that arrives after another project was selected is not shown for that one")
+        window.select(Project(path: a))
+        await window.settled()
+        check(window.repository == Repository(branch: "release", changes: 9), "It is counted again when its project is selected")
         known.update { $0[a] = nil }
         window.reload()
         await window.settled()
@@ -1747,6 +2085,28 @@ struct Tests {
         check(Usage.speeds(at: history, since: week) == expected, "The history is read the same without its write-ahead log")
         check(try Data(contentsOf: history) == before && fm.contentsOfDirectory(atPath: dir.path) == ["usage.sqlite3"],
               "Reading changes nothing in the history and leaves nothing beside it")
+        // oMLX writing in the moment the file is read as it stands: the answer could be half old and half new.
+        let caught = Usage.speeds(at: history, since: week) {
+            try? fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: history.path)
+        }
+        check(caught.isEmpty && Usage.speeds(at: history, since: week) == expected,
+              "A history that changed while it was read gives no answer that time, and the next reading has it")
+        // While oMLX has the file open, its log and the log's index lie beside it, and the last hour is only in the log.
+        let live = dir.appendingPathComponent("live/usage.sqlite3"), left = dir.appendingPathComponent("left/usage.sqlite3")
+        for url in [live, left] { try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: false) }
+        try fm.copyItem(at: history, to: live)
+        var writer: OpaquePointer?
+        precondition(sqlite3_open(live.path, &writer) == SQLITE_OK && sqlite3_exec(writer, "PRAGMA wal_autocheckpoint=0;"
+            + row(1, "fresh", prompt: 9000, completion: 3000, cached: 0, prefill: 30, generation: 60), nil, nil, nil) == SQLITE_OK)
+        func beside(_ url: URL) -> [String] { ((try? fm.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? []).sorted() }
+        check(beside(live) == ["usage.sqlite3", "usage.sqlite3-shm", "usage.sqlite3-wal"]
+              && Usage.speeds(at: live, since: week)["fresh"] == Speed(generation: 50, prompt: 300),
+              "While oMLX has the history open, what it has only logged so far is read too")
+        // A log without its index, as a crash or a copy leaves it. A connection that finds one makes the index.
+        for suffix in ["", "-wal"] { try fm.copyItem(atPath: live.path + suffix, toPath: left.path + suffix) }
+        check(Usage.speeds(at: left, since: week) == expected && beside(left) == ["usage.sqlite3", "usage.sqlite3-wal"],
+              "A log left behind without its index is not opened: the file is read as it stands, and nothing is created beside it")
+        sqlite3_close(writer)
         check(Speed(generation: 42.4).text == "42 tok/s" && Speed(generation: 8.46).text == "8.5 tok/s"
               && Speed(generation: 99.6).text == "100 tok/s", "Speeds are rounded to what the eye can use")
         let absent = dir.appendingPathComponent("absent.sqlite3"), other = dir.appendingPathComponent("other.sqlite3")

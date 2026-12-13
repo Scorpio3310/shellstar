@@ -341,6 +341,10 @@ enum Wake {
     var pending: [UInt8] = [], pasting = false
     /// Whether the terminal said that it reports keys the kitty way.
     var kitty = false
+    /// A pretend question or permission that is on its way: when it is due, and what it asks.
+    var asking: (due: Double, kind: String, message: String, shown: String)?
+    /// Whether the chat waits for an answer to one. Return gives it.
+    var blocked = false
     var saved = termios()
 
     init(tool: String, model: String, own: [String]) {
@@ -381,10 +385,12 @@ enum Wake {
         // pasted text marked as such.
         out += "\u{1B}[>1u\u{1B}[?u\u{1B}[?2004h"
         title()
+        report("idle")
         say(opening())
         while true {
             refresh()
             var wait = answer.isEmpty ? -1 : max(Int32((due - uptime()) * 1000), 0)
+            if let asking { wait = max(Int32((asking.due - uptime()) * 1000), 0) }
             // An Esc byte alone is the Esc key once nothing follows it. Otherwise it begins a longer key.
             if pending == [0x1B] { wait = wait < 0 ? 30 : min(wait, 30) }
             var sources = [pollfd(fd: 0, events: Int16(POLLIN), revents: 0), pollfd(fd: Wake.reading, events: Int16(POLLIN), revents: 0)]
@@ -400,7 +406,22 @@ enum Wake {
                 keys(alone: true)
             }
             if !answer.isEmpty && uptime() >= due { word() }
+            if let asking, uptime() >= asking.due { ask(asking.kind, asking.message, asking.shown) }
         }
+    }
+    /// Tells the terminal what the chat is doing, the way Claude Code does (OSC 7501, the program
+    /// status protocol): idle, working, done, or blocked on a permission or a question.
+    func report(_ state: String, kind: String? = nil, message: String? = nil) {
+        out += "\u{1B}]7501;state=\(state)" + (state == "clear" ? "" : ":app=claude-code") + (kind.map { ":kind=" + $0 } ?? "")
+            + (message.map { ":msg=" + Data($0.utf8).base64EncodedString() } ?? "") + "\u{07}"
+    }
+    /// The question is on the screen, and the chat waits for Return.
+    func ask(_ kind: String, _ message: String, _ shown: String) {
+        asking = nil
+        blocked = true
+        note = "Return answers"
+        say([Paragraph(lead: "\u{1B}[38;5;208m?\u{1B}[0m ", pieces: [Piece(text: shown, style: "1")] + words("Press Return to answer.", "2")), Paragraph()])
+        report("blocked", kind: kind, message: message)
     }
     func uptime() -> Double { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 }
     /// Reads the window's size, and says whether it changed.
@@ -445,6 +466,7 @@ enum Wake {
     /// Puts the terminal back as it was found. What was said stays on it, the live part goes.
     func leave() {
         erase()
+        report("clear")
         out += "\u{1B}[<u\u{1B}[?2004l\u{1B}[0m"
         flush()
         tcsetattr(0, TCSANOW, &saved)
@@ -502,7 +524,7 @@ enum Wake {
             rows.append(boxed ? "\(edge)│\(plain) \(line)\(String(repeating: " ", count: room - used[index])) \(edge)│\(plain)" : line)
         }
         if boxed {
-            let state = [note, "\(width)×\(height)", kitty ? "kitty keyboard" : "plain keyboard", "/exit /fail /hang /long"]
+            let state = [note, "\(width)×\(height)", kitty ? "kitty keyboard" : "plain keyboard", "/exit /fail /hang /long /ask /permit"]
             rows.append("\(edge)╰\(rule)╯\(plain)")
             rows.append("\u{1B}[2m  " + state.filter { !$0.isEmpty }.joined(separator: " · ").prefix(width - 3) + plain)
         }
@@ -590,6 +612,7 @@ enum Wake {
                 say([Paragraph(lead: answer[0].lead, pieces: Array(answer[0].pieces.prefix(told))), remark("Interrupted.")])
                 (answer, told) = ([], 0)
                 title()
+                report("idle")
             } else if code == 99 {
                 if typed.isEmpty { quit(0) }
                 (typed, caret) = ([], 0)
@@ -620,7 +643,8 @@ enum Wake {
                 + words("in place of \(tool) for the demo. Nothing here reaches a model.", "2")),
             Paragraph(pieces: words("model", "2") + [Piece(text: model, style: "38;5;208")] + words("in", "2") + [Piece(text: folder)]),
             remark("Every answer is the same canned text. /exit or Ctrl+D quits, /fail quits with status 3, "
-                + "/hang stops answering for good, /long prints 300 lines."),
+                + "/hang stops answering for good, /long prints 300 lines. /ask and /permit wait three "
+                + "seconds and then ask for an answer."),
             Paragraph(),
         ]
         if let mode = own.first, ["--continue", "--resume"].contains(mode) {
@@ -638,8 +662,18 @@ enum Wake {
     }
     func send() {
         let message = String(typed).trimmingCharacters(in: .whitespacesAndNewlines)
+        if blocked {
+            // Any Return answers a pretend question, and the pretend work goes on to its canned answer.
+            (blocked, typed, caret, note) = (false, [], 0, "")
+            messages += 1
+            answer = [Paragraph()] + canned(message.count, 1)
+            (told, due) = (0, uptime() + pace)
+            report("working")
+            title()
+            return
+        }
         guard !message.isEmpty else { return }
-        guard answer.isEmpty else { note = "Esc stops the answer"; return }
+        guard answer.isEmpty, asking == nil else { note = "Esc stops the answer"; return }
         (typed, caret, note) = ([], 0, "")
         let lines = message.split(separator: "\n", omittingEmptySubsequences: false)
         say(lines.enumerated().map { Paragraph(lead: $0.offset == 0 ? "\u{1B}[1m>\u{1B}[0m " : "  ", pieces: [Piece(text: String($0.element), style: "1")]) })
@@ -657,6 +691,14 @@ enum Wake {
             signal(SIGTERM, SIG_IGN)
             while getppid() != 1 { sleep(1) }
             exit(1)
+        case "/ask", "/permit":
+            // Three seconds of pretend work, so that there is time to look at something else first.
+            if topic.isEmpty { topic = String(message.dropFirst()) }
+            note = "working for three seconds"
+            asking = message == "/ask"
+                ? (uptime() + 3, "question", "answer: Which colour should the note use? (Red · Blue)", "Which colour should the note use?")
+                : (uptime() + 3, "permission", "approve Bash: echo pretend > note.txt", "Run echo pretend > note.txt?")
+            report("working")
         case "/long":
             say((1...300).map { Paragraph(pieces: [Piece(text: String($0), style: "38;5;\(16 + $0 % 216)")] + words("of 300 pretend lines", "2")) })
         default:
@@ -664,6 +706,7 @@ enum Wake {
             if topic.isEmpty { topic = String(lines[0].prefix(40)) }
             answer = [Paragraph()] + canned(message.count, lines.count)
             (told, due) = (0, uptime() + pace)
+            report("working")
             title()
         }
     }
@@ -677,6 +720,7 @@ enum Wake {
         guard answer.isEmpty else { return }
         // Complete: the title says so, the bell rings, and the terminal is asked to post a notification.
         title()
+        report("done")
         out += "\u{07}\u{1B}]9;Pretend chat: answer \(messages) is complete\u{07}"
     }
     /// The answer to every message: one of each thing a terminal has to draw.

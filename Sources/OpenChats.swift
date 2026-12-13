@@ -1,13 +1,32 @@
 import AppKit
 import SwiftTerm
 
+/// What a notification about a waiting chat says.
+struct ChatNotice: Equatable, Sendable {
+    let id: OpenChat.ID
+    /// The project's name: the notification's title.
+    let project: String
+    let call: ChatCall
+    /// Whether it arrives with a sound. A bell does not, and neither does a second word from a chat that waits already.
+    let sound: Bool
+    /// The line under the title, when the program's own words fill the body.
+    var subtitle: String { call.text.isEmpty ? "" : call.headline }
+    var body: String { call.line }
+}
+
 /// What open chats do outside the window. It is handed in, so that the checks neither beep, nor
-/// bounce the Dock icon, nor depend on whether the test binary is the active app.
+/// bounce the Dock icon, nor post notifications, nor depend on whether the test binary is the active app.
 struct ChatEffects {
     var active: @MainActor () -> Bool = { NSApp?.isActive ?? false }
     var bounce: @MainActor () -> Void = { NSApp?.requestUserAttention(.informationalRequest) }
     var badge: @MainActor (Int) -> Void = { NSApp?.dockTile.badgeLabel = $0 > 0 ? "\($0)" : nil }
     var bell: @MainActor (LocalProcessTerminalView) -> Void = { $0.playDefaultBell() }
+    /// Asks macOS once whether the app may show notifications. Called when there is a chat to wait for.
+    var prepare: @MainActor () -> Void = {}
+    /// Shows a notification, in the place of an earlier one about the same chat.
+    var notify: @MainActor (ChatNotice) -> Void = { _ in }
+    /// Takes back the notification about a chat that has been looked at or closed.
+    var withdraw: @MainActor (OpenChat.ID) -> Void = { _ in }
 }
 
 /// The chats that run in the window, and which of them the detail area shows.
@@ -24,6 +43,8 @@ final class OpenChats {
     @ObservationIgnored private var focusHandled = 0
     @ObservationIgnored private var reported = 0
     @ObservationIgnored var effects = ChatEffects()
+    /// Whether a waiting chat also shows a macOS notification. The mark and the Dock badge do not depend on it.
+    @ObservationIgnored private(set) var notifies = true
     /// Called before the first chat is shown, so that the window can make room for a terminal.
     @ObservationIgnored var makeRoom: () -> Void = {}
     /// Processes of closed chats that are still being ended. Quitting waits for them.
@@ -56,15 +77,28 @@ final class OpenChats {
     }
     /// Lists a chat without showing it.
     func add(_ chat: OpenChat) {
-        chat.signalled = { [weak self] in self?.signalled($0) }
+        chat.signalled = { [weak self] in self?.signalled($0, $1) }
+        chat.calmed = { [weak self] in self?.calmed($0) }
         chat.ended = { [weak self] _ in self?.report() }
         chat.bell = effects.bell
         if chats.isEmpty { makeRoom() }
         chats.append(chat)
+        if notifies { effects.prepare() }
         report()
+    }
+    /// Turns notifications on or off. Off takes back the ones that are showing.
+    func setNotifies(_ on: Bool) {
+        guard notifies != on else { return }
+        notifies = on
+        if on {
+            if !chats.isEmpty { effects.prepare() }
+        } else {
+            for chat in chats where chat.attention { effects.withdraw(chat.id) }
+        }
     }
     /// Runs an ended chat again in the same row and the same place in the window.
     func restart(_ chat: OpenChat, _ launch: ChatLaunch, mode: ChatMode, model: String) {
+        settle(chat)
         end(chat.restart(launch, mode: mode, model: model, fontSize: fontSize, theme: theme))
         show(chat, focus: true)
         startSoon(chat)
@@ -82,15 +116,34 @@ final class OpenChats {
     }
     /// The shown chat has been looked at, as far as anyone is looking.
     func seen() {
-        if let shown, shown.attention, effects.active() { shown.attention = false }
+        if let shown, shown.attention, effects.active() { settle(shown) }
         report()
     }
-    private func signalled(_ chat: OpenChat) {
-        guard chats.contains(where: { $0 === chat }), !chat.attention,
-              chat.id != shownID || !effects.active() else { return }
-        chat.attention = true
-        effects.bounce()
+    /// The chat has been looked at or is going: its mark and its notification go.
+    private func settle(_ chat: OpenChat) {
+        guard chat.attention else { return }
+        chat.attention = false
+        chat.call = nil
+        effects.withdraw(chat.id)
+    }
+    private func calmed(_ chat: OpenChat) {
+        settle(chat)
         report()
+    }
+    /// A chat that nobody is looking at asked for attention. The first call marks it, bounces the Dock
+    /// icon and notifies. While it waits, a later call that says more replaces what the notification says.
+    private func signalled(_ chat: OpenChat, _ call: ChatCall) {
+        guard chats.contains(where: { $0 === chat }), chat.id != shownID || !effects.active() else { return }
+        let first = !chat.attention
+        guard first || (!call.plain && call != chat.call) else { return }
+        chat.attention = true
+        chat.call = call
+        if first {
+            effects.bounce()
+            report()
+        }
+        // A bell has made its own sound, and one is enough.
+        if notifies { effects.notify(ChatNotice(id: chat.id, project: chat.name, call: call, sound: first && !call.plain)) }
     }
     /// The Dock badge counts the chats that need attention. It is touched only when that number changes.
     private func report() {
@@ -105,6 +158,7 @@ final class OpenChats {
         guard let index = chats.firstIndex(where: { $0 === chat }) else { return }
         chats.remove(at: index)
         if shownID == chat.id { shownID = nil }
+        settle(chat)
         end(chat.discard())
         report()
     }

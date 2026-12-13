@@ -4,12 +4,43 @@ Notes on what happens between a click in the launcher and a running Claude Code 
 
 ## From the window to Claude Code
 
-1. The app writes a short `.command` file and asks Terminal to open it.
-2. That file runs `Claude-oMLX.command --native <mode> <folder> <model> [session]`. The mode is `new`, `continue` or `resume`. A session is accepted only with `resume` and only when it is a UUID.
-3. The script changes to the folder and runs `omlx-cli launch claude --model <model>`, followed by `-- --continue`, `-- --resume` or `-- --resume <session>` when needed.
+1. The app starts your login shell on a pseudo-terminal of its own: `<shell> -l -i -c 'exec "$@"' <shell> <script> --native <mode> <folder> <model> [session]`. The shell starts in your home folder and reads its startup files, so `PATH` is what Terminal would give, and then replaces itself with the launcher script. The folder and the model are passed as arguments and never pasted into a command string.
+2. The script, `Claude-oMLX.command`, checks the arguments whole. The mode is `new`, `continue` or `resume`. A session is accepted only with `resume` and only when it is a UUID.
+3. The script changes to the folder only now, so nothing in a project runs before the tool that asks whether you trust the folder, and runs `omlx-cli launch claude --model <model>`, followed by `-- --continue`, `-- --resume` or `-- --resume <session>` when needed.
 4. oMLX works out the server address, the models and the context window, sets the environment and replaces itself with `claude`.
 
 The launcher never sets Claude Code's environment itself. oMLX does that, so the launcher keeps working when oMLX changes the details.
+
+With **Settings › Open Chats In › Terminal**, step 1 is different: the app writes a short `.command` file, asks Terminal to open it and quits. The rest is the same.
+
+## A chat in the window
+
+The built-in terminal is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm). What the app adds around it:
+
+- **Environment.** The chat gets the app's environment without the identity of whatever terminal the app was started from (`TERM_PROGRAM`, `ITERM_*`, `KITTY_*`, `TMUX` and the like), and with `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Claude_oMLX` and `TERM_PROGRAM_VERSION`. `OCL_EMBEDDED=1` tells the script that the app shows the end of the chat itself. The script takes it out of the environment before it starts anything.
+- **Embedded mode.** With that variable the script does not resize or reopen anything and never waits for a key. It ends when the tool ends, with the tool's exit status. When nothing could be started it says why and ends with status 78. The bar under an ended chat is made from that status: 0 is "Chat ended", 78, 126 and 127 mean that the chat could not be started, anything else is an error from Claude Code.
+- **Ending a chat.** Closing a chat sends `SIGHUP` to every process the chat started, as closing a Terminal window does, and the script passes it on to the tool. What is still running after a second gets `SIGTERM`, and after two seconds `SIGKILL`. A process that is started while this goes on is found and ended too. Quitting waits until no process of any chat is left, including a chat that was just being launched.
+- **Untrusted text.** A window title or a notification that a program sends is cut to one line of limited length, with control and direction-changing characters removed, before it is shown anywhere.
+- **Clipboard.** SwiftTerm on its own lets whatever is printed read and replace the clipboard (`OSC 52`). The app answers those requests itself: nothing is read and nothing is replaced, as in Terminal. ⌘C, ⌘V and the Edit menu work as usual.
+- **Colours.** A program chooses greys for a dark terminal or a light one without knowing which this is. The terminal draws text at a contrast of at least 4.5 to 1 against its background, so faint text stays readable in both appearances. Block characters that draw shapes keep their colours. In the app's window the script's own card uses the terminal's text colour instead of fixed greys.
+
+## How the app knows that a chat waits
+
+Claude Code (2.1.295 and later) asks its terminal whether it understands the program status protocol, `OSC 7501`, and SwiftTerm answers that it does. From then on Claude Code reports what it is doing:
+
+| Report | When | What the app does |
+| --- | --- | --- |
+| `state=idle` | Waiting at an empty prompt | The chat's dot is still |
+| `state=working` | Answering or running tools | The dot pulses. A mark that the chat was waiting goes away |
+| `state=blocked`, `kind=permission` | A tool needs your approval | The chat waits: "Claude Code asks for permission", with the request as text, for example `approve Bash: npm test` |
+| `state=blocked`, `kind=question` | Claude Code asks you something | The chat waits: "Claude Code has a question", with the question |
+| `state=blocked` without a kind | Another dialog is open | The chat waits: "Claude Code is waiting for you" |
+| `state=done` after working | The turn is finished | The chat waits: "Claude Code is done" |
+| `state=clear` | Claude Code quits | Nothing is known any more |
+
+A chat that waits is marked only when you are not looking at it: it is not the chat that is shown, or the app is not in front. Then its row gets the bell and the text, the Dock icon bounces once and its badge counts the waiting chats, and the app posts a notification (`UNUserNotificationCenter`) titled with the project. One notification per chat: a newer one takes the place of the older, and it is withdrawn when you show the chat or when Claude Code goes back to work. Clicking it brings the window forward with that chat.
+
+Programs that do not speak the protocol are covered by what terminals have always had: a bell, and the notification escapes `OSC 9`, `OSC 99` and `OSC 777`. In a terminal it does not know, Claude Code sends none of these by default, so the status reports are what counts. `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` turns the reports off.
 
 ## What the launcher asks oMLX
 

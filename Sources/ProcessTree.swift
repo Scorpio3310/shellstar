@@ -55,6 +55,13 @@ enum ProcessTree {
         var found = Set(table.filter { $0.pid == leader || $0.group == leader || session($0.pid) == leader }.map(\.pid))
         return descendants(of: &found, in: table)
     }
+    /// What a shell that has gone left behind. Its group and its session still carry its number.
+    /// Once that number belongs to a later process they are that one's, and nothing is taken.
+    static func left(by leader: ProcessEntry, in table: [ProcessEntry],
+                     session: (pid_t) -> pid_t = { getsid($0) }) -> [ProcessEntry] {
+        guard !table.contains(where: { $0.pid == leader.pid && $0.started != leader.started }) else { return [] }
+        return members(of: leader.pid, in: table, session: session)
+    }
     /// The given processes, as far as they still run, and everything they started.
     static func survivors(of entries: [ProcessEntry], in table: [ProcessEntry]) -> [ProcessEntry] {
         let known = Set(table)
@@ -83,15 +90,17 @@ enum ProcessTree {
     /// For that moment its number still names them, so what they hold is taken as what it left behind.
     static func targets(for leader: ProcessEntry) -> Targets {
         let table = table()
-        return table.contains(leader) ? Targets(leaders: [leader]) : Targets(leftovers: members(of: leader.pid, in: table))
+        return table.contains(leader) ? Targets(leaders: [leader]) : Targets(leftovers: left(by: leader, in: table))
     }
-    private static func collect(_ targets: Targets) -> [ProcessEntry] {
+    /// `known`: what an earlier look found. Whatever those have started since belongs to the chat as well,
+    /// also when the shell that named their group has gone in between.
+    private static func collect(_ targets: Targets, with known: [ProcessEntry] = []) -> [ProcessEntry] {
         let table = table()
         var result: [ProcessEntry] = []
         // A group and a session are named after the shell. While the shell is listed, even as one that
         // has exited, its number cannot go to another process, so the name is safe to search by.
         for leader in targets.leaders where table.contains(leader) { result += members(of: leader.pid, in: table) }
-        result += survivors(of: targets.leftovers, in: table)
+        result += survivors(of: targets.leftovers + known, in: table)
         var seen = Set<pid_t>()
         return result.filter { seen.insert($0.pid).inserted }
     }
@@ -113,7 +122,7 @@ enum ProcessTree {
         while !known.isEmpty && clock.now - began < grace {
             try? await Task.sleep(for: .milliseconds(40))
             // What was found before still counts: a process whose parent just went is no longer in the tree.
-            let fresh = collect(targets)
+            let fresh = collect(targets, with: known)
             known = (known + fresh.filter { !known.contains($0) }).filter(alive)
             if !asked && clock.now - began >= grace / 2 {
                 asked = true
@@ -124,7 +133,7 @@ enum ProcessTree {
         signal(known, SIGKILL)
         for _ in 0 ..< 50 where known.contains(where: alive) {
             try? await Task.sleep(for: .milliseconds(20))
-            let fresh = collect(targets).filter { !known.contains($0) }
+            let fresh = collect(targets, with: known).filter { !known.contains($0) }
             signal(fresh, SIGKILL)
             known += fresh
         }

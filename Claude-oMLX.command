@@ -153,6 +153,7 @@ check_config() {
   printf '    %s\n' "$fix"
   any_key "to close"
   printf '\n'
+  ((EMBEDDED)) && exit 78
   exit 1
 }
 
@@ -582,6 +583,13 @@ setup_theme() {
     RST=""; BOLD=""; NOBOLD=""; TXT=""; WHITE=""; MUT=""; DIM2=""; FAINT=""; GOOD=""; WARN=""; BAD=""
     SELBG="$E[7m"; ACC=""; ACC2=""; KEYC=""; SHADOW=""; RST="$E[0m"
   fi
+}
+
+# The app's window is light or dark with the system, and the greys above are picked for a dark one.
+# There the name is in the terminal's own text colour and the quiet parts are that colour, faint.
+embedded_theme() {
+  [ -n "${NO_COLOR:-}" ] && return 0
+  WHITE=$TXT; MUT="$E[39m$E[2m"; DIM2=$MUT; FAINT=$MUT
 }
 
 # Gradient on the █ blocks, a darker tone on the ╔═╝ "shadow" strokes.
@@ -1546,6 +1554,7 @@ fatal() {
   ui_leave
   printf '\n  %s✗%s %s\n  %s%s%s\n' "$BAD" "$RST" "$1" "$MUT" "$2" "$RST"
   any_key "to close"
+  ((EMBEDDED)) && exit 78
   exit 1
 }
 
@@ -1568,7 +1577,8 @@ resize_window() {
 # before anything else happens, and what does not fit is refused rather than guessed at.
 # With OCL_EMBEDDED=1 in the environment the chat runs in the app's own window instead of Terminal:
 # nothing is resized or reopened, the script ends with the tool and with the tool's exit status, and
-# when nothing can be started it says why and ends with status 1, without waiting for a key.
+# when nothing can be started it says why and ends with status 78 (a tool's own failure is never
+# mistaken for that), without waiting for a key.
 check_native() {
   (( $# == 4 || $# == 5 )) || return 1
   case $2 in new|resume|continue) ;; *) return 1 ;; esac
@@ -1603,9 +1613,11 @@ main() {
   umask "$original_mask"
   if [ ! -x "$HELPER" ]; then
     printf 'Missing launcher helper. Run ./build-app.sh in the source folder.\n' >&2
+    ((EMBEDDED)) && exit 78
     exit 1
   fi
   setup_theme; build_banner; setup_greeting
+  ((EMBEDDED)) && embedded_theme
   xcode-select -p >/dev/null 2>&1 && command -v git >/dev/null 2>&1 && HAS_GIT=1
   trap on_int INT
   ((EMBEDDED)) || set_title "$APP_TITLE"   # in the app's window the title is the chat's, see cleanup
@@ -1621,7 +1633,7 @@ main() {
       TOAST=""
     fi
     # A chat that ran in the app's window has ended the script already. This one never started.
-    ((EMBEDDED)) && exit 1
+    ((EMBEDDED)) && exit 78
     if open_app; then exit 0; fi
   elif [ -n "${1:-}" ]; then
     case $1 in

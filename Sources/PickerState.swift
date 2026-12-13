@@ -106,6 +106,8 @@ final class PickerState {
     var columns = NavigationSplitViewVisibility.all
     var terminal = false
     private(set) var chatPlace = ChatPlace.window
+    /// Whether a chat that waits for an answer shows a macOS notification.
+    private(set) var notifications = true
     /// Text sizes that are on their way to the settings file. Until they are there, the file is behind.
     private var fontSaves = 0
     /// The chat that "End this chat?" is asking about.
@@ -233,6 +235,8 @@ final class PickerState {
         let config = store.config
         terminal = store.terminal
         chatPlace = store.chatPlace
+        notifications = store.notifications
+        terminals.setNotifies(notifications)
         if fontSaves == 0 && terminals.fontSize != store.fontSize { terminals.setFontSize(store.fontSize) }
         tool = config["TOOL"] ?? "claude"
         fallback = config["MODEL"] ?? ""
@@ -380,8 +384,9 @@ final class PickerState {
         stage([path], launch: launch)
     }
     /// Items dropped on the window or the app icon. Every folder is listed and the first is selected.
+    /// `aside`: nobody at this window asked for it, so a running chat that is shown stays where it is.
     @discardableResult
-    func open(_ urls: [URL], launch: Bool = false) -> Bool {
+    func open(_ urls: [URL], launch: Bool = false, aside: Bool = false) -> Bool {
         var paths: [String] = []
         for path in urls.compactMap(projectFolder) where !paths.contains(path) { paths.append(path) }
         if paths.isEmpty {
@@ -392,12 +397,14 @@ final class PickerState {
             return false
         }
         // Several folders at once are a list to choose from, not a request to start them all.
-        stage(paths, launch: launch && paths.count == 1)
+        stage(paths, launch: launch && paths.count == 1, aside: aside)
         return true
     }
-    private func stage(_ paths: [String], launch: Bool) {
-        show(.projects)
-        terminals.show(nil)
+    private func stage(_ paths: [String], launch: Bool, aside: Bool = false) {
+        if !aside || terminals.shown?.running != true {
+            show(.projects)
+            terminals.show(nil)
+        }
         search = ""
         staged = paths.map { Project(path: $0) }
         reload()
@@ -432,6 +439,23 @@ final class PickerState {
             do { try await save { try $0.setChatPlace(next) }; chatPlace = next; settingsNotice = "" }
             catch { chatPlace = previous; settingsNotice = explain(error, "Could not save your preference.") }
         }
+    }
+    func setNotifications(_ next: Bool) {
+        let previous = notifications
+        notifications = next
+        terminals.setNotifies(next)
+        enqueue { [self] in
+            do { try await save { try $0.setNotifications(next) }; notifications = next; settingsNotice = "" }
+            catch {
+                notifications = previous
+                terminals.setNotifies(previous)
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+    }
+    /// Shows the chat that a notification was about. Nothing happens when it has been closed since.
+    func showChat(_ id: OpenChat.ID) {
+        if let chat = terminals.chats.first(where: { $0.id == id }) { show(chat, focus: true) }
     }
     func setAppearance(_ style: Appearance) {
         appearance = style
@@ -848,7 +872,8 @@ final class PickerState {
     }
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
-        (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
+        // A question about ending a chat is answered before anything else is started.
+        closeRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         switch command {

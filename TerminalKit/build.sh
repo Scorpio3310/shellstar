@@ -18,7 +18,7 @@ terminal_kit() {
         if ! swift build -c release --package-path "$kit" --scratch-path "$out/scratch" --cache-path "$out/cache" \
                 --config-path "$out/config" --security-path "$out/security" --only-use-versions-from-resolved-file \
                 --product OCLTerminalKit > "$out/build.log" 2>&1; then
-            if [[ ! -f "$checkout/LICENSE" ]] && ! grep -q "Package.resolved" "$out/build.log"; then
+            if [[ ! -f "$checkout/LICENSE" ]] && ! grep -Eq "Package\.resolved|check out revision" "$out/build.log"; then
                 echo "SwiftTerm is not in build/TerminalKit yet and could not be downloaded from GitHub: connect to the network and build again (SwiftPM's own words are in build/TerminalKit/build.log)." >&2
             else
                 cat "$out/build.log" >&2

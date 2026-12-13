@@ -125,6 +125,13 @@ struct Store {
     func setChatPlace(_ place: ChatPlace) throws {
         try locked { try write(place.rawValue + "\n", "chats") }
     }
+    /// Whether a chat that waits for an answer shows a macOS notification. It does, unless the file says off.
+    var notifications: Bool {
+        ((try? read("notifications")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+    }
+    func setNotifications(_ on: Bool) throws {
+        try locked { try write(on ? "on\n" : "off\n", "notifications") }
+    }
     /// The size of the text in the built-in terminal, in points.
     var fontSize: Int {
         Int(((try? read("font-size")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))

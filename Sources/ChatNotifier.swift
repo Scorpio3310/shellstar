@@ -1,0 +1,66 @@
+import AppKit
+import UserNotifications
+
+/// macOS notifications about chats that wait for an answer. Only the app itself has one: a
+/// notification belongs to an app bundle, and the checks and the helper modes run without one.
+@MainActor
+final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
+    /// Someone clicked the notification about this chat.
+    var open: (OpenChat.ID) -> Void = { _ in }
+    private let center: UNUserNotificationCenter
+    private var asked = false
+    private nonisolated static let key = "chat"
+
+    /// Nil where macOS has no notifications to give: outside an app bundle.
+    static func make() -> ChatNotifier? {
+        guard Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+        return ChatNotifier()
+    }
+    private override init() {
+        center = .current()
+        super.init()
+        center.delegate = self
+    }
+
+    /// macOS asks the person once, the first time, and remembers the answer. The badge is asked for
+    /// as well: once an app notifies, macOS shows a number on its Dock icon only with that leave.
+    func ask() {
+        guard !asked else { return }
+        asked = true
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+    /// A request with the same name takes the place of the one before it, so a chat has one notification.
+    func post(_ notice: ChatNotice) {
+        let content = UNMutableNotificationContent()
+        content.title = notice.project
+        content.subtitle = notice.subtitle
+        content.body = notice.body
+        content.sound = notice.sound ? .default : nil
+        content.userInfo = [ChatNotifier.key: notice.id.uuidString]
+        center.add(UNNotificationRequest(identifier: notice.id.uuidString, content: content, trigger: nil))
+    }
+    func withdraw(_ id: OpenChat.ID) {
+        center.removePendingNotificationRequests(withIdentifiers: [id.uuidString])
+        center.removeDeliveredNotifications(withIdentifiers: [id.uuidString])
+    }
+    /// The chats end with the app, and what was said about them goes with it.
+    func clear() {
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+    }
+
+    // MARK: UNUserNotificationCenterDelegate. macOS calls these off the main actor.
+
+    /// The app is in front and shows another chat, or a project: the notification still appears.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let text = response.notification.request.content.userInfo[ChatNotifier.key] as? String,
+              let id = UUID(uuidString: text) else { return }
+        await MainActor.run { self.open(id) }
+    }
+}

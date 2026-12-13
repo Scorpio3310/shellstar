@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3
+
+- Chats open in the app's own window. A built-in terminal runs Claude Code beside the project list, and **Open Chats** in the sidebar lists every chat that is open, so several can run at once. **Settings › Open Chats In › Terminal** keeps the old way.
+- The app tells you when a chat waits for you. Claude Code reports what it is doing to the terminal, and when it asks for permission, has a question or finishes in a chat you are not looking at, the chat gets a bell and says what it waits for, the Dock icon bounces and counts the waiting chats, and macOS shows a notification that opens the chat. **Settings › Notify When a Chat Is Waiting** turns the notifications off.
+- A chat's mark shows whether Claude Code runs, works, waits, has ended or has failed. An ended chat stays on screen with **Resume**, **New Chat** and **Close** under it.
+- Closing a running chat, closing the window and quitting ask first, and leave no process behind.
+- In a chat: Shift+Return for a new line, Option for the characters of your keyboard layout, files dropped as paths, links that open, find (⌘F), text size (⌘+, ⌘−, ⌘0) and colours that follow the app's appearance.
+- What is printed in a chat cannot read or replace the clipboard, and faint text stays readable in the light and the dark appearance.
+- New shortcuts: ⌘W closes the chat that is shown, ⌥⌘↓ and ⌥⌘↑ show the next and previous chat.
+- Claude Code starts through your login shell (zsh, bash or fish) and no longer needs Terminal or permission to control it.
+- The terminal is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), pinned to an exact revision and linked into the app. The first build downloads it.
+- `Tests/demo.sh` now runs a pretend chat in the window, with `/ask` and `/permit` to try the notifications.
+
 ## 0.2
 
 - **Load** and **Unload** in Model Status, with the memory a model uses or needs against the limit set in oMLX, and a time estimate while it loads. Unloading asks first when oMLX is answering a request.

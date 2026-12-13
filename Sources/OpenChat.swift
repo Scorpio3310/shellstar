@@ -23,6 +23,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private(set) var title = ""
     /// A bell or a notification arrived while nobody was looking.
     var attention = false
+    /// Why it asked for attention. Nil while it has no mark.
+    var call: ChatCall?
+    /// What the program says it is doing, when it says so. Claude Code does.
+    private(set) var activity: ChatActivity?
     /// Why nothing could be started, when nothing could.
     private(set) var failure = ""
     /// The terminal. A run of the chat has one view from start to end, whatever the window shows meanwhile.
@@ -32,9 +36,13 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored private var leader: ProcessEntry?
     /// What an ended run left running, such as a server that the tool started in the background.
     @ObservationIgnored private var leftovers: [ProcessEntry] = []
+    /// Stands between the terminal and the clipboard. The view does not keep it alive.
+    @ObservationIgnored private var gate: TerminalGate?
     @ObservationIgnored private var observation: TerminalOscObservation?
-    /// A bell or a notification escape arrived.
-    @ObservationIgnored var signalled: (OpenChat) -> Void = { _ in }
+    /// A bell, a notification escape or a status report says that the chat wants the person.
+    @ObservationIgnored var signalled: (OpenChat, ChatCall) -> Void = { _, _ in }
+    /// The program went back to work by itself, so it no longer waits for anyone.
+    @ObservationIgnored var calmed: (OpenChat) -> Void = { _ in }
     @ObservationIgnored var ended: (OpenChat) -> Void = { _ in }
     @ObservationIgnored var bell: (LocalProcessTerminalView) -> Void = { $0.playDefaultBell() }
 
@@ -53,24 +61,29 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, mode: ChatMode = .new, phase: Phase, title: String = "",
-                      attention: Bool = false) -> OpenChat {
+                      attention: Bool = false, call: ChatCall? = nil) -> OpenChat {
         let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, fontSize: TerminalFont.standard, theme: .light)
         chat.phase = phase
         chat.title = TerminalText.plain(title)
         chat.attention = attention
+        chat.call = call
         return chat
     }
 
+    /// The launcher script's exit status when it could start nothing.
+    static let unstarted: Int32 = 78
     var running: Bool { phase == .running }
     var over: Bool { if case .ended = phase { true } else { false } }
-    /// The second line of the chat's row.
-    var subtitle: String { title.isEmpty ? mode.label : title }
+    /// The second line of the chat's row. A chat that waits says what it waits for.
+    var subtitle: String { attention ? (call ?? ChatCall()).line : title.isEmpty ? mode.label : title }
     /// What the bar under an ended chat says.
     var outcome: String {
         guard case .ended(let code) = phase else { return "" }
         if !failure.isEmpty { return failure }
         switch code {
         case 0: return "Chat ended"
+        // The launcher script started nothing, and has said why in the terminal.
+        case OpenChat.unstarted: return "The chat could not be started"
         // The shell found nothing to run, or was not allowed to run it.
         case let code? where [126, 127].contains(code): return "The chat could not be started (code \(code))"
         case let code?: return "Claude Code quit with an error (code \(code))"
@@ -78,7 +91,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
     }
     var status: String {
-        attention ? "Needs attention" : over ? "Ended" : phase == .starting ? "Starting" : "Running"
+        attention ? "Needs attention" : over ? "Ended" : phase == .starting ? "Starting"
+            : activity == .working ? "Working" : "Running"
     }
 
     private static func makeView(fontSize: Int) -> LocalProcessTerminalView {
@@ -90,15 +104,22 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // Option with an arrow stays Meta: Claude Code moves by word with it.
         view.optionAsMetaKey = false
         view.optionAsMetaKeyForFunctionalKeys = true
+        // A program picks its colours for a dark terminal or a light one without knowing which this is.
+        // Text that would be too faint on this background is drawn just dark or light enough to read.
+        view.minimumContrastRatio = 4.5
         return view
     }
     private func adopt(_ view: LocalProcessTerminalView, theme: TerminalTheme) {
         view.processDelegate = self
+        // Left to itself, SwiftTerm lets whatever is printed read and replace the clipboard.
+        gate = TerminalGate(view)
+        view.terminalDelegate = gate
         theme.apply(to: view)
         // OSC 9 and 777 arrive as `notificationPosted`. OSC 99 has no callback of its own.
         // The handler runs on a queue of SwiftTerm's, so it only passes the word on.
-        observation = view.observeOscEvents(codes: [99]) { [weak self] _ in
-            Task { @MainActor in self?.signal() }
+        observation = view.observeOscEvents(codes: [99]) { [weak self] event in
+            let text = TerminalNote.kitty(event.payload)
+            Task { @MainActor in self?.signal(ChatCall(text: text)) }
         }
     }
 
@@ -107,7 +128,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard phase == .starting, let launch else { return }
         self.launch = nil
         view.startProcess(executable: launch.executable, args: launch.arguments,
-                          environment: launch.environment, currentDirectory: launch.directory)
+                          environment: launch.environment, currentDirectory: launch.start)
         let pid = view.process.shellPid
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)
@@ -141,6 +162,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         title = ""
         failure = ""
         attention = false
+        call = nil
+        activity = nil
         phase = .starting
         view = OpenChat.makeView(fontSize: fontSize)
         adopt(view, theme: theme)
@@ -161,6 +184,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         leader = nil
         leftovers = []
         if !over { phase = .ended(nil) }
+        activity = nil
         observation?.cancel()
         observation = nil
         view.processDelegate = nil
@@ -186,7 +210,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         view.send([0x0A])
         return true
     }
-    private func signal() { signalled(self) }
+    private func signal(_ call: ChatCall = ChatCall()) { signalled(self, call) }
 
     // MARK: LocalProcessTerminalViewDelegate. SwiftTerm calls these on the main actor.
 
@@ -200,10 +224,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         guard source === view, phase == .running else { return }
         // The shell has just been collected, so its number still names its group and its session.
-        if let leader { leftovers = ProcessTree.members(of: leader.pid, in: ProcessTree.table()) }
+        if let leader { leftovers = ProcessTree.left(by: leader, in: ProcessTree.table()) }
         leader = nil
         // A program that was killed has put nothing back, and the terminal stays to be read.
         view.feed(text: TerminalReset.sequence(alternate: view.terminalInputStateSnapshot()?.isAlternateBuffer ?? false))
+        activity = nil
         phase = .ended(exitCode)
         ended(self)
     }
@@ -218,6 +243,23 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     func notificationPosted(source: LocalProcessTerminalView, title: String, body: String) {
         guard source === view else { return }
-        signal()
+        signal(ChatCall(text: TerminalNote.text(title: title, body: body)))
+    }
+    /// Claude Code reports what it is doing. Waiting for an answer and finishing are worth telling
+    /// the person. Going back to work takes the mark away again: nothing is waiting any more.
+    func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
+        guard source === view, running else { return }
+        let next = ChatActivity.of(records.map {
+            ChatActivity.Report(id: $0.id, state: $0.state.rawValue, kind: $0.kind?.rawValue, message: $0.message ?? $0.title)
+        })
+        guard next != activity else { return }
+        let before = activity
+        activity = next
+        switch next {
+        case .waiting(let call): signal(call)
+        case .done where before == .working: signal(.done)
+        case .working: calmed(self)
+        default: break
+        }
     }
 }

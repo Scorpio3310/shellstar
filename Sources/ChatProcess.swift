@@ -103,8 +103,11 @@ struct ChatLaunch: Equatable, Sendable {
     let executable: String
     let arguments: [String]
     let environment: [String]
-    /// The project folder, which the chat starts in.
+    /// The project folder, which the tool is started in.
     let directory: String
+    /// Where the shell and the launcher script start: the home folder, as in Terminal. Only the tool
+    /// enters the project, so nothing in a project folder runs before the tool asks whether to trust it.
+    let start: String
 
     /// The checks are the ones the hand-off to Terminal makes, and the ones the script makes itself.
     static func make(mode: ChatMode, path: String, model: String, session: String? = nil,
@@ -116,20 +119,29 @@ struct ChatLaunch: Equatable, Sendable {
         guard folder(path) else { throw LauncherError.missing }
         let command = [script, "--native", mode.rawValue, path, model] + (session.map { [$0] } ?? [])
         let values = ChatEnvironment.make(setup.environment, version: setup.release)
+        let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
-                          environment: ChatEnvironment.list(values), directory: path)
+                          environment: ChatEnvironment.list(values), directory: path, start: home)
     }
 }
 
 /// Text that a program in the terminal chose: a window title, a notification. It is shown as plain
 /// text and never interpreted.
 enum TerminalText {
+    /// How many combining marks one character keeps.
+    static let marks = 4
     /// One line without control or formatting characters, cut to `limit` characters.
     static func plain(_ text: String, limit: Int = 80) -> String {
-        var result = "", count = 0, space = false
+        var result = "", count = 0, space = false, marks = 0
         // A title of any length costs no more than this to clean.
         for scalar in text.unicodeScalars.prefix(limit * 16 + 256) {
-            switch scalar.properties.generalCategory {
+            let category = scalar.properties.generalCategory
+            // A letter may carry a few marks. Hundreds of them make a tower that is drawn over the rows around it.
+            if [.nonspacingMark, .spacingMark, .enclosingMark].contains(category) {
+                marks += 1
+                if marks > TerminalText.marks { continue }
+            } else { marks = 0 }
+            switch category {
             case .control, .lineSeparator, .paragraphSeparator, .spaceSeparator:
                 space = !result.isEmpty
                 continue
@@ -149,6 +161,81 @@ enum TerminalText {
     }
 }
 
+/// What a program says when it asks for attention with a notification escape. Like a title, the
+/// text is the program's own and is only ever shown as plain text.
+enum TerminalNote {
+    static let limit = 160
+    /// OSC 9 carries a body alone. OSC 777 carries a title as well, which is usually the program's name.
+    static func text(title: String, body: String) -> String {
+        let body = TerminalText.plain(body, limit: limit)
+        return body.isEmpty ? TerminalText.plain(title, limit: limit) : body
+    }
+    /// OSC 99, as kitty defines it: `metadata ; text`. A notification comes in parts. The title and
+    /// the body are text, and a part is the title unless it says otherwise. Encoded text is left alone.
+    static func kitty(_ payload: [UInt8]) -> String {
+        guard let cut = payload.firstIndex(of: 0x3B) else { return "" }
+        let fields = String(decoding: payload[..<cut], as: UTF8.self).split(separator: ":")
+        let part = fields.first { $0.hasPrefix("p=") } ?? "p=title"
+        guard ["p=title", "p=body"].contains(part), !fields.contains("e=1") else { return "" }
+        return TerminalText.plain(String(decoding: payload[(cut + 1)...].prefix(4096), as: UTF8.self), limit: limit)
+    }
+}
+
+/// Why a chat asks for the person, in words for a notification and for the chat's row.
+struct ChatCall: Equatable, Sendable {
+    /// What happened.
+    var headline = ChatCall.waiting
+    /// What the program said about it, cleaned up. Empty when it only rang the bell.
+    var text = ""
+    static let waiting = "Claude Code is waiting for you"
+    static let done = ChatCall(headline: "Claude Code is done")
+    /// One line that says the most: the program's own words when it gave any.
+    var line: String { text.isEmpty ? headline : text }
+    /// A bell says nothing more than that something happened.
+    var plain: Bool { self == ChatCall() }
+}
+
+/// What a program reports about itself through the terminal (OSC 7501, the program status protocol).
+/// Claude Code says when it works, when it has finished, and when it waits for an answer.
+enum ChatActivity: Equatable, Sendable {
+    case idle, working, done, failed
+    /// It cannot go on without the person: a permission, a question, a sign-in.
+    case waiting(ChatCall)
+
+    /// One report, as the terminal hands it over. `state` and `kind` are the protocol's own words.
+    struct Report: Equatable, Sendable {
+        var id = ""
+        var state: String
+        var kind: String?
+        var message: String?
+    }
+    /// A program may report on several things it runs, such as agents. A chat waits when any of
+    /// them does, works when any of them does, and otherwise is what the program itself says.
+    static func of(_ reports: [Report]) -> ChatActivity? {
+        if let blocked = reports.first(where: { $0.state == "blocked" && $0.id.isEmpty })
+            ?? reports.first(where: { $0.state == "blocked" }) {
+            return .waiting(call(kind: blocked.kind, message: blocked.message))
+        }
+        if reports.contains(where: { $0.state == "working" }) { return .working }
+        switch (reports.first(where: \.id.isEmpty) ?? reports.first)?.state {
+        case "idle": return .idle
+        case "done": return .done
+        case "error": return .failed
+        default: return nil
+        }
+    }
+    /// Claude Code's own words stay as they are: "approve Bash: …", "answer: …".
+    static func call(kind: String?, message: String?) -> ChatCall {
+        let text = TerminalText.plain(message ?? "", limit: TerminalNote.limit)
+        switch kind {
+        case "permission": return ChatCall(headline: "Claude Code asks for permission", text: text)
+        case "question": return ChatCall(headline: "Claude Code has a question", text: text)
+        case "auth": return ChatCall(headline: "Claude Code needs you to sign in", text: text)
+        default: return ChatCall(text: text)
+        }
+    }
+}
+
 /// Files and folders dropped on the terminal are typed as paths, written as Terminal.app writes them.
 enum DroppedPaths {
     private static let plain = CharacterSet(charactersIn:
@@ -162,10 +249,18 @@ enum DroppedPaths {
         }
         return result
     }
-    /// The paths with a space after each, so that the next word can follow. A name with a control
-    /// character in it cannot be typed safely and is left out.
+    /// A name that can be typed as it is. A control character or a line break would be acted on by
+    /// the terminal, and a mark that turns the direction of the text makes a path read as another one.
+    /// Other invisible characters are part of ordinary names, such as the joiner inside an emoji.
+    static func typable(_ path: String) -> Bool {
+        !path.isEmpty && !path.unicodeScalars.contains {
+            [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) || $0.properties.isBidiControl
+        }
+    }
+    /// The paths with a space after each, so that the next word can follow. A name that cannot be
+    /// typed safely is left out.
     static func text(_ urls: [URL]) -> String {
-        urls.filter(\.isFileURL).map(\.path).filter(printable).map { quoted($0) + " " }.joined()
+        urls.filter(\.isFileURL).map(\.path).filter(typable).map { quoted($0) + " " }.joined()
     }
 }
 

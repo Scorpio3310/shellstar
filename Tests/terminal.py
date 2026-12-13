@@ -1,6 +1,7 @@
 """Run the real Terminal menu in a disposable PTY without launching oMLX or Claude."""
 from pathlib import Path
 from urllib.parse import quote
+import base64
 import fcntl
 import json
 import os
@@ -16,6 +17,11 @@ import time
 import unicodedata
 
 import plistlib
+
+# A shell that runs this in the background without job control hands SIGINT and SIGQUIT down as
+# ignored, and every program started here would inherit that. The checks send both, so they are put back.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = plistlib.loads((ROOT / "Info.plist").read_bytes())["CFBundleShortVersionString"]
@@ -630,7 +636,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
 
     # What cannot start says why and ends at once. stop() fails when the script waits for a key.
     count = launches()
-    def refused(*words, code=1):
+    def refused(*words, code=78):
         stop(code)
         text = quiet()
         assert all(word in text for word in words), text
@@ -656,7 +662,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     chat("new", str(one), "Qwen4")
     refused("group or others can write")
     (config/"config").chmod(0o644)
-    print("PASS  There, what cannot start says why and ends with status 1 without waiting for a key")
+    print("PASS  There, what cannot start says why and ends with status 78 without waiting for a key")
     (root/"offline").touch()
     chat("new", str(one), "Qwen4")
     wait_for("Start it now?")
@@ -938,6 +944,9 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     assert raw.count(b"\a\x1b]9;Pretend chat: answer 1 is complete\a") == 1
     titles = re.findall(rb"\x1b\]0;([^\a]*)\a", raw)
     assert [title.decode() for title in titles] == ["✳ Pretend chat", "⠂ Pretend: hello", "✳ Pretend: hello"], titles
+    # It also says what it is doing the way Claude Code does, through the program status protocol.
+    said_status = lambda: [report.decode() for report in re.findall(rb"\x1b\]7501;([^\a]*)\a", raw)]
+    assert said_status() == ["state=idle:app=claude-code", "state=working:app=claude-code", "state=done:app=claude-code"], said_status()
     print("PASS  The pretend chat draws its box, answers a sent line word by word in colour, renames the window and rings")
 
     press("a\x1b[13;2ub\nc", "c")
@@ -955,6 +964,24 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     assert any("You sent 7 characters on 2 lines." in line for line in box(24, 80)[1])
     print("PASS  There Shift+Return and Ctrl+J begin a new line, and a paste goes in as one piece without being sent")
 
+    # A pretend question and a pretend permission: three seconds of work, then the chat waits for Return.
+    for word, kind, message, shown in (("/ask", "question", "answer: Which colour should the note use? (Red · Blue)", "Which colour should the note use?"),
+                                       ("/permit", "permission", "approve Bash: echo pretend > note.txt", "Run echo pretend > note.txt?")):
+        before = len(said_status())
+        began = time.monotonic()
+        press(word + "\r", "state=blocked")
+        waited = time.monotonic() - began
+        settle()
+        blocked = f"state=blocked:app=claude-code:kind={kind}:msg=" + base64.b64encode(message.encode()).decode()
+        assert said_status()[before:] == ["state=working:app=claude-code", blocked] and 2.5 < waited < 6, (said_status()[before:], waited)
+        typed, said, state = box(24, 80)
+        assert any(shown in line for line in said) and "Return answers" in state[0], (said[-4:], state)
+        rings = raw.count(b"\x1b]9;")
+        press("\r", "\x1b]9;")
+        settle()
+        assert said_status()[before + 2:] == ["state=working:app=claude-code", "state=done:app=claude-code"] and raw.count(b"\x1b]9;") == rings + 1
+    print("PASS  /ask and /permit work for three seconds, then report a question or a permission and wait for Return")
+
     # A terminal wraps its rows anew when its width changes, so the chat writes everything again.
     again = b"\x1b[H\x1b[2J\x1b[3J"
     for rows, columns in ((16, 50), (6, 20), (30, 100)):
@@ -963,7 +990,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
         settle()
         typed, said, state = box(rows, columns, again)
         assert typed == [" >"] and f"{columns}×{rows}" in state[0] and len(state) == 1, (typed, state)
-        assert sum("You sent" in line for line in said) == 3 and said[-1] == "", said
+        assert sum("You sent" in line for line in said) == 5 and said[-1] == "", said
     for rows, columns in ((5, 19), (2, 6), (1, 1), (24, 80)):  # too small for a box, and back
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         wait_for("\x1b[3J")
@@ -978,6 +1005,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     press("/exit\r")
     after = stop()
     assert raw.endswith(b"\x1b[<u\x1b[?2004l\x1b[0m\x1b[?2026l") and after[3] & termios.ECHO and after[3] & termios.ICANON
+    assert said_status()[-1] == "state=clear" and said_status().count("state=clear") == 1, said_status()[-3:]
     print("PASS  /long fills the terminal's history with 300 numbered lines, and /exit puts the terminal back")
 
     for own, earlier in (((), None), (("--","--continue"), "Continuing the last pretend chat."),

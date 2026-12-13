@@ -128,7 +128,7 @@ enum LauncherWindow {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-    private static let show = Notification.Name("local.omlx-claude-launcher.show-window")
+    static let show = Notification.Name("local.omlx-claude-launcher.show-window")
     private let forceWindow: Bool
     private var opened = false
     private var window: NSWindow?
@@ -139,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var asked: [String] = []
     private var watch: NSKeyValueObservation?
     private let state: PickerState
+    /// macOS notifications about chats that wait. Nil outside the app's own bundle.
+    private let notifier = ChatNotifier.make()
     /// How long quitting waits for a change that is still being saved. One save gives up on a held lock after two seconds.
     var grace = Duration.seconds(3)
     /// The wait in `leave` is over, so the quit that follows is not to wait again.
@@ -175,6 +177,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.quit = { [weak self] in self?.leave() }
         state.closeWindow = { [weak self] in self?.window?.performClose(nil) }
         state.terminals.makeRoom = { [weak self] in self?.makeRoom() }
+        if let notifier {
+            state.terminals.effects.prepare = { notifier.ask() }
+            state.terminals.effects.notify = { notifier.post($0) }
+            state.terminals.effects.withdraw = { notifier.withdraw($0) }
+            notifier.open = { [weak self] in self?.reveal($0) }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -270,11 +278,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         front(window, false)
         renew()
     }
+    /// Someone clicked the notification about a chat: the window comes forward and shows it.
+    private func reveal(_ chat: OpenChat.ID) {
+        if window == nil { present(force: true, launch: false) } else { showWindow() }
+        state.showChat(chat)
+    }
     @objc private func summoned(_ note: Notification) {
         showWindow()
-        // Any process can post this, so the folders are only listed and selected. Starting a chat stays with the person.
+        // Any process can post this, so the folders are only listed and selected. Starting a chat stays with
+        // the person, and a chat that is shown keeps the window and the keyboard: what is being typed into it
+        // must not turn into commands for the list.
         if let paths = note.userInfo?["folders"] as? [String], !paths.isEmpty {
-            state.open(paths.map { URL(fileURLWithPath: $0) })
+            state.open(paths.map { URL(fileURLWithPath: $0) }, aside: true)
         }
     }
     /// Another copy already shows the window for these settings. Bring it forward and leave.
@@ -304,11 +319,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         settings?.makeKeyAndOrderFront(nil)
     }
+    /// Another window of the app that has the keyboard, such as Settings or About. Command-W closes that
+    /// one, and not the chat in the window behind it. A sheet or an alert is not a window to close.
+    static func aside(key: NSWindow?, main: NSWindow?) -> NSWindow? {
+        guard let key, key !== main, key.sheetParent == nil, key.styleMask.contains(.closable) else { return nil }
+        return key
+    }
     @objc func run(_ sender: NSMenuItem) {
-        if let command = Command(rawValue: sender.tag) { state.perform(command) }
+        guard let command = Command(rawValue: sender.tag) else { return }
+        if command == .close, let other = Self.aside(key: NSApp.keyWindow, main: window) { other.performClose(nil); return }
+        state.perform(command)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard item.action == #selector(run(_:)), let command = Command(rawValue: item.tag) else { return true }
+        if command == .close, Self.aside(key: NSApp.keyWindow, main: window) != nil {
+            item.title = command.title
+            return true
+        }
         item.title = state.title(command)
         return state.enabled(command)
     }
@@ -348,6 +375,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func settle() async {
         await state.terminals.closeAll()
         _ = await state.finished(within: grace)
+        // A launch that was on its way when the app was asked to go has opened its chat meanwhile.
+        await state.terminals.closeAll()
     }
     /// Whether the app may go: no chat is running in the window, or the person agrees to end them.
     private func agreed() -> Bool { state.terminals.quitQuestion.map(confirm) ?? true }
@@ -372,4 +401,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Edit > Undo then names and restores a project that was removed from the list.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// The chats are gone with the app, and so is what was said about them.
+    func applicationWillTerminate(_ notification: Notification) { notifier?.clear() }
 }

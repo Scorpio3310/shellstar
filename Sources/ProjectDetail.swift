@@ -281,6 +281,8 @@ struct SettingsView: View {
                         }
                     }
                     .help("This Window runs Claude Code beside the project list. Terminal hands the chat to Terminal and quits.")
+                    Toggle("Notify When a Chat Is Waiting", isOn: Binding(get: { state.notifications }, set: state.setNotifications))
+                        .help("Shows a notification when Claude Code asks for permission, has a question or has finished in a chat that you are not looking at. The mark in the sidebar and the number on the Dock icon show either way.")
                     Picker("Launcher", selection: Binding(get: { state.terminal }, set: state.setMode)) {
                         Text("Project Window").tag(false)
                         Text("Terminal Menu").tag(true)

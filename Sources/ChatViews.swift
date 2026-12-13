@@ -47,6 +47,7 @@ struct OpenChatRow: View {
             Image(systemName: code == 0 ? "checkmark.circle" : "exclamationmark.circle")
         } else if chat.running {
             Image(systemName: "circle.fill").font(.caption2).foregroundStyle(Self.running)
+                .symbolEffect(.pulse, isActive: chat.activity == .working)
         } else {
             Image(systemName: "circle.dotted")
         }

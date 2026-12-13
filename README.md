@@ -1,8 +1,8 @@
 # Claude × oMLX launcher
 
-A small native macOS app that starts [Claude Code](https://claude.com/claude-code) against the local models served by [oMLX](https://github.com/jundot/omlx). Pick a project folder, pick a model, press Return. Claude Code opens in Terminal, in that folder, talking to your own Mac instead of the cloud.
+A small native macOS app that starts [Claude Code](https://claude.com/claude-code) against the local models served by [oMLX](https://github.com/jundot/omlx). Pick a project folder, pick a model, press Return. Claude Code opens right in the window, in that folder, talking to your own Mac instead of the cloud.
 
-![The quick window with a project, its model and its recent chats](docs/images/quick-window.png)
+![A chat running in the window, with the open chats and the projects beside it](docs/images/built-in-terminal.png)
 
 ## What it does
 
@@ -10,6 +10,8 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 - Shows the context window Claude Code will get, the memory the model needs, and how fast it has been answering.
 - Loads a model ahead of time and unloads it when you need the memory back.
 - Starts a new chat, continues the last one, or resumes any earlier chat in that folder.
+- Runs the chats in its own window, several at a time, each in a built-in terminal. Terminal.app is still there if you prefer it.
+- Tells you when Claude Code asks for permission, has a question or has finished in a chat you are not looking at: a mark in the sidebar, a number on the Dock icon and a notification.
 - Shows the git branch of the folder and how many uncommitted changes it has.
 - Offers the same launcher as a keyboard-driven Terminal menu, if you prefer that.
 
@@ -19,8 +21,8 @@ It is a launcher. oMLX runs the models and Claude Code does the work. This app o
 
 - An Apple silicon Mac with macOS 27.
 - [oMLX](https://github.com/jundot/omlx) installed in Applications, with at least one model that has a context window of 48K or more.
-- Claude Code available as `claude` in the Terminal login shell.
-- To build: Xcode 27. The Command Line Tools alone are not enough, because only Xcode can compile the app icon.
+- Claude Code available as `claude` in your login shell (zsh, bash or fish).
+- To build: Xcode 27. The Command Line Tools alone are not enough, because only Xcode can compile the app icon. The first build downloads [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), the terminal the chats run in, from GitHub. Later builds work offline.
 
 ## Build and install
 
@@ -38,6 +40,8 @@ The app lands in `build/Claude-oMLX-<version>.app`. Open it from there or drag i
 
 Choose a folder with **Open Folder…**, or drop one on the window or on the app icon. Press **Return** and pick a model the first time. The launcher remembers that model for the folder.
 
+![The window with a project, its model and its recent chats](docs/images/quick-window.png)
+
 | Action | Quick window | Terminal menu |
 | --- | --- | --- |
 | New chat | Return or ⌘N | Return |
@@ -49,13 +53,32 @@ Choose a folder with **Open Folder…**, or drop one on the window or on the app
 | Pin or unpin | F or ⌘D | F |
 | Show in Finder | O | O |
 | Open in your editor | E | E |
-| Filter | ⌘F or / | B, then type |
+| Close the chat that is shown | ⌘W | |
+| Show the next or previous open chat | ⌥⌘↓ or ⌥⌘↑ | |
+| Bigger, smaller or default text in chats | ⌘+, ⌘− or ⌘0 | |
+| Filter, or find in the chat that is shown | ⌘F or / | B, then type |
 | Undo a removal | U or ⌘Z | U |
 | Settings | ⌘, | , |
 | Switch to the other interface once | Terminal button in the toolbar | G |
 | More commands | The menu bar, or right-click a project | ? |
 
-The single-letter keys work while no text field has the focus. Every command is also in the menu bar.
+The single-letter keys work while neither a text field nor a chat has the keyboard. Every command is also in the menu bar.
+
+### Chats in the window
+
+A chat opens in the window, beside the project list, and is listed under **Open Chats** until you close it. You can run several at once and switch between them, or go back to a project and start another.
+
+- The mark before a chat says how it is doing: a green dot while Claude Code runs (it pulses while Claude Code works), a bell when the chat waits for you, a tick when it has ended and an exclamation mark when it ended with an error.
+- When Claude Code asks for permission, has a question or finishes while you are looking at something else, the chat gets the bell and says what it waits for. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. macOS asks once whether the app may notify. **Settings › Notify When a Chat Is Waiting** turns the notifications off. The bell and the number stay.
+
+  ![A notification about a chat that asks for permission, with its bell in the sidebar and the number on the Dock icon](docs/images/chat-waiting.png)
+
+- Under a chat that has ended, **Resume** continues the folder's last conversation in the same place, **New Chat** starts an empty one, and **Close** removes the chat from the list. The conversation itself stays saved either way.
+- Closing a running chat, closing the window and quitting all ask first, because they stop Claude Code. Nothing is lost: resume the conversation later.
+- The terminal behaves like the one you know. Shift+Return starts a new line, Option types the characters of your keyboard layout (`@`, `[`, `{` and so on), Option with an arrow moves by word, ⌘C and ⌘V copy and paste, and a file dropped on the chat is typed as its path. Faint text is drawn dark or light enough to read in both appearances.
+- Claude Code starts through your login shell, as it does in Terminal, so it sees the same `PATH` and environment.
+
+To keep using Terminal.app for chats, choose **Settings › Open Chats In › Terminal**. The launcher then hands each chat to Terminal and quits, as it did before version 4.
 
 ### New chat, Continue and Resume
 
@@ -104,11 +127,16 @@ Under the folder path the window shows the current branch and the number of unco
 - If the file with the saved models cannot be read, the launcher starts with an empty list, keeps the damaged file next to it as `project-models.damaged-<time>.json` and says so once.
 - The context window is the smallest one among the selected model and the Opus, Sonnet and Haiku models configured in oMLX, because Claude Code applies one limit to the whole session. An unloaded model may get a smaller window once it loads, so the number is an estimate until then.
 - The Terminal menu reads `~/.config/omlx-claude-launcher/config`, which is a shell file. Only use a config you wrote or trust. The menu refuses a config that belongs to another user or that others can write to.
+- A chat in the window is a program of this app as far as macOS is concerned. When Claude Code or a tool it runs first reaches for your Documents, Desktop or Downloads folder, the camera, your contacts and the like, macOS asks on behalf of **Claude oMLX**. What you allowed Terminal does not carry over.
+- What is printed in a chat cannot read or replace the clipboard. Only you copy and paste.
+- The app learns that a chat waits from what Claude Code tells its terminal (the program status protocol, and a bell or a notification escape from other tools). The notification shows those words, such as the command that needs approval. It is made on your Mac and sent nowhere.
 - What Claude Code, its tools and your project scripts connect to is up to them.
 
 ## Development
 
-The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is no Xcode project and no package dependency. The Terminal menu is one bash script, `Claude-oMLX.command`, that also works on its own.
+The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is no Xcode project. The one dependency is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the built-in terminal. It is pinned to an exact revision in `TerminalKit/Package.resolved`, built into `build/TerminalKit` and linked statically, and a pin that no longer matches stops the build. The Terminal menu is one bash script, `Claude-oMLX.command`, that also works on its own.
+
+The build signs the app for local use. Set `OCL_SIGN_IDENTITY` to the name of a signing identity to sign with that instead.
 
 ```bash
 ./Tests/run.sh
@@ -120,23 +148,25 @@ builds the app, checks the signature, and tests model limits, storage, chat disc
 ./Tests/demo.sh
 ```
 
-opens the built app with example projects, chats and a pretend oMLX server. The screenshots above come from it.
+opens the built app with example projects, chats and a pretend oMLX server. A chat started there is a pretend one as well: it answers with canned text, and `/ask` and `/permit` make it wait for you the way Claude Code does. The screenshots above come from it.
 
 Layout:
 
 | Path | Contents |
 | --- | --- |
-| `Sources/` | The app: window, model catalog, chat discovery, storage |
+| `Sources/` | The app: window, built-in terminal, model catalog, chat discovery, storage |
+| `TerminalKit/` | The package that pins and builds SwiftTerm |
 | `Claude-oMLX.command` | The Terminal menu, and the script that starts Claude Code |
 | `Tests/` | Checks, the off-screen renderer and the demo |
 | `AppIcon.icon` | The icon as an Icon Composer document. The build compiles it |
 | `docs/how-it-works.md` | What `omlx launch claude` does and how the context window is chosen |
+| `THIRD-PARTY-NOTICES.md` | The licence of SwiftTerm, which every built app also carries |
 
 The version lives in `Info.plist`. `Claude-oMLX.command` repeats it, and the build stops if the two differ.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The licence covers this project's code, not the Claude Code logo used in the app icon, which belongs to Anthropic.
+MIT. See [LICENSE](LICENSE). The licence covers this project's code, not the Claude Code logo used in the app icon, which belongs to Anthropic. SwiftTerm is MIT as well. Its notice is in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Not affiliated
 

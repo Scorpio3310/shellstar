@@ -25,7 +25,9 @@ final class TerminalContainer: NSView {
         if hosted !== view {
             // Taken out, the other chat's terminal keeps its process and its text, and stops drawing.
             hosted?.removeFromSuperview()
-            view.autoresizingMask = [.width, .height]
+            // Only `place` sizes it. Left to resize itself with this view, a terminal that comes back
+            // would grow with it from nothing, and its program would be told of two sizes it never has.
+            view.autoresizingMask = []
             addSubview(view)
             hosted = view
         }

@@ -4,7 +4,7 @@ import AppKit
 enum LauncherLayout {
     static let minimum = CGSize(width: 742, height: 482)
     static let standard = CGSize(width: 836, height: 660)
-    static let settings = CGSize(width: 468, height: 366)
+    static let settings = CGSize(width: 468, height: 404)
     /// What a terminal needs to be comfortable: about 110 columns and 36 lines beside the sidebar.
     static let chat = CGSize(width: 1000, height: 680)
 

@@ -7,8 +7,10 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 ## What it does
 
 - Lists the folders you work in, pinned ones first, and remembers a model for each.
-- Shows the context window Claude Code will get and whether the model is loaded.
+- Shows the context window Claude Code will get, the memory the model needs, and how fast it has been answering.
+- Loads a model ahead of time and unloads it when you need the memory back.
 - Starts a new chat, continues the last one, or resumes any earlier chat in that folder.
+- Shows the git branch of the folder and how many uncommitted changes it has.
 - Offers the same launcher as a keyboard-driven Terminal menu, if you prefer that.
 
 It is a launcher. oMLX runs the models and Claude Code does the work. This app only connects the two.
@@ -18,7 +20,7 @@ It is a launcher. oMLX runs the models and Claude Code does the work. This app o
 - An Apple silicon Mac with macOS 27.
 - [oMLX](https://github.com/jundot/omlx) installed in Applications, with at least one model that has a context window of 48K or more.
 - Claude Code available as `claude` in the Terminal login shell.
-- To build: Xcode 27 or its Command Line Tools.
+- To build: Xcode 27. The Command Line Tools alone are not enough, because only Xcode can compile the app icon.
 
 ## Build and install
 
@@ -38,17 +40,22 @@ Choose a folder with **Open Folder…**, or drop one on the window or on the app
 
 | Action | Quick window | Terminal menu |
 | --- | --- | --- |
-| New chat | Return | Return |
-| Continue the last chat | C | C |
-| Resume an earlier chat | R, or click a chat | R |
-| Change the model for the folder | M | M |
+| New chat | Return or ⌘N | Return |
+| Continue the last chat | C or ⇧⌘N | C |
+| Resume an earlier chat | R or ⇧⌘O, or click a chat | R |
+| Change the model for the folder | M or ⌘K | M |
+| Load or unload the model | L or ⌘L | |
 | Choose a folder | N or ⌘O | N |
-| Pin or unpin | F | F |
+| Pin or unpin | F or ⌘D | F |
 | Show in Finder | O | O |
+| Open in your editor | E | E |
 | Filter | ⌘F or / | B, then type |
+| Undo a removal | U or ⌘Z | U |
 | Settings | ⌘, | , |
 | Switch to the other interface once | Terminal button in the toolbar | G |
-| More commands | Right-click a project | ? |
+| More commands | The menu bar, or right-click a project | ? |
+
+The single-letter keys work while no text field has the focus. Every command is also in the menu bar.
 
 ### New chat, Continue and Resume
 
@@ -69,18 +76,39 @@ Things to know:
 - Claude Code deletes transcripts after 30 days by default. Change `cleanupPeriodDays` in Claude Code's settings to keep them longer.
 - Do not resume the same chat in two windows at once. Both would write to one transcript.
 
+### Models and memory
+
+**Model Status** says where the selected model is:
+
+- **Loaded**, with the memory it uses out of the limit set in oMLX. **Unload** frees that memory.
+- **On disk**, with the memory it needs. **Load** asks oMLX to load it now, so that the first reply does not wait for it, and shows roughly how many seconds are left.
+- **Too large**, when the model needs more memory than oMLX may use.
+
+Unloading stops any reply that is in progress. When oMLX is answering a request, or does not say whether it is, the launcher asks before it unloads.
+
+The row also shows tokens per second once oMLX has measured the model for at least ten seconds over the last seven days. The model list (M) shows the size and speed of every model and the memory in use.
+
+### Git and your editor
+
+Under the folder path the window shows the current branch and the number of uncommitted changes. A new folder counts as one change, whatever it holds. The count needs git from the Command Line Tools or Xcode. The window shows the branch alone without git. It does the same where a true count would mean running the repository's own filters (Git LFS, CRLF conversion and the like), and for a repository that belongs to another user.
+
+**Open in Editor** (E) opens the folder in the app named by `EDITOR_APP` in the config file, else in the first of Cursor, Visual Studio Code, Zed, Nova, Sublime Text and Windsurf that is installed.
+
 ## What stays on your Mac
 
-- The app talks to oMLX on a loopback address only, refuses redirects, and reads the health and model-status endpoints. It does not start, install or configure oMLX.
+- The app talks to oMLX on a loopback address only and refuses redirects and proxies. It reads the health, model-status and server-status endpoints. It asks oMLX to load or unload a model only when you press that button, and starts the oMLX server only when you press **Start oMLX**. It does not install or configure oMLX.
+- For the speed it reads oMLX's usage history, `usage.sqlite3`, read-only. That file holds token counts and timings per hour, not conversations.
+- For the branch and the changes it reads `.git` and runs `git status` with the repository's own hooks, filters and file-system monitor switched off, so that looking at a folder does not run code from it.
 - To list chats it reads the transcripts under `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`). It shows titles and sizes, writes nothing there, and sends nothing anywhere.
-- Its own state is in `~/.config/omlx-claude-launcher`: recent and pinned folders, the model per folder and the chosen interface. Removing a folder from the list leaves the folder itself alone.
+- Its own state is in `~/.config/omlx-claude-launcher`: recent and pinned folders, the model per folder and the chosen interface. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
+- If the file with the saved models cannot be read, the launcher starts with an empty list, keeps the damaged file next to it as `project-models.damaged-<time>.json` and says so once.
 - The context window is the smallest one among the selected model and the Opus, Sonnet and Haiku models configured in oMLX, because Claude Code applies one limit to the whole session. An unloaded model may get a smaller window once it loads, so the number is an estimate until then.
-- The Terminal menu reads `~/.config/omlx-claude-launcher/config`, which is a shell file. Only use a config you wrote or trust.
+- The Terminal menu reads `~/.config/omlx-claude-launcher/config`, which is a shell file. Only use a config you wrote or trust. The menu refuses a config that belongs to another user or that others can write to.
 - What Claude Code, its tools and your project scripts connect to is up to them.
 
 ## Development
 
-The app is plain Swift (SwiftUI and AppKit) compiled with `swiftc`. There is no Xcode project and no package dependency. The Terminal menu is one bash script, `Claude-oMLX.command`, that also works on its own.
+The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is no Xcode project and no package dependency. The Terminal menu is one bash script, `Claude-oMLX.command`, that also works on its own.
 
 ```bash
 ./Tests/run.sh
@@ -101,7 +129,7 @@ Layout:
 | `Sources/` | The app: window, model catalog, chat discovery, storage |
 | `Claude-oMLX.command` | The Terminal menu, and the script that starts Claude Code |
 | `Tests/` | Checks, the off-screen renderer and the demo |
-| `AppIcon.icon`, `Assets/` | The icon, editable and compiled |
+| `AppIcon.icon` | The icon as an Icon Composer document. The build compiles it |
 | `docs/how-it-works.md` | What `omlx launch claude` does and how the context window is chosen |
 
 The version lives in `Info.plist`. `Claude-oMLX.command` repeats it, and the build stops if the two differ.

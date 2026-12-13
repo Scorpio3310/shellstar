@@ -94,6 +94,16 @@ final class FakeServer: Sendable {
     }
 }
 
+/// The application object of the checks. It cannot quit, answer a quit or show in the Dock: it writes down
+/// what it was asked instead, so that the app delegate can be tried as it runs in the app.
+final class TestApp: NSApplication {
+    var quits = 0
+    var replies: [Bool] = []
+    override func terminate(_ sender: Any?) { quits += 1 }
+    override func reply(toApplicationShouldTerminate shouldTerminate: Bool) { replies.append(shouldTerminate) }
+    override func setActivationPolicy(_ activationPolicy: NSApplication.ActivationPolicy) -> Bool { true }
+}
+
 @main
 @MainActor
 struct Tests {
@@ -160,6 +170,8 @@ struct Tests {
             try render(Store(temp))
             return
         }
+        // The first to ask decides what the application object is. No check runs the real one.
+        _ = TestApp.shared
         // The checks wait for saves and launches, which finish on the main actor. Keep its run loop turning.
         Task {
             do { try await run(temp) } catch { fatalError("FAILED: \(error)") }
@@ -397,6 +409,12 @@ struct Tests {
         try store.record(two, time:150, limit:2)
         check(try store.projects().last?.time == 200, "Out-of-order completion preserves latest launch")
         do { try store.assign("/bad\npath", model: "test"); fatalError() } catch LauncherError.invalid {}
+        // What `--snapshot` hands the Terminal menu.
+        var told = Terminal.snapshot(result, store)
+        check(told.first == "status\tready\tOnline" && told.contains("model\t\(large)\t1M · Loaded · default\t1\t")
+              && told.contains("model\tmini\t16K · On disk · Requires 48K\t0\t") && told.contains("saved\t\(one)\t\(large)")
+              && told.count == 7 && !told.contains { $0.hasPrefix("notice") || $0.hasPrefix("issue") },
+              "The snapshot lists the status, the models and the saved choices, one tab-separated line each")
 
         // A model file that cannot be parsed, and one that cannot be read at all.
         let broken = Store(temp.appendingPathComponent("broken"))
@@ -409,14 +427,21 @@ struct Tests {
         recovering.reload()
         check(recovering.projects.map(\.path) == [one] && recovering.path == one && recovering.saved.isEmpty
               && recovering.notice.contains("saved models"), "The project list still loads, and says the models could not be read")
+        told = Terminal.snapshot(result, broken)
+        check(told.filter { $0.hasPrefix("notice") } == ["notice\t" + recovering.notice] && !told.contains { $0.hasPrefix("saved") }
+              && told.first == "status\tready\tOnline" && !recovering.notice.contains { $0 == "\t" || $0.isNewline },
+              "The snapshot says the same in one notice line, and still lists the models")
         func setAside() throws -> [String] {
             try fm.contentsOfDirectory(atPath: broken.dir.path).filter { $0.hasPrefix("project-models.damaged-") }.sorted()
         }
         try broken.assign(one, model: large)
         check(try setAside().count == 1 && Data(contentsOf: broken.file(setAside()[0])) == garbage
               && broken.assignments() == [one:large], "A damaged file is set aside before a new one is written")
+        check(!Terminal.snapshot(result, broken).contains { $0.hasPrefix("notice") }
+              && Terminal.snapshot(result, broken).contains("saved\t\(one)\t\(large)"), "Once a model is saved again the notice is gone")
         try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: broken.file(Store.models).path)
-        check(broken.assignments().isEmpty && broken.savedModels() == nil, "An unreadable model file counts as empty")
+        check(broken.assignments().isEmpty && broken.savedModels() == nil
+              && Terminal.snapshot(result, broken).contains("notice\t" + Store.unreadable), "An unreadable model file counts as empty")
         try broken.assign(two, model: "smaller")
         for name in try setAside() { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: broken.file(name).path) }
         check(try setAside().count == 2 && setAside().contains { (try? JSONDecoder().decode([String:String].self,
@@ -505,20 +530,24 @@ struct Tests {
         try fm.createDirectory(at: project, withIntermediateDirectories:false)
         picker.catalog = result
         picker.choose(project.path)
+        var quits = 0
+        picker.quit = { quits += 1 }
         @discardableResult
         func send(_ letter: String, _ code: UInt16 = 0, focus: KeyFocus = .window, voiceOver: Bool = false,
-                  repeated: Bool = false) async -> Bool {
+                  repeated: Bool = false, to other: PickerState? = nil) async -> Bool {
             let event = NSEvent.keyEvent(with:.keyDown, location:.zero, modifierFlags:[], timestamp:0,
                                         windowNumber:0, context:nil, characters:letter, charactersIgnoringModifiers:letter,
                                         isARepeat:repeated, keyCode:code)!
-            let handled = picker.key(event, focus: focus, voiceOver: voiceOver)
-            await picker.settled()
+            let state = other ?? picker
+            let handled = state.key(event, focus: focus, voiceOver: voiceOver)
+            await state.settled()
             return handled
         }
         await send("\r",36)
-        check(picker.pendingLaunch && picker.screen == .models && commands.isEmpty, "First launch waits for model choice")
+        check(picker.pendingLaunch && picker.screen == .models && commands.isEmpty && quits == 0, "First launch waits for model choice")
         await send("\r",36)
-        check(commands.last == ["--native","new",project.path,large], "Quick window Enter launches new chat")
+        check(commands.last == ["--native","new",project.path,large] && quits == 1,
+              "Quick window Enter launches new chat, and the app is done once Terminal has it")
         await send("m")
         await send("",125)
         await send("\r",36)
@@ -624,9 +653,24 @@ struct Tests {
         let spoken = [await send("c", voiceOver: true), await send("m", voiceOver: true), await send("2", voiceOver: true)]
         check(spoken == [false, false, false] && commands.count == 4 && picker.screen == .projects && picker.path == project.path,
               "With VoiceOver on, letters and digits are not commands")
-        await send("\r", 36, repeated: true)
-        await send("c", repeated: true)
-        check(commands.count == 4, "A held key does not start a second chat")
+        let repeats = [await send("\r", 36, repeated: true), await send("c", repeated: true), await send("2", repeated: true),
+                       await send("/", repeated: true)]
+        check(repeats == [true, true, true, true] && commands.count == 4 && picker.path == project.path && !picker.searching,
+              "A held key does not start a second chat, and its repeats are not passed on either")
+        // Page Down, Page Up, Home, End, Tab, Space, Left and Right belong to the list, held or not.
+        var passed: [Bool] = []
+        for (code, text) in [(121, "\u{F72D}"), (116, "\u{F72C}"), (115, "\u{F729}"), (119, "\u{F72B}"), (48, "\t"), (49, " "),
+                             (123, "\u{F702}"), (124, "\u{F703}")] {
+            passed += [await send(text, UInt16(code)), await send(text, UInt16(code), repeated: true)]
+        }
+        check(!passed.contains(true) && commands.count == 4 && picker.path == project.path && picker.screen == .projects,
+              "A held key that is not a command here is passed on, like its first press")
+        picker.search = "De"
+        quits = 0
+        let escapes = [await send("", 53), await send("", 53, repeated: true), await send("", 53, repeated: true)]
+        check(escapes == [true, true, true] && picker.search.isEmpty && quits == 0, "A held Escape clears the search and goes no further")
+        await send("", 53)
+        check(quits == 1, "Escape with nothing left to close quits")
         await send("\r", 36, voiceOver: true)
         check(commands.last == ["--native","new",project.path,large] && commands.count == 5, "Return still starts a chat with VoiceOver on")
         picker.launch("new")
@@ -660,8 +704,22 @@ struct Tests {
         check(!picker.open([URL(string: "https://example.com/project")!]) && picker.path == project.path && picker.notice.isEmpty,
               "A dropped web link is refused and changes nothing")
         check(!picker.open([dangling]) && picker.notice == LauncherError.missing.rawValue, "A dropped item that is gone says so")
+        // A name with a tab or a line break cannot go into the lists, which have one line for each folder.
+        let tabbed = drops.appendingPathComponent("Tab\tbed"), lined = drops.appendingPathComponent("Line\nbreak")
+        for odd in [tabbed, lined] { try fm.createDirectory(at: odd, withIntermediateDirectories: false) }
+        try "x".write(to: lined.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        picker.notice = ""
+        var refusals = [picker.open([tabbed]) ? "" : picker.notice]
+        picker.choose(lined.path)
+        refusals += [picker.notice, picker.open([lined.appendingPathComponent("note.txt")]) ? "" : picker.notice]
+        check(refusals == Array(repeating: LauncherError.unlistable.rawValue, count: 3) && projectFolder(tabbed) == nil
+              && itemFolder(tabbed) == tabbed.path && picker.path == project.path,
+              "A folder whose name has a tab or a line break is refused for that reason, not as missing")
+        picker.choose(drops.appendingPathComponent("gone").path)
+        check(picker.notice == LauncherError.missing.rawValue && picker.path == project.path, "A chosen folder that is gone still says so")
         check(picker.open([note, inner, package, link], launch: true) && picker.path == inner.path
-              && picker.projects.prefix(3).map(\.path) == [inner.path, drops.path, link.path] && commands.count == 6,
+              && picker.projects.prefix(3).map(\.path) == [inner.path, drops.path, link.path] && commands.count == 6
+              && picker.screen == .projects && !picker.pendingLaunch,
               "Several dropped items are all listed, the first is selected, and none is started")
         check(picker.open([package], launch: true) && picker.path == drops.path && picker.screen == .models && picker.pendingLaunch,
               "One item dropped on the icon goes on to launch")
@@ -682,6 +740,37 @@ struct Tests {
         check(picker.highlightedModel == medium, "A digit skips a blocked model")
         await send("\r", 36)
         check(commands.last == ["--native","new",other.path,medium] && commands.count == 7, "Return picks the model and launches")
+
+        // A folder that goes away while the window is open: an unplugged drive, or a folder moved to the Trash.
+        var started = 0, left = 0
+        let fading = PickerState(store: Store(temp.appendingPathComponent("fading")), handoff: { _ in started += 1 }, chats: { _ in sample },
+                                 fetch: { _ in result }, services: inert)
+        fading.quit = { left += 1 }
+        fading.catalog = result
+        let fleeting = [temp.appendingPathComponent("Fleeting"), temp.appendingPathComponent("Fleeting too")]
+        for item in fleeting { try fm.createDirectory(at: item, withIntermediateDirectories: false) }
+        fading.open(fleeting)
+        for item in fleeting {
+            fading.select(Project(path: item.path))
+            fading.pickModel(large)
+            await fading.settled()
+        }
+        // The look at the folders that the reload began is over by now.
+        try await Task.sleep(for: .milliseconds(100))
+        for item in fleeting { try fm.removeItem(at: item) }
+        check(fading.path == fleeting[1].path && fading.available(fading.path) && fading.enabled(.newChat) && fading.enabled(.showInFinder),
+              "A folder that has just gone is not known to be missing yet")
+        await send("o", to: fading)
+        check(fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path) && !fading.enabled(.showInFinder),
+              "Show in Finder for a folder that has vanished says so and marks the folder")
+        fading.select(Project(path: fleeting[0].path))
+        await send("\r", 36, to: fading)
+        check(started == 0 && left == 0 && fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path)
+              && !fading.enabled(.newChat), "A launch for a folder that has vanished starts nothing, says so and marks the folder")
+        fading.notice = ""
+        let ignored = [await send("c", to: fading), await send("o", to: fading)]
+        check(ignored == [true, true] && started == 0 && left == 0 && fading.notice.isEmpty,
+              "Continue and Show in Finder are not tried on a folder that is marked as missing")
 
         // The Terminal menu changes the shared files through its own helper process.
         let outside = Store(temp)
@@ -722,11 +811,22 @@ struct Tests {
         blocked.catalog = result
         blocked.choose(project.path)
         let returned = clock.measure { blocked.pickModel(large); blocked.setMode(true); blocked.edit(Project(path: project.path), remove: false) }
-        check(returned < .milliseconds(100), "Saving never waits for the lock on the main thread")
+        // Each of the three waits its turn and then 300 ms for the lock. Were that wait on the main thread,
+        // this pause could not end before the first of them had failed and said so.
+        try await Task.sleep(for: .milliseconds(50))
+        check(returned < .milliseconds(100) && blocked.busy && blocked.notice.isEmpty && blocked.settingsNotice.isEmpty,
+              "Saving never waits for the lock on the main thread")
         await blocked.settled()
         check(blocked.notice == LauncherError.locked.rawValue && blocked.settingsNotice == LauncherError.locked.rawValue
-              && blocked.modelID == medium && !blocked.terminal && blocked.selected?.pinned == false,
+              && blocked.modelID == medium && !blocked.terminal && blocked.selected?.pinned == false && !blocked.busy,
               "A save that cannot get the lock is reported and changes nothing")
+        // To Terminal and back to Window before the first of the two has failed.
+        blocked.setMode(true)
+        let shown = blocked.terminal
+        blocked.setMode(false)
+        await blocked.settled()
+        check(shown && !blocked.terminal && !store.terminal && blocked.settingsNotice == LauncherError.locked.rawValue,
+              "A change of mode shows at once, and two that are refused leave Settings showing what the file says")
         precondition(flock(holder, LOCK_UN) == 0)
         close(holder)
         blocked.pickModel(large)
@@ -799,6 +899,10 @@ struct Tests {
         picker.apply(Catalog(state: .offline))
         check(!([.newChat, .continueChat, .resume] as [Command]).contains(where: picker.enabled) && picker.enabled(.changeModel)
               && picker.enabled(.openFolder), "Without oMLX no chat can start")
+        picker.notice = ""
+        let offline = [await send("r"), await send("c")]
+        check(offline == [true, true] && picker.screen == .projects && commands.count == 7 && picker.catalog.state == .offline
+              && picker.notice.isEmpty, "R and C do nothing without oMLX, like the menu commands they stand for")
         picker.apply(result)
         picker.tool = "codex"
         check(picker.enabled(.newChat) && !picker.enabled(.continueChat) && !picker.enabled(.resume)
@@ -895,6 +999,256 @@ struct Tests {
         try await models(temp)
         try await repositories(temp)
         try await usage(temp, catalog: result)
+        try await late(temp, catalog: result)
+        try await application(temp, catalog: result)
+    }
+
+    // MARK: Saves that land late
+
+    /// A save lands a moment after it was asked for: within a millisecond as a rule, up to two seconds while
+    /// the Terminal menu's helper holds the lock. Whatever was pressed in between has to stand.
+    static func late(_ temp: URL, catalog: Catalog) async throws {
+        let store = Store(temp.appendingPathComponent("late-settings"))
+        var paths: [String] = []
+        for (index, name) in ["A", "B", "C"].enumerated() {
+            let url = temp.appendingPathComponent("Late/" + name)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            try store.record(url.path, time: 300 - index, limit: 10)
+            paths.append(url.path)
+        }
+        let a = paths[0], b = paths[1], c = paths[2]
+        var commands: [[String]] = []
+        let window = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in catalog },
+                                 services: inert)
+        window.catalog = catalog
+        window.reload()
+        // A key, without waiting for what it started.
+        func press(_ letter: String, _ code: UInt16 = 0) {
+            _ = window.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                            characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code)!)
+        }
+        func project(_ path: String) -> Project { window.projects.first { $0.path == path } ?? Project(path: path) }
+        func listed() -> [String] { window.projects.map(\.path) }
+
+        // F on A, Down to B and M, all before the pin is saved.
+        window.select(project(a))
+        press("f")
+        press("", 125)
+        press("m")
+        await window.settled()
+        check(window.path == b && window.screen == .models && listed().first == a && window.projects[0].pinned,
+              "A pin that lands after the selection moved on leaves it, and the sheet opened since, where they are")
+        press("\r", 36)
+        await window.settled()
+        check(store.assignments() == [b: large] && window.screen == .projects && commands.isEmpty,
+              "Return in that sheet saves the model for the project the sheet is for")
+        window.edit(project(c), remove: false)
+        await window.settled()
+        check(window.path == c && project(c).pinned, "With nothing pressed in between, pinning a row still selects it")
+
+        // A model picked in place, then R before it is saved.
+        window.select(project(a))
+        window.pickModel(medium)
+        press("r")
+        await window.settled()
+        check(window.screen == .chats && window.saved[a] == medium && store.assignments()[a] == medium,
+              "A model that is saved after the chat list opened does not close it")
+        window.show(.projects)
+
+        // Another model for A, then C and Return before it is saved. C has no model, so its sheet opens with a launch pending.
+        window.pickModel(large)
+        window.select(project(c))
+        press("\r", 36)
+        await window.settled()
+        check(window.screen == .models && window.pendingLaunch && window.path == c && store.assignments()[a] == large && commands.isEmpty,
+              "Nor does it close the model sheet of another project, or drop the launch that sheet is for")
+        press("\r", 36)
+        await window.settled()
+        check(commands == [["--native", "new", c, large]] && window.screen == .projects && store.assignments()[c] == large,
+              "That launch then goes on with the model picked in the sheet")
+        window.saved[c] = "removed-model"
+        press("\r", 36)
+        press("", 125)
+        press("\r", 36)
+        press("", 53)
+        await window.settled()
+        check(commands.count == 1 && window.screen == .projects && !window.pendingLaunch && store.assignments()[c] == medium,
+              "Escape before the model is saved stops the launch, and the model is saved all the same")
+
+        // Remove C. When that is done, remove B and press U before B's removal has landed.
+        window.edit(project(c), remove: true)
+        await window.settled()
+        window.select(project(b))
+        window.edit(project(b), remove: true)
+        press("u")
+        await window.settled()
+        check(try listed() == [a, b] && store.projects().map(\.path) == [a, b] && window.path == b && !window.undoManager.canUndo
+              && window.notice.isEmpty, "U pressed before a removal has landed undoes that removal, not the one before it")
+        window.edit(project(b), remove: true)
+        await window.settled()
+        // Only A is left, so Down stays on it. It is a choice all the same.
+        press("u")
+        press("", 125)
+        await window.settled()
+        check(listed() == [a, b] && window.path == a, "A project that comes back does not take the selection from one chosen meanwhile")
+        // A removal that lands after a sheet has opened shows its notice, and the Undo link, in that sheet.
+        window.edit(project(b), remove: true)
+        window.show(.models)
+        await window.settled()
+        let offered = window.notice.contains("undo") && window.screen == .models && listed() == [a]
+        window.undo()
+        await window.settled()
+        check(offered && listed() == [a, b] && window.path == a && window.screen == .models && window.notice.isEmpty
+              && !window.undoManager.canUndo,
+              "Undo from a sheet restores the project, takes its notice away and leaves the sheet with the project it is for")
+        window.show(.projects)
+    }
+
+    // MARK: The app delegate
+
+    /// The delegate as it runs in the app, with the checks' application object. Its windows are made and never
+    /// shown: what would put one on screen is replaced and only written down.
+    static func application(_ temp: URL, catalog: Catalog) async throws {
+        guard let app = NSApp as? TestApp else { fatalError("FAILED: The checks must not use the real application object") }
+        let dir = temp.appendingPathComponent("desk-settings"), store = Store(dir)
+        var paths: [String] = []
+        for (index, name) in ["One", "Two", "Three", "Four"].enumerated() {
+            let url = temp.appendingPathComponent("Desk/" + name)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            if index < 2 { try store.record(url.path, time: 200 - index, limit: 10) }
+            paths.append(url.path)
+        }
+        let asked = Shared(0)
+        func state(_ store: Store) -> PickerState {
+            PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in asked.update { $0 += 1 }; return catalog },
+                        services: inert)
+        }
+        func wait(until done: () -> Bool) async throws {
+            for _ in 0 ..< 500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        let desk = state(store), delegate = AppDelegate(forceWindow: true, state: desk)
+        var fronted: [NSWindow] = []
+        delegate.front = { fronted.append($0) }
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        guard let window = fronted.first else { fatalError("FAILED: The app delegate makes a window") }
+        check(fronted.count == 1 && !window.isVisible && window.delegate === delegate && desk.projects.map(\.path) == [paths[0], paths[1]],
+              "The app delegate makes one window and lists the projects in it")
+
+        // Edit > Undo and Command-Z, found the way AppKit finds them: from the first responder up the chain.
+        let undo = Selector(("undo:"))
+        guard let item = app.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first(where: { $0.action == undo })
+            else { fatalError("FAILED: The Edit menu has Undo") }
+        func responder() -> NSResponder? {
+            var next: NSResponder? = window.firstResponder
+            while let candidate = next, !candidate.responds(to: undo) { next = candidate.nextResponder }
+            return next
+        }
+        func offered() -> Bool { (responder() as? NSMenuItemValidation)?.validateMenuItem(item) == true }
+        check(!offered() && item.title == "Undo", "With nothing removed, Edit > Undo is disabled")
+        desk.select(Project(path: paths[1]))
+        desk.perform(.remove)
+        await desk.settled()
+        check(desk.projects.map(\.path) == [paths[0]] && offered() && item.title == "Undo Remove from History",
+              "After a removal, Edit > Undo in the window is enabled and says what it undoes")
+        let sent = responder()?.tryToPerform(undo, with: item) == true
+        await desk.settled()
+        check(sent && desk.projects.map(\.path) == [paths[0], paths[1]] && desk.path == paths[1] && !offered() && item.title == "Undo",
+              "Edit > Undo, sent as Command-Z sends it, brings the project back")
+
+        // The Terminal menu opens the app again when a session ends. A copy that is still running hears only "reopen".
+        try store.record(paths[2], time: 300, limit: 10)
+        let before = asked.get()
+        check(delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false) && fronted.count == 2 && fronted[1] === window
+              && desk.projects.first?.path == paths[2], "Reopening brings the window forward and reads the lists again at once")
+        try await wait { asked.get() > before }
+        check(asked.get() > before, "It asks oMLX again as well")
+        // In Terminal mode a copy has no window while it hands over to Terminal. The reopen asks for one all the same.
+        let quiet = Store(temp.appendingPathComponent("idle-settings"))
+        try quiet.setTerminal(true)
+        let idle = AppDelegate(forceWindow: false, state: state(quiet))
+        idle.front = { fronted.append($0) }
+        check(idle.applicationShouldHandleReopen(app, hasVisibleWindows: false) && fronted.count == 3 && fronted[2] !== window
+              && !fronted[2].isVisible, "Reopening a copy that has no window yet makes one")
+
+        // Another copy that reaches the same settings folder through a symlink.
+        let link = temp.appendingPathComponent("desk-link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: dir)
+        let aliased = Store(link)
+        check(aliased.dir.path != store.dir.path && WindowClaim.take(aliased) == nil && WindowClaim.key(aliased) == WindowClaim.key(store),
+              "A copy that comes through a symlink is refused the window, and names the settings folder as the first copy does")
+        let second = AppDelegate(forceWindow: true, state: state(aliased))
+        second.front = { _ in fatalError("FAILED: A second copy must not put up a window") }
+        let shown = fronted.count, quits = app.quits
+        second.application(app, open: [URL(fileURLWithPath: paths[3])])
+        try await wait { fronted.count > shown && app.quits > quits }
+        check(fronted.count == shown + 1 && fronted.last === window && app.quits == quits + 1 && desk.path == paths[3],
+              "It summons the first copy, hands it the folder it was asked to open, and quits")
+
+        // Quitting while a change is still being saved.
+        func pinned() -> Bool { (try? store.projects().contains { $0.path == paths[0] && $0.pinned }) == true }
+        func hold() -> Int32 {
+            let lock = open(store.file("state.lock").path, O_CREAT | O_RDWR, 0o600)
+            precondition(lock >= 0 && flock(lock, LOCK_EX) == 0)
+            return lock
+        }
+        func release(_ lock: Int32) { precondition(flock(lock, LOCK_UN) == 0 && close(lock) == 0) }
+        desk.select(Project(path: paths[0]))
+        check(delegate.applicationShouldTerminate(app) == .terminateNow && !desk.busy, "With nothing being saved, Quit does not wait")
+        var lock = hold()
+        desk.perform(.pin)
+        let put = delegate.applicationShouldTerminate(app)
+        try await Task.sleep(for: .milliseconds(100))
+        check(put == .terminateLater && app.replies.isEmpty && desk.busy && !pinned(),
+              "Quit with a save in flight is put off, and not answered while the save waits for the lock")
+        release(lock)
+        try await wait { !app.replies.isEmpty }
+        check(app.replies == [true] && pinned() && !desk.busy, "Once the save has landed the quit goes on, with the change on disk")
+        lock = hold()
+        delegate.grace = .milliseconds(200)
+        desk.perform(.pin)
+        let clock = ContinuousClock(), began = clock.now
+        let again = delegate.applicationShouldTerminate(app)
+        try await wait { app.replies.count > 1 }
+        check(again == .terminateLater && app.replies == [true, true] && clock.now - began < .seconds(1) && desk.busy && pinned(),
+              "A lock that stays held cannot keep the app from quitting: the wait has an end")
+        release(lock)
+        await desk.settled()
+        delegate.grace = .seconds(3)
+
+        // Escape, a finished launch and a closed window end the app from its own code. They wait for the same saves.
+        func escape() {
+            _ = desk.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                          characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
+        }
+        lock = hold()
+        desk.perform(.pin)
+        let ends = app.quits
+        escape()
+        try await Task.sleep(for: .milliseconds(100))
+        check(app.quits == ends && desk.busy && !pinned(), "Escape with a save in flight does not end the app yet")
+        release(lock)
+        try await wait { app.quits > ends }
+        check(app.quits == ends + 1 && pinned() && app.replies.count == 2, "It ends once the change is on disk")
+        // That quit comes from a task. Put off, it would wait for an answer that only the main thread it blocks could give.
+        lock = hold()
+        desk.perform(.pin)
+        check(delegate.applicationShouldTerminate(app) == .terminateNow && desk.busy, "The quit that follows that wait is never put off again")
+        release(lock)
+        await desk.settled()
+        // Asked for again during that wait, as when a session ends just then: the window is back and the app stays.
+        lock = hold()
+        desk.perform(.pin)
+        escape()
+        let back = fronted.count
+        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        release(lock)
+        await desk.settled()
+        try await Task.sleep(for: .milliseconds(150))
+        check(fronted.count == back + 1 && fronted.last === window && app.quits == ends + 1 && !desk.busy,
+              "A reopen during that wait keeps the app and brings its window back")
+        delegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
+        try await wait { app.quits > ends + 1 }
+        check(app.quits == ends + 2, "Closing the window ends the app")
     }
 
     // MARK: Loading and unloading

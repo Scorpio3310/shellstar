@@ -22,7 +22,10 @@ func shortened(_ path: String) -> String {
 }
 /// The folder a dropped or opened item stands for: the folder itself, the one around a file,
 /// or the target of a Finder alias. A package such as an app counts as a file, as it does in Finder.
-func projectFolder(_ item: URL) -> String? {
+func projectFolder(_ item: URL) -> String? { itemFolder(item).flatMap { printable($0) ? $0 : nil } }
+/// The same without the check of the name, so that a refusal can say whether the folder is gone
+/// or only has a name the shared lists cannot hold.
+func itemFolder(_ item: URL) -> String? {
     guard item.isFileURL, var url = (item as NSURL).filePathURL else { return nil }
     // A symlink already works as a path and keeps the name its owner gave it. Only an alias file needs resolving.
     if let kind = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey]),
@@ -33,13 +36,14 @@ func projectFolder(_ item: URL) -> String? {
     guard fm.fileExists(atPath: url.path) else { return nil }
     let package = (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isPackageKey]))?.isPackage == true
     let path = folder(url.path) && !package ? url.path : url.deletingLastPathComponent().path
-    return printable(path) && folder(path) ? path : nil
+    return folder(path) ? path : nil
 }
 
 enum LauncherError: String, LocalizedError {
     case invalid = "Invalid folder or model name."
     case locked = "Launcher settings are in use. Try again in a moment."
     case missing = "This folder is unavailable. Check your drive."
+    case unlistable = "This folder's name has a tab, line break or other invisible character. Rename it to use it here."
     case terminal = "Could not open Terminal."
     case script = "Launcher script is missing. Rebuild the app."
     var errorDescription: String? { rawValue }
@@ -56,6 +60,8 @@ struct Project: Identifiable, Equatable {
 /// Keep v2's plain-text history. New data never goes into a project or oMLX.
 struct Store {
     static let models = "project-models.json"
+    /// Said once when the models file cannot be read: by the window, and by `--snapshot` for the Terminal menu.
+    static let unreadable = "Could not read the saved models. Choose a model again. The old file will be kept."
     let dir: URL
     /// How long a change waits for the lock that the Terminal menu's helper also takes.
     let patience: Duration
@@ -221,6 +227,13 @@ final class WindowClaim {
         let pid = Array("\(getpid())\n".utf8)
         if ftruncate(fd, 0) == 0 { _ = pwrite(fd, pid, pid.count, 0) }
         return WindowClaim(fd)
+    }
+    /// What the copy with the window listens for and a copy that gave way posts. Both name the settings
+    /// folder by its real path: one of them may have reached it through a symlink, and would not be heard.
+    static func key(_ store: Store) -> String {
+        guard let real = realpath(store.dir.path, nil) else { return store.dir.path }
+        defer { free(real) }
+        return String(cString: real)
     }
     /// The process that holds the claim, as far as it has said.
     static func owner(_ store: Store) -> pid_t? {

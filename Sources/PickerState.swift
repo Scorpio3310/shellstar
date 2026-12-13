@@ -65,12 +65,9 @@ final class PickerState {
     private let chatSource: @Sendable (String) -> [Chat]
     private let fetch: @Sendable (String) async -> Catalog
     private let services: Services
-    init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { args in
-        try await Terminal.open(args)
-        NSApp.terminate(nil)
-    }, chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
-         fetch: @escaping @Sendable (String) async -> Catalog = { await Catalog.fetch($0) },
-         services: Services = Services()) {
+    init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await Terminal.open($0) },
+         chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
+         fetch: @escaping @Sendable (String) async -> Catalog = { await Catalog.fetch($0) }, services: Services = Services()) {
         self.store = store
         self.handoff = handoff
         chatSource = chats
@@ -96,6 +93,8 @@ final class PickerState {
     private(set) var appearance = Appearance.current
     var onAppearanceChange: ((Appearance) -> Void)?
     var openSettings: () -> Void = {}
+    /// Ends the app: once a launch has gone to Terminal, and on Escape. The app delegate provides it.
+    var quit: () -> Void = {}
     var notice = ""
     /// Shown in the Settings window, which has no part in what the main window reports.
     private(set) var settingsNotice = ""
@@ -122,7 +121,11 @@ final class PickerState {
     private var loading: Task<Void, Never>?
     private var looking = false
     private var work: Task<Void, Never>?
+    private var pending = 0
     private var launching = false
+    /// Counts what the person does to the selection and the sheets. A save can land seconds after it was
+    /// asked for, and it moves the selection or closes a sheet only if this still reads the same.
+    private var touched = 0
     private var seen: [Date?] = []
     private var warned = false
     var pendingLaunch: Bool { requestedMode != nil }
@@ -203,7 +206,7 @@ final class PickerState {
         saved = models ?? [:]
         if models == nil && !warned {
             warned = true
-            notice = "Could not read the saved models. Choose a model again. The old file will be kept."
+            notice = Store.unreadable
         }
         let config = store.config
         terminal = store.terminal
@@ -320,6 +323,7 @@ final class PickerState {
     }
     func show(_ next: Screen) {
         if next != .projects && selected == nil { chooseFolder(); return }
+        touched &+= 1
         notice = ""
         searching = false
         modelSearching = false
@@ -339,13 +343,15 @@ final class PickerState {
     }
     func select(_ project: Project) {
         if screen != .projects { show(.projects) }
+        touched &+= 1
         path = project.path
         notice = ""
         pendingPath = nil
         searching = false
     }
     func choose(_ path: String, launch: Bool = false) {
-        guard printable(path), folder(path) else { notice = LauncherError.missing.rawValue; return }
+        guard folder(path) else { notice = LauncherError.missing.rawValue; return }
+        guard printable(path) else { notice = LauncherError.unlistable.rawValue; return }
         stage([path], launch: launch)
     }
     /// Items dropped on the window or the app icon. Every folder is listed and the first is selected.
@@ -354,8 +360,10 @@ final class PickerState {
         var paths: [String] = []
         for path in urls.compactMap(projectFolder) where !paths.contains(path) { paths.append(path) }
         if paths.isEmpty {
-            // A link from a browser is not a project. A file that is gone deserves a word.
-            if urls.contains(where: \.isFileURL) { notice = LauncherError.missing.rawValue }
+            // A link from a browser is not a project. A file that is gone deserves a word,
+            // and so does a folder that is there and has a name the lists cannot hold.
+            if urls.contains(where: { itemFolder($0) != nil }) { notice = LauncherError.unlistable.rawValue }
+            else if urls.contains(where: \.isFileURL) { notice = LauncherError.missing.rawValue }
             return false
         }
         // Several folders at once are a list to choose from, not a request to start them all.
@@ -383,12 +391,12 @@ final class PickerState {
         if panel.runModal() == .OK, let url = panel.url { choose(url.path) }
     }
     func setMode(_ next: Bool) {
-        let previous = terminal
         terminal = next
         enqueue { [self] in
             // Set again, because a reload may have read the old file while this was waiting.
             do { try await save { try $0.setTerminal(next) }; terminal = next; settingsNotice = "" }
-            catch { terminal = previous; settingsNotice = explain(error, "Could not save your preference.") }
+            // Back to what the file says. What was shown before may be an earlier change that fails as well.
+            catch { terminal = store.terminal; settingsNotice = explain(error, "Could not save your preference.") }
         }
     }
     func setAppearance(_ style: Appearance) {
@@ -397,7 +405,7 @@ final class PickerState {
         onAppearanceChange?(style)
     }
     func edit(_ project: Project, remove: Bool) {
-        let index = projects.filter(\.pinned).firstIndex(of: project) ?? -1
+        let index = projects.filter(\.pinned).firstIndex(of: project) ?? -1, asked = touched
         enqueue { [self] in
             do {
                 try await save { try $0.edit(project.path, operation: remove ? "remove" : "toggle") }
@@ -406,7 +414,7 @@ final class PickerState {
                     removed = (project,index)
                     notice = "Removed from history. Press U to undo."
                     offerUndo()
-                } else { path = project.path; notice = "" }
+                } else if touched == asked { path = project.path; notice = "" }
                 reload()
             } catch { notice = explain(error, "Could not update project history.") }
         }
@@ -418,14 +426,17 @@ final class PickerState {
     }
     /// U, the Undo link and Edit > Undo all end here.
     func undo() {
-        guard let (project,index) = removed else { return }
+        let asked = touched
         enqueue { [self] in
+            // Read in its turn, not when it was asked for: the removal to undo may only just have landed.
+            guard let (project,index) = removed else { return }
             do {
                 try await save { try $0.edit(project.path, operation: "restore", restore: (project.time,index)) }
                 removed = nil
                 undoManager.removeAllActions(withTarget: self)
                 notice = ""
-                path = project.path
+                // The Undo link is also shown in a sheet, and a sheet belongs to the project it was opened for.
+                if screen == .projects && touched == asked { path = project.path }
                 reload()
             } catch {
                 // Edit > Undo has used up its entry, and the project is still gone.
@@ -441,17 +452,20 @@ final class PickerState {
     private func assign(_ model: Model) {
         guard !model.blocked, selected != nil else { notice = model.reason; return }
         // Taken now, so that a second Return while the first is being saved cannot launch twice.
-        let target = path, mode = requestedMode, chat = requestedChat
+        let target = path, mode = requestedMode, chat = requestedChat, asked = touched
         requestedMode = nil
         requestedChat = nil
         enqueue { [self] in
             do {
                 try await save { try $0.assign(target, model: model.id) }
                 saved[target] = model.id
+                // The model is saved either way. The sheet it was chosen in closes and the launch goes on
+                // only if that sheet is still the one on screen, not another opened since.
+                guard touched == asked else { return }
                 show(.projects)
                 if let mode, path == target { launch(mode, chat: chat) }
             } catch {
-                if screen == .models { requestedMode = mode; requestedChat = chat }
+                if touched == asked && screen == .models { requestedMode = mode; requestedChat = chat }
                 notice = explain(error, "Could not save this model.")
             }
         }
@@ -488,7 +502,7 @@ final class PickerState {
                 notice = LauncherError.missing.rawValue
                 return
             }
-            do { try await handoff(args) } catch { notice = error.localizedDescription }
+            do { try await handoff(args); quit() } catch { notice = error.localizedDescription }
         }
     }
     func openTerminal() {
@@ -496,11 +510,13 @@ final class PickerState {
         launching = true
         enqueue { [self] in
             defer { launching = false }
-            do { try await handoff([]) } catch { notice = error.localizedDescription }
+            do { try await handoff([]); quit() } catch { notice = error.localizedDescription }
         }
     }
     func reveal(_ project: Project) {
-        if !NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) {
+        // Finder is asked only for a folder that is there. One that has gone since the last look
+        // is marked, as a launch marks it.
+        if !folder(project.path) || !NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) {
             missing.insert(project.path)
             notice = LauncherError.missing.rawValue
         }
@@ -542,10 +558,24 @@ final class PickerState {
     /// Both leave the main thread and run one after the other, in the order they were asked for.
     private func enqueue(_ step: @escaping @MainActor () async -> Void) {
         let previous = work
+        pending += 1
         work = Task {
             await previous?.value
             await step()
+            pending -= 1
         }
+    }
+    /// Whether a save or a launch is still on its way.
+    var busy: Bool { pending > 0 }
+    /// Waits for the saves and launches asked for so far, but only so long: a lock that never comes free
+    /// must not keep the app from quitting. False when it gave up.
+    func finished(within limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while busy {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
     }
     private func save(_ change: @escaping @Sendable (Store) throws -> Void) async throws {
         let store = store
@@ -719,7 +749,10 @@ final class PickerState {
     private func filterChanged() {
         if screen == .models { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
         else if screen == .chats { highlightedChat = chatOptions.first?.id ?? "" }
-        else if screen == .projects && !matches.contains(where: { $0.path == path }) { path = matches.first?.path ?? "" }
+        else if screen == .projects && !matches.contains(where: { $0.path == path }) {
+            touched &+= 1
+            path = matches.first?.path ?? ""
+        }
     }
     func move(_ step: Int) {
         let ids: [String], current: String
@@ -733,9 +766,13 @@ final class PickerState {
         switch screen {
         case .models: highlightedModel = ids[i]
         case .chats: highlightedChat = ids[i]
-        case .projects: path = ids[i]; pendingPath = nil
+        case .projects: path = ids[i]; pendingPath = nil; touched &+= 1
         }
     }
+    /// The window's bare letters. Each stands for a menu command and is allowed exactly when that command is.
+    private static let letters: [String: Command] = [
+        "m": .changeModel, "l": .load, "e": .editor, "c": .continueChat, "r": .resume, "n": .openFolder, "f": .pin,
+        "o": .showInFinder, ",": .settings]
     /// The window's own keys. The menu bar handles everything with Command, and returns false here.
     func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
@@ -743,6 +780,9 @@ final class PickerState {
         guard focus != .composing, unloadRequest == nil else { return false }
         let key = event.charactersIgnoringModifiers?.lowercased()
         let inSearch = (screen == .models ? modelSearching : screen == .chats ? chatSearching : searching) || focus == .text
+        // A held key repeats. Where its first press was a command here, the repeats are taken and do nothing:
+        // no second chat, no second step of Escape. Any other key repeats as usual, so a held Page Down still scrolls.
+        let held = event.isARepeat
         if event.modifierFlags.contains(.command) {
             // Close Window cannot close a sheet, so that one shortcut stays here.
             guard key == "w", screen != .projects else { return false }
@@ -750,6 +790,7 @@ final class PickerState {
             return true
         }
         if event.keyCode == 53 {
+            if held { return true }
             if screen == .models && (inSearch || !modelSearch.isEmpty) {
                 modelSearching = false; modelSearch = ""
             } else if screen == .chats && (inSearch || !chatSearch.isEmpty) {
@@ -757,7 +798,7 @@ final class PickerState {
             } else if screen == .projects && (inSearch || !search.isEmpty) {
                 searching = false; search = ""
             } else if screen != .projects { show(.projects) }
-            else { NSApp.terminate(nil) }
+            else { quit() }
             return true
         }
         // A focused button or pop-up acts on Return and the arrows itself.
@@ -766,8 +807,7 @@ final class PickerState {
         case 125: move(1); return true
         case 126: move(-1); return true
         case 36,76:
-            // A held key must not start a second chat.
-            if event.isARepeat { return true }
+            if held { return true }
             if screen == .models {
                 if let item = options.first(where: { $0.id == highlightedModel }) { assign(item) }
             } else if screen == .chats {
@@ -779,30 +819,24 @@ final class PickerState {
         // With VoiceOver on, a letter is someone typing to find a row, not a command.
         // Every command is in the menu bar.
         guard !inSearch, !voiceOver, event.modifierFlags.intersection([.option, .control]).isEmpty else { return false }
-        if event.isARepeat { return true }
-        if key == "/" { find(); return true }
+        if key == "/" {
+            if !held { find() }
+            return true
+        }
         // Rows show no numbers, so a digit only moves the selection. Return starts or picks.
         // Chats have no number shortcuts at all: a stray digit must not go near an old conversation.
         if screen != .chats, let key, let n = Int(key), (1...9).contains(n) {
-            if screen == .projects && n <= matches.count { select(matches[n-1]) }
-            if screen == .models && n <= options.count && !options[n-1].blocked { highlightedModel = options[n-1].id }
+            if !held && screen == .projects && n <= matches.count { select(matches[n-1]) }
+            if !held && screen == .models && n <= options.count && !options[n-1].blocked { highlightedModel = options[n-1].id }
             return true
         }
-        if screen == .models && key == "l" { toggleLoaded(highlightedModel); return true }
-        guard screen == .projects else { return false }
-        switch key {
-        case "m": show(.models)
-        case "l": perform(.load)
-        case "e": perform(.editor)
-        case "c" where tool == "claude": launch("continue")
-        case "r" where tool == "claude": show(.chats)
-        case "n": chooseFolder()
-        case "f": if let project = selected { edit(project, remove: false) }
-        case "u": undo()
-        case "o": if let project = selected { reveal(project) }
-        case ",": openSettings()
-        default: return false
+        if screen == .models && key == "l" {
+            if !held { toggleLoaded(highlightedModel) }
+            return true
         }
+        guard screen == .projects, let key, key == "u" || Self.letters[key] != nil else { return false }
+        if held { return true }
+        if let command = Self.letters[key] { perform(command) } else { undo() }
         return true
     }
 }

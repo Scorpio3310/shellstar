@@ -119,6 +119,11 @@ final class PickerState {
     /// Text sizes and fonts that are on their way to the settings file. Until they are there, the file is behind.
     private var fontSaves = 0
     private var barSaves = 0
+    /// Whether the app keeps an item in the menu bar, and stays there when its window is closed.
+    private(set) var menuBar = true
+    private var menuSaves = 0
+    /// Whether the window is on screen. While it is not, nothing in it is kept up to date.
+    var attended = true
     /// The chat that "End this chat?" is asking about.
     private(set) var closeRequest: OpenChat.ID?
     /// Closes the window. Set by whoever owns it.
@@ -126,7 +131,8 @@ final class PickerState {
     private(set) var appearance = Appearance.current
     var onAppearanceChange: ((Appearance) -> Void)?
     var openSettings: () -> Void = {}
-    /// Ends the app: once a launch has gone to Terminal, and on Escape. The app delegate provides it.
+    /// Leaves the launcher: once a launch has gone to Terminal, and on Escape. The app delegate provides
+    /// it, and decides whether the app ends or only its window goes.
     var quit: () -> Void = {}
     var notice = ""
     /// Shown in the Settings window, which has no part in what the main window reports.
@@ -220,8 +226,11 @@ final class PickerState {
         reload()
         Task {
             while !Task.isCancelled {
-                await refresh()
-                await sync()
+                // A window that is closed while the app waits in the menu bar asks oMLX nothing.
+                if attended {
+                    await refresh()
+                    await sync()
+                }
                 try? await Task.sleep(for: watching ? .seconds(1.5) : .seconds(6))
             }
         }
@@ -264,6 +273,7 @@ final class PickerState {
             if terminals.fontFamily != store.fontFamily { terminals.setFontFamily(store.fontFamily) }
         }
         if barSaves == 0 { statusBar = store.statusBar }
+        if menuSaves == 0 { menuBar = store.menuBar }
         tool = config["TOOL"] ?? "claude"
         fallback = config["MODEL"] ?? ""
         editor = services.editor(config["EDITOR_APP"])
@@ -341,7 +351,7 @@ final class PickerState {
     /// Looks up what the shown chat's newest reply says, and how fast oMLX has been in the last hours.
     /// Nothing is read while no running chat shows the line. The reading happens away from the main thread.
     func observe() async {
-        guard statusBar, !observing, let chat = terminals.shown, !chat.over, let leader = chat.process else { return }
+        guard statusBar, attended, !observing, let chat = terminals.shown, !chat.over, let leader = chat.process else { return }
         observing = true
         defer { observing = false }
         let services = services, id = chat.id
@@ -937,6 +947,20 @@ final class PickerState {
             }
         }
         if on { Task { await observe() } }
+    }
+    func setMenuBar(_ on: Bool) {
+        let previous = menuBar
+        guard on != previous else { return }
+        menuBar = on
+        menuSaves += 1
+        enqueue { [self] in
+            defer { menuSaves -= 1 }
+            do { try await save { try $0.setMenuBar(on) }; settingsNotice = "" }
+            catch {
+                menuBar = previous
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
     }
 
     // MARK: Commands

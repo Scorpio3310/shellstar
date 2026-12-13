@@ -47,7 +47,7 @@ The app lands in `build/Claude-oMLX-<version>.app`. Open it from there or drag i
 
 ## Using it
 
-Choose a folder with **Open Folder…**, or drop one on the window or on the app icon. Press **Return** and pick a model the first time. The launcher remembers that model for the folder.
+Choose a folder with **Open Folder…** under the project list, or drop one on the window or on the app icon. Press **Return** and pick a model the first time. The launcher remembers that model for the folder.
 
 ![The window with a project, its model and its recent chats](docs/images/quick-window.png)
 
@@ -91,14 +91,18 @@ A chat opens in the window, beside the project list, and is listed under **Open 
 
   ![The status bar under a chat: model, effort, context, tokens a second, prefill and memory](docs/images/status-bar.png)
 
+- The app keeps an item in the **menu bar**. Three dots beside its mark move while a chat works, and a badge counts the chats that wait for you. Its menu lists the open chats, says what each is doing, and brings the window back with the one you choose. With the item there, closing the window leaves the chats running: the window comes back from the menu bar or the Dock, and **Quit** ends the chats. **Settings › Show in Menu Bar** turns the item off, and the app is its window again.
+
+  ![The item in the menu bar with a chat that works and one that waits, and its menu of open chats](docs/images/menu-bar.png)
+
 - **Settings › Terminal Font** sets the font of the built-in terminal for every chat. It lists the installed fonts whose letters are all one width, and starts with the system's monospaced font. The text size stays with ⌘+, ⌘− and ⌘0.
 - Under a chat that has ended, **Resume** continues the folder's last conversation in the same place, **New Chat** starts an empty one, and **Close** removes the chat from the list. The conversation itself stays saved either way.
-- Closing a running chat, closing the window and quitting all ask first, because they stop Claude Code. Nothing is lost: resume the conversation later.
+- Closing a running chat and quitting ask first, because they stop Claude Code. So does closing the window when the app has no item in the menu bar. Nothing is lost: resume the conversation later.
 - The terminal behaves like the one you know. Shift+Return starts a new line, Option types the characters of your keyboard layout (`@`, `[`, `{` and so on), Option with an arrow moves by word, ⌘C and ⌘V copy and paste, and a file dropped on the chat is typed as its path. Faint text is drawn dark or light enough to read in both appearances.
 - Claude Code starts through your login shell, as it does in Terminal, so it sees the same `PATH` and environment.
 - The terminal is not the slow part. Measured side by side, it takes in text five to seven times as fast as Terminal.app and needs about as little of the processor while a chat works. [How it works](docs/how-it-works.md#how-fast-the-terminal-is) has the numbers.
 
-To keep using Terminal.app for chats, choose **Settings › Open Chats In › Terminal**. The launcher then hands each chat to Terminal and quits.
+To keep using Terminal.app for chats, choose **Settings › Open Chats In › Terminal**. The launcher then hands each chat to Terminal and quits, or waits in the menu bar when it has its item there.
 
 ### New chat, Continue and Resume
 

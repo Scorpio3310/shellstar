@@ -49,8 +49,6 @@ struct PickerView: View {
                             Button("Reload", systemImage: "arrow.clockwise") { state.perform(.reload) }
                                 .help("Reload (⌘R)")
                         }
-                        Button("Open Folder…", systemImage: "folder.badge.plus") { state.chooseFolder() }
-                            .help("Open Folder (⌘O)")
                         Button("Open Terminal Menu", systemImage: "terminal") { state.openTerminal() }
                             .help("Open Terminal Menu")
                     }
@@ -137,6 +135,17 @@ struct PickerView: View {
                 await Task.yield()
                 guard !Task.isCancelled, !state.path.isEmpty else { return }
                 proxy.scrollTo(state.path)
+            }
+            // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the
+            // chat's own buttons in the toolbar it looked like something to do with that chat.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                HStack {
+                    Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
+                        .buttonStyle(.borderless).foregroundStyle(.secondary)
+                        .help("Open Folder (⌘O)")
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
             }
         }
     }

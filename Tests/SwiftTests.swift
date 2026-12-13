@@ -404,6 +404,52 @@ struct Tests {
             try render(SettingsView(state: state), "Settings-" + suffix, LauncherLayout.settings, appearance)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
         }
+        try renderMenuBar()
+    }
+
+    /// The item in the menu bar in each of its states, on a light and a dark bar, at six times its size.
+    static func renderMenuBar() throws {
+        let states = [(ChatTally(), 0), (ChatTally(running: 1, working: 1), 0), (ChatTally(running: 1, working: 1), 1),
+                      (ChatTally(running: 2, waiting: 2), 0), (ChatTally(running: 3, working: 1, waiting: 12), 2)]
+        let zoom: CGFloat = 6, pad: CGFloat = 12, bar: CGFloat = 24
+        func bitmap(_ size: CGSize) -> NSBitmapImageRep {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int((size.width * zoom).rounded(.up)), pixelsHigh: Int((size.height * zoom).rounded(.up)),
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                       bytesPerRow: 0, bitsPerPixel: 0)!
+            rep.size = size
+            return rep
+        }
+        func drawing(in rep: NSBitmapImageRep, _ body: () -> Void) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            body()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        let width = states.reduce(pad) { $0 + MenuBarMark.size($1.0).width + pad * 2 } - pad
+        let picture = bitmap(CGSize(width: width, height: bar * 2))
+        drawing(in: picture) {
+            for (row, dark) in [false, true].enumerated() {
+                let band = NSRect(x: 0, y: row == 0 ? bar : 0, width: width, height: bar)
+                NSColor(white: dark ? 0.14 : 0.92, alpha: 1).setFill()
+                band.fill()
+                var x = pad
+                for (tally, frame) in states {
+                    // macOS tints the item for the bar it is on. Here the same is done by hand.
+                    let image = MenuBarMark.image(tally, frame: frame), tinted = bitmap(image.size)
+                    let area = NSRect(origin: .zero, size: image.size)
+                    drawing(in: tinted) {
+                        image.draw(in: area)
+                        (dark ? NSColor.white : NSColor.black).setFill()
+                        area.fill(using: .sourceAtop)
+                    }
+                    // A bitmap draws itself as a copy, which would cut a hole into the bar where the item is clear.
+                    tinted.draw(in: NSRect(x: x, y: band.minY + (bar - image.size.height) / 2, width: image.size.width, height: image.size.height),
+                                from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+                    x += image.size.width + pad * 2
+                }
+            }
+        }
+        try picture.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Preview-MenuBar.png"))
     }
 
     static func run(_ temp: URL) async throws {
@@ -1228,6 +1274,8 @@ struct Tests {
         func wait(until done: () -> Bool) async throws {
             for _ in 0 ..< 500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
         }
+        // This copy keeps no item in the menu bar, so the app is its window. The other way is checked with the chats.
+        try store.setMenuBar(false)
         let desk = state(store), delegate = AppDelegate(forceWindow: true, state: desk)
         var fronted: [NSWindow] = [], launches: [Bool] = []
         delegate.front = { fronted.append($0); launches.append($1) }
@@ -2552,6 +2600,13 @@ extension Tests {
         check((try? String(contentsOf: config.file("font-family"), encoding: .utf8)) == "\n", "And no such name is written")
         try config.setFontFamily(TerminalFont.system)
         try config.setStatusBar(true)
+        let untouched = config.signature
+        check(config.menuBar, "Without a settings file the app has its item in the menu bar")
+        try config.setMenuBar(false)
+        check(!config.menuBar && !Store(config.dir).menuBar && config.signature != untouched
+              && (try? String(contentsOf: config.file("menu-bar"), encoding: .utf8)) == "off\n", "The item can be switched off, and that is kept where a change is noticed")
+        try config.setMenuBar(true)
+        check(config.menuBar && (try? String(contentsOf: config.file("menu-bar"), encoding: .utf8)) == "on\n", "And on again")
         check(config.notifications && Store(config.dir).notifications, "Without a settings file a chat that waits shows a notification")
         try config.setNotifications(false)
         check(!config.notifications && !Store(config.dir).notifications
@@ -3629,7 +3684,10 @@ extension Tests {
         // MARK: Quitting and closing the window with chats open
 
         guard let app = NSApp as? TestApp else { fatalError("FAILED: The checks must not use the real application object") }
-        let desk = PickerState(store: Store(root.appendingPathComponent("desk")), handoff: { commands.append($0) }, chats: { _ in sample },
+        // Without the item in the menu bar the app is its window: closing it ends the chats, and asks first.
+        let deskStore = Store(root.appendingPathComponent("desk"))
+        try deskStore.setMenuBar(false)
+        let desk = PickerState(store: deskStore, handoff: { commands.append($0) }, chats: { _ in sample },
                                fetch: { _ in result }, services: inert, setup: setup)
         let delegate = AppDelegate(forceWindow: true, state: desk)
         var windows: [NSWindow] = [], questions: [String] = [], answer = false
@@ -3702,6 +3760,141 @@ extension Tests {
               "Closing the window ends the chats first, by force where it must, and then the app, with no second question")
         check(delegate.applicationShouldTerminate(app) == .terminateNow && questions.count == 4, "The quit that follows asks nothing and waits for nothing")
 
+        // MARK: The item in the menu bar, and a window that closes while chats run
+
+        check(ChatTally().summary == "No chat is running" && ChatTally(running: 1).summary == "1 chat running"
+              && ChatTally(running: 3, working: 1, waiting: 2).summary == "3 chats running, 1 working, 2 waiting for you"
+              && ChatTally(running: 0, waiting: 1).summary == "0 chats running, 1 waiting for you",
+              "What the item says about the chats, for the tooltip and VoiceOver")
+        check(MenuBarMark.label(0) == "" && MenuBarMark.label(3) == "3" && MenuBarMark.label(12) == "9+"
+              && MenuBarMark.size(ChatTally()) == CGSize(width: 20, height: 16)
+              && MenuBarMark.size(ChatTally(running: 1, working: 1)) == CGSize(width: 34, height: 16)
+              && MenuBarMark.size(ChatTally(running: 1, waiting: 1)) == CGSize(width: 36.5, height: 16)
+              && MenuBarMark.size(ChatTally(running: 2, working: 1, waiting: 1)) == CGSize(width: 50.5, height: 16)
+              && MenuBarMark.size(ChatTally(waiting: 12)).width > MenuBarMark.size(ChatTally(waiting: 1)).width,
+              "The item is the mark alone, and grows by three dots while a chat works and by a badge for the chats that wait")
+        /// The item as a Retina display draws it, two pixels to a point. Row 0 is the top.
+        func barPixels(_ tally: ChatTally, frame: Int = 0, still: Bool = false) -> (Int, Int) -> Int {
+            let image = MenuBarMark.image(tally, frame: frame, still: still)
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(image.size.width * 2), pixelsHigh: Int(image.size.height * 2),
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                       bytesPerRow: 0, bitsPerPixel: 0)!
+            rep.size = image.size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            image.draw(in: NSRect(origin: .zero, size: image.size))
+            NSGraphicsContext.restoreGraphicsState()
+            return { x, y in Int(((rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) * 255).rounded()) }
+        }
+        let barPlain = barPixels(ChatTally())
+        check(MenuBarMark.image(ChatTally()).isTemplate && barPlain(20, 14) == 255 && barPlain(0, 0) == 0 && barPlain(20, 2) == 0
+              && barPlain(10, 10) == 0 && barPlain(29, 10) == 0 && barPlain(9, 10) == 255 && barPlain(2, 16) == 255 && barPlain(2, 8) == 0
+              && barPlain(8, 27) == 255 && barPlain(31, 27) == 255 && barPlain(11, 27) == 0 && barPlain(8, 30) == 0,
+              "The mark is one colour for macOS to tint: a body with holes for eyes, an arm on each side and four legs under it")
+        let barWalk = barPixels(ChatTally(running: 1, working: 1)), barStep = barPixels(ChatTally(running: 1, working: 1), frame: 1)
+        let barCalm = barPixels(ChatTally(running: 1, working: 1), frame: 1, still: true)
+        check(barWalk(8, 27) == 0 && barWalk(13, 27) == 255 && barStep(8, 27) == 255 && barStep(13, 27) == 0
+              && barWalk(49, 14) == 255 && barWalk(57, 14) < 128 && barStep(49, 14) < 128 && barStep(57, 14) == 255
+              && barCalm(8, 27) == 255 && barCalm(13, 27) == 255 && barCalm(49, 14) == 255 && barCalm(57, 14) == 255 && barCalm(65, 14) == 255,
+              "While a chat works the mark walks and the dots light up in turn. For whoever wants less motion it stands still")
+        let barBadge = barPixels(ChatTally(running: 1, waiting: 1))
+        let barNumber = (52 ..< 68).flatMap { x in (8 ..< 24).map { barBadge(x, $0) } }
+        check(barBadge(49, 16) == 255 && barBadge(71, 16) == 255 && barNumber.contains(0) && barNumber.contains(255) && barBadge(60, 1) == 0,
+              "The badge is a filled pill, and the number in it is a hole")
+
+        let barStore = Store(root.appendingPathComponent("tray"))
+        let barState = PickerState(store: barStore, handoff: { commands.append($0) }, chats: { _ in sample },
+                                   fetch: { _ in result }, services: inert, setup: setup)
+        let barDelegate = AppDelegate(forceWindow: true, state: barState)
+        var barWindows: [NSWindow] = [], barForward: [Bool] = [], barQuestions: [String] = []
+        barDelegate.front = { barWindows.append($0); barForward.append($1) }
+        barDelegate.confirm = { barQuestions.append($0); return false }
+        barDelegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        barState.terminals.makeRoom = {}
+        barState.terminals.effects = terminals.effects
+        guard let barWindow = barWindows.first, let barItem = barDelegate.menuBar else {
+            fatalError("FAILED: The app delegate makes a window and its menu bar item")
+        }
+        // A chat's row leads its name with the chat's mark, and a menu item's title is all of that.
+        func barName(_ entry: NSMenuItem) -> String { entry.title.replacingOccurrences(of: "\u{FFFC}\t", with: "") }
+        func barTitles() -> [String] { barItem.entries().map { $0.isSeparatorItem ? "-" : barName($0) } }
+        func barChoose(_ title: String) {
+            guard let entry = barItem.entries().first(where: { barName($0) == title }), let action = entry.action else {
+                fatalError("FAILED: The menu bar item's menu has " + title)
+            }
+            _ = (entry.target as? NSObject)?.perform(action, with: entry)
+        }
+        check(barState.menuBar && barItem.shown && barItem.tally == ChatTally() && barForward == [true]
+              && barTitles() == ["No Open Chats", "-", "Show Claude oMLX", "Open Folder…", "-", "Settings…", "Quit Claude oMLX"]
+              && barItem.entries().first?.isEnabled == false,
+              "The app has an item in the menu bar from the start. With no chat open its menu says so and offers the window, a folder, Settings and Quit")
+        let barChat = barState.terminals.open(try ChatLaunch.make(mode: .new, path: quiet.path, model: large, setup: setup), mode: .new, model: large)
+        barChat.begin()
+        check(await until { screen(barChat).contains("READY") && barItem.tally == ChatTally(running: 1) }, "The item counts a chat that runs")
+        let barQuits = app.quits
+        check(barDelegate.windowShouldClose(barWindow) && barQuestions.isEmpty && !barDelegate.applicationShouldTerminateAfterLastWindowClosed(app),
+              "With the item in the menu bar the window closes without a question, and the app is not its window")
+        barDelegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: barWindow))
+        try await Task.sleep(for: .milliseconds(200))
+        check(app.quits == barQuits && barChat.running && barState.terminals.chats.count == 1 && !barState.attended && !barState.terminals.busy,
+              "Closing the window ends neither the app nor the chat, and the window is no longer kept up to date")
+        let barWorking = OpenChat.still(folder: stubborn.path, model: large, phase: .running, title: "Refactor the parser", activity: .working)
+        let barWaiting = OpenChat.still(folder: detached.path, model: large, phase: .running, attention: true,
+                                        call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm test"))
+        barState.terminals.add(barWorking)
+        barState.terminals.add(barWaiting)
+        check(await until { barItem.tally == ChatTally(running: 3, working: 1, waiting: 1) },
+              "A chat that works and one that waits are counted while the window is closed")
+        let barRows = barItem.entries()
+        check(barTitles() == ["Open Chats", barChat.name, barWorking.name, barWaiting.name, "-", "Show Claude oMLX", "Open Folder…", "-", "Settings…", "Quit Claude oMLX"]
+              && barRows[1].subtitle?.hasPrefix("Running · ") == true && barRows[2].subtitle == "Working · Refactor the parser"
+              && barRows[3].subtitle == "Needs attention · approve Bash: npm test"
+              && barRows[1 ... 3].allSatisfy { $0.attributedTitle?.containsAttachments == true && $0.title == "\u{FFFC}\t" + barName($0) && $0.image == nil }
+              && [barChat, barWorking, barWaiting].map(MenuBarItem.symbol) == ["circle.fill", "circle.fill", "bell.badge.fill"]
+              && MenuBarItem.symbol(OpenChat.still(folder: quiet.path, model: large, phase: .ended(0))) == "checkmark.circle"
+              && MenuBarItem.symbol(OpenChat.still(folder: quiet.path, model: large, phase: .ended(1))) == "exclamationmark.circle"
+              && MenuBarItem.symbol(OpenChat.still(folder: quiet.path, model: large, phase: .starting)) == "circle.dotted",
+              "The menu lists the open chats as the sidebar does, each with its mark and what it is doing")
+        check(MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2810} Tidy the tokens", activity: .working)) == "Working · Tidy the tokens"
+              && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} 3 files to rename")) == "Running · 3 files to rename"
+              && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} ")).hasPrefix("Running"),
+              "What a chat is doing is said without the turning mark Claude Code leads its title with")
+        barState.terminals.show(nil)
+        let barShows = barForward.count
+        barChoose(barWaiting.name)
+        check(barForward.count == barShows + 1 && barForward.last == true && barWindows.last === barWindow && barState.attended
+              && barState.terminals.shown === barWaiting,
+              "Choosing a chat in the menu brings the window back, whatever app is in front, and shows that chat")
+        check(barDelegate.applicationShouldTerminate(app) == .terminateCancel && barQuestions == ["Quit and end 3 running chats?"] && barChat.running,
+              "Quit still asks about the chats that run")
+        barChoose("Quit Claude oMLX")
+        check(app.quits == barQuits + 1, "Quit in the menu is the app's Quit")
+        for chat in [barWorking, barWaiting, barChat] { barState.terminals.close(chat) }
+        check(await until { !barState.terminals.busy && barItem.tally == ChatTally() } && barTitles().first == "No Open Chats",
+              "Closed chats leave the item and its menu")
+        // Escape leaves the launcher. With the item, only the window goes.
+        _ = barState.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                          characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
+        try await Task.sleep(for: .milliseconds(200))
+        check(app.quits == barQuits + 1 && !barState.attended, "Escape closes the window and leaves the app in the menu bar")
+        let barCalls = barForward.count
+        barChoose("Show Claude oMLX")
+        check(barForward.count == barCalls + 1 && barState.attended, "Show brings the window back")
+        barDelegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: barWindow))
+        let barReturns = barForward.count
+        barState.setMenuBar(false)
+        await barState.settled()
+        check(await until { !barItem.shown && barForward.count == barReturns + 1 } && !barState.menuBar && !barStore.menuBar && barState.attended
+              && barDelegate.applicationShouldTerminateAfterLastWindowClosed(app),
+              "Switching the item off while the window is closed brings the window back: the app is its window again")
+        try barStore.setMenuBar(true)
+        barState.reload()
+        check(await until { barItem.shown } && barState.menuBar, "An item that was switched on elsewhere is taken up when the settings are read again")
+        barState.setMenuBar(false)
+        await barState.settled()
+        barDelegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: barWindow))
+        check(await until { app.quits == barQuits + 2 }, "Without the item, closing the window ends the app as before")
+
         // MARK: What the app says about itself
 
         // Programs that run in a chat ask macOS for the camera, a folder or another app in this app's name.
@@ -3714,7 +3907,7 @@ extension Tests {
         check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
               && reasons.values.allSatisfy { $0.hasPrefix("A program running in Claude oMLX wants to ") && $0.hasSuffix(".") },
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
-        check(plist["CFBundleShortVersionString"] as? String == "0.4.0" && plist["CFBundleVersion"] as? String == "1", "This is version 0.4.0, build 1")
+        check(plist["CFBundleShortVersionString"] as? String == "0.4.1" && plist["CFBundleVersion"] as? String == "2", "This is version 0.4.1, build 2")
 
         // MARK: Menus
 

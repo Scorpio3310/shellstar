@@ -143,6 +143,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let notifier = ChatNotifier.make()
     /// Holds the Mac awake for the chats that ask for it.
     private let awake = KeepAwake()
+    /// The app's item in the menu bar, once there is a window to bring back with it.
+    private(set) var menuBar: MenuBarItem?
+    /// Where that item gets its place from. The checks hand in none.
+    var menuBarPlace: @MainActor () -> NSStatusItem? = { MenuBarItem.system() }
     /// How long quitting waits for a change that is still being saved. One save gives up on a held lock after two seconds.
     var grace = Duration.seconds(3)
     /// The wait in `leave` is over, so the quit that follows is not to wait again.
@@ -176,7 +180,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         super.init()
         state.onAppearanceChange = { NSApp.appearance = $0.style }
         state.openSettings = { [weak self] in self?.showSettings() }
-        state.quit = { [weak self] in self?.leave() }
+        state.quit = { [weak self] in self?.dismiss() }
+        // A chat is looked at only while the window is on screen. Closed, the app waits in the menu bar,
+        // and may well be the active app with nothing to show.
+        state.terminals.effects.active = { [weak self] in NSApp.isActive && self?.window?.isVisible == true }
         state.closeWindow = { [weak self] in self?.window?.performClose(nil) }
         state.terminals.makeRoom = { [weak self] in self?.makeRoom() }
         state.terminals.effects.awake = { [awake] in awake.hold($0) }
@@ -273,13 +280,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         front(window, launch)
         window.makeFirstResponder(nil)
         state.begin()
+        let menuBar = MenuBarItem(state: state, place: menuBarPlace)
+        menuBar.actions = MenuBarItem.Actions(
+            show: { [weak self] in self?.summon($0) },
+            openFolder: { [weak self] in self?.summon(nil); self?.state.perform(.openFolder) },
+            settings: { [weak self] in NSApp.activate(ignoringOtherApps: true); self?.showSettings() },
+            // The question about running chats is an alert, and an alert of an app that is behind is not seen.
+            quit: { NSApp.activate(ignoringOtherApps: true); NSApp.terminate(nil) },
+            // Without the item nothing would say that the app is still there, so its window comes back.
+            changed: { [weak self] on in if !on, self?.window?.isVisible == false { self?.showWindow() } })
+        self.menuBar = menuBar
+        menuBar.begin()
     }
     /// Forward, with the lists as they are now: whoever asks for the window has often just changed them.
-    private func showWindow() {
+    /// `forward` is for a click in the menu bar: the window comes whatever app is in front.
+    private func showWindow(forward: Bool = false) {
         guard let window else { return }
         leaving = false
-        front(window, false)
+        state.attended = true
+        front(window, forward)
         renew()
+    }
+    /// The menu bar item asks for the window, and for a chat in it when it names one.
+    private func summon(_ chat: OpenChat.ID?) {
+        if window == nil { present(force: true) } else { showWindow(forward: true) }
+        if let chat { state.showChat(chat) }
     }
     /// Someone clicked the notification about a chat: the window comes forward and shows it.
     private func reveal(_ chat: OpenChat.ID) {
@@ -358,6 +383,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: Quitting
 
+    /// Whether the app stays when its window goes: it has an item in the menu bar to come back from.
+    private var lingers: Bool { state.menuBar && window != nil }
+    /// Escape and a launch that went to Terminal leave the launcher. With the item in the menu bar
+    /// only the window goes, and the chats in it run on.
+    private func dismiss() {
+        if lingers { window?.close() } else { leave() }
+    }
     /// How the app ends itself: after a launch, on Escape, when its window closes or another copy has one.
     /// The windows go at once. Chats in the window end with it, and a pin or a model that is still being
     /// saved gets a moment to land first.
@@ -401,12 +433,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return .terminateLater
     }
     /// Closing the window ends the app, so it asks what quitting asks. A yes goes on to `windowWillClose`.
-    func windowShouldClose(_ sender: NSWindow) -> Bool { sender !== window || agreed() }
+    /// With the item in the menu bar nothing ends, and there is nothing to ask.
+    func windowShouldClose(_ sender: NSWindow) -> Bool { sender !== window || lingers || agreed() }
     /// The app is its window. Settings or About left open alone would keep it running with nothing to launch from.
-    func windowWillClose(_ notification: Notification) { leave() }
+    /// With the item in the menu bar the app stays, the chats run on, and the window comes back from there.
+    func windowWillClose(_ notification: Notification) {
+        guard lingers else { leave(); return }
+        state.attended = false
+    }
     /// Edit > Undo then names and restores a project that was removed from the list.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !lingers }
     /// The chats are gone with the app, and so is what was said about them.
     func applicationWillTerminate(_ notification: Notification) { notifier?.clear() }
 }

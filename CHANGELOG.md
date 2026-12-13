@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- The app has an item in the **menu bar**. Three dots beside its mark move while a chat works, a badge counts the chats that wait for you, and its menu lists the open chats and brings the window back with the one you choose. With the item there, closing the window no longer ends the chats: they run on, the window comes back from the menu bar or the Dock, and **Quit** ends them. **Settings › Show in Menu Bar** turns the item off, and closing the window ends the app as before.
+- **Open Folder…** has moved from the toolbar to the foot of the project list. In the toolbar it stood beside the buttons of the chat that is shown and looked like one of them.
+- A window that is closed asks oMLX nothing and reads nothing for the status bar until it is shown again.
+
 ## 0.4.0
 
 The first release. It comes as a disk image, signed with a Developer ID and notarized by Apple.

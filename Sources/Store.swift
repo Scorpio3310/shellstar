@@ -94,7 +94,7 @@ struct Store {
     }
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
-        ["recent-folders", "pinned-folders", Store.models, "config", "interface", "chats", "font-size", "font-family", "status-bar"].map {
+        ["recent-folders", "pinned-folders", Store.models, "config", "interface", "chats", "font-size", "font-family", "status-bar", "menu-bar"].map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -156,6 +156,14 @@ struct Store {
     }
     func setStatusBar(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "status-bar") }
+    }
+    /// Whether the app has an item in the menu bar and stays there when its window is closed. It does,
+    /// unless the file says off.
+    var menuBar: Bool {
+        ((try? read("menu-bar")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+    }
+    func setMenuBar(_ on: Bool) throws {
+        try locked { try write(on ? "on\n" : "off\n", "menu-bar") }
     }
     /// The model per folder, or nil when the file is there but cannot be read or parsed.
     func savedModels() -> [String: String]? {

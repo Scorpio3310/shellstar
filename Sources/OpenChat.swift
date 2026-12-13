@@ -66,12 +66,13 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, mode: ChatMode = .new, phase: Phase, title: String = "",
-                      attention: Bool = false, call: ChatCall? = nil) -> OpenChat {
+                      attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil) -> OpenChat {
         let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
         chat.title = TerminalText.plain(title)
         chat.attention = attention
         chat.call = call
+        chat.activity = activity
         return chat
     }
 

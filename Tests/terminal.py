@@ -305,10 +305,12 @@ exit 0
         press("q")
         stop()
         assert json.loads(models.read_text()) == {str(one):"Qwen4"}
-        for f in copies:
+        # The script's copy or the app's (project-models.damaged-…): either way the bytes survive, mode and all.
+        kept = [f for f in config.iterdir() if f.name.startswith("project-models.") and f != models]
+        for f in kept:
             f.chmod(0o600)
-        assert any(f.read_bytes() == (damaged or good) for f in config.iterdir() if f != models)
-        for f in copies:
+        assert any(f.read_bytes() == (damaged or good) for f in kept), [f.name for f in kept]
+        for f in kept:
             f.unlink()
     models.write_bytes(good)
     print("PASS  Unreadable model choices are kept aside, never overwritten, and the menu still works")

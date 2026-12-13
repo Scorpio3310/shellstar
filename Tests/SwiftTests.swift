@@ -2316,7 +2316,7 @@ extension Tests {
         var setup = ChatSetup()
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.4"
+        setup.release = "0.4.0"
         // What an app that was started from another terminal would have, and must not pass on.
         setup.environment = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "OCL_KEEP": "kept", "TERM": "dumb",
                              "TERM_PROGRAM": "Apple_Terminal", "TERM_PROGRAM_VERSION": "455", "TERM_SESSION_ID": "w0t0p0:1",
@@ -2335,23 +2335,23 @@ extension Tests {
               && ChatShell.named("bash") == zsh && ChatShell.named("/bin/sh") == zsh && ChatShell.account.flags == ["-l", "-i"],
               "Any other shell, and one that is not there, gives way to /bin/zsh")
 
-        let made = ChatEnvironment.make(setup.environment, version: "0.4", language: "sl_SI.UTF-8")
+        let made = ChatEnvironment.make(setup.environment, version: "0.4.0", language: "sl_SI.UTF-8")
         check(made["TERM"] == "xterm-256color" && made["COLORTERM"] == "truecolor" && made["TERM_PROGRAM"] == "Claude_oMLX"
-              && made["TERM_PROGRAM_VERSION"] == "0.4" && made["OCL_EMBEDDED"] == "1" && made["LANG"] == "sl_SI.UTF-8",
+              && made["TERM_PROGRAM_VERSION"] == "0.4.0" && made["OCL_EMBEDDED"] == "1" && made["LANG"] == "sl_SI.UTF-8",
               "A chat is told which terminal it runs in, and that the app shows the end itself")
         let foreign = ["TERMINFO", "TERMINFO_DIRS", "TERMCAP", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION", "WINDOWID",
                        "TMUX", "TMUX_PANE", "STY", "LINES", "KITTY_PID", "WEZTERM_PANE", "GHOSTTY_BIN_DIR", "ALACRITTY_SOCKET", "WARP_IS_LOCAL_SHELL_SESSION",
                        "KONSOLE_VERSION"]
         let dressed = ChatEnvironment.make(Dictionary(uniqueKeysWithValues: foreign.map { ($0, "x") }).merging(["KEEP": "1", "TERMINAL_EMULATOR": "kept"]) { $1 },
-                                           version: "0.4", language: "x")
+                                           version: "0.4.0", language: "x")
         check(foreign.allSatisfy { dressed[$0] == nil } && dressed["KEEP"] == "1" && dressed["TERMINAL_EMULATOR"] == "kept",
               "tmux, screen, iTerm, kitty, WezTerm, Ghostty, Alacritty, Warp and Konsole leave no trace in a chat's environment")
         check(made["TERM_SESSION_ID"] == nil && made["ITERM_SESSION_ID"] == nil && made["KITTY_WINDOW_ID"] == nil && made["COLUMNS"] == nil
               && made["OCL_KEEP"] == "kept" && made["HOME"] == throwaway.path && made["PATH"] == "/usr/bin:/bin",
               "Another terminal's identity is not passed on, and everything else is")
-        check(ChatEnvironment.make(["LANG": "de_DE.UTF-8"], version: "0.4", language: "x")["LANG"] == "de_DE.UTF-8"
-              && ChatEnvironment.make(["LC_ALL": "C"], version: "0.4", language: "x")["LANG"] == nil
-              && ChatEnvironment.make(["LANG": ""], version: "0.4", language: "x")["LANG"] == "x"
+        check(ChatEnvironment.make(["LANG": "de_DE.UTF-8"], version: "0.4.0", language: "x")["LANG"] == "de_DE.UTF-8"
+              && ChatEnvironment.make(["LC_ALL": "C"], version: "0.4.0", language: "x")["LANG"] == nil
+              && ChatEnvironment.make(["LANG": ""], version: "0.4.0", language: "x")["LANG"] == "x"
               && ChatEnvironment.language(Locale(identifier: "sl_SI")) == "sl_SI.UTF-8"
               && ChatEnvironment.language(Locale(identifier: "xx_QQ")) == "en_US.UTF-8",
               "A UTF-8 locale is set only when the app has none")
@@ -2603,7 +2603,7 @@ extension Tests {
         check(given == ["--native", "new", first.path, large].map { $0 + "\0" }.joined(),
               "The script gets its arguments byte for byte: spaces, quotes, a dollar, backticks and accents in the folder name")
         let received = Set(((try? String(contentsOf: first.appendingPathComponent("env"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
-        check(received.isSuperset(of: ["TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Claude_oMLX", "TERM_PROGRAM_VERSION=0.4",
+        check(received.isSuperset(of: ["TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Claude_oMLX", "TERM_PROGRAM_VERSION=0.4.0",
                                         "OCL_EMBEDDED=1", "OCL_KEEP=kept", "HOME=" + throwaway.path])
               && !received.contains { $0.hasPrefix("TERM_SESSION_ID=") || $0.hasPrefix("ITERM_SESSION_ID=") || $0.hasPrefix("KITTY_") || $0.hasPrefix("COLUMNS=") }
               && received.contains { $0.hasPrefix("LANG=") && $0.hasSuffix(".UTF-8") },
@@ -3323,7 +3323,7 @@ extension Tests {
         var genuine = ChatSetup()
         genuine.script = { genuineScript.path }
         genuine.shell = ChatShell(path: "/bin/sh", flags: [])
-        genuine.release = "0.4"
+        genuine.release = "0.4.0"
         genuine.environment = ["HOME": throwaway.path, "PATH": tools.path + ":/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "en_US.UTF-8",
                                "OCL_CONFIG_DIR": settings.path, "OCL_OMLX_CLI": demo, "CLAUDE_CONFIG_DIR": root.appendingPathComponent("claude").path]
         let tea = try project("Pretend Čaj", "")
@@ -3489,7 +3489,7 @@ extension Tests {
         check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
               && reasons.values.allSatisfy { $0.hasPrefix("A program running in Claude oMLX wants to ") && $0.hasSuffix(".") },
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
-        check(plist["CFBundleShortVersionString"] as? String == "0.4" && plist["CFBundleVersion"] as? String == "1", "This is version 0.4, build 1")
+        check(plist["CFBundleShortVersionString"] as? String == "0.4.0" && plist["CFBundleVersion"] as? String == "1", "This is version 0.4.0, build 1")
 
         // MARK: Menus
 

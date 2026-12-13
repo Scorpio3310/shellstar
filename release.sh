@@ -96,9 +96,13 @@ fi
 
 echo "==> Making the disk image"
 ln -s /Applications "$stage/Applications"
-# The window that opens: large icons, the app on the left and Applications on the right. Finder
-# keeps that in .DS_Store. Release/DS_Store was made once, in Finder, from a folder with these two names.
-if [[ -f Release/DS_Store ]]; then cp Release/DS_Store "$stage/.DS_Store"; fi
+# The window that opens: large icons on a picture, the app on the left and Applications on the right.
+# Finder keeps that in .DS_Store, which finds the picture by the disk's name and the picture's path.
+# Release/DS_Store was made once, in Finder, on a disk with this name and these files.
+# Release/background.swift draws the picture.
+cp Release/DS_Store "$stage/.DS_Store"
+mkdir "$stage/.background"
+cp Release/background.tiff "$stage/.background/background.tiff"
 cp "$built/Contents/Resources/AppIcon.icns" "$stage/.VolumeIcon.icns"
 # A writable image first: the mark that says "this disk has an icon of its own" is set on the disk itself.
 hdiutil create -quiet -volname "$name" -srcfolder "$stage" -fs HFS+ -format UDRW -ov "$work/rw.dmg"

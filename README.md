@@ -170,7 +170,7 @@ Layout:
 | `TerminalKit/` | The package that pins and builds SwiftTerm |
 | `Claude-oMLX.command` | The Terminal menu, and the script that starts Claude Code |
 | `Tests/` | Checks, the off-screen renderer, the demo and `bench.sh`, which measures a terminal |
-| `release.sh`, `Release/` | Makes the signed and notarized disk image, and the layout of its window |
+| `release.sh`, `Release/` | Makes the signed and notarized disk image; the layout of its window and the picture behind the icons |
 | `Launcher.entitlements` | What a program in a chat may ask macOS for under the hardened runtime |
 | `AppIcon.icon` | The icon as an Icon Composer document. The build compiles it |
 | `docs/how-it-works.md` | What `omlx launch claude` does and how the context window is chosen |

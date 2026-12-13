@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4
+## 0.4.0
 
 The first release. It comes as a disk image, signed with a Developer ID and notarized by Apple.
 
@@ -20,7 +20,7 @@ The first release. It comes as a disk image, signed with a Developer ID and nota
 
 ## Previews
 
-Before 0.4 the launcher was a private preview, numbered up to 0.3. Preview 0.3 brought the chats in the window, which are listed above.
+Before 0.4.0 the launcher was a private preview, numbered up to 0.3. Preview 0.3 brought the chats in the window, which are listed above.
 
 ### Preview 0.2
 

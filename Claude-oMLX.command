@@ -63,6 +63,7 @@ E=$'\033'
 SEL=0; TOP=0; IT_N=0; NPINS=0; TOAST=""; IN_ALT=0; UI_ON=0; STTY_SAVED=""
 SERVER_UP=0; HAS_GIT=""; MODELS_NOTE=""; MODELS_KEPT=""; MODELS_TRIED=0; MODEL_ISSUE=""; LAST_NOTICE=""
 RUN_DIR=""; RUN_STAMP=0; RUN_T0=0
+EMBEDDED=0; TOOL_RUNS=0   # a chat in the app's own window, and whether its tool is running
 LAST_RM_P=""; LAST_RM_T=0; LAST_RM_I=0
 FIRST_DRAW=1
 
@@ -149,8 +150,8 @@ check_config() {
   printf '\n  Not reading the settings in %s\n  because %s.\n\n' "$PRETTY" "$why"
   printf '  That file is run as shell commands, so it has to be yours, and yours alone to change.\n'
   printf '  Look at what it contains. If it is as you left it, repair it and start again:\n\n'
-  printf '    %s\n\n  press any key to close' "$fix"
-  read_key
+  printf '    %s\n' "$fix"
+  any_key "to close"
   printf '\n'
   exit 1
 }
@@ -876,7 +877,9 @@ ui_leave() {  # back to the normal terminal
 cleanup() {
   trap '' HUP INT QUIT TERM   # once is enough: a second signal must not cut this short
   ui_leave
-  set_title ""
+  # In the app's window the title is the second line of the chat's row. A tool that ran has set its
+  # own, and that one stays. A chat that never started has none, so its row says that instead.
+  if ((!EMBEDDED)); then set_title ""; elif ((RUN_STAMP == 0)); then set_title "Could not start"; fi
   # A session cut off by a closed window or a kill still counts, by the same rule as any other.
   record_run 1
 }
@@ -887,7 +890,8 @@ quit() {
   exit 0
 }
 
-on_int() { quit; }
+# In the app's window there is no menu to say goodbye from. Ctrl+C before the tool runs gives the chat up.
+on_int() { ((EMBEDDED)) && exit 130; quit; }
 
 # One key → KEY: UP DOWN LEFT RIGHT HOME END PGUP PGDN DEL ENTER BACKSPACE TAB
 # ESC MOUSE (MB/MX/MY/MEV set) TIMEOUT, or the character itself.
@@ -955,6 +959,13 @@ read_key_raw() {  # [timeout seconds]
     $'\t') KEY=TAB ;;
     *) KEY=$k ;;
   esac
+}
+
+# After text that is about to go: the window closes, or the menu draws over it. In the app's window
+# the text stays where it is, above the app's own bar, and there is nothing to wait for.
+any_key() {  # WHAT THE KEY DOES, e.g. "to close"
+  ((EMBEDDED)) && return 0
+  printf '\n  %spress any key %s%s' "$FAINT" "$1" "$RST"; read_key
 }
 
 ask_yn() {  # QUESTION DEFAULT(y|n) → 0 for yes
@@ -1261,22 +1272,37 @@ show_help() {
 # ════════════════════════════════════════════════════════════════════════════
 
 launch_card() {  # DIR MODE NOTE [SESSION]
-  local i m mode=$2 modeword
+  local m mode=$2 modeword name path fits=1
   term_size; FRAME=""; FLINES=0
-  emit "  ${ACC}✻${RST} ${BOLD}Claude × oMLX${RST}"
-  emit ""
-  dname "$1"; pretty "$1"
-  emit "  ${ACC}✻${RST} ${BOLD}${WHITE}${DNAME}${RST}   ${DIM2}${PRETTY}${RST}"
+  dname "$1"; pretty "$1"; name=$DNAME; path=$PRETTY
   m="${MODEL} · ${MODEL_DETAIL}"
   case $mode in
     continue) modeword="continuing the last chat" ;;
     resume)   if [ -n "${4:-}" ]; then modeword="resuming the selected chat"; else modeword="choose a chat to resume"; fi ;;
     *)        modeword="new chat" ;;
   esac
-  emit "    ${MUT}${TOOL}  ${FAINT}·${MUT}  ${m}  ${FAINT}·${MUT}  ${modeword}${RST}"
+  if ((EMBEDDED)); then
+    # In the app's window the card is the top of the chat. The window says whose it is, and it is as
+    # narrow as it was made: the path gives way first, then the model gets a line of its own.
+    emit ""
+    trunc_end "$name" $(( COLS - 5 )); name=$TRUNC
+    trunc_mid "$path" $(( COLS - 8 - ${#name} )); path=$TRUNC
+    (( ${#TOOL} + ${#m} + ${#modeword} + 15 <= COLS )) || fits=0
+  else
+    emit "  ${ACC}✻${RST} ${BOLD}Claude × oMLX${RST}"
+    emit ""
+  fi
+  emit "  ${ACC}✻${RST} ${BOLD}${WHITE}${name}${RST}${path:+   ${DIM2}${path}${RST}}"
+  if ((fits)); then emit "    ${MUT}${TOOL}  ${FAINT}·${MUT}  ${m}  ${FAINT}·${MUT}  ${modeword}${RST}"
+  else
+    trunc_end "${TOOL}  ·  ${modeword}" $(( COLS - 5 )); emit "    ${MUT}${TRUNC}${RST}"
+    trunc_end "$m" $(( COLS - 5 )); emit "    ${MUT}${TRUNC}${RST}"
+  fi
   [ -n "$3" ] && emit "    ${WARN}$3${RST}"
   rule $(( COLS - 5 )); emit "  ${FAINT}${RULE}${RST}"
-  printf '%s%s\n' "$E[H$E[2J" "${FRAME%$'\n'}"
+  # In Terminal the card has the window to itself. In the app's window what is above it stays: the
+  # question about oMLX, or an earlier chat.
+  if ((EMBEDDED)); then printf '%s\n' "${FRAME%$'\n'}"; else printf '%s%s\n' "$E[H$E[2J" "${FRAME%$'\n'}"; fi
 }
 
 # The recent list follows what was really used. A launch counts when the tool ended normally or
@@ -1298,12 +1324,20 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   if [ ! -d "$dir" ] || [[ $dir != /* || $dir == *[[:cntrl:]]* ]]; then TOAST="Can't open that folder"; return 1; fi
   ui_leave
   if ! ensure_server; then
-    printf '\n  %spress any key to go back%s' "$FAINT" "$RST"; read_key
+    any_key "to go back"
     return 1
   fi
   resolve_model "$dir"
   if [ -n "$preferred" ]; then MODEL=$preferred; model_info; fi
   if ((CAN_USE == 0)); then
+    if ((EMBEDDED)); then
+      # The app starts a chat only with a model it has just seen as available, so this one went away
+      # in between. The window is where another is chosen: a picker here would save a choice that the
+      # window, with this chat open under the old name, does not show.
+      printf '\n  %s%s is unavailable%s   %s\n' "$WARN" "${MODEL:-The model}" "$RST" \
+        "${MODEL_ISSUE:-Choose another model for this project, then start the chat again.}"
+      return 1
+    fi
     ui_enter
     if ! pick_model "$dir" cached; then ui_leave; return 1; fi
     ui_leave
@@ -1311,7 +1345,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   while :; do
     note=""
     if [ "$mode" != new ] && [ "$TOOL" != claude ]; then note="Continue and resume require Claude Code"; mode=new; fi
-    dname "$dir"; set_title "✻ $DNAME"
+    dname "$dir"; ((EMBEDDED)) || set_title "✻ $DNAME"   # the chat's row in the app names the folder already
     [ "$mode" = resume ] || session=""
     launch_card "$dir" "$mode" "${note:-$MODELS_NOTE}" "$session"
     MODELS_NOTE=""
@@ -1322,6 +1356,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     esac
     session=""  # Resuming again from the end-of-session menu opens Claude Code's own list.
     RUN_STAMP=$(date +%s); RUN_T0=$SECONDS; t0=$RUN_T0; RUN_DIR=$dir
+    ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
     ( cd "$dir" && exec "$OMLX_CLI" "${args[@]}" )
@@ -1334,12 +1369,46 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     [ -n "$AGAIN" ] || break
     mode=$AGAIN
     if ! ensure_server; then
-      printf '\n  %spress any key to go back%s' "$FAINT" "$RST"; read_key
+      any_key "to go back"
       return 1
     fi
     model_info
     if ((CAN_USE == 0)); then TOAST="Model unavailable. Press M to choose another."; return 1; fi
   done
+}
+
+# A chat in the app's window ends with the tool. The tool's exit status is the script's, 128 + the
+# signal's number when a signal ended it, and the app shows what can be done next.
+#
+# The app ends a chat by closing its terminal, which sends HUP to this script alone, and by sending
+# TERM to the process group. bash acts on a signal only when it is not waiting for a command in the
+# foreground, so here the tool runs beside the script, and `wait`, which a signal does end, watches it.
+# A command started that way gets no keyboard, and has Ctrl+C and Ctrl+\ switched off for good.
+# `<&0` gives the keyboard back. The switches only another program can undo, and zsh is on every
+# Mac: it puts both back, enters the folder and becomes the tool. What the tool finds is what it
+# finds in Terminal, but for `_`, which zsh sets to the command as most shells do.
+embedded_chat() {  # DIR ARGS… — does not return
+  local rc
+  trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
+  TOOL_RUNS=1
+  ( exec /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "$OMLX_CLI" "${@:2}" ) <&0 &
+  wait $! 2>/dev/null   # bash would report a tool that a signal ended as an error in this file
+  rc=$?
+  TOOL_RUNS=0
+  record_run "$rc" || printf '  Could not save history.\n'
+  exit "$rc"
+}
+
+# The tool gets the signal the script got, and a second to finish. Then it is killed: the script
+# does not wait for a tool that will not go, and does not leave it behind.
+stop_tool() {  # SIGNAL
+  local pid=$! n
+  ((TOOL_RUNS)) && [ -n "$pid" ] || return 0
+  trap ':' HUP TERM   # the app may send both: the first one decides
+  exec 2>/dev/null    # bash would report the tool's end as an error in this file
+  kill -s "$1" "$pid"
+  for ((n=0; n<10; n++)); do kill -0 "$pid" || return 0; sleep 0.1; done
+  kill -s KILL "$pid"
 }
 
 after_session() {  # DIR EXITCODE SECONDS
@@ -1475,12 +1544,13 @@ usage() { sed -n '3,15p' "$0" | sed -E 's/^# ?//'; }
 
 fatal() {
   ui_leave
-  printf '\n  %s✗%s %s\n  %s%s%s\n\n  %spress any key to close%s' "$BAD" "$RST" "$1" "$MUT" "$2" "$RST" "$FAINT" "$RST"
-  read_key
+  printf '\n  %s✗%s %s\n  %s%s%s\n' "$BAD" "$RST" "$1" "$MUT" "$2" "$RST"
+  any_key "to close"
   exit 1
 }
 
 resize_window() {
+  ((EMBEDDED)) && return 0   # the app's window is the app's to size
   [ -n "$WINDOW_SIZE" ] || return 0
   case ${TERM_PROGRAM:-} in Apple_Terminal|iTerm.app) ;; *) return 0 ;; esac
   local c=${WINDOW_SIZE%x*} r=${WINDOW_SIZE#*x}
@@ -1496,6 +1566,9 @@ resize_window() {
 
 # The app's hand-off: --native <new|continue|resume> <folder> <model> [session]. It is checked whole,
 # before anything else happens, and what does not fit is refused rather than guessed at.
+# With OCL_EMBEDDED=1 in the environment the chat runs in the app's own window instead of Terminal:
+# nothing is resized or reopened, the script ends with the tool and with the tool's exit status, and
+# when nothing can be started it says why and ends with status 1, without waiting for a key.
 check_native() {
   (( $# == 4 || $# == 5 )) || return 1
   case $2 in new|resume|continue) ;; *) return 1 ;; esac
@@ -1511,16 +1584,19 @@ main() {
   case "${1:-}" in
     -h|--help) usage; exit 0 ;;
     -v|--version) echo "$APP_TITLE launcher $VERSION"; exit 0 ;;
-    --native) check_native "$@" || { echo "Claude-oMLX.command: --native arguments refused" >&2; exit 2; } ;;
+    --native)
+      check_native "$@" || { echo "Claude-oMLX.command: --native arguments refused" >&2; exit 2; }
+      # The app's word to this script. The tool, and what the tool starts, has no use for it.
+      if [ "${OCL_EMBEDDED:-}" = 1 ]; then EMBEDDED=1; unset OCL_EMBEDDED; fi ;;
   esac
   if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
 
   # From here on every way out, signals included, puts the terminal back as it was.
   STTY_SAVED=$(stty -g 2>/dev/null)
   trap cleanup EXIT
-  trap 'exit 129' HUP
+  trap 'stop_tool HUP; exit 129' HUP
   trap 'exit 131' QUIT   # bash 3.2 skips the EXIT trap when Ctrl+\ kills it
-  trap 'exit 143' TERM
+  trap 'stop_tool TERM; exit 143' TERM
   local original_mask=$(umask)
   umask 077
   init_config
@@ -1532,7 +1608,7 @@ main() {
   setup_theme; build_banner; setup_greeting
   xcode-select -p >/dev/null 2>&1 && command -v git >/dev/null 2>&1 && HAS_GIT=1
   trap on_int INT
-  set_title "$APP_TITLE"
+  ((EMBEDDED)) || set_title "$APP_TITLE"   # in the app's window the title is the chat's, see cleanup
   resize_window
 
   [ -x "$OMLX_CLI" ] || fatal "oMLX's command-line tool isn't at $OMLX_CLI" \
@@ -1541,9 +1617,11 @@ main() {
   if [ "${1:-}" = --native ]; then
     if ! start_session "$3" "$2" "$4" "${5:-}" && [ -n "$TOAST" ]; then
       # Nothing was started and nothing said why yet. Say it before the window goes back to the app.
-      printf '\n  %s%s%s\n\n  %spress any key to go back%s' "$WARN" "$TOAST" "$RST" "$FAINT" "$RST"; read_key
+      printf '\n  %s%s%s\n' "$WARN" "$TOAST" "$RST"; any_key "to go back"
       TOAST=""
     fi
+    # A chat that ran in the app's window has ended the script already. This one never started.
+    ((EMBEDDED)) && exit 1
     if open_app; then exit 0; fi
   elif [ -n "${1:-}" ]; then
     case $1 in

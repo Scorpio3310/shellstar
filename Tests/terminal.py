@@ -53,6 +53,7 @@ with tempfile.TemporaryDirectory() as temp:
     executable(root / "Contents/MacOS/Launcher", r'''
 if [ "$1" != --snapshot ]; then exec "$OCL_TEST_HELPER" "$@"; fi
 if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; exit; fi
+if [ -e "$HOME/offline" ]; then printf 'status\toffline\toMLX offline\n'; exit; fi
 if [ -e "$HOME/refuse" ]; then exit 1; fi
 if [ -e "$HOME/small" ]; then
   printf 'status\tready\tOnline\nissue\tHaiku is set to Tiny (32K) in oMLX settings. Claude Code needs 48K.\n'
@@ -66,14 +67,39 @@ printf '%s\n' "$saved" | grep '^saved' || true
     env["OCL_OMLX_SETTINGS"] = str(root / "fixture")
     (root / "fixture").write_text('{"server":{"port":99999}}')
     # "slow" outlasts MIN_SESSION, "hang" runs until the file goes, "fail" ends with an error.
+    # "deaf" ignores HUP and TERM, "child" leaves a process of its own that does too, "caught" notes
+    # the signals a terminal sends, "raw" leaves the terminal in raw mode, and "signal" names the
+    # signal the tool ends itself with. `start` brings the stand-in server up.
     executable(root / "fake-omlx", r'''
 if [ "$*" = "launch list" ]; then printf '  %s (installed)\n' "claude    Claude Code" "codex     Codex CLI"; exit; fi
+if [ "$*" = start ]; then rm -f "$HOME/offline"; exit; fi
 printf '%s\t%s\n' "$PWD" "$*" >> "$HOME/launches"
+if [ -e "$HOME/deaf" ]; then trap '' HUP TERM; fi
+if [ -e "$HOME/child" ]; then ( trap '' HUP TERM; exec sleep 30 ) & echo $! > "$HOME/child"; fi
+if [ -e "$HOME/caught" ]; then for s in INT QUIT WINCH; do trap "echo $s >> \"\$HOME/caught\"" $s; done; fi
+if [ -e "$HOME/raw" ]; then stty raw -echo; fi
+echo $$ > "$HOME/pid"
+if [ -s "$HOME/signal" ]; then kill -s "$(cat "$HOME/signal")" $$; fi
 if [ -e "$HOME/slow" ]; then sleep 2.3; fi
 while [ -e "$HOME/hang" ]; do sleep 0.1; done
 if [ -e "$HOME/fail" ]; then exit 13; fi
 exit 0
 ''')
+    # A tool that writes down what it was given: arguments, folder, environment, signals, terminal.
+    (root / "probe").write_text(r'''#!/usr/bin/python3
+import json, os, signal, sys
+numbers = [n for n in range(1, signal.NSIG) if n not in (signal.SIGKILL, signal.SIGSTOP)]
+try:
+    front = os.tcgetpgrp(0)   # the group that the keyboard belongs to
+except OSError:
+    front = None              # the terminal is not this session's own: the tests' plain start()
+json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.environ),
+           "ignored": [n for n in numbers if signal.getsignal(n) == signal.SIG_IGN],
+           "blocked": sorted(signal.pthread_sigmask(signal.SIG_BLOCK, [])),
+           "terminal": [os.isatty(n) for n in (0, 1, 2)], "group": os.getpgrp(), "front": front},
+          open(os.environ["HOME"] + "/probed", "w"))
+''')
+    (root / "probe").chmod(0o700)
     executable(root / "bin/open", 'printf "%s\\n" "$*" >> "$HOME/opened"')
     settings = 'MODEL=""\nWINDOW_SIZE=""\nANIMATE=0\nMOUSE=0\nMIN_SESSION=2\n'
     (config / "config").write_text(settings)
@@ -90,14 +116,20 @@ exit 0
             (root / "claude/projects" / name / f"{n}.jsonl").write_text("{}\n")
     chats(two, 1)
     chats(three, 2)
-    def start(*args, cwd=temp, size=(24, 80), run=script):
+    def start(*args, cwd=temp, size=(24, 80), run=script, embedded=False, **more):
         global master, proc, raw
         raw = b""
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH',size[0],size[1],0,0))
+        # The app starts the script as forkpty does: at the head of a session of its own, with this
+        # terminal as that session's. Closing the terminal and signalling the group then mean what
+        # they mean in the app's window.
+        if embedded:
+            more = dict(more, OCL_EMBEDDED="1")
         # PWD as a shell would pass it. Without it bash asks the system, which answers /private/var for /var.
-        proc = subprocess.Popen([str(run), *args], env=dict(env, PWD=str(cwd)), stdin=slave, stdout=slave,
-                                stderr=slave, cwd=cwd)
+        proc = subprocess.Popen([str(run), *args], env=dict(env, PWD=str(cwd), **more), stdin=slave, stdout=slave,
+                                stderr=slave, cwd=cwd, start_new_session=embedded,
+                                preexec_fn=(lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0)) if embedded else None)
         os.close(slave)
     def wait_for(needle):
         global raw
@@ -431,6 +463,269 @@ exit 0
     press("q")
     stop()
     print("PASS  --last reuses the saved model")
+
+    # In the app's window (--native with OCL_EMBEDDED=1) the chat is the tool and nothing else.
+    def chat(*args, **more):
+        (root/"pid").unlink(missing_ok=True)
+        start("--native", *args, embedded=True, **more)
+    def shown():
+        return ANSI.sub(b"", raw).decode(errors="replace")
+    def opened():
+        return (root/"opened").read_text()
+    def tool(name="pid"):  # the stand-in tool's process, once it runs
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            try:
+                return int((root/name).read_text())
+            except (OSError, ValueError):
+                time.sleep(0.02)
+        proc.kill()
+        raise AssertionError("The tool did not start")
+    def gone(pid):
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.02)
+        return False
+    def quiet():  # nothing asks for a key, goes back to the app, or reads as an error of the script
+        text = shown()
+        assert "press any key" not in text and "session ended" not in text and "exited with code" not in text, text
+        assert b": line " not in raw and b"Killed" not in raw and b"Terminated" not in raw and b"warning" not in raw, text
+        return text
+    reopened, title = opened(), b"\x1b]0;"
+    chat("new", str(one), "Qwen4")
+    stop()
+    assert args() == [str(one),"launch claude --model Qwen4"]
+    assert "new chat" in quiet() and title not in raw
+    chat("continue", str(two), "Qwen3.8")
+    stop()
+    assert args() == [str(two),"launch claude --model Qwen3.8 -- --continue"]
+    chat("resume", str(one), "Qwen4", session)
+    stop()
+    assert args() == [str(one),"launch claude --model Qwen4 -- --resume " + session]
+    assert "resuming the selected chat" in quiet()
+    (root/"fail").touch()
+    chat("new", str(one), "Qwen4")
+    stop(13)
+    (root/"fail").unlink()
+    assert title not in raw and quiet() and opened() == reopened
+    print("PASS  In the app's window the script ends with the tool and its status, shows no menu and reopens nothing")
+    for name, code in (("KILL",137),("INT",130),("QUIT",131)):
+        (root/"signal").write_text(name)
+        (root/"raw").touch()
+        chat("new", str(one), "Qwen4")
+        after = stop(code)
+        assert quiet() and after[3] & termios.ECHO and after[3] & termios.ICANON, name
+    (root/"signal").unlink()
+    (root/"raw").unlink()
+    print("PASS  A tool that a signal ended gives 128 + the signal, and the terminal is put back")
+
+    # The same rule as in Terminal: a launch counts when it ended normally or outlasted MIN_SESSION.
+    recents.write_text(original)
+    chat("new", str(three), "Qwen4")
+    stop()
+    assert newest()[1] == str(three)
+    before = recents.read_bytes()
+    (root/"fail").touch()
+    chat("new", str(two), "Qwen3.8")
+    stop(13)
+    assert recents.read_bytes() == before
+    (root/"slow").touch()
+    chat("new", str(two), "Qwen3.8")
+    stop(13)
+    assert newest()[1] == str(two)
+    (root/"slow").unlink()
+    (root/"fail").unlink()
+    (root/"hang").touch()
+    for wait, counts in ((0, False), (2.3, True)):
+        before = recents.read_bytes()
+        chat("new", str(one), "Qwen4")
+        tool()
+        time.sleep(wait)
+        proc.send_signal(signal.SIGHUP)
+        stop(129)
+        assert (newest()[1] == str(one)) == counts and (recents.read_bytes() != before) == counts, wait
+    print("PASS  History is kept by the same rule there: an early failure or an early end does not count")
+
+    # The app closes the terminal (HUP to the script alone) and signals the process group (TERM to all).
+    # Either ends the script and the tool at once. A tool that ignores both is killed after a second.
+    before = recents.read_bytes()
+    for deaf in (False, True):
+        if deaf:
+            # None of the quick ends counted. (The slow ones may: the script counts in whole seconds.)
+            assert recents.read_bytes() == before
+            (root/"deaf").touch()
+        for how, code in (("hup",129),("term",143),("close",129),("group",143),("both",129)):
+            chat("new", str(one), "Qwen4")
+            pid = tool()
+            assert os.getpgid(pid) == proc.pid
+            began = time.monotonic()
+            if how == "hup":
+                proc.send_signal(signal.SIGHUP)
+            if how == "term":
+                proc.send_signal(signal.SIGTERM)
+            if how in ("close","both"):
+                os.close(master)
+            if how in ("group","both"):
+                os.killpg(proc.pid, signal.SIGTERM)
+            if how in ("close","both"):
+                assert proc.wait(timeout=4) == code, (deaf, how, proc.returncode)
+            else:
+                stop(code)
+                quiet()
+            took = time.monotonic() - began
+            assert gone(pid), (deaf, how)
+            assert (0.9 < took < 2) if deaf else took < 1, (deaf, how, took)
+    # What the tool itself started is not the script's to find. It is still in the process group, where
+    # the app's last resort reaches it.
+    (root/"child").touch()
+    chat("new", str(one), "Qwen4")
+    pid, child = tool(), tool("child")
+    proc.send_signal(signal.SIGTERM)
+    stop(143)
+    assert gone(pid) and os.getpgid(child) == proc.pid
+    os.killpg(proc.pid, signal.SIGKILL)
+    assert gone(child)
+    for flag in ("child","deaf","hang"):
+        (root/flag).unlink()
+    print("PASS  A closed terminal or TERM ends the script and the tool, also a tool that ignores both")
+
+    # Ctrl+C, Ctrl+\ and a resized window are the tool's. The script goes on waiting for it.
+    (root/"hang").touch()
+    (root/"caught").touch()
+    chat("new", str(one), "Qwen4")
+    tool()
+    for sent, name in ((b"\x03","INT"),(b"\x1c","QUIT"),(None,"WINCH")):
+        if sent:
+            os.write(master, sent)
+        else:
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH',30,100,0,0))
+        end = time.monotonic() + 3
+        while name not in (root/"caught").read_text() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert (root/"caught").read_text().split()[-1] == name and proc.poll() is None, name
+    (root/"hang").unlink()
+    stop()
+    (root/"caught").unlink()
+    quiet()
+    print("PASS  Ctrl+C, Ctrl+\\ and a resized window reach the tool and leave the script waiting")
+
+    # What cannot start says why and ends at once. stop() fails when the script waits for a key.
+    count = launches()
+    def refused(*words, code=1):
+        stop(code)
+        text = quiet()
+        assert all(word in text for word in words), text
+        assert raw.count(title) == 1 and title + b"Could not start\a" in raw
+        assert launches() == count and opened() == reopened
+        assert b"\x1b[?1049h" not in raw   # no picker, no menu
+    chat("new", str(root/"gone"), "Qwen4")
+    refused("Can't open that folder")
+    chat("new", str(one), "Qwen9")
+    refused("Qwen9 is unavailable", "Choose another model for this project")
+    (root/"small").touch()
+    chat("new", str(one), "Qwen4")
+    refused("Qwen4 is unavailable", "Haiku is set to Tiny (32K) in oMLX settings")
+    (root/"small").unlink()
+    assert json.loads(models.read_text())[str(one)] == "Qwen4"
+    (root/"loading").touch()
+    chat("new", str(one), "Qwen4")
+    refused("Loading models", "Try again when ready")
+    (root/"loading").unlink()
+    chat("new", str(one), "Qwen4", OCL_OMLX_CLI=str(root/"nowhere"))
+    refused("oMLX's command-line tool isn't at")
+    (config/"config").chmod(0o664)
+    chat("new", str(one), "Qwen4")
+    refused("group or others can write")
+    (config/"config").chmod(0o644)
+    print("PASS  There, what cannot start says why and ends with status 1 without waiting for a key")
+    (root/"offline").touch()
+    chat("new", str(one), "Qwen4")
+    wait_for("Start it now?")
+    press("n")
+    refused("oMLX offline", "Try again when ready")
+    chat("new", str(one), "Qwen4")
+    wait_for("Start it now?")
+    press("\x03")
+    refused(code=130)
+    assert "See you" not in shown()
+    for sent, code in ((signal.SIGTERM,143),(signal.SIGHUP,129),(None,129)):
+        chat("new", str(one), "Qwen4")
+        wait_for("Start it now?")
+        if sent:
+            proc.send_signal(sent)
+            stop(code)
+        else:
+            os.close(master)
+            assert proc.wait(timeout=4) == code
+    assert launches() == count
+    chat("new", str(one), "Qwen4")
+    wait_for("Start it now?")
+    press("\r")
+    stop()
+    assert launches() == count + 1 and not (root/"offline").exists() and "Starting oMLX" in quiet() and title not in raw
+    print("PASS  The question about starting oMLX stays: no, Ctrl+C or a closed terminal give the chat up, yes starts it")
+
+    # The tool finds what it finds in Terminal: arguments, folder, environment, signals and terminal.
+    found = []
+    for inside in (False, True):
+        start("--native", "continue", str(two), "Qwen3.8", embedded=inside, OCL_OMLX_CLI=str(root/"probe"))
+        if not inside:
+            wait_for("session ended")
+            press("\r")
+        stop()
+        found.append(json.loads((root/"probed").read_text()))
+        (root/"probed").unlink()
+    outside, inside = found
+    # zsh names the command it starts in "_", as most shells do. bash's exec does not.
+    assert inside["environment"].pop("_") == str(root/"probe") and "_" not in outside["environment"]
+    assert "OCL_EMBEDDED" not in inside["environment"]
+    for key in ("args","folder","environment","ignored","blocked","terminal"):
+        assert inside[key] == outside[key], (key, inside[key], outside[key])
+    assert inside["args"] == ["launch","claude","--model","Qwen3.8","--","--continue"]
+    assert inside["folder"] == os.path.realpath(two) and inside["environment"]["PWD"] == str(two)
+    assert inside["terminal"] == [True] * 3 and inside["group"] == inside["front"]
+    assert signal.SIGINT not in inside["ignored"] and signal.SIGQUIT not in inside["ignored"]
+    reopened = opened()
+    print("PASS  The tool gets the same arguments, folder, environment, signals and terminal as in Terminal")
+
+    # The card is the top of the chat: it clears nothing, fits the window, and nothing resizes the window.
+    (config/"config").write_text(settings.replace('WINDOW_SIZE=""','WINDOW_SIZE="120x34"'))
+    start("--native", "new", str(one), "Qwen4", TERM_PROGRAM="Apple_Terminal")
+    wait_for("session ended")
+    press("\r")
+    stop()
+    assert b"\x1b[8;34;120t" in raw and b"\x1b[H\x1b[2J" in raw and "Claude × oMLX" in shown()
+    chat("new", str(one), "Qwen4", TERM_PROGRAM="Apple_Terminal")
+    stop()
+    assert b"\x1b[8;" not in raw and b"\x1b[2J" not in raw and b"\x1b[H" not in raw and "Claude × oMLX" not in shown()
+    assert "claude  ·  Qwen4 · 1M · Loaded  ·  new chat" in shown()
+    long = work/"a folder with a rather long name, for a narrow window"
+    long.mkdir()
+    for columns in (100, 60, 44, 20):
+        chat("continue", str(long), "Qwen3.8", size=(12, columns))
+        stop()
+        lines = quiet().replace("\r", "").split("\n")
+        assert max(map(len, lines)) < columns and ("…" in shown()) == (columns != 60), (columns, lines)
+        assert args() == [str(long),"launch claude --model Qwen3.8 -- --continue"]
+        assert any(line.strip() == "claude  ·  continuing the last chat" for line in lines) == (columns in (60, 44))
+    (config/"config").write_text(settings)
+    reopened = opened()
+    print("PASS  There the card clears nothing and fits a narrow window, and the window is not resized")
+
+    # The variable alone is not the app's hand-off: without --native everything is as it was.
+    start(str(one), OCL_EMBEDDED="1", OCL_OMLX_CLI=str(root/"probe"))
+    wait_for("session ended")
+    assert json.loads((root/"probed").read_text())["environment"]["OCL_EMBEDDED"] == "1"
+    assert b"\x1b[H\x1b[2J" in raw and title + "✻ Project".encode() in raw
+    press("\r","settings")
+    press("g")
+    stop()
+    assert opened() == reopened + f"{root} --args --window\n"
+    print("PASS  OCL_EMBEDDED without --native changes nothing")
 
     # Every way out puts the terminal back: echo and line input, cursor, mouse, wrapping, the main screen.
     (config/"config").write_text(settings.replace("MOUSE=0","MOUSE=1"))

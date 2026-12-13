@@ -73,13 +73,13 @@ parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
 let listener = try! NWListener(using: parameters)
 let ready = DispatchSemaphore(value: 0)
 listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
-listener.newConnectionHandler = { connection in
+// Encoded here, so that the listener's queue is handed finished bytes and nothing it would have to share.
+let routes = ["/health": json(["status": "healthy", "default_model": large]), "/v1/models/status": json(["models": models])]
+listener.newConnectionHandler = { [routes] connection in
     connection.start(queue: .global())
     connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
         let path = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first.map(String.init) ?? ""
-        let routes: [String: Any] = ["/health": ["status": "healthy", "default_model": large],
-                                     "/v1/models/status": ["models": models]]
-        let body = routes[path].map(json) ?? Data("{}".utf8)
+        let body = routes[path] ?? Data("{}".utf8)
         let head = "HTTP/1.1 \(routes[path] == nil ? "404 Not Found" : "200 OK")\r\nContent-Type: application/json\r\n"
             + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })

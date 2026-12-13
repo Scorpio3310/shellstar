@@ -217,9 +217,23 @@ struct Tests {
         func children(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap { children($0) }
         }
+        /// Turns black into white and grey into its opposite, and leaves coloured pixels alone. The bitmap holds
+        /// colour that is already multiplied by its alpha, so the opposite of a value is the alpha less the value.
+        func relight(_ rep: NSBitmapImageRep) {
+            guard rep.bitsPerSample == 8, rep.samplesPerPixel == 4, !rep.isPlanar, let data = rep.bitmapData else { return }
+            let alpha = rep.bitmapFormat.contains(.alphaFirst) ? 0 : 3, first = alpha == 0 ? 1 : 0
+            for y in 0 ..< rep.pixelsHigh {
+                for x in 0 ..< rep.pixelsWide {
+                    let pixel = data + y * rep.bytesPerRow + x * 4
+                    let colour = [pixel[first], pixel[first + 1], pixel[first + 2]]
+                    guard colour.max()! - colour.min()! < 24 else { continue }
+                    for i in 0 ..< 3 { pixel[first + i] = pixel[alpha] - min(pixel[alpha], colour[i]) }
+                }
+            }
+        }
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
-            if name.hasPrefix("Projects") {
+            if name.hasPrefix("Projects") || name.hasPrefix("Open") {
                 window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             } else {
                 window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
@@ -258,6 +272,11 @@ struct Tests {
                       "Model Status shows a spinner only while the model loads · " + name)
                 check(state.repository?.summary == "main · 3 changes", "The branch and its changes are in the header · " + name)
             }
+            if name.hasPrefix("Open"), let list = controls.compactMap({ $0 as? NSOutlineView }).first {
+                // One header and one row for each open chat, above the six rows of the two project sections.
+                check(list.numberOfRows == 7 + state.terminals.chats.count && window.title == state.terminals.shown?.name
+                      && window.subtitle == state.terminals.shown?.model, "Open chats lead the sidebar, and the window is titled with the shown chat and its model · " + name)
+            }
             if name.hasPrefix("Chats") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
                       && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == sample.count,
@@ -269,14 +288,34 @@ struct Tests {
             if let graphics = NSGraphicsContext(bitmapImageRep: rep) {
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = graphics
-                if NSScreen.screens.isEmpty, let list = controls.compactMap({ $0 as? NSOutlineView }).first {
+                // The pictures of open chats are about the sidebar's rows, so they take this path with a display too:
+                // there the glass layer leaves the list out of an off-screen picture.
+                if NSScreen.screens.isEmpty || name.hasPrefix("Open"), let list = controls.compactMap({ $0 as? NSOutlineView }).first {
                     // Cache the source list directly because the glass compositing layer
                     // is transparent when there is no display.
                     let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds)!
+                    // Off screen the selection comes out as a black block that hides its row. For the pictures of
+                    // open chats the row is drawn unselected, over the grey that a selection has in a window.
+                    let selected = name.hasPrefix("Open") && list.selectedRow >= 0
+                        ? list.rowView(atRow: list.selectedRow, makeIfNecessary: false) : nil
+                    selected?.isSelected = false
                     appearance?.performAsCurrentDrawingAppearance {
                         list.cacheDisplay(in: list.bounds, to: rows)
+                        if let selected, let under = NSGraphicsContext(bitmapImageRep: rows) {
+                            // In a dark window the list's text is lit by the material behind it. Off screen there is
+                            // none and the text comes out black on black, so what has no colour is turned around.
+                            if name.hasSuffix("Dark") { relight(rows) }
+                            var row = selected.convert(selected.bounds, to: list).insetBy(dx: 10, dy: 0)
+                            if list.isFlipped { row.origin.y = list.bounds.height - row.maxY }
+                            NSGraphicsContext.current = under
+                            under.compositingOperation = .destinationOver
+                            NSColor.unemphasizedSelectedContentBackgroundColor.setFill()
+                            NSBezierPath(roundedRect: row, xRadius: 8, yRadius: 8).fill()
+                            NSGraphicsContext.current = graphics
+                        }
                         rows.draw(in: list.convert(list.bounds, to: output))
                     }
+                    selected?.isSelected = true
                 }
                 appearance?.performAsCurrentDrawingAppearance {
                     NSColor.windowBackgroundColor.setFill()
@@ -332,11 +371,15 @@ struct Tests {
             state.show(.projects)
             // Settings is a window of its own now, drawn here at the size that window takes.
             try render(SettingsView(state: state), "Settings-" + suffix, LauncherLayout.settings, appearance)
+            try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
         }
     }
 
     static func run(_ temp: URL) async throws {
         let store = Store(temp)
+        // The checks below are about the hand-off to Terminal. Since 0.3 a chat opens in the window unless
+        // this setting says Terminal. `terminal(_:)` at the end has the checks for chats in the window.
+        try store.setChatPlace(.terminal)
         let one = "/Volumes/Test/My 'app' $1", two = "/Sites/Črna mapa"
         let settings = LocalSettings()
         let result = try Catalog.parse(list, tool: "claude", settings: settings, defaultID: large)
@@ -423,7 +466,7 @@ struct Tests {
         check(try store.projects().last?.time == 200, "Out-of-order completion preserves latest launch")
         do { try store.assign("/bad\npath", model: "test"); fatalError() } catch LauncherError.invalid {}
         // What `--snapshot` hands the Terminal menu.
-        var told = Terminal.snapshot(result, store)
+        var told = TerminalApp.snapshot(result, store)
         check(told.first == "status\tready\tOnline" && told.contains("model\t\(large)\t1M · Loaded · default\t1\t")
               && told.contains("model\tmini\t16K · On disk · Requires 48K\t0\t") && told.contains("saved\t\(one)\t\(large)")
               && told.count == 7 && !told.contains { $0.hasPrefix("notice") || $0.hasPrefix("issue") },
@@ -440,7 +483,7 @@ struct Tests {
         recovering.reload()
         check(recovering.projects.map(\.path) == [one] && recovering.path == one && recovering.saved.isEmpty
               && recovering.notice.contains("saved models"), "The project list still loads, and says the models could not be read")
-        told = Terminal.snapshot(result, broken)
+        told = TerminalApp.snapshot(result, broken)
         check(told.filter { $0.hasPrefix("notice") } == ["notice\t" + recovering.notice] && !told.contains { $0.hasPrefix("saved") }
               && told.first == "status\tready\tOnline" && !recovering.notice.contains { $0 == "\t" || $0.isNewline },
               "The snapshot says the same in one notice line, and still lists the models")
@@ -450,11 +493,11 @@ struct Tests {
         try broken.assign(one, model: large)
         check(try setAside().count == 1 && Data(contentsOf: broken.file(setAside()[0])) == garbage
               && broken.assignments() == [one:large], "A damaged file is set aside before a new one is written")
-        check(!Terminal.snapshot(result, broken).contains { $0.hasPrefix("notice") }
-              && Terminal.snapshot(result, broken).contains("saved\t\(one)\t\(large)"), "Once a model is saved again the notice is gone")
+        check(!TerminalApp.snapshot(result, broken).contains { $0.hasPrefix("notice") }
+              && TerminalApp.snapshot(result, broken).contains("saved\t\(one)\t\(large)"), "Once a model is saved again the notice is gone")
         try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: broken.file(Store.models).path)
         check(broken.assignments().isEmpty && broken.savedModels() == nil
-              && Terminal.snapshot(result, broken).contains("notice\t" + Store.unreadable), "An unreadable model file counts as empty")
+              && TerminalApp.snapshot(result, broken).contains("notice\t" + Store.unreadable), "An unreadable model file counts as empty")
         try broken.assign(two, model: "smaller")
         for name in try setAside() { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: broken.file(name).path) }
         check(try setAside().count == 2 && setAside().contains { (try? JSONDecoder().decode([String:String].self,
@@ -462,7 +505,7 @@ struct Tests {
               "An unreadable file is moved aside whole, not overwritten")
 
         let wrapper = temp.appendingPathComponent("command")
-        try Terminal.command(script:"/usr/bin/printf", args:["%s",one]).write(to:wrapper, atomically:true, encoding:.utf8)
+        try TerminalApp.command(script:"/usr/bin/printf", args:["%s",one]).write(to:wrapper, atomically:true, encoding:.utf8)
         let shell = Process(), pipe = Pipe()
         shell.executableURL = URL(fileURLWithPath:"/bin/bash")
         shell.arguments = [wrapper.path]
@@ -902,7 +945,10 @@ struct Tests {
               && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
 
         picker.select(Project(path: project.path))
-        check(Command.allCases.allSatisfy(picker.enabled), "With a project, a model and oMLX, every command is enabled")
+        // 0.3 added two commands that move between open chats, and none is open here.
+        check(Command.allCases.filter { ![.nextChat, .previousChat].contains($0) }.allSatisfy(picker.enabled)
+              && !picker.enabled(.nextChat) && !picker.enabled(.previousChat),
+              "With a project, a model and oMLX, every command is enabled except the two that need an open chat")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1023,6 +1069,7 @@ struct Tests {
         try await usage(temp, catalog: result)
         try await late(temp, catalog: result)
         try await application(temp, catalog: result)
+        try await terminal(temp)
     }
 
     // MARK: Saves that land late
@@ -1031,6 +1078,8 @@ struct Tests {
     /// the Terminal menu's helper holds the lock. Whatever was pressed in between has to stand.
     static func late(_ temp: URL, catalog: Catalog) async throws {
         let store = Store(temp.appendingPathComponent("late-settings"))
+        // These checks follow a launch to the hand-off, so chats go to Terminal here. See `run`.
+        try store.setChatPlace(.terminal)
         var paths: [String] = []
         for (index, name) in ["A", "B", "C"].enumerated() {
             let url = temp.appendingPathComponent("Late/" + name)
@@ -1149,8 +1198,8 @@ struct Tests {
             for _ in 0 ..< 500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
         }
         let desk = state(store), delegate = AppDelegate(forceWindow: true, state: desk)
-        var fronted: [NSWindow] = []
-        delegate.front = { fronted.append($0) }
+        var fronted: [NSWindow] = [], launches: [Bool] = []
+        delegate.front = { fronted.append($0); launches.append($1) }
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         guard let window = fronted.first else { fatalError("FAILED: The app delegate makes a window") }
         check(fronted.count == 1 && !window.isVisible && window.delegate === delegate && desk.projects.map(\.path) == [paths[0], paths[1]],
@@ -1188,9 +1237,10 @@ struct Tests {
         let quiet = Store(temp.appendingPathComponent("idle-settings"))
         try quiet.setTerminal(true)
         let idle = AppDelegate(forceWindow: false, state: state(quiet))
-        idle.front = { fronted.append($0) }
+        idle.front = { fronted.append($0); launches.append($1) }
         check(idle.applicationShouldHandleReopen(app, hasVisibleWindows: false) && fronted.count == 3 && fronted[2] !== window
               && !fronted[2].isVisible, "Reopening a copy that has no window yet makes one")
+        check(launches == [true, false, false], "Only the window of a launch comes forward whatever is in front. A window that is called back asks")
 
         // Another copy that reaches the same settings folder through a symlink.
         let link = temp.appendingPathComponent("desk-link")
@@ -1199,7 +1249,7 @@ struct Tests {
         check(aliased.dir.path != store.dir.path && WindowClaim.take(aliased) == nil && WindowClaim.key(aliased) == WindowClaim.key(store),
               "A copy that comes through a symlink is refused the window, and names the settings folder as the first copy does")
         let second = AppDelegate(forceWindow: true, state: state(aliased))
-        second.front = { _ in fatalError("FAILED: A second copy must not put up a window") }
+        second.front = { _, _ in fatalError("FAILED: A second copy must not put up a window") }
         let shown = fronted.count, quits = app.quits
         second.application(app, open: [URL(fileURLWithPath: paths[3])])
         try await wait { fronted.count > shown && app.quits > quits }
@@ -2133,5 +2183,1080 @@ struct Tests {
               "A model's speed is found by its id or its alias")
         check(window.facts(first) == ["Loaded", "24 of 48 GB", "42 tok/s"] && window.explanation(first).contains("generates 42 tokens a second")
               && window.explanation(first).contains("reads 500"), "The selected model's row ends with its typical speed")
+    }
+}
+
+// MARK: - Built-in terminal (0.3)
+//
+// The checks for chats that run in the window. The real launcher script, Claude Code and oMLX are never
+// run: a stand-in script does what a file in the project folder tells it, the shell is /bin/sh, which
+// reads no one's files, the home folder is a throwaway, and the terminal views sit in a window that is
+// never put on screen. A terminal that is not on screen draws nothing, so everything is checked as text.
+
+extension Tests {
+    /// The stand-in for Claude-oMLX.command. It notes what it was started with, then does what the folder's plan says.
+    nonisolated static let stub = #"""
+    #!/bin/sh
+    printf '%s\0' "$@" > "$3/args"
+    env > "$3/env"
+    pwd -P > "$3/cwd"
+    echo $$ > "$3/pid"
+    . "$3/plan"
+    """#
+    /// Does what it is told on its input, one word a line.
+    nonisolated static let console = #"""
+    echo READY
+    while IFS= read -r cmd; do
+      case "$cmd" in
+        bell) printf '\a' ;;
+        n9) printf '\033]9;Build finished\007' ;;
+        n99) printf '\033]99;i=1;Build finished\033\\' ;;
+        n777) printf '\033]777;notify;Claude;Done\007' ;;
+        title) printf '\033]2;evil\342\200\256exe.txt\302\205next   line\007' ;;
+        long) printf '\033]2;'; printf 'A%.0s' $(seq 1 10000); printf '\007' ;;
+        quit) exit 0 ;;
+      esac
+      echo "did:$cmd"
+    done
+    """#
+
+    static func until(_ limit: Duration = .seconds(15), _ done: () -> Bool) async -> Bool {
+        let clock = ContinuousClock(), deadline = clock.now + limit
+        while !done() {
+            if clock.now > deadline { return false }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        return true
+    }
+    /// Everything the terminal holds, scrollback included, as text.
+    static func screen(_ chat: OpenChat) -> String {
+        String(decoding: chat.view.getBufferAsData(), as: UTF8.self).replacingOccurrences(of: "\0", with: " ")
+    }
+    static func number(_ folder: URL, _ file: String) -> pid_t? {
+        (try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8))
+            .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+    /// No longer running. A process that has exited and waits to be collected counts as gone.
+    static func gone(_ pid: pid_t?) -> Bool {
+        guard let pid else { return false }
+        return ProcessTree.entry(pid).map(\.zombie) ?? true
+    }
+    /// Puts a terminal where the window would: in a container, in a window that is never shown.
+    static func host(_ chat: OpenChat, in terminals: OpenChats) -> (NSWindow, TerminalContainer) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let container = TerminalContainer(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        window.contentView = container
+        container.show(chat, view: chat.view, theme: terminals.theme)
+        return (window, container)
+    }
+    /// How many pseudo-terminals this process holds open, counted by their controlling ends.
+    static func masters() -> Int {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return (0 ..< min(getdtablesize(), 4096)).count { fcntl($0, F_GETPATH, &path) == 0 && strcmp(path, "/dev/ptmx") == 0 }
+    }
+    static func resident() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Int(info.resident_size) : 0
+    }
+
+    static func terminal(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("terminal")
+        let throwaway = root.appendingPathComponent("home")
+        try fm.createDirectory(at: throwaway, withIntermediateDirectories: true)
+        let script = root.appendingPathComponent("stub.command")
+        try stub.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        func project(_ name: String, _ plan: String) throws -> URL {
+            let url = root.appendingPathComponent(name)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            try plan.write(to: url.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+            return url
+        }
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "0.3"
+        // What an app that was started from another terminal would have, and must not pass on.
+        setup.environment = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "OCL_KEEP": "kept", "TERM": "dumb",
+                             "TERM_PROGRAM": "Apple_Terminal", "TERM_PROGRAM_VERSION": "455", "TERM_SESSION_ID": "w0t0p0:1",
+                             "ITERM_SESSION_ID": "w0t1p0", "KITTY_WINDOW_ID": "3", "COLUMNS": "80", "OCL_EMBEDDED": "0"]
+
+        // MARK: What is decided without a process
+
+        let zsh = ChatShell.named("/bin/zsh"), bash = ChatShell.named("/bin/bash")
+        let command = ["/a b/Claude-oMLX.command", "--native", "new", "/p", "m"]
+        check(zsh.arguments(command) == ["-l", "-i", "-c", "exec \"$@\"", "zsh"] + command
+              && bash.path == "/bin/bash" && bash.arguments(command) == ["-l", "-i", "-c", "exec \"$@\"", "bash"] + command,
+              "zsh and bash run the script as an interactive login shell, with the command as positional parameters")
+        check(ChatShell(path: "/opt/homebrew/bin/fish").arguments(command) == ["-l", "-i", "-c", "exec $argv", "--"] + command,
+              "fish takes the same command through $argv")
+        check(ChatShell.named("/bin/tcsh") == zsh && ChatShell.named(nil) == zsh && ChatShell.named("/nowhere/zsh") == zsh
+              && ChatShell.named("bash") == zsh && ChatShell.named("/bin/sh") == zsh && ChatShell.account.flags == ["-l", "-i"],
+              "Any other shell, and one that is not there, gives way to /bin/zsh")
+
+        let made = ChatEnvironment.make(setup.environment, version: "0.3", language: "sl_SI.UTF-8")
+        check(made["TERM"] == "xterm-256color" && made["COLORTERM"] == "truecolor" && made["TERM_PROGRAM"] == "Claude_oMLX"
+              && made["TERM_PROGRAM_VERSION"] == "0.3" && made["OCL_EMBEDDED"] == "1" && made["LANG"] == "sl_SI.UTF-8",
+              "A chat is told which terminal it runs in, and that the app shows the end itself")
+        check(made["TERM_SESSION_ID"] == nil && made["ITERM_SESSION_ID"] == nil && made["KITTY_WINDOW_ID"] == nil && made["COLUMNS"] == nil
+              && made["OCL_KEEP"] == "kept" && made["HOME"] == throwaway.path && made["PATH"] == "/usr/bin:/bin",
+              "Another terminal's identity is not passed on, and everything else is")
+        check(ChatEnvironment.make(["LANG": "de_DE.UTF-8"], version: "0.3", language: "x")["LANG"] == "de_DE.UTF-8"
+              && ChatEnvironment.make(["LC_ALL": "C"], version: "0.3", language: "x")["LANG"] == nil
+              && ChatEnvironment.make(["LANG": ""], version: "0.3", language: "x")["LANG"] == "x"
+              && ChatEnvironment.language(Locale(identifier: "sl_SI")) == "sl_SI.UTF-8"
+              && ChatEnvironment.language(Locale(identifier: "xx_QQ")) == "en_US.UTF-8",
+              "A UTF-8 locale is set only when the app has none")
+        check(ChatEnvironment.list(["B": "2", "A": "1=1"]) == ["A=1=1", "B=2"], "The environment is handed over as KEY=VALUE in a fixed order")
+
+        let plain = try project("Plain", "exit 0")
+        func refused(_ mode: ChatMode, _ path: String, _ model: String, _ session: String? = nil, with other: ChatSetup? = nil) -> LauncherError? {
+            do { _ = try ChatLaunch.make(mode: mode, path: path, model: model, session: session, setup: other ?? setup); return nil }
+            catch { return error as? LauncherError }
+        }
+        let session = sample[0].id
+        var absent = setup, locked = setup, directory = setup
+        absent.script = { nil }
+        let dull = root.appendingPathComponent("dull.command")
+        try stub.write(to: dull, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: dull.path)
+        locked.script = { dull.path }
+        directory.script = { root.path }
+        check(refused(.new, plain.path, large, with: absent) == .script && refused(.new, plain.path, large, with: locked) == .script
+              && refused(.new, plain.path, large, with: directory) == .script,
+              "A script that is missing, not executable or a folder starts nothing")
+        check(refused(.new, plain.path, "-rf") == .invalid && refused(.new, plain.path, "") == .invalid
+              && refused(.new, plain.path, "a\nb") == .invalid && refused(.new, "relative", large) == .invalid
+              && refused(.new, plain.path + "\u{7}", large) == .invalid && refused(.resume, plain.path, large, "not-a-uuid") == .invalid
+              && refused(.new, plain.path, large, session) == .invalid && refused(.continue, plain.path, large, session) == .invalid,
+              "A model that reads as an option, a control character, a relative folder and a stray session are refused")
+        check(refused(.new, root.appendingPathComponent("Gone").path, large) == .missing && refused(.new, script.path, large) == .missing,
+              "A folder that is gone, or a file in its place, starts nothing")
+        let resumed = try ChatLaunch.make(mode: .resume, path: plain.path, model: large, session: session, setup: setup)
+        check(resumed.executable == "/bin/sh" && resumed.directory == plain.path
+              && resumed.arguments == ["-c", "exec \"$@\"", "sh", script.path, "--native", "resume", plain.path, large, session]
+              && resumed.environment.contains("OCL_EMBEDDED=1") && resumed.environment == resumed.environment.sorted(),
+              "A launch is the shell, the script and its arguments one by one, the folder and the environment")
+        check(ChatMode(rawValue: "continue") == .continue && ChatMode(rawValue: "new")?.label == "New chat"
+              && ChatMode.continue.label == "Continued chat" && ChatMode.resume.label == "Resumed chat" && ChatMode(rawValue: "menu") == nil,
+              "The three ways to start a chat, and what each is called until it has a title")
+
+        check(TerminalText.plain("  Fix\tthe \n\n build\u{7}  ") == "Fix the build" && TerminalText.plain("\u{1B}[31mred\u{1B}[0m") == "[31mred [0m"
+              && TerminalText.plain("evil\u{202E}txt.exe\u{200B}\u{2066}!") == "eviltxt.exe!" && TerminalText.plain("a\u{2028}b\u{85}c") == "a b c"
+              && TerminalText.plain("👨‍👩‍👧 Družina š") == "👨‍👩‍👧 Družina š" && TerminalText.plain("") == "" && TerminalText.plain("\u{0}\u{1}") == "",
+              "A title becomes one line of plain text: no control characters, no hidden direction marks, emoji intact")
+        let endless = TerminalText.plain(String(repeating: "A", count: 10_000)), huge = TerminalText.plain(String(repeating: "\u{7}", count: 5_000_000) + "x")
+        check(endless.count == 80 && endless.hasSuffix("…") && TerminalText.plain(String(repeating: "é", count: 80)).count == 80
+              && TerminalText.plain("abcdef", limit: 4) == "abc…" && huge.isEmpty,
+              "A title of any length is cut to 80 characters, and cleaning it costs a bounded amount of work")
+
+        let awkward = "/Users/me/My Files (1)/it's \"$HOME\" `id` & more;*?[x]{y}<z>|~#!\\end/š đ č 名前.txt"
+        check(DroppedPaths.quoted(awkward)
+              == ##"/Users/me/My\ Files\ \(1\)/it\'s\ \"\$HOME\"\ \`id\`\ \&\ more\;\*\?\[x\]\{y\}\<z\>\|\~\#\!\\end/š\ đ\ č\ 名前.txt"##
+              && DroppedPaths.quoted("/plain/path-1.2_3+4@5%6=7:8,9") == "/plain/path-1.2_3+4@5%6=7:8,9",
+              "A dropped path gets a backslash before every character a shell would read as something else, as in Terminal")
+        check(DroppedPaths.text([URL(fileURLWithPath: "/a b"), URL(string: "https://example.com/x")!, URL(fileURLWithPath: "/c\nd"), URL(fileURLWithPath: "/e")])
+              == "/a\\ b /e " && DroppedPaths.text([]) == "",
+              "Dropped files are typed with a space after each. A link, and a name with a line break in it, are left out")
+        let unquoted = Process(), words = Pipe()
+        unquoted.executableURL = URL(fileURLWithPath: "/bin/sh")
+        unquoted.arguments = ["-c", "printf '%s' " + DroppedPaths.quoted(awkward)]
+        unquoted.standardOutput = words
+        unquoted.standardInput = FileHandle.nullDevice
+        try unquoted.run()
+        let read = String(decoding: words.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        unquoted.waitUntilExit()
+        check(read == awkward, "A shell reads the quoted path back as the very same name")
+
+        let shift = NSEvent.ModifierFlags.shift
+        check(TerminalKeys.lineFeed(keyCode: 36, modifiers: shift, enhanced: false, composing: false)
+              && TerminalKeys.lineFeed(keyCode: 76, modifiers: [.shift, .capsLock, .numericPad], enhanced: false, composing: false)
+              && !TerminalKeys.lineFeed(keyCode: 36, modifiers: shift, enhanced: true, composing: false)
+              && !TerminalKeys.lineFeed(keyCode: 36, modifiers: shift, enhanced: false, composing: true)
+              && !TerminalKeys.lineFeed(keyCode: 36, modifiers: [], enhanced: false, composing: false)
+              && !TerminalKeys.lineFeed(keyCode: 36, modifiers: [.shift, .command], enhanced: false, composing: false)
+              && !TerminalKeys.lineFeed(keyCode: 36, modifiers: [.shift, .option], enhanced: false, composing: false)
+              && !TerminalKeys.lineFeed(keyCode: 49, modifiers: shift, enhanced: false, composing: false),
+              "Shift+Return becomes a line feed only for a program that has not asked for the kitty keyboard protocol")
+
+        check(TerminalFont.clamped(3) == 10 && TerminalFont.clamped(99) == 24 && TerminalFont.clamped(13) == 13 && TerminalFont.standard == 13
+              && TerminalFont.font(16).pointSize == 16 && TerminalFont.font(16).isFixedPitch && TerminalFont.font(300).pointSize == 24,
+              "Terminal text is the system's monospaced font, between 10 and 24 points")
+        for theme in [TerminalTheme.light, .dark] {
+            check(theme.palette.count == 16 && TerminalTheme.contrast(theme.text, theme.background) >= 12
+                  && theme.palette.dropFirst().allSatisfy { TerminalTheme.contrast($0, theme.background) >= 4.5 }
+                  && TerminalTheme.contrast(theme.palette[0], theme.background) >= (theme.dark ? 1.5 : 4.5)
+                  && TerminalTheme.contrast(theme.text, theme.selection) >= 4.5,
+                  "Every ANSI colour reads on the \(theme.dark ? "dark" : "light") background, and black can be told from the dark one")
+        }
+        check(TerminalTheme.contrast(0x000000, 0xFFFFFF) > 20.9 && TerminalTheme.contrast(0x777777, 0x777777) == 1
+              && TerminalTheme.of(dark: true) == .dark && TerminalTheme.isDark(NSAppearance(named: .darkAqua)!)
+              && !TerminalTheme.isDark(NSAppearance(named: .aqua)!), "Contrast is counted as WCAG does, and the theme follows the appearance")
+
+        let display = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        check(LauncherLayout.roomy(CGRect(x: 300, y: 200, width: 836, height: 660), within: display) == CGRect(x: 300, y: 180, width: 1000, height: 680)
+              && LauncherLayout.roomy(CGRect(x: 100, y: 100, width: 1200, height: 800), within: display) == CGRect(x: 100, y: 100, width: 1200, height: 800)
+              && LauncherLayout.roomy(CGRect(x: 900, y: 10, width: 742, height: 482), within: display) == CGRect(x: 440, y: 0, width: 1000, height: 680)
+              && LauncherLayout.roomy(CGRect(x: 0, y: 0, width: 742, height: 482), within: CGRect(x: 0, y: 25, width: 900, height: 600)) == CGRect(x: 0, y: 25, width: 900, height: 600),
+              "The window grows to about 1000 × 680 from its top left corner, stays on the screen, and a larger one is left alone")
+
+        let listed = [ProcessEntry(pid: 100, parent: 50, group: 100), ProcessEntry(pid: 101, parent: 100, group: 100),
+                      ProcessEntry(pid: 102, parent: 101, group: 102), ProcessEntry(pid: 103, parent: 1, group: 103),
+                      ProcessEntry(pid: 104, parent: 103, group: 104), ProcessEntry(pid: 105, parent: 1, group: 105),
+                      ProcessEntry(pid: 106, parent: 102, group: 106), ProcessEntry(pid: 107, parent: 100, group: 100, zombie: true),
+                      ProcessEntry(pid: 1, parent: 0, group: 1), ProcessEntry(pid: 200, parent: 50, group: 200)]
+        // 103 is a background job whose parent has gone: it kept the session. 106 left the session, and its parent is still there.
+        let sessions: [pid_t: pid_t] = [100: 100, 101: 100, 102: 100, 103: 100, 104: 100, 105: 105, 106: 106, 200: 200, 1: 1]
+        check(ProcessTree.members(of: 100, in: listed, session: { sessions[$0] ?? -1 }).map(\.pid) == [100, 101, 102, 103, 104, 106]
+              && ProcessTree.members(of: 1, in: listed, session: { _ in 1 }).isEmpty && ProcessTree.members(of: 0, in: listed, session: { _ in 0 }).isEmpty
+              && ProcessTree.survivors(of: [ProcessEntry(pid: 103, parent: 1, group: 103), ProcessEntry(pid: 105, parent: 1, group: 105, started: 9)], in: listed).map(\.pid) == [103, 104],
+              "A chat's processes are its group, its session and what those started. A reused number is not taken for the old process")
+        let own = ProcessTree.entry(getpid())
+        check(own?.pid == getpid() && own?.parent == getppid() && own?.zombie == false && (own?.started ?? 0) > 0 && own.map(ProcessTree.alive) == true
+              && ProcessTree.table().contains { $0.pid == getpid() } && ProcessTree.entry(1) == nil && ProcessTree.entry(-5) == nil
+              && !ProcessTree.alive(ProcessEntry(pid: getpid(), parent: 1, group: 1, started: 1)),
+              "The process table is read from the kernel, and a process is known by its number and its start time")
+        check(await ProcessTree.end(ProcessTree.Targets()).isEmpty, "Ending nothing takes no time")
+
+        let config = Store(root.appendingPathComponent("config"))
+        check(config.chatPlace == .window && config.fontSize == 13 && !config.terminal, "Without a settings file chats open in the window, at 13 points")
+        try config.setChatPlace(.terminal)
+        try config.setFontSize(40)
+        check(config.chatPlace == .terminal && config.fontSize == 24 && Store(config.dir).chatPlace == .terminal
+              && (try? String(contentsOf: config.file("chats"), encoding: .utf8)) == "terminal\n"
+              && (try? String(contentsOf: config.file("font-size"), encoding: .utf8)) == "24\n" && !config.terminal,
+              "Where chats open and the text size are kept in the launcher's settings folder, apart from the launcher's own interface")
+        try "nonsense\n".write(to: config.file("chats"), atomically: true, encoding: .utf8)
+        try "huge\n".write(to: config.file("font-size"), atomically: true, encoding: .utf8)
+        check(config.chatPlace == .window && config.fontSize == 13, "A settings file that says nothing useful counts as the default")
+        try config.setChatPlace(.window)
+        try config.setFontSize(13)
+        check(ChatPlace.allCases.map(\.name) == ["This Window", "Terminal"], "The setting offers This Window and Terminal")
+
+        // MARK: A chat from New Chat to its end
+
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        var commands: [[String]] = [], quits = 0, bounces = 0, badges: [Int] = [], beeps = 0
+        let active = Shared(true)
+        let picker = PickerState(store: config, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+                                 services: inert, setup: setup)
+        picker.quit = { quits += 1 }
+        let terminals = picker.terminals
+        terminals.effects = ChatEffects(active: { active.get() }, bounce: { bounces += 1 }, badge: { badges.append($0) }, bell: { _ in beeps += 1 })
+        var rooms = 0
+        terminals.makeRoom = { rooms += 1 }
+        picker.catalog = result
+        let first = try project("We'ird \"$HOME\" `id` š 名前", #"""
+        printf '\033]0;Fixing the build\007'
+        echo READY
+        IFS= read -r line
+        echo "GOT:$line"
+        exit 7
+        """#)
+        picker.choose(first.path)
+        picker.pickModel(large)
+        await picker.settled()
+        check(picker.chatPlace == .window && picker.can(.newChat) && !picker.can(.nextChat) && terminals.chats.isEmpty && terminals.quitQuestion == nil,
+              "Before the first chat there is nothing to move between and nothing to ask about")
+        picker.launch("new")
+        await picker.settled()
+        guard let chat = terminals.chats.first else { fatalError("FAILED: no chat opened") }
+        check(terminals.chats.count == 1 && terminals.shown === chat && chat.phase == .starting && chat.folder == first.path && chat.model == large
+              && chat.name == first.lastPathComponent && chat.subtitle == "New chat" && chat.status == "Starting" && commands.isEmpty && quits == 0 && rooms == 1
+              && picker.notice.isEmpty, "New Chat opens a chat in the window and shows it. Nothing goes to Terminal and the app stays")
+        check(chat.view.suspendsRenderingWhenNotVisible && !chat.view.optionAsMetaKey && chat.view.optionAsMetaKeyForFunctionalKeys
+              && chat.view.font.pointSize == 13 && chat.view.nativeBackgroundColor == TerminalTheme.color(terminals.theme.background),
+              "The terminal draws only while it is visible, Option types characters, and Option with an arrow stays Meta")
+        check(terminals.takeFocusRequest() && !terminals.takeFocusRequest(), "Starting a chat asks once for the keyboard to go to its terminal")
+        let (window, container) = host(chat, in: terminals)
+        let margin = TerminalContainer.margin
+        check(chat.phase == .running && chat.view.superview === container && chat.status == "Running"
+              && chat.view.frame == NSRect(x: margin.left, y: margin.bottom, width: 900 - margin.left - margin.right, height: 600 - margin.top - margin.bottom)
+              && container.registeredDraggedTypes.contains(.fileURL),
+              "The program starts once the terminal has its place and size in the window, inside a small margin")
+        let view = chat.view
+        check(await until { screen(chat).contains("READY") } && chat.title == "Fixing the build" && chat.subtitle == "Fixing the build",
+              "What the program prints is in the terminal, and the title it sets names the chat")
+        let started = number(first, "pid")
+        check(started != nil && started == view.process.shellPid, "The shell gives its place to the script, so the script is the terminal's own process")
+        let given = (try? Data(contentsOf: first.appendingPathComponent("args"))).map { String(decoding: $0, as: UTF8.self) }
+        check(given == ["--native", "new", first.path, large].map { $0 + "\0" }.joined(),
+              "The script gets its arguments byte for byte: spaces, quotes, a dollar, backticks and accents in the folder name")
+        let received = Set(((try? String(contentsOf: first.appendingPathComponent("env"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
+        check(received.isSuperset(of: ["TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Claude_oMLX", "TERM_PROGRAM_VERSION=0.3",
+                                        "OCL_EMBEDDED=1", "OCL_KEEP=kept", "HOME=" + throwaway.path])
+              && !received.contains { $0.hasPrefix("TERM_SESSION_ID=") || $0.hasPrefix("ITERM_SESSION_ID=") || $0.hasPrefix("KITTY_") || $0.hasPrefix("COLUMNS=") }
+              && received.contains { $0.hasPrefix("LANG=") && $0.hasSuffix(".UTF-8") },
+              "The program really has this terminal's environment and the throwaway home, and nothing of another terminal")
+        check((try? String(contentsOf: first.appendingPathComponent("cwd"), encoding: .utf8))?.trimmingCharacters(in: .newlines)
+              == (try? first.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath), "The program starts in the project folder")
+
+        // The window shows a project and then the chat again. SwiftUI would build a new container for it.
+        picker.select(Project(path: first.path))
+        container.release()
+        check(terminals.shown == nil && terminals.chats.count == 1 && chat.view === view && view.superview == nil && chat.running,
+              "Showing the project takes the terminal out of the window and leaves the chat running")
+        picker.show(chat)
+        let (second, again) = host(chat, in: terminals)
+        check(terminals.shown === chat && chat.view === view && view.superview === again && number(first, "pid") == started
+              && screen(chat).contains("READY") && view.process.shellPid == started,
+              "Shown again, it is the same terminal with the same text and the same process")
+        view.send(txt: "hello š @[]{}\n")
+        check(await until { screen(chat).contains("GOT:hello š @[]{}") }, "What is typed reaches the program, accents and brackets included")
+        check(await until { chat.over } && chat.phase == .ended(7) && chat.outcome == "Claude Code quit with an error (code 7)"
+              && chat.status == "Ended" && screen(chat).contains("GOT:hello") && terminals.chats.count == 1 && terminals.quitQuestion == nil,
+              "When the program ends the chat stays with its text, and says with which status it ended")
+
+        // MARK: Resume and New Chat under an ended chat
+
+        try #"echo "AGAIN:$2"; IFS= read -r line; exit 0"#.write(to: first.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+        picker.resume(in: chat)
+        await picker.settled()
+        check(terminals.chats.count == 1 && terminals.chats[0] === chat && chat.view !== view && chat.phase == .starting && chat.mode == .continue
+              && chat.subtitle == "Continued chat" && chat.title.isEmpty && view.superview == nil,
+              "Resume starts the folder's last chat in the same row, with a fresh terminal")
+        again.show(chat, view: chat.view, theme: terminals.theme)
+        check(await until { screen(chat).contains("AGAIN:continue") } && chat.running && number(first, "pid") != started,
+              "The resumed chat runs the script again with `continue`")
+        chat.view.send(txt: "\n")
+        check(await until { chat.phase == .ended(0) } && chat.outcome == "Chat ended", "A chat that ends with status 0 just says that it ended")
+        picker.restart(chat)
+        await picker.settled()
+        again.show(chat, view: chat.view, theme: terminals.theme)
+        check(await until { screen(chat).contains("AGAIN:new") } && chat.mode == .new && terminals.chats.count == 1, "New Chat under an ended chat takes its place too")
+
+        // MARK: Closing
+
+        picker.requestClose(chat)
+        check(picker.closeRequest == chat.id && terminals.chats.count == 1 && chat.running, "Closing a running chat asks first")
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                      characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!
+        check(!picker.key(escape) && picker.closeRequest == chat.id, "The question answers to Return and Escape itself")
+        picker.cancelClose()
+        check(picker.closeRequest == nil && chat.running && terminals.chats.count == 1, "Cancel leaves the chat running")
+        let leaderOfFirst = number(first, "pid")
+        picker.requestClose(chat)
+        picker.confirmClose()
+        check(terminals.chats.isEmpty && terminals.shown == nil && picker.closeRequest == nil && chat.view.superview == nil && picker.path == first.path,
+              "After a yes the chat is gone from the window, and its project is shown")
+        await terminals.closeAll()
+        check(gone(leaderOfFirst) && !terminals.busy, "The closed chat's program has ended")
+        second.close()
+        window.close()
+
+        // MARK: No process outlives its chat
+
+        let stubborn = try project("Stubborn", #"""
+        trap '' HUP TERM
+        ( trap '' HUP TERM; exec sleep 300 ) &
+        echo $! > "$3/grandchild"
+        echo STUBBORN
+        while :; do sleep 1; done
+        """#)
+        let detached = try project("Detached", #"""
+        /usr/bin/python3 -c 'import os,sys,time; os.setsid(); open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(300)' "$3/detached" &
+        while [ ! -s "$3/detached" ]; do sleep 0.1; done
+        echo WRITTEN
+        sleep 300
+        """#)
+        let leaving = try project("Leaving", #"""
+        ( trap '' HUP; exec sleep 300 ) &
+        echo $! > "$3/left"
+        echo LEAVING
+        exit 0
+        """#)
+        func open(_ folder: URL, _ model: String = large, _ mode: ChatMode = .new) throws -> OpenChat {
+            let chat = terminals.open(try ChatLaunch.make(mode: mode, path: folder.path, model: model, setup: setup), mode: mode, model: model)
+            chat.begin()
+            return chat
+        }
+        let hard = try open(stubborn), free = try open(detached), left = try open(leaving)
+        check(await until { screen(hard).contains("STUBBORN") && screen(free).contains("WRITTEN") && left.phase == .ended(0) }
+              && terminals.chats.count == 3 && terminals.live.count == 2 && terminals.quitQuestion == "Quit and end 2 running chats?",
+              "Three chats at once, two of them running, and quitting would ask about those two")
+        let doomed = [number(stubborn, "pid"), number(stubborn, "grandchild"), number(detached, "pid"), number(detached, "detached"), number(leaving, "left")]
+        check(doomed.allSatisfy { $0 != nil && !gone($0) } && gone(number(leaving, "pid")),
+              "A shell that ignores SIGHUP and SIGTERM, its grandchild, a process in a session of its own and one left behind by an ended chat are all running")
+        picker.requestClose(left)
+        check(terminals.chats.count == 2 && picker.closeRequest == nil, "An ended chat closes without a question")
+        check(await until(.seconds(5)) { gone(number(leaving, "left")) }, "Closing an ended chat ends what it left running")
+        let clock = ContinuousClock(), before = clock.now
+        await terminals.closeAll()
+        let took = clock.now - before
+        check(doomed.allSatisfy(gone) && terminals.chats.isEmpty && !terminals.busy && took >= .seconds(1.9) && took < .seconds(4),
+              "Quitting ends every process of every chat: it asks for two seconds, then no longer asks")
+        check(terminals.quitQuestion == nil, "With no chat left there is nothing to ask before quitting")
+
+        // A program that goes on printing while it is told to end, and takes no word for it. macOS holds a
+        // process that exits with output unread for as long as the other end of its terminal is open, where
+        // no signal reaches it. Nothing here keeps the chat or its terminal view once the chat is closed.
+        let flooding = try project("Flooding", #"""
+        trap '' HUP TERM
+        while :; do echo 'a line that nobody is going to read any more ...............................'; done
+        """#)
+        let pouring = try project("Pouring", #"""
+        trap '' HUP TERM
+        yes 'the tool prints, and the script only waits for it ...............................' &
+        echo $! > "$3/tool"
+        wait
+        """#)
+        let ptys = masters()
+        func flood(_ folder: URL, _ word: String) async throws -> Bool {
+            let chat = try open(folder)
+            let printed = await until { screen(chat).contains(word) }
+            let held = masters()
+            terminals.close(chat)
+            return printed && held > ptys
+        }
+        let alone = try await flood(flooding, "nobody"), waited = try await flood(pouring, "the tool prints")
+        let writers = [number(flooding, "pid"), number(pouring, "pid"), number(pouring, "tool")]
+        check(alone && waited && writers.allSatisfy { $0 != nil && !gone($0) } && terminals.chats.isEmpty,
+              "Two chats print without end, ignore SIGHUP and SIGTERM, and are closed while they print")
+        let flooded = ContinuousClock().now
+        check(await until(.seconds(6)) { writers.allSatisfy(gone) } && ContinuousClock().now - flooded < .seconds(3.5),
+              "Both are gone soon after the two seconds, with what they printed last still unread")
+        check(await until(.seconds(4)) { masters() == ptys && !terminals.busy }, "Their pseudo-terminals are closed, and nothing is still being ended")
+
+        // A chat can be closed in the moment after its shell has ended and been collected, before the word of that
+        // has come. The shell then no longer stands for its group and its session, and what they hold is ended as
+        // what it left behind. Here a process in a session of its own plays that shell, and ends when it is told.
+        let orphanage = root.appendingPathComponent("orphanage")
+        try fm.createDirectory(at: orphanage, withIntermediateDirectories: true)
+        let keeper = Process()
+        keeper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        keeper.arguments = ["-c", #"""
+        /usr/bin/python3 -c 'import os, subprocess, sys, time
+        os.setsid()
+        child = subprocess.Popen(["/bin/sleep", "300"])
+        open(sys.argv[1] + "/pids", "w").write("%d %d" % (os.getpid(), child.pid))
+        limit = time.time() + 20
+        while not os.path.exists(sys.argv[1] + "/go") and time.time() < limit: time.sleep(0.02)' "$1" &
+        wait
+        """#, "sh", orphanage.path]
+        keeper.standardInput = FileHandle.nullDevice
+        keeper.standardOutput = FileHandle.nullDevice
+        keeper.standardError = FileHandle.nullDevice
+        try keeper.run()
+        func pair() -> [pid_t] {
+            ((try? String(contentsOf: orphanage.appendingPathComponent("pids"), encoding: .utf8)) ?? "").split(separator: " ").compactMap { pid_t($0) }
+        }
+        check(await until { pair().count == 2 }, "A process in a session of its own has started another")
+        guard let head = ProcessTree.entry(pair()[0]) else { fatalError("FAILED: The head of the session is listed") }
+        let whole = ProcessTree.targets(for: head)
+        check(whole.leaders == [head] && whole.leftovers.isEmpty && !gone(pair()[1]), "While the head of a session runs, the head is what gets ended")
+        fm.createFile(atPath: orphanage.appendingPathComponent("go").path, contents: nil)
+        check(await until { !keeper.isRunning } && ProcessTree.entry(head.pid) == nil && !gone(pair()[1]),
+              "The head ends and is collected, and what it started is still running")
+        let orphaned = ProcessTree.targets(for: head)
+        check(orphaned.leaders.isEmpty && orphaned.leftovers.map(\.pid) == [pair()[1]], "Then what its session still holds is taken instead")
+        check(await ProcessTree.end(orphaned).isEmpty && gone(pair()[1]), "And that is ended")
+
+        // MARK: A program that is killed puts nothing back
+
+        let csi = "\u{1B}["
+        check(TerminalReset.sequence(alternate: false) == csi + "?2026l" + csi + "<99u" + TerminalReset.modes.map { csi + "?\($0)l" }.joined() + csi + "?25h"
+              && TerminalReset.sequence(alternate: true).hasPrefix(csi + "?2026l" + csi + "<99u" + csi + "?1049l" + csi + "<99u" + csi + "?9l")
+              && TerminalReset.modes.contains(1000) && TerminalReset.modes.contains(1006) && TerminalReset.modes.contains(2004),
+              "Putting a terminal back closes a held display, leaves the other screen, clears the keyboard protocol on both, and ends mouse reports and bracketed paste")
+        // What the sequence does to a terminal is asked of the terminal itself, by a program that still runs.
+        // SwiftTerm reports the other screen as mode 47, and knows no answer for 1049.
+        let asking = try project("Asking", #"""
+        echo READY
+        while IFS= read -r cmd; do
+          case "$cmd" in
+            on) printf '\033[?1049h\033[2J\033[H\033[>1u\033[?2004h\033[?1000h\033[?1006h\033[?25l\033[?2026h' ;;
+            ask)
+              stty -icanon -echo min 0 time 20
+              for mode in 25 2026 47 2004 1000; do
+                printf '\033[?%s$p' "$mode"
+                printf 'mode%s\n' "$(dd bs=64 count=1 2>/dev/null | tr -d '\033')"
+              done
+              printf '\033[?u'
+              printf 'keys%s\n' "$(dd bs=64 count=1 2>/dev/null | tr -d '\033')"
+              stty icanon echo
+              echo ASKED ;;
+          esac
+        done
+        """#)
+        let asked = try open(asking)
+        check(await until { screen(asked).contains("READY") }, "One more chat is running")
+        asked.view.send(txt: "on\nask\n")
+        check(await until { screen(asked).contains("ASKED") }
+              && ["mode[?25;2$y", "mode[?2026;1$y", "mode[?47;1$y", "mode[?2004;1$y", "mode[?1000;1$y", "keys[?1u"].allSatisfy(screen(asked).contains),
+              "A program takes the other screen, the mouse and the keyboard protocol, hides the cursor and holds the display, and the terminal says so")
+        asked.view.feed(text: TerminalReset.sequence(alternate: true))
+        asked.view.send(txt: "ask\n")
+        check(await until { screen(asked).contains("ASKED") }
+              && ["READY", "mode[?25;1$y", "mode[?2026;2$y", "mode[?47;2$y", "mode[?2004;2$y", "mode[?1000;2$y", "keys[?0u"].allSatisfy(screen(asked).contains),
+              "After the sequence the terminal answers that all of it is off, from its first screen")
+        picker.requestClose(asked)
+        picker.confirmClose()
+
+        let untidy = try project("Untidy", #"""
+        seq 1 300
+        echo BEFORE-THE-SCREEN
+        IFS= read -r go
+        printf '\033[?1049h\033[2J\033[HINSIDE-THE-SCREEN\033[>1u\033[?2004h\033[?1004h\033[?1000h\033[?1006h\033[?25l\033[?2026h'
+        IFS= read -r never
+        """#)
+        let mess = try open(untidy)
+        /// A letter for each thing that is on: the other screen, mouse reports, the keyboard protocol, bracketed paste, focus reports.
+        func taken() -> String {
+            guard let state = mess.view.terminalInputStateSnapshot() else { return "?" }
+            let mouse = state.mouseMode != .off, keys = !state.keyboardEnhancementFlags.isEmpty
+            return (state.isAlternateBuffer ? "A" : "") + (mouse ? "M" : "") + (keys ? "K" : "") + (state.bracketedPasteMode ? "P" : "")
+                + (state.focusReportingEnabled ? "F" : "")
+        }
+        check(await until { screen(mess).contains("BEFORE-THE-SCREEN") } && taken().isEmpty,
+              "A terminal starts on its first screen, with nothing asked of the mouse or the keyboard")
+        mess.view.send(txt: "go\n")
+        check(await until { taken() == "AMKPF" && screen(mess).contains("INSIDE-THE-SCREEN") } && !screen(mess).contains("BEFORE-THE-SCREEN"),
+              "This program takes the other screen as well, and all the rest")
+        if let pid = number(untidy, "pid"), pid > 1 { kill(pid, SIGKILL) }
+        check(await until { mess.over } && mess.phase == .ended(nil) && mess.outcome == "Chat ended by a signal", "It is killed, and the chat says so")
+        check(taken().isEmpty && screen(mess).contains("BEFORE-THE-SCREEN") && screen(mess).contains("\n150") && !screen(mess).contains("INSIDE-THE-SCREEN"),
+              "The terminal is put back for reading: the first screen with all that was printed, and a mouse that selects text")
+        picker.requestClose(mess)
+
+        // MARK: Attention
+
+        let quiet = try project("Quiet", console), loud = try project("Loud", console)
+        let shownChat = try open(quiet), other = try open(loud)
+        check(await until { screen(shownChat).contains("READY") && screen(other).contains("READY") }, "Two more chats are running")
+        picker.show(shownChat)
+        bounces = 0; badges = []; beeps = 0
+        shownChat.view.send(txt: "bell\n")
+        check(await until { screen(shownChat).contains("did:bell") && beeps == 1 } && !shownChat.attention && bounces == 0 && terminals.attention == 0,
+              "A bell in the chat that is shown, in the active app, only sounds")
+        other.view.send(txt: "bell\n")
+        check(await until { other.attention } && other.status == "Needs attention" && bounces == 1 && badges.last == 1 && terminals.attention == 1 && beeps == 2,
+              "A bell in a chat that is not shown marks it, bounces the Dock icon once and counts on the badge")
+        other.view.send(txt: "bell\nn9\n")
+        check(await until { screen(other).contains("did:n9") } && bounces == 1 && badges.last == 1, "More of the same from a marked chat does not bounce again")
+        picker.show(other)
+        check(!other.attention && terminals.attention == 0 && badges.last == 0 && other.status == "Running", "Showing the chat clears the mark and the badge")
+        for (word, escape) in [("n9", "OSC 9"), ("n99", "OSC 99"), ("n777", "OSC 777")] {
+            picker.show(other)
+            shownChat.view.send(txt: word + "\n")
+            check(await until { shownChat.attention } && badges.last == 1, "A notification escape (\(escape)) marks a chat that is not shown")
+            picker.show(shownChat)
+        }
+        active.update { $0 = false }
+        bounces = 0
+        // SwiftTerm passes on one bell in a tenth of a second, and this chat rang a moment ago.
+        try await Task.sleep(for: .milliseconds(150))
+        shownChat.view.send(txt: "bell\n")
+        check(await until { shownChat.attention } && bounces == 1 && badges.last == 1, "With the app in the background, the shown chat is marked as well")
+        active.update { $0 = true }
+        terminals.seen()
+        check(!shownChat.attention && badges.last == 0, "Coming back to the app clears the mark of the chat that is shown")
+
+        // MARK: Untrusted titles
+
+        shownChat.view.send(txt: "title\n")
+        check(await until { shownChat.title == "evilexe.txt next line" }, "A title with a direction override and control characters is shown as plain text")
+        shownChat.view.send(txt: "long\n")
+        check(await until { screen(shownChat).contains("did:long") } && shownChat.title.count <= 80 && !shownChat.title.isEmpty,
+              "A title of 10,000 characters does no harm and is shown cut, if at all")
+
+        // MARK: Commands and keys while a chat is shown
+
+        picker.show(shownChat)
+        check(picker.title(.close) == "Close Chat" && picker.enabled(.close) && picker.enabled(.newChat) && picker.enabled(.continueChat) && picker.enabled(.resume)
+              && picker.enabled(.showInFinder) && picker.enabled(.find) && picker.enabled(.nextChat) && picker.enabled(.previousChat)
+              && !picker.enabled(.changeModel) && !picker.enabled(.load) && !picker.enabled(.pin) && !picker.enabled(.remove),
+              "While a chat is shown, chats start in its project, and the commands that change a project wait for the project")
+        picker.perform(.nextChat)
+        check(terminals.shown === other && terminals.takeFocusRequest(), "Show Next Chat shows the next chat and gives it the keyboard")
+        picker.perform(.nextChat)
+        check(terminals.shown === shownChat, "After the last chat comes the first")
+        picker.perform(.previousChat)
+        check(terminals.shown === other, "Show Previous Chat goes back")
+        picker.select(Project(path: first.path))
+        check(terminals.shown == nil && picker.title(.close) == "Close Window" && picker.enabled(.changeModel) && picker.enabled(.nextChat),
+              "With a project shown, the project's commands are back and Close closes the window")
+        picker.perform(.previousChat)
+        check(terminals.shown === other, "From a project, Show Previous Chat shows the last chat")
+        var closed = 0
+        picker.closeWindow = { closed += 1 }
+        picker.perform(.close)
+        check(picker.closeRequest == other.id && closed == 0, "Command-W with a chat shown asks to close the chat, not the window")
+        picker.cancelClose()
+        picker.select(Project(path: first.path))
+        picker.perform(.close)
+        check(closed == 1 && picker.closeRequest == nil, "Command-W with a project shown closes the window")
+
+        picker.show(other)
+        _ = terminals.takeFocusRequest()
+        check(KeyFocus(other.view) == .terminal && KeyFocus(NSOutlineView()) == .window && KeyFocus(NSTextView()) == .text, "The terminal is a keyboard focus of its own")
+        let inner = NSTextView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
+        other.view.addSubview(inner)
+        check(KeyFocus(inner) == .terminal, "A field inside the terminal, such as its find bar, belongs to the terminal")
+        inner.removeFromSuperview()
+        func key(_ characters: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        }
+        let everyKey = [key("\u{1B}", 53), key("\t", 48), key("\r", 36), key("\r", 76), key("\u{F700}", 126), key("\u{F701}", 125), key("\u{F702}", 123),
+                        key("\u{F703}", 124), key("c", 8, .control), key("d", 2, .control), key("r", 15, .control), key(" ", 49), key("/", 44), key(",", 43),
+                        key("w", 13, .command)]
+            + "mlecrnfuo123456789".map { key(String($0), 0) }
+        let chatsBefore = terminals.chats.count, pathBefore = picker.path
+        check(everyKey.allSatisfy { !picker.key($0, focus: .terminal) }, "With the keyboard in the terminal the launcher takes no key: Escape, Tab, Return, arrows, Control combinations, letters or digits")
+        await picker.settled()
+        check(terminals.shown === other && terminals.chats.count == chatsBefore && picker.path == pathBefore && picker.screen == .projects
+              && commands.isEmpty && quits == 0 && picker.closeRequest == nil && !picker.searching && picker.notice.isEmpty,
+              "None of those keys started, closed, selected or searched anything")
+        check("mlecrnfuo123,".allSatisfy { !picker.key(key(String($0), 0), focus: .window) } && !picker.key(key("\u{1B}", 53), focus: .window)
+              && terminals.shown === other && picker.screen == .projects && terminals.chats.count == chatsBefore && quits == 0,
+              "With the keyboard in the sidebar and a chat shown, the single-letter shortcuts are off, and Escape does not quit")
+        check(picker.key(key("\u{F700}", 126), focus: .window) && terminals.shown === shownChat && !terminals.takeFocusRequest(),
+              "The arrow keys move through the open chats, and the keyboard stays in the sidebar")
+        check(picker.key(key("\r", 36), focus: .window) && terminals.takeFocusRequest() && terminals.chats.count == chatsBefore,
+              "Return on a chat in the sidebar puts the keyboard into its terminal and starts nothing")
+        check(picker.key(key("\u{F701}", 125), focus: .window) && picker.key(key("\u{F701}", 125), focus: .window) && terminals.shown == nil && picker.selected != nil,
+              "Past the last open chat the arrow key reaches the projects")
+        check(picker.key(key("\u{F700}", 126), focus: .window) && terminals.shown === other, "And back up from the first project to the last open chat")
+        picker.search = "We"
+        check(terminals.shown == nil && picker.selected?.path == first.path, "Searching for a project shows projects again")
+        picker.search = ""
+
+        // MARK: Shift+Return, dropped files, text size, colours
+
+        let raw = try open(try project("Raw", #"""
+        stty raw -echo
+        printf 'RAW\r\n'
+        b=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
+        printf 'BYTE:%s\r\n' "$b"
+        printf '\033[>1u'
+        printf 'KITTY\r\n'
+        dd bs=1 count=1 >/dev/null 2>&1
+        stty sane
+        """#))
+        check(await until { screen(raw).contains("RAW") }, "A program can put the terminal into raw mode")
+        let shiftReturn = key("\r", 36, .shift), plainReturn = key("\r", 36)
+        check(!terminals.intercept(plainReturn, responder: raw.view) && !terminals.intercept(shiftReturn, responder: NSOutlineView())
+              && !terminals.intercept(shiftReturn, responder: other.view) && terminals.intercept(shiftReturn, responder: raw.view),
+              "Shift+Return in the shown chat's terminal is answered by the app. Return, and keys elsewhere, are not")
+        check(await until { screen(raw).contains("BYTE:0a") }, "The program gets a line feed for Shift+Return")
+        check(await until { screen(raw).contains("KITTY") && !raw.view.keyboardEnhancementFlags.isEmpty } && !terminals.intercept(shiftReturn, responder: raw.view),
+              "Once the program has switched on the kitty keyboard protocol, Shift+Return is the terminal's to report")
+        raw.view.send(txt: "x")
+        check(await until { raw.phase == .ended(0) }, "The raw-mode program ends")
+        picker.requestClose(raw)
+
+        let dropped = [URL(fileURLWithPath: "/tmp/My File (1).png"), URL(fileURLWithPath: "/tmp/it's.txt")]
+        check(!raw.drop(dropped) && !other.drop([]) && !other.drop([URL(string: "https://example.com")!]), "Nothing is typed into an ended chat, and a link is not a file")
+        check(other.drop(dropped), "Files dropped on a running chat are taken")
+        // A paste goes through SwiftTerm's own queue, so the line is ended only once it has arrived.
+        check(await until { screen(other).contains("it\\'s.txt") }, "The dropped paths arrive in the terminal")
+        other.view.send(txt: "\n")
+        check(await until { screen(other).contains(#"did:/tmp/My\ File\ \(1\).png /tmp/it\'s.txt"#) }, "They are typed as quoted paths with a space after each")
+
+        picker.show(other)
+        picker.perform(.biggerText)
+        picker.perform(.biggerText)
+        await picker.settled()
+        check(terminals.fontSize == 15 && other.view.font.pointSize == 15 && shownChat.view.font.pointSize == 15 && config.fontSize == 15,
+              "Bigger changes the text of every open chat and is saved")
+        picker.reload()
+        check(terminals.fontSize == 15, "Reading the settings again keeps the size")
+        for _ in 0 ..< 20 { picker.perform(.biggerText) }
+        await picker.settled()
+        check(terminals.fontSize == 24 && !picker.enabled(.biggerText) && picker.enabled(.smallerText) && config.fontSize == 24, "Text stops growing at 24 points")
+        for _ in 0 ..< 20 { picker.perform(.smallerText) }
+        await picker.settled()
+        check(terminals.fontSize == 10 && !picker.enabled(.smallerText) && config.fontSize == 10, "And stops shrinking at 10")
+        picker.perform(.defaultText)
+        await picker.settled()
+        check(terminals.fontSize == 13 && other.view.font.pointSize == 13 && config.fontSize == 13, "Default Text Size is 13 points")
+        let fresh = try open(plain)
+        check(await until { fresh.phase == .ended(0) } && fresh.view.font.pointSize == 13, "A new chat starts at the size that is set")
+        picker.requestClose(fresh)
+
+        let colours = try project("Colours", #"""
+        ask() { stty raw -echo; printf '\033]11;?\007'; r=$(dd bs=1 count=23 2>/dev/null | od -An -c | tr -d ' \n'); stty sane; echo "BG$1:$r"; }
+        ask 1
+        IFS= read -r rest
+        ask 2
+        IFS= read -r rest
+        """#)
+        check(terminals.theme == .light, "Chats start light until the app says otherwise")
+        let painted = try open(colours)
+        check(await until { screen(painted).contains("BG1:033]11;rgb:ffff/ffff/ffff") }, "A program that asks for the background colour is told the light one")
+        terminals.setTheme(.dark)
+        check(painted.view.nativeBackgroundColor == TerminalTheme.color(0x1E1E1E) && other.view.nativeBackgroundColor == TerminalTheme.color(0x1E1E1E)
+              && painted.view.nativeForegroundColor == TerminalTheme.color(TerminalTheme.dark.text),
+              "When the appearance changes, every open chat changes with it")
+        painted.view.send(txt: "\n")
+        check(await until { screen(painted).contains("BG2:033]11;rgb:1e1e/1e1e/1e1e") }, "And the same program is then told the dark colour")
+        let night = try open(plain)
+        check(night.view.nativeBackgroundColor == TerminalTheme.color(0x1E1E1E), "A chat opened in dark mode starts dark")
+        terminals.setTheme(.light)
+        picker.requestClose(night)
+        painted.view.send(txt: "\n")
+        check(await until { painted.over }, "The program that asked for the colours ends")
+        picker.requestClose(painted)
+
+        // MARK: What can go wrong
+
+        var lost = setup
+        lost.shell = ChatShell(path: root.appendingPathComponent("no-such-shell").path, flags: [])
+        let shellless = terminals.open(try ChatLaunch.make(mode: .new, path: plain.path, model: large, setup: lost), mode: .new, model: large)
+        shellless.begin()
+        check(await until { shellless.over } && shellless.phase == .ended(127) && shellless.outcome == "The chat could not be started (code 127)",
+              "A shell that cannot be run ends the chat at once, with a word about it")
+        picker.requestClose(shellless)
+        let quick = try open(try project("Quick", #"echo "oMLX is not running."; exit 3"#))
+        check(await until { quick.phase == .ended(3) } && screen(quick).contains("oMLX is not running.") && quick.outcome == "Claude Code quit with an error (code 3)",
+              "A program that gives up within a second leaves its reason in the terminal")
+        picker.requestClose(quick)
+
+        let big = try open(try project("Big", #"""
+        yes "$(printf 'x%.0s' $(seq 1 119))" | head -c 200000000
+        echo
+        echo BIG-DONE
+        """#))
+        let memoryBefore = resident(), bigStart = clock.now
+        check(await until(.seconds(120)) { screen(big).contains("BIG-DONE") }, "200 MB of output goes through the terminal")
+        check(await until { big.over }, "And the program that printed it ends")
+        let grown = resident() - memoryBefore
+        print("      (200 MB of output took \(clock.now - bigStart), memory grew by \(grown / 1_048_576) MB)")
+        check(grown < 400 * 1_048_576 && screen(big).split(separator: "\n").count <= 10_200,
+              "After 200 MB of output the terminal holds 10,000 lines of scrollback and no more")
+        picker.requestClose(big)
+
+        var scriptless = setup
+        scriptless.script = { nil }
+        let orphan = PickerState(store: config, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+                                 services: inert, setup: scriptless)
+        orphan.catalog = result
+        orphan.choose(first.path)
+        orphan.launch("new")
+        await orphan.settled()
+        check(orphan.terminals.chats.isEmpty && orphan.notice == LauncherError.script.rawValue && commands.isEmpty,
+              "Without the launcher script nothing opens, and the window says to rebuild the app")
+        let vanishing = try project("Vanishing", "exit 0")
+        picker.choose(vanishing.path)
+        picker.pickModel(large)
+        await picker.settled()
+        try fm.removeItem(at: vanishing)
+        let countBefore = terminals.chats.count
+        picker.launch("new")
+        await picker.settled()
+        check(terminals.chats.count == countBefore && picker.notice == LauncherError.missing.rawValue, "A folder that disappears before the start opens no chat")
+
+        // The shells the app really starts, as it starts them: a login shell that is interactive and hands over
+        // to the script. Their own files come from the throwaway home, so nothing of the owner's is read.
+        try "".write(to: throwaway.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+        for path in ["/bin/zsh", "/bin/bash"] {
+            var real = setup
+            real.shell = ChatShell.named(path)
+            let odd = try project("-e \"$(id)\" 'x' `id` \\ š 名 " + real.shell.name, "echo SHELL-DONE; exit 4")
+            let model = "odd $HOME `id` 'm' \"q\" -x"
+            let chat = terminals.open(try ChatLaunch.make(mode: .new, path: odd.path, model: model, setup: real), mode: .new, model: model)
+            chat.begin()
+            check(await until { chat.over } && chat.phase == .ended(4) && screen(chat).contains("SHELL-DONE") && real.shell.flags == ["-l", "-i"],
+                  "\(real.shell.name) -l -i runs the script and passes its exit status on")
+            let passed = (try? Data(contentsOf: odd.appendingPathComponent("args"))).map { String(decoding: $0, as: UTF8.self) }
+            let handed = ((try? String(contentsOf: odd.appendingPathComponent("env"), encoding: .utf8)) ?? "").split(separator: "\n")
+            check(passed == ["--native", "new", odd.path, model].map { $0 + "\0" }.joined() && handed.contains("HOME=\(throwaway.path)")
+                  && handed.contains("OCL_EMBEDDED=1") && handed.contains("TERM=xterm-256color"),
+                  "\(real.shell.name) hands a folder that starts with a dash, quotes, a dollar, backticks and a backslash over byte for byte")
+            picker.requestClose(chat)
+        }
+
+        // A chat that is closed before its program was started, while another one starts.
+        let unborn = try project("Unborn", "echo BORN; sleep 300")
+        let early = terminals.open(try ChatLaunch.make(mode: .new, path: unborn.path, model: large, setup: setup), mode: .new, model: large)
+        let beside = terminals.open(try ChatLaunch.make(mode: .new, path: quiet.path, model: large, setup: setup), mode: .new, model: large)
+        check(early.phase == .starting && beside.phase == .starting && terminals.quitQuestion?.contains("running chats") == true,
+              "A chat that is about to start counts as running when the app asks before quitting")
+        picker.requestClose(early)
+        check(picker.closeRequest == early.id, "Closing a chat that is still starting asks, as for a running one")
+        picker.confirmClose()
+        // The start that was put off for a moment, in case the window never places the terminal, comes due now.
+        try await Task.sleep(for: .milliseconds(700))
+        check(early.over && !fm.fileExists(atPath: unborn.appendingPathComponent("pid").path) && beside.running
+              && !terminals.chats.contains { $0 === early }, "Closed before its start, a chat never runs its program, and the chat beside it starts")
+        check(await until { screen(beside).contains("READY") }, "The other chat is not disturbed")
+        picker.requestClose(beside)
+        picker.confirmClose()
+
+        // The folder of an ended chat goes away, and then Resume and New Chat are pressed under it.
+        let fleeting = try open(try project("Fleeting", "exit 0"))
+        check(await until { fleeting.phase == .ended(0) }, "A chat ends")
+        try fm.removeItem(atPath: fleeting.folder)
+        picker.resume(in: fleeting)
+        await picker.settled()
+        check(fleeting.phase == .ended(0) && picker.notice == LauncherError.missing.rawValue && terminals.chats.contains { $0 === fleeting },
+              "Resume under a chat whose folder is gone says so and leaves the chat and its text")
+        picker.restart(fleeting)
+        await picker.settled()
+        check(fleeting.over && picker.notice == LauncherError.missing.rawValue, "So does New Chat")
+        picker.requestClose(fleeting)
+        picker.notice = ""
+
+        // The same project twice, and a project that leaves the list while its chat runs.
+        picker.choose(quiet.path)
+        picker.pickModel(medium)
+        await picker.settled()
+        picker.launch("new")
+        await picker.settled()
+        guard let twin = terminals.shown, twin !== shownChat else { fatalError("FAILED: no second chat for the project") }
+        twin.begin()
+        check(await until { screen(twin).contains("READY") } && twin.folder == shownChat.folder && twin.model == medium && shownChat.running
+              && twin.view !== shownChat.view, "The same project can have two chats open, each with its own terminal")
+        picker.edit(Project(path: quiet.path), remove: true)
+        await picker.settled()
+        check(!picker.projects.contains { $0.path == quiet.path } && twin.running && shownChat.running && terminals.chats.contains { $0 === twin },
+              "Removing a project from the list leaves its open chats running")
+        picker.show(twin)
+        check(terminals.shown === twin && picker.enabled(.newChat), "The chat of a removed project can still be shown, and New Chat still applies")
+        let beforeNew = terminals.chats.count
+        picker.perform(.newChat)
+        await picker.settled()
+        check(terminals.chats.count == beforeNew + 1 && terminals.shown?.folder == quiet.path && picker.projects.contains { $0.path == quiet.path }
+              && picker.selected?.path == quiet.path, "Command-N in a shown chat starts another chat in that chat's project, and lists the project again")
+        terminals.shown?.begin()
+
+        // A folder dropped on the window, or handed over by another copy of the app, while a chat is shown.
+        picker.show(twin)
+        check(picker.open([first]) && terminals.shown == nil && picker.selected?.path == first.path && twin.running,
+              "A folder dropped on the window while a chat is shown selects the project and leaves the chat running")
+        picker.show(twin)
+        let opened = terminals.chats.count
+        picker.open([first], launch: true)
+        await picker.settled()
+        check(terminals.chats.count == opened + 1 && terminals.shown?.folder == first.path && commands.isEmpty,
+              "A folder opened with the app while chats run starts one more chat in the window")
+        terminals.shown?.begin()
+
+        // MARK: The launcher script itself, with a pretend chat
+        //
+        // Up to here a stand-in played the script. This is the real Claude-oMLX.command, as the app starts it. It is
+        // copied into a bundle of its own, whose helper knows one model and asks no server. Its omlx-cli is the demo
+        // program, which opens a pretend chat. `open` and `osascript` are stand-ins that only write down that they ran.
+        let demo = fm.currentDirectoryPath + "/build/Demo"
+        guard fm.isExecutableFile(atPath: demo) else { fatalError("FAILED: build/Demo is there. Tests/run.sh builds it") }
+        let bundle = root.appendingPathComponent("Real.app/Contents"), tools = root.appendingPathComponent("bin")
+        let settings = root.appendingPathComponent("real-config")
+        for folder in [bundle.appendingPathComponent("Resources"), bundle.appendingPathComponent("MacOS"), tools, settings] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let genuineScript = bundle.appendingPathComponent("Resources/Claude-oMLX.command")
+        try fm.copyItem(atPath: "Claude-oMLX.command", toPath: genuineScript.path)
+        func tool(_ url: URL, _ text: String) throws {
+            try ("#!/bin/sh\n" + text + "\n").write(to: url, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        try tool(bundle.appendingPathComponent("MacOS/Launcher"),
+                 #"if [ "$1" = --snapshot ]; then printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'; fi"#)
+        for name in ["open", "osascript"] { try tool(tools.appendingPathComponent(name), #"echo "$0 $*" >> "$HOME/windows""#) }
+        try "MODEL=\"\"\nWINDOW_SIZE=\"\"\nANIMATE=0\nMOUSE=0\nMIN_SESSION=2\n".write(to: settings.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        var genuine = ChatSetup()
+        genuine.script = { genuineScript.path }
+        genuine.shell = ChatShell(path: "/bin/sh", flags: [])
+        genuine.release = "0.3"
+        genuine.environment = ["HOME": throwaway.path, "PATH": tools.path + ":/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "en_US.UTF-8",
+                               "OCL_CONFIG_DIR": settings.path, "OCL_OMLX_CLI": demo, "CLAUDE_CONFIG_DIR": root.appendingPathComponent("claude").path]
+        let tea = try project("Pretend Čaj", "")
+        func pretend(_ mode: ChatMode, model: String = "Qwen4", in chat: OpenChat? = nil) throws -> OpenChat {
+            let launch = try ChatLaunch.make(mode: mode, path: tea.path, model: model, setup: genuine)
+            let chat = chat.map { terminals.restart($0, launch, mode: mode, model: model); return $0 } ?? terminals.open(launch, mode: mode, model: model)
+            chat.begin()
+            return chat
+        }
+        let acted = try pretend(.new)
+        check(await until { screen(acted).contains("╰") } && screen(acted).contains("Pretend Čaj") && screen(acted).contains("new chat")
+              && screen(acted).contains("Qwen4") && screen(acted).contains("Pretend chat") && acted.title == "✳ Pretend chat" && acted.running
+              && !acted.view.keyboardEnhancementFlags.isEmpty,
+              "The script prints its card for the folder and the model, and starts the tool, which names the chat and asks for the keyboard protocol")
+        let cast = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table())
+        check(cast.count >= 2 && cast.contains { $0.pid == acted.view.process.shellPid }, "The script and the tool are both the chat's processes")
+        terminals.show(nil)
+        acted.view.send(txt: "hello\r")
+        check(await until { acted.attention && acted.title == "✳ Pretend: hello" } && screen(acted).contains("Pretend answer 1."),
+              "A message is answered, and the answer's bell and notification mark the chat while another thing is shown")
+        acted.view.send(txt: "/exit\r")
+        check(await until { acted.over } && acted.phase == .ended(0) && acted.outcome == "Chat ended" && acted.view.keyboardEnhancementFlags.isEmpty
+              && screen(acted).contains("Pretend answer 1.") && !screen(acted).contains("session ended") && cast.allSatisfy { !ProcessTree.alive($0) },
+              "/exit ends the script with the tool's status 0: the chat has ended, its text stays, and no menu of the script follows")
+        _ = try pretend(.continue, in: acted)
+        check(await until { screen(acted).contains("╰") } && screen(acted).contains("Continuing the last pretend chat.") && screen(acted).contains("continuing the last chat"),
+              "Resume under it starts the script again with continue, and the tool gets --continue")
+        acted.view.send(txt: "/fail\r")
+        check(await until { acted.over } && acted.phase == .ended(3) && acted.outcome == "Claude Code quit with an error (code 3)",
+              "A tool that quits with status 3 gives the chat that status")
+        _ = try pretend(.new, model: "Qwen9", in: acted)
+        check(await until { acted.over } && acted.phase == .ended(1) && acted.title == "Could not start" && acted.subtitle == "Could not start"
+              && screen(acted).contains("Qwen9 is unavailable") && acted.outcome == "Claude Code quit with an error (code 1)",
+              "A model that is gone starts nothing: the script says why, calls the chat Could not start and ends with status 1, without waiting for a key")
+        _ = try pretend(.new, in: acted)
+        check(await until { screen(acted).contains("╰") }, "The chat starts once more")
+        acted.view.send(txt: "/hang\r")
+        check(await until { screen(acted).contains("A pretend hang") }, "Its tool stops answering and ignores SIGHUP and SIGTERM")
+        let hung = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table()), holding = masters(), closing = ContinuousClock().now
+        terminals.close(acted)
+        check(await until(.seconds(6)) { !hung.contains(where: ProcessTree.alive) } && hung.count >= 2 && holding > ptys,
+              "Closing the chat ends the script and the tool that hangs")
+        let lasted = ContinuousClock().now - closing
+        check(lasted > .seconds(0.9) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
+              "The script gives the tool its second and then kills it, sooner than the app would have. Nothing was opened")
+
+        // MARK: Terminal as the place for chats
+
+        picker.setChatPlace(.terminal)
+        await picker.settled()
+        check(config.chatPlace == .terminal && picker.chatPlace == .terminal, "Open Chats In is saved")
+        let inWindow = terminals.chats.count
+        picker.select(Project(path: first.path))
+        picker.launch("new")
+        await picker.settled()
+        check(commands == [["--native", "new", first.path, large]] && terminals.chats.count == inWindow && quits == 0,
+              "With Terminal as the setting a chat goes to Terminal, and the app stays while chats are open in the window")
+        picker.openTerminal()
+        await picker.settled()
+        check(commands.last == [] && quits == 0, "Open Terminal Menu does not quit the app either while chats are open")
+        await terminals.closeAll()
+        check(terminals.chats.isEmpty && !terminals.busy, "Every chat of these checks is closed")
+        picker.launch("continue")
+        await picker.settled()
+        check(commands.last == ["--native", "continue", first.path, large] && quits == 1 && terminals.chats.isEmpty,
+              "With no chat open, handing a chat to Terminal quits the app as before")
+        picker.openTerminal()
+        await picker.settled()
+        check(quits == 2, "And so does Open Terminal Menu")
+        picker.setChatPlace(.window)
+        await picker.settled()
+        check(config.chatPlace == .window, "This Window can be chosen again")
+
+        // MARK: Quitting and closing the window with chats open
+
+        guard let app = NSApp as? TestApp else { fatalError("FAILED: The checks must not use the real application object") }
+        let desk = PickerState(store: Store(root.appendingPathComponent("desk")), handoff: { commands.append($0) }, chats: { _ in sample },
+                               fetch: { _ in result }, services: inert, setup: setup)
+        let delegate = AppDelegate(forceWindow: true, state: desk)
+        var windows: [NSWindow] = [], questions: [String] = [], answer = false
+        delegate.front = { window, _ in windows.append(window) }
+        delegate.confirm = { questions.append($0); return answer }
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        // The window of the checks is never on a screen, so it has no room to make.
+        desk.terminals.makeRoom = {}
+        desk.terminals.effects = terminals.effects
+        guard let main = windows.first else { fatalError("FAILED: The app delegate makes a window") }
+        func start(_ folder: URL) throws -> OpenChat {
+            let chat = desk.terminals.open(try ChatLaunch.make(mode: .new, path: folder.path, model: large, setup: setup), mode: .new, model: large)
+            chat.begin()
+            return chat
+        }
+        check(delegate.applicationShouldTerminate(app) == .terminateNow && delegate.windowShouldClose(main) && questions.isEmpty,
+              "With no chat open, quitting and closing the window ask nothing")
+        let kept = try start(quiet)
+        check(await until { screen(kept).contains("READY") }, "A chat runs in the app delegate's window")
+        let asks = app.replies.count, ends = app.quits
+        check(delegate.applicationShouldTerminate(app) == .terminateCancel && questions == ["Quit and end 1 running chat?"] && kept.running
+              && desk.terminals.chats.count == 1, "Quit with a chat running asks first, and Cancel keeps the chat and the app")
+        check(!delegate.windowShouldClose(main) && questions.count == 2 && kept.running, "Closing the window asks the same, and Cancel keeps the window")
+        check(delegate.windowShouldClose(NSWindow()) && questions.count == 2, "Another window, such as Settings, closes without a question")
+        answer = true
+        let keptPid = number(quiet, "pid")
+        check(delegate.applicationShouldTerminate(app) == .terminateLater && questions.count == 3, "After a yes the quit waits for the chats to end")
+        check(await until { app.replies.count == asks + 1 } && app.replies.last == true && desk.terminals.chats.isEmpty && gone(keptPid) && app.quits == ends,
+              "Then every chat's program has ended, and the app is told to go on quitting")
+        let last = try start(stubborn)
+        check(await until { screen(last).contains("STUBBORN") } && desk.terminals.quitQuestion == "Quit and end 1 running chat?", "One more chat, which ignores what it is told")
+        let lastPids = [number(stubborn, "pid"), number(stubborn, "grandchild")]
+        check(delegate.windowShouldClose(main) && questions.count == 4 && last.running, "A yes lets the window close")
+        delegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: main))
+        // AppKit quits an app whose last window has closed. That quit comes before the chats' programs are gone.
+        let replies = app.replies.count
+        check(desk.terminals.chats.isEmpty && desk.terminals.busy && delegate.applicationShouldTerminate(app) == .terminateLater && questions.count == 4,
+              "The quit that AppKit sends after the window has closed asks nothing more, and waits for the programs to end")
+        check(await until { app.quits == ends + 1 && app.replies.count == replies + 1 } && lastPids.allSatisfy(gone) && !desk.terminals.busy && questions.count == 4,
+              "Closing the window ends the chats first, by force where it must, and then the app, with no second question")
+        check(delegate.applicationShouldTerminate(app) == .terminateNow && questions.count == 4, "The quit that follows asks nothing and waits for nothing")
+
+        // MARK: What the app says about itself
+
+        // Programs that run in a chat ask macOS for the camera, a folder or another app in this app's name.
+        // Without a sentence for it in Info.plist, macOS refuses or ends the program instead of asking.
+        guard let plist = NSDictionary(contentsOfFile: "Info.plist") as? [String: Any] else { fatalError("FAILED: Info.plist is read from the repository") }
+        let reasons = plist.filter { $0.key.hasSuffix("UsageDescription") }.compactMapValues { $0 as? String }
+        let needed = ["NSAppleEvents", "NSCamera", "NSMicrophone", "NSDesktopFolder", "NSDocumentsFolder", "NSDownloadsFolder",
+                      "NSRemovableVolumes", "NSNetworkVolumes", "NSLocalNetwork", "NSContacts", "NSCalendarsFullAccess",
+                      "NSRemindersFullAccess", "NSPhotoLibrary", "NSBluetoothAlways", "NSLocation"]
+        check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
+              && reasons.values.allSatisfy { $0.hasPrefix("A program running in Claude oMLX wants to ") && $0.hasSuffix(".") },
+              "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
+        check(plist["CFBundleShortVersionString"] as? String == "0.3" && plist["CFBundleVersion"] as? String == "40", "This is version 0.3, build 40")
+
+        // MARK: Menus
+
+        final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
+        let target = Target()
+        let menus = MainMenu.make(target: target, action: #selector(Target.run(_:)))
+        func items(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) } }
+        let all = items(menus.bar)
+        func item(_ command: Command) -> NSMenuItem? { all.first { $0.tag == command.rawValue && $0.target === target } }
+        func parent(_ command: Command) -> String { menus.bar.items.first { $0.submenu?.items.contains { $0.tag == command.rawValue } == true }?.title ?? "" }
+        check(item(.close)?.keyEquivalent == "w" && item(.close)?.keyEquivalentModifierMask == .command && parent(.close) == "File"
+              && !all.contains { $0.action == #selector(NSWindow.performClose(_:)) },
+              "Command-W is one File command, which closes the chat or the window")
+        check(item(.biggerText)?.keyEquivalent == "+" && item(.smallerText)?.keyEquivalent == "-" && item(.defaultText)?.keyEquivalent == "0"
+              && [Command.biggerText, .smallerText, .defaultText].allSatisfy { item($0)?.keyEquivalentModifierMask == .command && parent($0) == "View" },
+              "Bigger, Smaller and Default Text Size are in the View menu with Command-Plus, Command-Minus and Command-0")
+        check(parent(.nextChat) == "Window" && parent(.previousChat) == "Window"
+              && item(.nextChat)?.keyEquivalentModifierMask == [.command, .option] && item(.previousChat)?.keyEquivalentModifierMask == [.command, .option]
+              && item(.nextChat)?.keyEquivalent == "\u{F701}" && item(.previousChat)?.keyEquivalent == "\u{F700}",
+              "Show Next Chat and Show Previous Chat are in the Window menu")
+        check(all.contains { $0.action == #selector(NSText.copy(_:)) && $0.keyEquivalent == "c" } && all.contains { $0.action == #selector(NSText.paste(_:)) }
+              && all.contains { $0.action == #selector(NSText.selectAll(_:)) } && other.view.responds(to: #selector(NSText.copy(_:)))
+              && other.view.responds(to: #selector(NSText.paste(_:))) && other.view.responds(to: #selector(NSText.selectAll(_:))),
+              "Copy, Paste and Select All go to whoever has the keyboard, and the terminal answers to all three")
+    }
+
+    /// Where the terminal would be. A terminal that is not on a screen draws nothing, so the pictures
+    /// show this instead. It is not what the app looks like there.
+    struct TerminalPlaceholder: View {
+        var body: some View {
+            ZStack {
+                Rectangle().fill(.background)
+                Text("Placeholder: the terminal is not drawn off screen").font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The sidebar with a chat in each state, and the bar under an ended chat.
+    static func renderOpenChats(_ state: PickerState, _ suffix: String, render: (AnyView, String) throws -> Void) throws {
+        let folders = state.projects.map(\.path), terminals = state.terminals
+        let running = OpenChat.still(folder: folders[0], model: large, phase: .running, title: "Fix the login redirect loop")
+        let waiting = OpenChat.still(folder: folders[1], model: medium, mode: .continue, phase: .running, attention: true)
+        let failed = OpenChat.still(folder: folders[2], model: large, mode: .resume, phase: .ended(1))
+        let done = OpenChat.still(folder: folders[0], model: large, phase: .ended(0), title: "Explain the build script")
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        for chat in [running, waiting, failed, done] { terminals.add(chat) }
+        let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
+        state.show(running)
+        check(terminals.chats.map(\.status) == ["Running", "Needs attention", "Ended", "Ended"] && terminals.chats.map(\.subtitle)
+              == ["Fix the login redirect loop", "Continued chat", "Resumed chat", "Explain the build script"] && terminals.attention == 1,
+              "The sidebar's chats: one running, one that needs attention, two that ended · " + suffix)
+        try render(window, "OpenChats-" + suffix)
+        state.show(failed)
+        check(failed.outcome == "Claude Code quit with an error (code 1)" && done.outcome == "Chat ended", "What the bar under an ended chat says · " + suffix)
+        try render(window, "OpenChat-Ended-" + suffix)
+        state.show(done)
+        state.notice = "oMLX is offline. Start it, then try again."
+        try render(window, "OpenChat-Notice-" + suffix)
+        state.notice = ""
+        for chat in terminals.chats { terminals.close(chat) }
+        state.select(state.projects[0])
+        check(terminals.chats.isEmpty && !terminals.busy, "The pictures leave no chat behind · " + suffix)
     }
 }

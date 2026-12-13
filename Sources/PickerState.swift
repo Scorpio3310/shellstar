@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import SwiftTerm
 
 enum Screen { case projects, models, chats }
 
@@ -13,9 +14,13 @@ enum KeyFocus {
     case composing
     /// A button, pop-up or other control that acts on Return and the arrow keys itself.
     case control
+    /// The built-in terminal, or its find bar. Every key belongs to the program in it.
+    case terminal
 
     @MainActor init(_ responder: NSResponder?) {
-        if let text = responder as? NSTextView { self = text.hasMarkedText() ? .composing : .text }
+        if let view = responder as? NSView, sequence(first: view, next: \.superview).contains(where: { $0 is TerminalView }) {
+            self = .terminal
+        } else if let text = responder as? NSTextView { self = text.hasMarkedText() ? .composing : .text }
         else if responder is NSControl && !(responder is NSTableView) { self = .control }
         else { self = .window }
     }
@@ -69,14 +74,20 @@ final class PickerState {
     private let chatSource: @Sendable (String) -> [Chat]
     private let fetch: @Sendable (String) async -> Catalog
     private let services: Services
-    init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await Terminal.open($0) },
+    /// The chats that run in this window.
+    let terminals = OpenChats()
+    /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
+    private let setup: ChatSetup
+    init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await TerminalApp.open($0) },
          chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
-         fetch: @escaping @Sendable (String) async -> Catalog = { await Catalog.fetch($0) }, services: Services = Services()) {
+         fetch: @escaping @Sendable (String) async -> Catalog = { await Catalog.fetch($0) }, services: Services = Services(),
+         setup: ChatSetup = ChatSetup()) {
         self.store = store
         self.handoff = handoff
         chatSource = chats
         self.fetch = fetch
         self.services = services
+        self.setup = setup
     }
     var projects: [Project] = []
     var saved: [String:String] = [:]
@@ -94,6 +105,13 @@ final class PickerState {
     var screen = Screen.projects
     var columns = NavigationSplitViewVisibility.all
     var terminal = false
+    private(set) var chatPlace = ChatPlace.window
+    /// Text sizes that are on their way to the settings file. Until they are there, the file is behind.
+    private var fontSaves = 0
+    /// The chat that "End this chat?" is asking about.
+    private(set) var closeRequest: OpenChat.ID?
+    /// Closes the window. Set by whoever owns it.
+    var closeWindow: () -> Void = {}
     private(set) var appearance = Appearance.current
     var onAppearanceChange: ((Appearance) -> Void)?
     var openSettings: () -> Void = {}
@@ -214,6 +232,8 @@ final class PickerState {
         }
         let config = store.config
         terminal = store.terminal
+        chatPlace = store.chatPlace
+        if fontSaves == 0 && terminals.fontSize != store.fontSize { terminals.setFontSize(store.fontSize) }
         tool = config["TOOL"] ?? "claude"
         fallback = config["MODEL"] ?? ""
         editor = services.editor(config["EDITOR_APP"])
@@ -347,6 +367,7 @@ final class PickerState {
     }
     func select(_ project: Project) {
         if screen != .projects { show(.projects) }
+        terminals.show(nil)
         touched &+= 1
         path = project.path
         notice = ""
@@ -376,6 +397,7 @@ final class PickerState {
     }
     private func stage(_ paths: [String], launch: Bool) {
         show(.projects)
+        terminals.show(nil)
         search = ""
         staged = paths.map { Project(path: $0) }
         reload()
@@ -401,6 +423,14 @@ final class PickerState {
             do { try await save { try $0.setTerminal(next) }; terminal = next; settingsNotice = "" }
             // Back to what the file says. What was shown before may be an earlier change that fails as well.
             catch { terminal = store.terminal; settingsNotice = explain(error, "Could not save your preference.") }
+        }
+    }
+    func setChatPlace(_ next: ChatPlace) {
+        let previous = chatPlace
+        chatPlace = next
+        enqueue { [self] in
+            do { try await save { try $0.setChatPlace(next) }; chatPlace = next; settingsNotice = "" }
+            catch { chatPlace = previous; settingsNotice = explain(error, "Could not save your preference.") }
         }
     }
     func setAppearance(_ style: Appearance) {
@@ -481,7 +511,8 @@ final class PickerState {
         launch("resume", chat: chat.id)
     }
     /// `chat` resumes that session. Without it, "resume" opens Claude Code's own picker.
-    func launch(_ mode: String, chat: String? = nil) {
+    /// `replacing` names an ended chat in the window that the new one takes the place of.
+    func launch(_ mode: String, chat: String? = nil, replacing: OpenChat? = nil) {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
@@ -506,7 +537,14 @@ final class PickerState {
                 notice = LauncherError.missing.rawValue
                 return
             }
-            do { try await handoff(args); quit() } catch { notice = error.localizedDescription }
+            do {
+                if chatPlace == .window, let mode = ChatMode(rawValue: mode) {
+                    try open(mode, in: project.path, model: model.id, session: chat, replacing: replacing)
+                } else {
+                    try await handoff(args)
+                    leave()
+                }
+            } catch { notice = error.localizedDescription }
         }
     }
     func openTerminal() {
@@ -514,9 +552,11 @@ final class PickerState {
         launching = true
         enqueue { [self] in
             defer { launching = false }
-            do { try await handoff([]); quit() } catch { notice = error.localizedDescription }
+            do { try await handoff([]); leave() } catch { notice = error.localizedDescription }
         }
     }
+    /// The app has handed its work to Terminal and quits, unless chats are open in the window.
+    private func leave() { if terminals.chats.isEmpty { quit() } }
     func reveal(_ project: Project) {
         // Finder is asked only for a folder that is there. One that has gone since the last look
         // is marked, as a launch marks it.
@@ -720,19 +760,90 @@ final class PickerState {
         transitions[id] = nil
     }
 
+    // MARK: Open chats
+
+    /// Starts a chat in the window, in the place of `replacing` when that chat has ended and is still open.
+    private func open(_ mode: ChatMode, in path: String, model: String, session: String?, replacing: OpenChat?) throws {
+        let launch = try ChatLaunch.make(mode: mode, path: path, model: model, session: session, setup: setup)
+        notice = ""
+        if let replacing, replacing.over, terminals.chats.contains(where: { $0 === replacing }) {
+            terminals.restart(replacing, launch, mode: mode, model: model)
+        } else {
+            terminals.open(launch, mode: mode, model: model)
+        }
+    }
+    /// Shows an open chat in the detail area. Its project becomes the selected one, as far as it is still listed.
+    func show(_ chat: OpenChat, focus: Bool = false) {
+        guard terminals.chats.contains(where: { $0 === chat }) else { return }
+        if screen != .projects { show(.projects) }
+        terminals.show(chat, focus: focus)
+        touched &+= 1
+        if projects.contains(where: { $0.path == chat.folder }) { path = chat.folder }
+        notice = ""
+        pendingPath = nil
+        searching = false
+    }
+    /// Makes a chat's project the selected one, and lists it again when it was removed meanwhile.
+    private func adopt(_ chat: OpenChat) -> Bool {
+        guard selected?.path != chat.folder else { return true }
+        guard folder(chat.folder) else { notice = LauncherError.missing.rawValue; return false }
+        if !projects.contains(where: { $0.path == chat.folder }) {
+            staged = [Project(path: chat.folder)]
+            reload()
+        }
+        touched &+= 1
+        path = chat.folder
+        return selected != nil
+    }
+    /// The buttons under an ended chat. What they start takes that chat's place.
+    func resume(in chat: OpenChat) { if adopt(chat) { launch("continue", replacing: chat) } }
+    func restart(_ chat: OpenChat) { if adopt(chat) { launch("new", replacing: chat) } }
+    /// A running chat is asked about first. One that has ended just goes.
+    func requestClose(_ chat: OpenChat) {
+        if chat.over { close(chat) } else { closeRequest = chat.id }
+    }
+    func confirmClose(_ answered: OpenChat.ID? = nil) {
+        let id = answered ?? closeRequest
+        closeRequest = nil
+        if let chat = terminals.chats.first(where: { $0.id == id }) { close(chat) }
+    }
+    func cancelClose() { closeRequest = nil }
+    private func close(_ chat: OpenChat) {
+        terminals.close(chat)
+        if closeRequest == chat.id { closeRequest = nil }
+    }
+    func setFontSize(_ size: Int) {
+        let next = TerminalFont.clamped(size)
+        guard next != terminals.fontSize else { return }
+        terminals.setFontSize(next)
+        fontSaves += 1
+        enqueue { [self] in
+            defer { fontSaves -= 1 }
+            do { try await save { try $0.setFontSize(next) } }
+            catch { notice = explain(error, "Could not save the text size.") }
+        }
+    }
+
     // MARK: Commands
 
-    /// Whether the selected project and oMLX allow a command right now.
+    /// Whether the selected project and oMLX allow a command right now. While a chat is shown,
+    /// the commands that start a chat or open the folder mean that chat's project, and the ones
+    /// that change a project's model or its place in the list wait until the project is shown.
     func can(_ command: Command) -> Bool {
-        let usable = selected != nil && available(path) && catalog.state == .ready && !launching
+        let chat = terminals.shown
+        let target = chat?.folder ?? path, present = chat != nil || selected != nil
+        let usable = present && available(target) && catalog.state == .ready && !launching
         switch command {
         case .newChat: return usable
         case .continueChat, .resume: return usable && tool == "claude"
-        case .changeModel, .pin, .remove: return selected != nil
-        case .load: return selected != nil && chosen.map(canChange) == true
-        case .showInFinder: return selected != nil && available(path)
-        case .editor: return selected != nil && available(path) && editor != nil
-        case .openFolder, .terminal, .find, .sidebar, .reload, .settings: return true
+        case .changeModel, .pin, .remove: return selected != nil && chat == nil
+        case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
+        case .showInFinder: return present && available(target)
+        case .editor: return present && available(target) && editor != nil
+        case .openFolder, .terminal, .find, .sidebar, .reload, .settings, .close, .defaultText: return true
+        case .biggerText: return terminals.fontSize < TerminalFont.sizes.upperBound
+        case .smallerText: return terminals.fontSize > TerminalFont.sizes.lowerBound
+        case .nextChat, .previousChat: return terminals.chats.count > (chat == nil ? 0 : 1)
         }
     }
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
@@ -746,11 +857,15 @@ final class PickerState {
         case .load where chosen?.loaded == true: "Unload Model"
         case .editor: editor.map { "Open in " + Editor.name($0) } ?? command.title
         case .sidebar where columns == .detailOnly: "Show Sidebar"
+        case .close where terminals.shown != nil: "Close Chat"
         default: command.title
         }
     }
     func perform(_ command: Command) {
         guard enabled(command) else { return }
+        let chat = terminals.shown
+        // A chat's project may be another one than the list has selected, or may have left the list.
+        if let chat, [.newChat, .continueChat, .resume, .showInFinder, .editor].contains(command), !adopt(chat) { return }
         switch command {
         case .newChat: launch("new")
         case .continueChat: launch("continue")
@@ -763,11 +878,23 @@ final class PickerState {
         case .showInFinder: if let selected { reveal(selected) }
         case .editor: if let selected { openInEditor(selected) }
         case .remove: if let selected { edit(selected, remove: true) }
-        case .find: find()
+        case .find: if chat != nil { terminals.find() } else { find() }
         case .sidebar: withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
         case .reload: reload(); Task { await refresh() }
         case .settings: openSettings()
+        case .close: if let chat { requestClose(chat) } else { closeWindow() }
+        case .biggerText: setFontSize(terminals.fontSize + 1)
+        case .smallerText: setFontSize(terminals.fontSize - 1)
+        case .defaultText: setFontSize(TerminalFont.standard)
+        case .nextChat: stepChat(1)
+        case .previousChat: stepChat(-1)
         }
+    }
+    private func stepChat(_ offset: Int) {
+        let chats = terminals.chats
+        guard !chats.isEmpty else { return }
+        let index = chats.firstIndex { $0.id == terminals.shownID }
+        show(chats[index.map { ($0 + offset + chats.count) % chats.count } ?? (offset > 0 ? 0 : chats.count - 1)], focus: true)
     }
     func find() {
         switch screen {
@@ -780,9 +907,13 @@ final class PickerState {
     private func filterChanged() {
         if screen == .models { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
         else if screen == .chats { highlightedChat = chatOptions.first?.id ?? "" }
-        else if screen == .projects && !matches.contains(where: { $0.path == path }) {
-            touched &+= 1
-            path = matches.first?.path ?? ""
+        else if screen == .projects {
+            // A search is for a project, so the detail area shows projects again.
+            if !filter.isEmpty { terminals.show(nil) }
+            if !matches.contains(where: { $0.path == path }) {
+                touched &+= 1
+                path = matches.first?.path ?? ""
+            }
         }
     }
     func move(_ step: Int) {
@@ -790,14 +921,19 @@ final class PickerState {
         switch screen {
         case .models: ids = options.filter { !$0.blocked }.map(\.id); current = highlightedModel
         case .chats: ids = chatOptions.map(\.id); current = highlightedChat
-        case .projects: ids = matches.map(\.path); current = path
+        // The sidebar lists the open chats above the projects. A project's path never looks like a chat's id.
+        case .projects:
+            ids = terminals.chats.map(\.id.uuidString) + matches.map(\.path)
+            current = terminals.shownID?.uuidString ?? path
         }
         guard !ids.isEmpty else { return }
         let i = ((ids.firstIndex(of: current) ?? 0) + step + ids.count) % ids.count
         switch screen {
         case .models: highlightedModel = ids[i]
         case .chats: highlightedChat = ids[i]
-        case .projects: path = ids[i]; pendingPath = nil; touched &+= 1
+        case .projects:
+            if let chat = terminals.chats.first(where: { $0.id.uuidString == ids[i] }) { show(chat) }
+            else { terminals.show(nil); path = ids[i]; pendingPath = nil; touched &+= 1 }
         }
     }
     /// The window's bare letters. Each stands for a menu command and is allowed exactly when that command is.
@@ -808,7 +944,8 @@ final class PickerState {
     func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
-        guard focus != .composing, unloadRequest == nil else { return false }
+        // In the terminal every key belongs to the program that runs there.
+        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil else { return false }
         let key = event.charactersIgnoringModifiers?.lowercased()
         let inSearch = (screen == .models ? modelSearching : screen == .chats ? chatSearching : searching) || focus == .text
         // A held key repeats. Where its first press was a command here, the repeats are taken and do nothing:
@@ -829,7 +966,21 @@ final class PickerState {
             } else if screen == .projects && (inSearch || !search.isEmpty) {
                 searching = false; search = ""
             } else if screen != .projects { show(.projects) }
-            else { quit() }
+            // Escape leaves the launcher. With chats open in the window, the app is more than that.
+            else if terminals.chats.isEmpty { quit() }
+            else { return false }
+            return true
+        }
+        // While a chat is shown, the sidebar keeps the arrow keys and Return, and the letters do nothing:
+        // a stray key next to a running chat must not start, pin or remove anything.
+        if screen == .projects && terminals.shown != nil && !inSearch {
+            guard focus == .window else { return false }
+            switch event.keyCode {
+            case 125: move(1)
+            case 126: move(-1)
+            case 36, 76: terminals.focus()
+            default: return false
+            }
             return true
         }
         // A focused button or pop-up acts on Return and the arrows itself.

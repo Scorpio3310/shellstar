@@ -1,0 +1,208 @@
+import AppKit
+
+/// Where New Chat, Continue and Resume open a chat.
+enum ChatPlace: String, CaseIterable {
+    case window, terminal
+    var name: String { self == .window ? "This Window" : "Terminal" }
+}
+
+/// How a chat was started. The raw value is what the launcher script takes after `--native`.
+enum ChatMode: String {
+    case new, `continue`, resume
+    /// What an open chat is called until Claude Code gives its terminal a title.
+    var label: String {
+        switch self {
+        case .new: "New chat"
+        case .continue: "Continued chat"
+        case .resume: "Resumed chat"
+        }
+    }
+}
+
+/// The shell that runs the launcher script. Terminal.app runs a `.command` file in an interactive
+/// login shell, and `claude` is usually on the `PATH` only because of what that shell reads.
+struct ChatShell: Equatable, Sendable {
+    let path: String
+    /// What makes it an interactive login shell. The checks leave these out, so that no one's own
+    /// shell files are read.
+    var flags = ["-l", "-i"]
+    var name: String { (path as NSString).lastPathComponent }
+
+    /// zsh, bash and fish are known to take these arguments. Anything else gives way to zsh.
+    static func named(_ path: String?) -> ChatShell {
+        guard let path, path.hasPrefix("/"), printable(path),
+              ["zsh", "bash", "fish"].contains((path as NSString).lastPathComponent),
+              fm.isExecutableFile(atPath: path) else { return ChatShell(path: "/bin/zsh") }
+        return ChatShell(path: path)
+    }
+    /// The shell in the account record. `SHELL` is only what the app happened to be started from.
+    static var account: ChatShell {
+        named(getpwuid(getuid()).flatMap { $0.pointee.pw_shell }.map { String(cString: $0) })
+    }
+    /// The command is handed over as positional parameters and never pasted into a command string,
+    /// so no character in a folder or model name means anything to the shell.
+    func arguments(_ command: [String]) -> [String] {
+        // fish has no `$0` to fill, and `--` ends its own options.
+        name == "fish" ? flags + ["-c", "exec $argv", "--"] + command
+            : flags + ["-c", "exec \"$@\"", name] + command
+    }
+}
+
+enum ChatEnvironment {
+    /// Variables that describe the terminal the app itself was started from. A chat in the window
+    /// must not pass that identity on.
+    static let foreign: Set<String> = [
+        "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
+        "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
+        "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "OCL_EMBEDDED",
+    ]
+    static let foreignPrefixes = ["KITTY_", "WEZTERM_", "GHOSTTY_", "ALACRITTY_", "WARP_", "KONSOLE_"]
+
+    /// What the app has, without another terminal's identity and with this one's.
+    static func make(_ base: [String: String], version: String, language: String = language()) -> [String: String] {
+        var result = base.filter { key, _ in
+            !foreign.contains(key) && !foreignPrefixes.contains(where: key.hasPrefix)
+        }
+        result["TERM"] = "xterm-256color"
+        result["COLORTERM"] = "truecolor"
+        result["TERM_PROGRAM"] = "Claude_oMLX"
+        result["TERM_PROGRAM_VERSION"] = version
+        // Tells the launcher script that the app shows the end of the chat itself.
+        result["OCL_EMBEDDED"] = "1"
+        // An app started from Finder has no locale, and without one the shell takes every accent for bytes.
+        if (result["LANG"] ?? "").isEmpty && (result["LC_ALL"] ?? "").isEmpty { result["LANG"] = language }
+        return result
+    }
+    /// The account's language when the system has a UTF-8 locale for it, as Terminal.app sets it.
+    static func language(_ locale: Locale = .current) -> String {
+        if let language = locale.language.languageCode?.identifier, let region = locale.region?.identifier {
+            let name = "\(language)_\(region).UTF-8"
+            if printable(name), !name.contains("/"), fm.fileExists(atPath: "/usr/share/locale/\(name)") { return name }
+        }
+        return "en_US.UTF-8"
+    }
+    /// `KEY=VALUE`, as `execve` takes it, in a fixed order.
+    static func list(_ values: [String: String]) -> [String] {
+        values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+    }
+}
+
+/// What a chat in the window is started with. The app uses the script in its bundle, the account's
+/// shell and its own environment. The checks hand in a stand-in script, a shell that reads no
+/// one's files, and a throwaway home.
+struct ChatSetup: Sendable {
+    var script: @Sendable () -> String? = { Bundle.main.path(forResource: "Claude-oMLX", ofType: "command") }
+    var shell = ChatShell.account
+    var environment = env
+    /// What the chat is told the terminal's version is: the app's.
+    var release = version
+}
+
+/// Everything that is needed to start one chat, checked before anything runs.
+struct ChatLaunch: Equatable, Sendable {
+    let executable: String
+    let arguments: [String]
+    let environment: [String]
+    /// The project folder, which the chat starts in.
+    let directory: String
+
+    /// The checks are the ones the hand-off to Terminal makes, and the ones the script makes itself.
+    static func make(mode: ChatMode, path: String, model: String, session: String? = nil,
+                     setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+        guard let script = setup.script(), script.hasPrefix("/"), printable(script), !folder(script),
+              fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
+        guard path.hasPrefix("/"), printable(path), printable(model), !model.hasPrefix("-"),
+              session.map({ mode == .resume && UUID(uuidString: $0) != nil }) ?? true else { throw LauncherError.invalid }
+        guard folder(path) else { throw LauncherError.missing }
+        let command = [script, "--native", mode.rawValue, path, model] + (session.map { [$0] } ?? [])
+        let values = ChatEnvironment.make(setup.environment, version: setup.release)
+        return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
+                          environment: ChatEnvironment.list(values), directory: path)
+    }
+}
+
+/// Text that a program in the terminal chose: a window title, a notification. It is shown as plain
+/// text and never interpreted.
+enum TerminalText {
+    /// One line without control or formatting characters, cut to `limit` characters.
+    static func plain(_ text: String, limit: Int = 80) -> String {
+        var result = "", count = 0, space = false
+        // A title of any length costs no more than this to clean.
+        for scalar in text.unicodeScalars.prefix(limit * 16 + 256) {
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator, .spaceSeparator:
+                space = !result.isEmpty
+                continue
+            // Direction overrides and other invisible marks could make a title read as something else.
+            // The joiner inside an emoji is the one that stays.
+            case .format where scalar.value != 0x200D: continue
+            case .privateUse, .surrogate, .unassigned: continue
+            default: break
+            }
+            if space { result.append(" "); space = false }
+            result.unicodeScalars.append(scalar)
+            count += 1
+            if count >= limit * 8 { break }
+        }
+        guard result.count > limit else { return result }
+        return String(result.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+}
+
+/// Files and folders dropped on the terminal are typed as paths, written as Terminal.app writes them.
+enum DroppedPaths {
+    private static let plain = CharacterSet(charactersIn:
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-")
+    /// A backslash goes before every ASCII character that a shell could read as something else.
+    static func quoted(_ path: String) -> String {
+        var result = ""
+        for scalar in path.unicodeScalars {
+            if scalar.isASCII && !plain.contains(scalar) { result.append("\\") }
+            result.unicodeScalars.append(scalar)
+        }
+        return result
+    }
+    /// The paths with a space after each, so that the next word can follow. A name with a control
+    /// character in it cannot be typed safely and is left out.
+    static func text(_ urls: [URL]) -> String {
+        urls.filter(\.isFileURL).map(\.path).filter(printable).map { quoted($0) + " " }.joined()
+    }
+}
+
+enum TerminalKeys {
+    /// Shift+Return is a new line in Claude Code's prompt. A program that has switched on the kitty
+    /// keyboard protocol is told about the Shift key by the terminal. For any other, the app sends a
+    /// line feed, which Claude Code takes as a new line in every terminal.
+    static func lineFeed(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, enhanced: Bool, composing: Bool) -> Bool {
+        [36, 76].contains(keyCode) && !enhanced && !composing
+            && modifiers.intersection([.shift, .control, .option, .command]) == .shift
+    }
+}
+
+/// What a program leaves switched on when it is killed, and what switches it off again. The text in
+/// the terminal stays, so that the chat can be read, selected and copied under the bar that says it ended.
+enum TerminalReset {
+    /// Mouse reporting and its encodings, focus reports and bracketed paste.
+    static let modes = [9, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 2004]
+    /// What to feed the terminal. `alternate`: the program was on the other screen, which has no scrollback.
+    static func sequence(alternate: Bool) -> String {
+        let csi = "\u{1B}["
+        // A synchronized update that was never closed holds the display, so it is closed first.
+        var parts = [csi + "?2026l"]
+        // The kitty keyboard protocol is kept for each screen. Taking back more than was asked for clears it.
+        if alternate { parts += [csi + "<99u", csi + "?1049l"] }
+        parts.append(csi + "<99u")
+        parts += modes.map { csi + "?\($0)l" }
+        parts.append(csi + "?25h")
+        return parts.joined()
+    }
+}
+
+enum TerminalFont {
+    static let sizes = 10 ... 24
+    static let standard = 13
+    static func clamped(_ size: Int) -> Int { min(max(size, sizes.lowerBound), sizes.upperBound) }
+    static func font(_ size: Int) -> NSFont {
+        .monospacedSystemFont(ofSize: CGFloat(clamped(size)), weight: .regular)
+    }
+}

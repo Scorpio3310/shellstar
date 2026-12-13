@@ -5,7 +5,12 @@ struct PickerView: View {
     @Bindable var state: PickerState
 
     private var selection: Binding<String?> {
-        Binding(get: { state.selected?.path }, set: { path in
+        Binding(get: { state.terminals.shownID.map(OpenChatRow.tag) ?? state.selected?.path }, set: { path in
+            if let chat = state.terminals.chats.first(where: { OpenChatRow.tag($0.id) == path }) {
+                // A click on a chat is to use it, so the keyboard goes with it.
+                state.show(chat, focus: [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type))
+                return
+            }
             guard let item = state.matches.first(where: { $0.path == path }) else { return }
             state.select(item)
         })
@@ -22,9 +27,14 @@ struct PickerView: View {
             sidebar
                 .navigationSplitViewColumnWidth(min: 190, ideal: 242, max: 310)
         } detail: {
-            ProjectDetail(state: state)
+            // An open chat brings its own terminal. Nothing here makes one or keeps one.
+            Group {
+                if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
+                else { ProjectDetail(state: state) }
+            }
                 // The window is named after what it shows. The app's name is already in the menu bar.
-                .navigationTitle(state.selected?.name ?? "Projects")
+                .navigationTitle(state.terminals.shown?.name ?? state.selected?.name ?? "Projects")
+                .navigationSubtitle(state.terminals.shown?.model ?? "")
                 .toolbar {
                     ToolbarItem(placement: .status) { serverStatus }
                         .sharedBackgroundVisibility(.hidden)
@@ -48,16 +58,25 @@ struct PickerView: View {
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
+        .modifier(CloseConfirmation(state: state))
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
     }
 
     private var sidebar: some View {
         ScrollViewReader { proxy in
-            let projects = state.matches
+            let projects = state.matches, open = state.terminals.chats
             let sections = [(title: "Pinned", items: projects.filter(\.pinned)),
                             (title: "Recent", items: projects.filter { !$0.pinned })]
                 .filter { !$0.items.isEmpty }
             List(selection: selection) {
+                if !open.isEmpty {
+                    Section("Open Chats") {
+                        ForEach(open) { chat in
+                            OpenChatRow(chat: chat) { state.requestClose(chat) }
+                                .tag(OpenChatRow.tag(chat.id))
+                        }
+                    }
+                }
                 ForEach(sections, id: \.title) { section in
                     Section(section.title) {
                         ForEach(section.items) { project in
@@ -76,9 +95,13 @@ struct PickerView: View {
             .listStyle(.sidebar)
             // AppKit can reenter the outline delegate when a section reappears
             // above the selection. Only rebuild when the set of sections changes.
-            .id(sections.map(\.title))
+            .id((open.isEmpty ? [] : ["Open Chats"]) + sections.map(\.title))
             .contextMenu(forSelectionType: String.self) { ids in
-                if let item = state.projects.first(where: { ids.contains($0.id) }) {
+                if let chat = open.first(where: { ids.contains(OpenChatRow.tag($0.id)) }) {
+                    Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: chat.folder)) }
+                    Divider()
+                    Button("Close Chat", systemImage: "xmark") { state.requestClose(chat) }
+                } else if let item = state.projects.first(where: { ids.contains($0.id) }) {
                     Button("Change Model…", systemImage: "cpu") {
                         state.select(item)
                         state.show(.models)
@@ -98,7 +121,9 @@ struct PickerView: View {
                     Button("Open Folder…", systemImage: "folder.badge.plus") { state.chooseFolder() }
                 }
             } primaryAction: { ids in
-                if let item = state.matches.first(where: { ids.contains($0.id) }) {
+                if let chat = open.first(where: { ids.contains(OpenChatRow.tag($0.id)) }) {
+                    state.show(chat, focus: true)
+                } else if let item = state.matches.first(where: { ids.contains($0.id) }) {
                     state.select(item)
                     state.launch("new")
                 }

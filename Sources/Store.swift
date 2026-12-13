@@ -94,7 +94,7 @@ struct Store {
     }
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
-        ["recent-folders", "pinned-folders", Store.models, "config", "interface"].map {
+        ["recent-folders", "pinned-folders", Store.models, "config", "interface", "chats", "font-size"].map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -117,6 +117,21 @@ struct Store {
     var terminal: Bool { (try? read("interface").trimmingCharacters(in: .whitespacesAndNewlines)) == "terminal" }
     func setTerminal(_ enabled: Bool) throws {
         try locked { try write(enabled ? "terminal\n" : "window\n", "interface") }
+    }
+    /// Where chats open. In the window, unless the file says otherwise.
+    var chatPlace: ChatPlace {
+        ChatPlace(rawValue: ((try? read("chats")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .window
+    }
+    func setChatPlace(_ place: ChatPlace) throws {
+        try locked { try write(place.rawValue + "\n", "chats") }
+    }
+    /// The size of the text in the built-in terminal, in points.
+    var fontSize: Int {
+        Int(((try? read("font-size")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+            .map(TerminalFont.clamped) ?? TerminalFont.standard
+    }
+    func setFontSize(_ size: Int) throws {
+        try locked { try write("\(TerminalFont.clamped(size))\n", "font-size") }
     }
     /// The model per folder, or nil when the file is there but cannot be read or parsed.
     func savedModels() -> [String: String]? {

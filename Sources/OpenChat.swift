@@ -1,0 +1,223 @@
+import AppKit
+import SwiftTerm
+
+/// A chat that runs in the window. It owns its terminal view and the process in it, and both live
+/// until the chat is closed: the window only borrows the view to show it. (A "session" is a saved
+/// transcript, see `Sessions`.)
+@MainActor @Observable
+final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
+    enum Phase: Equatable {
+        /// Waiting for its place in the window, so that the program starts at the size it will have.
+        case starting
+        case running
+        /// The exit status, or nil when a signal ended it or it never started.
+        case ended(Int32?)
+    }
+    nonisolated let id = UUID()
+    let folder: String
+    let name: String
+    private(set) var model: String
+    private(set) var mode: ChatMode
+    private(set) var phase = Phase.starting
+    /// What the program called its terminal (OSC 0 and 2), cleaned up. Empty until it does.
+    private(set) var title = ""
+    /// A bell or a notification arrived while nobody was looking.
+    var attention = false
+    /// Why nothing could be started, when nothing could.
+    private(set) var failure = ""
+    /// The terminal. A run of the chat has one view from start to end, whatever the window shows meanwhile.
+    private(set) var view: LocalProcessTerminalView
+
+    @ObservationIgnored private var launch: ChatLaunch?
+    @ObservationIgnored private var leader: ProcessEntry?
+    /// What an ended run left running, such as a server that the tool started in the background.
+    @ObservationIgnored private var leftovers: [ProcessEntry] = []
+    @ObservationIgnored private var observation: TerminalOscObservation?
+    /// A bell or a notification escape arrived.
+    @ObservationIgnored var signalled: (OpenChat) -> Void = { _ in }
+    @ObservationIgnored var ended: (OpenChat) -> Void = { _ in }
+    @ObservationIgnored var bell: (LocalProcessTerminalView) -> Void = { $0.playDefaultBell() }
+
+    private init(folder: String, launch: ChatLaunch?, mode: ChatMode, model: String, fontSize: Int, theme: TerminalTheme) {
+        self.folder = folder
+        name = Project(path: folder).name
+        self.model = model
+        self.mode = mode
+        self.launch = launch
+        view = OpenChat.makeView(fontSize: fontSize)
+        adopt(view, theme: theme)
+    }
+    convenience init(_ launch: ChatLaunch, mode: ChatMode, model: String, fontSize: Int, theme: TerminalTheme) {
+        self.init(folder: launch.directory, launch: launch, mode: mode, model: model, fontSize: fontSize, theme: theme)
+    }
+    /// A chat in a given state with no program behind it and none to come. The pictures of the
+    /// window that the checks draw are made from these.
+    static func still(folder: String, model: String, mode: ChatMode = .new, phase: Phase, title: String = "",
+                      attention: Bool = false) -> OpenChat {
+        let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, fontSize: TerminalFont.standard, theme: .light)
+        chat.phase = phase
+        chat.title = TerminalText.plain(title)
+        chat.attention = attention
+        return chat
+    }
+
+    var running: Bool { phase == .running }
+    var over: Bool { if case .ended = phase { true } else { false } }
+    /// The second line of the chat's row.
+    var subtitle: String { title.isEmpty ? mode.label : title }
+    /// What the bar under an ended chat says.
+    var outcome: String {
+        guard case .ended(let code) = phase else { return "" }
+        if !failure.isEmpty { return failure }
+        switch code {
+        case 0: return "Chat ended"
+        // The shell found nothing to run, or was not allowed to run it.
+        case let code? where [126, 127].contains(code): return "The chat could not be started (code \(code))"
+        case let code?: return "Claude Code quit with an error (code \(code))"
+        case nil: return "Chat ended by a signal"
+        }
+    }
+    var status: String {
+        attention ? "Needs attention" : over ? "Ended" : phase == .starting ? "Starting" : "Running"
+    }
+
+    private static func makeView(fontSize: Int) -> LocalProcessTerminalView {
+        // The size is a stand-in until the window gives the view its place.
+        let view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500),
+                                            font: TerminalFont.font(fontSize),
+                                            options: TerminalOptions(scrollback: 10_000))
+        // Option makes @ [ ] { } \ | on a Slovenian keyboard and many others, so it types and is not Meta.
+        // Option with an arrow stays Meta: Claude Code moves by word with it.
+        view.optionAsMetaKey = false
+        view.optionAsMetaKeyForFunctionalKeys = true
+        return view
+    }
+    private func adopt(_ view: LocalProcessTerminalView, theme: TerminalTheme) {
+        view.processDelegate = self
+        theme.apply(to: view)
+        // OSC 9 and 777 arrive as `notificationPosted`. OSC 99 has no callback of its own.
+        // The handler runs on a queue of SwiftTerm's, so it only passes the word on.
+        observation = view.observeOscEvents(codes: [99]) { [weak self] _ in
+            Task { @MainActor in self?.signal() }
+        }
+    }
+
+    /// Starts the process. The window calls this once the view has its size. A second call does nothing.
+    func begin() {
+        guard phase == .starting, let launch else { return }
+        self.launch = nil
+        view.startProcess(executable: launch.executable, args: launch.arguments,
+                          environment: launch.environment, currentDirectory: launch.directory)
+        let pid = view.process.shellPid
+        guard view.process.running, pid > 1 else { fail(); return }
+        leader = ProcessTree.entry(pid)
+        phase = .running
+    }
+    private func fail() {
+        guard !over else { return }
+        failure = "The shell could not be started"
+        phase = .ended(nil)
+        ended(self)
+    }
+    /// What a terminal that was taken down leaves to do.
+    struct Retired {
+        /// The processes that have to end with it.
+        var targets = ProcessTree.Targets()
+        /// The terminal itself, when its program was running. It has to stay until the processes have
+        /// ended: SwiftTerm reads what a program prints for as long as its view lives, and closes the
+        /// pseudo-terminal once it has collected the shell. A view that goes first leaves the
+        /// pseudo-terminal open with nobody reading, and macOS holds a process that exits with output
+        /// unread there, where no signal reaches it.
+        var view: LocalProcessTerminalView?
+    }
+
+    /// Starts the chat again in the same place, with a new terminal. Returns what the run before
+    /// left behind, for the caller to end.
+    func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, fontSize: Int, theme: TerminalTheme) -> Retired {
+        let old = discard()
+        self.launch = launch
+        self.mode = mode
+        self.model = model
+        title = ""
+        failure = ""
+        attention = false
+        phase = .starting
+        view = OpenChat.makeView(fontSize: fontSize)
+        adopt(view, theme: theme)
+        return old
+    }
+    /// Takes the terminal down for good and returns what is left to do about it.
+    /// The chat itself is done after this, unless `restart` gives it a new run.
+    func discard() -> Retired {
+        var targets = ProcessTree.Targets(leftovers: leftovers)
+        // Running when last heard of. SwiftTerm may still be reading the terminal, or closing it.
+        let live = phase == .running
+        if let leader, live {
+            let found = ProcessTree.targets(for: leader)
+            targets.leaders = found.leaders
+            targets.leftovers += found.leftovers
+        }
+        launch = nil
+        leader = nil
+        leftovers = []
+        if !over { phase = .ended(nil) }
+        observation?.cancel()
+        observation = nil
+        view.processDelegate = nil
+        view.removeFromSuperview()
+        _ = view.updateUiClosed()
+        return Retired(targets: targets, view: live ? view : nil)
+    }
+
+    func setFont(_ size: Int) { view.font = TerminalFont.font(size) }
+    func setTheme(_ theme: TerminalTheme) { theme.apply(to: view) }
+    /// Types dropped files and folders as paths, through the paste path and its safety rules.
+    func drop(_ urls: [URL]) -> Bool {
+        let text = DroppedPaths.text(urls)
+        guard !text.isEmpty, running else { return false }
+        view.pasteText(text)
+        return true
+    }
+    /// Shift+Return for a program that has not asked the terminal to report the Shift key.
+    func intercept(_ event: NSEvent) -> Bool {
+        guard running, TerminalKeys.lineFeed(keyCode: event.keyCode, modifiers: event.modifierFlags,
+                                             enhanced: !view.keyboardEnhancementFlags.isEmpty,
+                                             composing: view.hasMarkedText()) else { return false }
+        view.send([0x0A])
+        return true
+    }
+    private func signal() { signalled(self) }
+
+    // MARK: LocalProcessTerminalViewDelegate. SwiftTerm calls these on the main actor.
+
+    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
+        guard source === view else { return }
+        let clean = TerminalText.plain(title)
+        if self.title != clean { self.title = clean }
+    }
+    func processTerminated(source: TerminalView, exitCode: Int32?) {
+        guard source === view, phase == .running else { return }
+        // The shell has just been collected, so its number still names its group and its session.
+        if let leader { leftovers = ProcessTree.members(of: leader.pid, in: ProcessTree.table()) }
+        leader = nil
+        // A program that was killed has put nothing back, and the terminal stays to be read.
+        view.feed(text: TerminalReset.sequence(alternate: view.terminalInputStateSnapshot()?.isAlternateBuffer ?? false))
+        phase = .ended(exitCode)
+        ended(self)
+    }
+    func processFailedToStart(source: TerminalView, error: LocalProcessError) {
+        guard source === view else { return }
+        fail()
+    }
+    func bellRang(source: LocalProcessTerminalView, style: BellStyle) {
+        guard source === view else { return }
+        if style.playsSound { bell(source) }
+        signal()
+    }
+    func notificationPosted(source: LocalProcessTerminalView, title: String, body: String) {
+        guard source === view else { return }
+        signal()
+    }
+}

@@ -166,7 +166,7 @@ struct Tests {
         try store.assign(one, model:main)
         try store.assign(two, model:"smaller")
         try store.assign(two, model:"mini")
-        check(try store.assignments() == [one:main, two:"mini"], "Two independent project models")
+        check(store.assignments() == [one:main, two:"mini"], "Two independent project models")
         try store.setTerminal(true)
         check(store.terminal, "Terminal preference")
         try store.setTerminal(false)
@@ -313,7 +313,7 @@ struct Tests {
         picker.pickModel(main)
         check(picker.modelID == main && picker.screen == .projects && commands.count == 3,
               "Menu changes a model in place without launching")
-        check(try store.assignments()[project.path] == main && picker.search == "Demo",
+        check(store.assignments()[project.path] == main && picker.search == "Demo",
               "Menu persists the model and preserves the project search")
         picker.pickModel("mini")
         picker.pickModel("removed-model")

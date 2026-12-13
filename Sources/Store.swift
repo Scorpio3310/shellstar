@@ -1,11 +1,13 @@
 import Foundation
 
 let env = ProcessInfo.processInfo.environment
-let fm = FileManager.default
+/// The shared file manager is safe to use from any thread, but its type is not Sendable, so it is not stored.
+var fm: FileManager { .default }
 let home = env["HOME"] ?? NSHomeDirectory()
 let homeURL = URL(fileURLWithPath: home, isDirectory: true)
 /// Info.plist is the one place the version is written. Test binaries run outside a bundle.
 let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "Claude oMLX"
 
 func printable(_ text: String) -> Bool {
     !text.isEmpty && text.rangeOfCharacter(from: .controlCharacters) == nil
@@ -18,10 +20,25 @@ func shortened(_ path: String) -> String {
     if path == home { return "~" }
     return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
 }
+/// The folder a dropped or opened item stands for: the folder itself, the one around a file,
+/// or the target of a Finder alias. A package such as an app counts as a file, as it does in Finder.
+func projectFolder(_ item: URL) -> String? {
+    guard item.isFileURL, var url = (item as NSURL).filePathURL else { return nil }
+    // A symlink already works as a path and keeps the name its owner gave it. Only an alias file needs resolving.
+    if let kind = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey]),
+       kind.isAliasFile == true, kind.isSymbolicLink != true {
+        guard let target = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]) else { return nil }
+        url = target
+    }
+    guard fm.fileExists(atPath: url.path) else { return nil }
+    let package = (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isPackageKey]))?.isPackage == true
+    let path = folder(url.path) && !package ? url.path : url.deletingLastPathComponent().path
+    return printable(path) && folder(path) ? path : nil
+}
 
 enum LauncherError: String, LocalizedError {
     case invalid = "Invalid folder or model name."
-    case locked = "Could not lock launcher settings."
+    case locked = "Launcher settings are in use. Try again in a moment."
     case missing = "This folder is unavailable. Check your drive."
     case terminal = "Could not open Terminal."
     case script = "Launcher script is missing. Rebuild the app."
@@ -38,10 +55,14 @@ struct Project: Identifiable, Equatable {
 
 /// Keep v2's plain-text history. New data never goes into a project or oMLX.
 struct Store {
+    static let models = "project-models.json"
     let dir: URL
-    init(_ url: URL? = nil) {
+    /// How long a change waits for the lock that the Terminal menu's helper also takes.
+    let patience: Duration
+    init(_ url: URL? = nil, patience: Duration = .seconds(2)) {
         dir = url ?? env["OCL_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
             ?? homeURL.appendingPathComponent(".config/omlx-claude-launcher")
+        self.patience = patience
     }
     func file(_ name: String) -> URL { dir.appendingPathComponent(name) }
     private func read(_ name: String) throws -> String {
@@ -51,14 +72,25 @@ struct Store {
     private func write(_ value: String, _ name: String) throws {
         try Data(value.utf8).write(to: file(name), options: .atomic)
     }
+    /// Blocks for up to `patience`, then gives up. Call it away from the main thread.
     private func locked(_ changes: () throws -> Void) throws {
         try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let fd = open(file("state.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw LauncherError.locked }
         defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw LauncherError.locked }
+        let deadline = ContinuousClock.now + patience
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard [EWOULDBLOCK, EINTR].contains(errno), ContinuousClock.now < deadline else { throw LauncherError.locked }
+            usleep(20_000)
+        }
         defer { flock(fd, LOCK_UN) }
         try changes()
+    }
+    /// Changes when this or another process rewrites one of the shared files.
+    var signature: [Date?] {
+        ["recent-folders", "pinned-folders", Store.models, "config", "interface"].map {
+            (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
+        }
     }
     // Read only literal values from the original config. Do not execute it in the GUI.
     var config: [String: String] {
@@ -77,20 +109,32 @@ struct Store {
     func setTerminal(_ enabled: Bool) throws {
         try locked { try write(enabled ? "terminal\n" : "window\n", "interface") }
     }
-    func assignments() throws -> [String: String] {
-        let data = try read("project-models.json")
-        guard !data.isEmpty else { return [:] }
-        return try JSONDecoder().decode([String:String].self, from: Data(data.utf8))
+    /// The model per folder, or nil when the file is there but cannot be read or parsed.
+    func savedModels() -> [String: String]? {
+        guard let data = try? Data(contentsOf: file(Store.models)) else {
+            return (try? fm.attributesOfItem(atPath: file(Store.models).path)) == nil ? [:] : nil
+        }
+        if data.isEmpty { return [:] }
+        return try? JSONDecoder().decode([String:String].self, from: data)
     }
+    /// A damaged file counts as empty, so that it costs the saved choices and not the whole launcher.
+    func assignments() -> [String: String] { savedModels() ?? [:] }
     func assign(_ path: String, model: String?) throws {
         guard path.hasPrefix("/"), printable(path),
               model.map({ printable($0) && !$0.hasPrefix("-") }) ?? true else { throw LauncherError.invalid }
         try locked {
-            var values = try assignments()
+            var values: [String: String] = [:]
+            if let known = savedModels() { values = known } else {
+                // Whatever is in there may be the only copy. Set it aside before a new file takes its place.
+                let stamp = Int(Date().timeIntervalSince1970)
+                var copy = file("project-models.damaged-\(stamp).json"), n = 1
+                while fm.fileExists(atPath: copy.path) { n += 1; copy = file("project-models.damaged-\(stamp)-\(n).json") }
+                try fm.moveItem(at: file(Store.models), to: copy)
+            }
             values[path] = model
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            try encoder.encode(values).write(to: file("project-models.json"), options: .atomic)
+            try encoder.encode(values).write(to: file(Store.models), options: .atomic)
         }
     }
     private func history() throws -> [Project] {
@@ -151,5 +195,36 @@ struct Store {
             }
             if old != pinned { try write(pinned.map { $0 + "\n" }.joined(), "pinned-folders") }
         }
+    }
+}
+
+/// One window per settings folder. The kernel drops the lock when the process ends,
+/// so a crash leaves no stale claim behind.
+final class WindowClaim {
+    private static let name = "window.lock"
+    private let fd: Int32
+    private init(_ fd: Int32) { self.fd = fd }
+    deinit { if fd >= 0 { close(fd) } }
+
+    /// Nil when another process already shows the window for these settings.
+    static func take(_ store: Store) -> WindowClaim? {
+        try? fm.createDirectory(at: store.dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // O_CLOEXEC keeps the lock out of the processes this app starts, such as the oMLX server.
+        let fd = open(store.file(name).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        // A folder that cannot hold a lock must not keep the window from opening.
+        guard fd >= 0 else { return WindowClaim(-1) }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK else { return WindowClaim(fd) }
+            close(fd)
+            return nil
+        }
+        let pid = Array("\(getpid())\n".utf8)
+        if ftruncate(fd, 0) == 0 { _ = pwrite(fd, pid, pid.count, 0) }
+        return WindowClaim(fd)
+    }
+    /// The process that holds the claim, as far as it has said.
+    static func owner(_ store: Store) -> pid_t? {
+        (try? String(contentsOf: store.file(name), encoding: .utf8))
+            .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 }

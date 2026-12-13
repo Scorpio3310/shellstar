@@ -45,12 +45,7 @@ struct Model: Identifiable {
     var reason: String
     var blocked: Bool
     var estimated: Bool
-    var context: String {
-        guard let n = limit else { return "Unknown" }
-        if n % 1048576 == 0 { return "\(n / 1048576)M" }
-        if n % 1024 == 0 { return "\(n / 1024)K" }
-        return n.formatted(.number.locale(Locale(identifier: "en_US")))
-    }
+    var context: String { limit.map(Catalog.size) ?? "Unknown" }
     var availability: String { loading ? "Loading" : loaded ? "Loaded" : "On disk" }
     var note: String {
         if blocked { return reason }
@@ -79,15 +74,20 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 struct Catalog {
-    enum State: String { case ready, loading, offline, auth, invalid, empty, localOnly, checking }
+    enum State: String { case ready, loading, offline, timeout, auth, invalid, empty, localOnly, checking }
+    /// The context window Claude Code needs from every model it uses.
+    static let minimum = 48 * 1024
     var state: State
     var models: [Model] = []
     var defaultID = ""
+    /// Why no model can be used, when one tier model is the cause.
+    var issue = ""
     var message: String {
         switch state {
         case .ready: return "Online"
         case .loading: return "Loading models"
         case .offline: return "oMLX offline"
+        case .timeout: return "oMLX is not responding"
         case .auth: return "Check the oMLX API key"
         case .invalid: return "Check oMLX settings and server response"
         case .empty: return "No visible chat models"
@@ -98,6 +98,15 @@ struct Catalog {
     func model(_ id: String) -> Model? {
         guard !id.isEmpty else { return nil }
         return models.first { $0.id == id } ?? models.first { $0.alias == id }
+    }
+    static func size(_ n: Int) -> String {
+        if n % 1048576 == 0 { return "\(n / 1048576)M" }
+        if n % 1024 == 0 { return "\(n / 1024)K" }
+        return n.formatted(.number.locale(Locale(identifier: "en_US")))
+    }
+    /// A refused connection means nothing is listening. A timeout means something is, and is busy.
+    static func failure(_ error: Error) -> State {
+        (error as? URLError)?.code == .timedOut ? .timeout : .offline
     }
 
     static func healthState(code: Int, data: Data) -> Catalog {
@@ -135,7 +144,7 @@ struct Catalog {
                         reason = "\(role) limit"
                     }
                 }
-                if let limit = window, limit < 48 * 1024 {
+                if let limit = window, limit < minimum {
                     blocked = true
                     reason = (reason.isEmpty ? "" : reason + " · ") + "Requires 48K"
                 }
@@ -149,11 +158,21 @@ struct Catalog {
                 + (model.id == defaultID ? 1 : 0)
         }
         items.sort { priority($0) > priority($1) }
-        return Catalog(state: items.isEmpty ? .empty : .ready, models: items, defaultID: defaultID)
+        var catalog = Catalog(state: items.isEmpty ? .empty : .ready, models: items, defaultID: defaultID)
+        // A tier model below the minimum blocks every model at once, so name it and say where to change it.
+        if tool == "claude" {
+            for (role, id) in settings.roles {
+                guard let limit = byID[id]?.max_context_window, (1 ..< minimum).contains(limit) else { continue }
+                catalog.issue = "The \(role) model set in oMLX, \(id), has a \(size(limit)) context window, and Claude Code needs "
+                    + "\(size(minimum)). In oMLX settings, choose another \(role) model or raise that model's context window."
+                break
+            }
+        }
+        return catalog
     }
 
-    static func fetch(_ tool: String) async -> Catalog {
-        guard let settings = try? LocalSettings.load() else { return Catalog(state: .invalid) }
+    static func fetch(_ tool: String, settings: LocalSettings? = try? LocalSettings.load()) async -> Catalog {
+        guard let settings else { return Catalog(state: .invalid) }
         guard ["127.0.0.1","localhost","::1"].contains(settings.host), (1...65535).contains(settings.port)
             else { return Catalog(state: .localOnly) }
         let config = URLSessionConfiguration.ephemeral
@@ -183,6 +202,6 @@ struct Catalog {
             return try parse(data, tool: tool, settings: settings, defaultID: health.defaultID)
         } catch is DecodingError {
             return Catalog(state: .invalid)
-        } catch { return Catalog(state: .offline) }
+        } catch { return Catalog(state: failure(error)) }
     }
 }

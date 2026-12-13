@@ -92,7 +92,7 @@ final class PickerState: ObservableObject {
         do {
             projects = try store.projects()
             if let staged, !projects.contains(where: { $0.path == staged.path }) { projects.insert(staged, at: 0) }
-            saved = try store.assignments()
+            saved = store.assignments()
             tool = store.tool
             fallback = store.config["MODEL"] ?? ""
             if selected == nil { path = matches.first?.path ?? "" }

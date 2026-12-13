@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// An earlier Claude Code conversation in a project folder.
 struct Chat: Identifiable, Equatable {
@@ -22,8 +23,7 @@ enum Sessions {
     static let limit = 50
     private static let scanned = 150
     private static let head = 2 << 20, tail = 4 << 20, longest = 4 << 20
-    private static var cache: [String: (time: Date, size: Int, chat: Chat?)] = [:]
-    private static let lock = NSLock()
+    private static let cache = Mutex<[String: (time: Date, size: Int, chat: Chat?)]>([:])
 
     static var root: URL {
         let custom = env["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
@@ -83,17 +83,13 @@ enum Sessions {
         files.sort { $0.time > $1.time }
         var chats: [Chat] = []
         for file in files.prefix(scanned) where chats.count < limit {
-            lock.lock()
-            let known = cache[file.url.path]
-            lock.unlock()
+            let known = cache.withLock { $0[file.url.path] }
             let chat: Chat?
             if let known, known.time == file.time, known.size == file.size {
                 chat = known.chat
             } else {
                 chat = summary(file.url, id: file.id, time: file.time)
-                lock.lock()
-                cache[file.url.path] = (file.time, file.size, chat)
-                lock.unlock()
+                cache.withLock { $0[file.url.path] = (file.time, file.size, chat) }
             }
             if let chat { chats.append(chat) }
         }

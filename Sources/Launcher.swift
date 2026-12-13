@@ -58,17 +58,16 @@ struct Launcher {
                 Task.detached {
                     let result = await Catalog.fetch(args[1])
                     print("status\t\(result.state.rawValue)\t\(result.message)")
+                    if !result.issue.isEmpty { print("issue\t\(result.issue)") }
                     for model in result.models {
                         let star = model.id == result.defaultID ? " · default" : ""
                         let note = model.note.isEmpty ? "" : " · " + model.note
                         let info = model.context + " · " + model.availability + note + star
                         print(["model",model.id,info,model.blocked ? "0":"1",model.alias].joined(separator: "\t"))
                     }
-                    do {
-                        for (path, id) in try store.assignments() where printable(path) && printable(id) {
-                            print("saved\t\(path)\t\(id)")
-                        }
-                    } catch { fputs("Could not read project models.\n", stderr); exit(1) }
+                    for (path, id) in store.assignments() where printable(path) && printable(id) {
+                        print("saved\t\(path)\t\(id)")
+                    }
                     exit(0)
                 }
                 dispatchMain()

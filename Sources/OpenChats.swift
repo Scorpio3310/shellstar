@@ -118,11 +118,13 @@ final class OpenChats {
         }
     }
     /// Ends every chat and returns when no process of theirs is left. The app quits after this.
+    /// Two callers may wait at once: quitting while a closed window is still being cleared up.
     func closeAll() async {
         for chat in chats { close(chat) }
-        let tasks = ending
-        ending = []
-        for task in tasks { await task.value }
+        while let task = ending.first {
+            await task.value
+            ending.removeAll { $0 == task }
+        }
     }
     func focus() { if shown != nil { focusRequests += 1 } }
     /// True once for each request to put the keyboard into the terminal. The window asks when it draws.

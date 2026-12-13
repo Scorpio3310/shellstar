@@ -106,6 +106,9 @@ private struct Link {
     init?(_ settings: LocalSettings, wait: TimeInterval = 2, total: TimeInterval = 4) {
         guard ["127.0.0.1","localhost","::1"].contains(settings.host), (1...65535).contains(settings.port) else { return nil }
         let config = URLSessionConfiguration.ephemeral
+        // No proxy, whatever the system's network settings say. Through one, a request for a server on
+        // this Mac, and the key in it, could go to another machine first. No check covers this line:
+        // a check cannot give the system a proxy.
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = wait
         config.timeoutIntervalForResource = total
@@ -149,6 +152,8 @@ struct Catalog {
     var used = 0
     /// Seconds per gigabyte, measured by oMLX on earlier loads. Nil until it has timed one.
     var loadRate: Double? = nil
+    /// Loaded models that are not in the list: embeddings, helpers and hidden ones. They answer requests too.
+    var unlisted = 0
     var message: String {
         switch state {
         case .ready: return "Online"
@@ -278,6 +283,7 @@ struct Catalog {
         catalog.ceiling = status.final_ceiling?.bytes
         catalog.used = status.current_model_memory?.bytes ?? 0
         catalog.loadRate = status.load_seconds_per_gb_estimate?.value.flatMap { $0 > 0 && $0 < 3600 ? $0 : nil }
+        catalog.unlisted = entries.count { $0.loaded == true && !ids.contains($0.id) }
         // A tier model below the minimum blocks every model at once, so name it and say where to change it.
         if tool == "claude" {
             for (role, id) in settings.roles {

@@ -11,6 +11,20 @@ Notes on what happens between a click in the launcher and a running Claude Code 
 
 The launcher never sets Claude Code's environment itself. oMLX does that, so the launcher keeps working when oMLX changes the details.
 
+## What the launcher asks oMLX
+
+Every request goes to the loopback address from oMLX's settings, with its API key as a bearer token, and follows no redirect.
+
+| Request | When | Used for |
+| --- | --- | --- |
+| `GET /health` | While the window is open | Online, starting (HTTP 503 with status `loading`), not responding or offline |
+| `GET /v1/models/status` | With each refresh | Context windows, which models are loaded or loading, their sizes and the memory limit |
+| `GET /api/status` | Before an unload | Whether a request is being answered or is waiting |
+| `POST /v1/models/<id>/load` | **Load** | Loads the model. oMLX answers when it is in memory, or refuses with 507 when it does not fit |
+| `POST /v1/models/<id>/unload` | **Unload** | Frees the model. oMLX stops the requests that model is answering |
+
+The Terminal menu does not talk to oMLX itself. It runs the app's helper, `Launcher --snapshot claude`, and reads lines of tab-separated fields: `status`, one `model` per model, one `saved` per folder with a saved model, `issue` when a tier model blocks every launch and `notice` for something to tell you once.
+
 ## What `omlx launch claude` does
 
 | Step | File | What it does |

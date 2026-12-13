@@ -11,6 +11,22 @@ enum TerminalApp {
         let invocation = ([script] + args).map(quoted).joined(separator: " ")
         return "#!/bin/bash\n/bin/rm -f -- \"$0\"\nexec \(invocation)\n"
     }
+    /// What `--snapshot` prints for the Terminal menu: one line per fact, a kind and then its values, with tabs between.
+    static func snapshot(_ result: Catalog, _ store: Store) -> [String] {
+        var lines = ["status\t\(result.state.rawValue)\t\(result.message)"]
+        if !result.issue.isEmpty { lines.append("issue\t\(result.issue)") }
+        // A models file that cannot be read counts as no choices, and the menu says so once, as the window does.
+        let saved = store.savedModels()
+        if saved == nil { lines.append("notice\t" + Store.unreadable) }
+        for model in result.models {
+            let star = model.id == result.defaultID ? " · default" : ""
+            let note = model.note.isEmpty ? "" : " · " + model.note
+            let info = model.context + " · " + model.availability + note + star
+            lines.append(["model",model.id,info,model.blocked ? "0":"1",model.alias].joined(separator: "\t"))
+        }
+        for (path, id) in saved ?? [:] where printable(path) && printable(id) { lines.append("saved\t\(path)\t\(id)") }
+        return lines
+    }
     /// Waits for `open` to hand the request to Terminal, so it never runs on the main thread.
     @concurrent static func open(_ args: [String] = []) async throws {
         guard let script = Bundle.main.path(forResource: "Claude-oMLX", ofType: "command"),
@@ -29,6 +45,7 @@ enum TerminalApp {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         task.arguments = ["-a", "Terminal", url.path]
+        task.standardInput = FileHandle.nullDevice
         do {
             try task.run()
             task.waitUntilExit()
@@ -58,18 +75,7 @@ struct Launcher {
             switch first {
             case "--snapshot" where args.count == 2:
                 Task.detached {
-                    let result = await Catalog.fetch(args[1])
-                    print("status\t\(result.state.rawValue)\t\(result.message)")
-                    if !result.issue.isEmpty { print("issue\t\(result.issue)") }
-                    for model in result.models {
-                        let star = model.id == result.defaultID ? " · default" : ""
-                        let note = model.note.isEmpty ? "" : " · " + model.note
-                        let info = model.context + " · " + model.availability + note + star
-                        print(["model",model.id,info,model.blocked ? "0":"1",model.alias].joined(separator: "\t"))
-                    }
-                    for (path, id) in store.assignments() where printable(path) && printable(id) {
-                        print("saved\t\(path)\t\(id)")
-                    }
+                    for line in TerminalApp.snapshot(await Catalog.fetch(args[1]), store) { print(line) }
                     exit(0)
                 }
                 dispatchMain()
@@ -100,13 +106,16 @@ struct Launcher {
 @MainActor
 enum LauncherWindow {
     static func make<Content: View>(root: Content, size: CGSize = LauncherLayout.standard,
-                     appearance: NSAppearance? = nil) -> NSWindow {
+                     appearance: NSAppearance? = nil, delegate: NSWindowDelegate? = nil) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],
                               backing: .buffered, defer: false)
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.appearance = appearance
+        // Before the content: a window keeps the first undo manager it is asked for, and SwiftUI asks while
+        // it is installed. A delegate set later is never asked, and Edit > Undo stays empty.
+        window.delegate = delegate
         // Let SwiftUI install and coordinate the split view, title, and native toolbar.
         let controller = NSHostingController(rootView: root)
         controller.sizingOptions = []
@@ -129,19 +138,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Folders this copy was asked to open, for the copy that already has the window.
     private var asked: [String] = []
     private var watch: NSKeyValueObservation?
-    private var quitting = false
-    private let state = PickerState(quit: { NSApp.terminate(nil) })
-    init(forceWindow: Bool) { self.forceWindow = forceWindow }
+    private let state: PickerState
+    /// How long quitting waits for a change that is still being saved. One save gives up on a held lock after two seconds.
+    var grace = Duration.seconds(3)
+    /// The wait in `leave` is over, so the quit that follows is not to wait again.
+    private var waited = false
+    /// Set while `leave` waits. Whoever asks for the window in that time takes it back.
+    private var leaving = false
+    /// Puts a window on screen, in front of the others. The checks replace it, because they must never show one.
+    var front: (NSWindow) -> Void = { window in
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+    /// Asks before chats that run in the window are cut off. The checks replace it, because they must never show an alert.
+    var confirm: (_ question: String) -> Bool = { question in
+        let alert = NSAlert()
+        alert.messageText = question
+        alert.informativeText = "Claude Code stops now. Every conversation is saved and can be resumed later."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+    init(forceWindow: Bool, state: PickerState = PickerState()) {
+        self.forceWindow = forceWindow
+        self.state = state
+        super.init()
+        state.onAppearanceChange = { NSApp.appearance = $0.style }
+        state.openSettings = { [weak self] in self?.showSettings() }
+        state.quit = { [weak self] in self?.leave() }
+        state.closeWindow = { [weak self] in self?.window?.performClose(nil) }
+        state.terminals.makeRoom = { [weak self] in self?.makeRoom() }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !opened { present() }
     }
+    /// The Terminal menu opens the app again when a session ends. A copy that is still running gets this
+    /// and no arguments: its window comes forward, or is made, and shows what the session changed.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if window != nil { showWindow() }
+        if window == nil { present(force: true) } else { showWindow() }
         return true
     }
+    func applicationDidBecomeActive(_ notification: Notification) { renew() }
     /// The Terminal menu changes the same files while this window waits behind it.
-    func applicationDidBecomeActive(_ notification: Notification) {
+    private func renew() {
         guard window != nil else { return }
         // Whoever comes back to the app sees the chat that is shown.
         state.terminals.seen()
@@ -161,7 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     private func sendToTerminal(_ args: [String]) {
         Task {
-            do { try await TerminalApp.open(args); NSApp.terminate(nil) }
+            // A reopen may have asked for the window while Terminal was being opened. Then the app stays.
+            do { try await TerminalApp.open(args); if window == nil { leave() } }
             catch { state.notice = error.localizedDescription; present(force: true) }
         }
     }
@@ -179,16 +221,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.windowsMenu = menus.windows
         NSApp.helpMenu = menus.help
         NSApp.appearance = Appearance.current.style
-        let window = LauncherWindow.make(root: PickerView(state: state))
-        window.delegate = self
+        let window = LauncherWindow.make(root: PickerView(state: state), delegate: self)
         window.center()
         // A new name lets the taller default apply once now that recent chats are listed.
         window.setFrameAutosaveName("ClaudeOMLXChats")
         self.window = window
-        state.onAppearanceChange = { NSApp.appearance = $0.style }
-        state.openSettings = { [weak self] in self?.showSettings() }
-        state.closeWindow = { [weak self] in self?.window?.performClose(nil) }
-        state.terminals.makeRoom = { [weak self] in self?.makeRoom() }
         // Open chats follow the app between light and dark, also the ones that are not shown.
         state.terminals.setTheme(.of(dark: TerminalTheme.isDark(NSApp.effectiveAppearance)))
         watch = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -212,18 +249,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         // Another copy that was asked to open gives way and posts this instead.
         DistributedNotificationCenter.default().addObserver(
-            self, selector: #selector(summoned(_:)), name: Self.show, object: state.store.dir.path,
+            self, selector: #selector(summoned(_:)), name: Self.show, object: WindowClaim.key(state.store),
             suspensionBehavior: .deliverImmediately)
-        window.makeKeyAndOrderFront(nil)
+        front(window)
         window.makeFirstResponder(nil)
-        NSApp.activate()
         state.begin()
     }
+    /// Forward, with the lists as they are now: whoever asks for the window has often just changed them.
     private func showWindow() {
         guard let window else { return }
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        leaving = false
+        front(window)
+        renew()
     }
     @objc private func summoned(_ note: Notification) {
         showWindow()
@@ -241,8 +278,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             other.activate(from: .current)
         }
         DistributedNotificationCenter.default().postNotificationName(
-            Self.show, object: store.dir.path, userInfo: asked.isEmpty ? nil : ["folders": asked], deliverImmediately: true)
-        NSApp.terminate(nil)
+            Self.show, object: WindowClaim.key(store), userInfo: asked.isEmpty ? nil : ["folders": asked],
+            deliverImmediately: true)
+        leave()
     }
     private func showSettings() {
         if settings == nil {
@@ -276,35 +314,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard frame != window.frame else { return }
         window.setFrame(frame, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
-    /// Quit, the window's close button and Escape all end here, so that running chats are asked about once.
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if quitting { return .terminateLater }
-        let chats = state.terminals
-        if let question = chats.quitQuestion {
-            let alert = NSAlert()
-            alert.messageText = question
-            alert.informativeText = "Claude Code stops now. Every conversation is saved and can be resumed later."
-            alert.addButton(withTitle: "Quit")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
-        }
-        guard !chats.chats.isEmpty || chats.busy else { return .terminateNow }
-        // No process that a chat started may outlive the app. Ending them takes two seconds at most.
-        quitting = true
+
+    // MARK: Quitting
+
+    /// How the app ends itself: after a launch, on Escape, when its window closes or another copy has one.
+    /// The windows go at once. Chats in the window end with it, and a pin or a model that is still being
+    /// saved gets a moment to land first.
+    private func leave() {
+        window?.orderOut(nil)
+        settings?.orderOut(nil)
+        leaving = true
         Task {
-            await chats.closeAll()
-            NSApp.reply(toApplicationShouldTerminate: true)
+            await settle()
+            // A reopen or another copy asked for the window meanwhile. It is back, and the app stays.
+            guard leaving else { return }
+            waited = true
+            NSApp.terminate(nil)
+        }
+    }
+    /// What has to be over before the app may go. No process that a chat started outlives the app:
+    /// ending them takes two seconds at most. Then a change that is still being saved lands.
+    private func settle() async {
+        await state.terminals.closeAll()
+        _ = await state.finished(within: grace)
+    }
+    /// Whether the app may go: no chat is running in the window, or the person agrees to end them.
+    private func agreed() -> Bool { state.terminals.quitQuestion.map(confirm) ?? true }
+    /// Quit from the menu, the Dock or a logout asks about running chats, then waits for the same things.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // "Later" keeps the main thread in a run loop until the reply. That suits a quit that came in as an
+        // event, but not the one `leave` asks for from a task: the reply would wait behind that very task.
+        // `leave` has asked nothing and waited for everything by then.
+        if waited { return .terminateNow }
+        guard agreed() else { return .terminateCancel }
+        guard state.busy || !state.terminals.chats.isEmpty || state.terminals.busy else { return .terminateNow }
+        Task {
+            await settle()
+            sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
-    /// Closing the window quits the app, so it asks the same question as quitting does.
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard sender === window, !state.terminals.chats.isEmpty || state.terminals.busy else { return true }
-        NSApp.terminate(nil)
-        return false
-    }
+    /// Closing the window ends the app, so it asks what quitting asks. A yes goes on to `windowWillClose`.
+    func windowShouldClose(_ sender: NSWindow) -> Bool { sender !== window || agreed() }
     /// The app is its window. Settings or About left open alone would keep it running with nothing to launch from.
-    func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
+    func windowWillClose(_ notification: Notification) { leave() }
     /// Edit > Undo then names and restores a project that was removed from the list.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

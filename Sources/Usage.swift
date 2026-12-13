@@ -27,20 +27,26 @@ enum Usage {
         return tokens / seconds
     }
     /// The typical speed of each model since a moment, a week ago by default. Empty when the history
-    /// is missing, has another layout, or cannot be read right now.
-    static func speeds(at url: URL = Usage.database, since: Date = Date().addingTimeInterval(-7 * 86400)) -> [String: Speed] {
+    /// is missing, has another layout, or cannot be read right now. `meanwhile` is for the checks: it runs
+    /// between the reading of a file that nobody has open and the look at whether somebody wrote to it.
+    static func speeds(at url: URL = Usage.database, since: Date = Date().addingTimeInterval(-7 * 86400),
+                       meanwhile: () -> Void = {}) -> [String: Speed] {
         // Opening a file that is not there must not create it.
         guard fm.fileExists(atPath: url.path) else { return [:] }
-        if let found = read(url, since: since, settled: false) { return found }
-        // oMLX removes the write-ahead log when it closes the file, and without one the system's SQLite
-        // refuses a read-only connection. The file is whole then, so it is read as it stands. Should
-        // oMLX write to it in that very moment, the answer is dropped.
+        // While oMLX has the file open, its write-ahead log and the log's index lie beside it, and a
+        // connection reads through them. A connection that finds the log without the index makes one,
+        // and this app creates nothing in oMLX's folder. So without both the file is read as it stands.
+        let open = ["-wal", "-shm"].allSatisfy { fm.fileExists(atPath: url.path + $0) }
+        if open, let found = read(url, since: since, settled: false) { return found }
+        // oMLX removes the log when it closes the file, and the file is whole then. Should oMLX write
+        // to it in that very moment, the answer is dropped.
         func stamp() -> [AnyHashable?] {
             let values = try? fm.attributesOfItem(atPath: url.path)
             return [values?[.modificationDate] as? Date, values?[.size] as? Int]
         }
-        let before = stamp()
-        guard let found = read(url, since: since, settled: true), stamp() == before else { return [:] }
+        let before = stamp(), found = read(url, since: since, settled: true)
+        meanwhile()
+        guard let found, stamp() == before else { return [:] }
         return found
     }
 

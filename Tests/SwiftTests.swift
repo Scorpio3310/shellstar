@@ -2936,6 +2936,20 @@ extension Tests {
               "Closing the window ends the chats first, by force where it must, and then the app, with no second question")
         check(delegate.applicationShouldTerminate(app) == .terminateNow && questions.count == 4, "The quit that follows asks nothing and waits for nothing")
 
+        // MARK: What the app says about itself
+
+        // Programs that run in a chat ask macOS for the camera, a folder or another app in this app's name.
+        // Without a sentence for it in Info.plist, macOS refuses or ends the program instead of asking.
+        guard let plist = NSDictionary(contentsOfFile: "Info.plist") as? [String: Any] else { fatalError("FAILED: Info.plist is read from the repository") }
+        let reasons = plist.filter { $0.key.hasSuffix("UsageDescription") }.compactMapValues { $0 as? String }
+        let needed = ["NSAppleEvents", "NSCamera", "NSMicrophone", "NSDesktopFolder", "NSDocumentsFolder", "NSDownloadsFolder",
+                      "NSRemovableVolumes", "NSNetworkVolumes", "NSLocalNetwork", "NSContacts", "NSCalendarsFullAccess",
+                      "NSRemindersFullAccess", "NSPhotoLibrary", "NSBluetoothAlways", "NSLocation"]
+        check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
+              && reasons.values.allSatisfy { $0.hasPrefix("A program running in Claude oMLX wants to ") && $0.hasSuffix(".") },
+              "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
+        check(plist["CFBundleShortVersionString"] as? String == "0.3" && plist["CFBundleVersion"] as? String == "40", "This is version 0.3, build 40")
+
         // MARK: Menus
 
         final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }

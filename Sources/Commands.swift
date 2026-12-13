@@ -1,0 +1,118 @@
+import AppKit
+
+/// What the menu bar offers beyond the standard items. `PickerState` decides when each one applies,
+/// so the menus, the buttons and the keys cannot disagree.
+enum Command: Int, CaseIterable {
+    case newChat = 1, continueChat, resume, openFolder, terminal
+    case changeModel, pin, showInFinder, remove
+    case find, sidebar, reload, settings
+
+    var title: String {
+        switch self {
+        case .newChat: "New Chat"
+        case .continueChat: "Continue Last Chat"
+        case .resume: "Resume…"
+        case .openFolder: "Open Folder…"
+        case .terminal: "Open Terminal Menu"
+        case .changeModel: "Change Model…"
+        case .pin: "Pin"
+        case .showInFinder: "Show in Finder"
+        case .remove: "Remove from History"
+        case .find: "Find"
+        case .sidebar: "Hide Sidebar"
+        case .reload: "Reload"
+        case .settings: "Settings…"
+        }
+    }
+    /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
+    var shortcut: (key: String, modifiers: NSEvent.ModifierFlags)? {
+        switch self {
+        case .newChat: ("n", .command)
+        case .continueChat: ("n", [.command, .shift])
+        case .resume: ("o", [.command, .shift])
+        case .openFolder: ("o", .command)
+        case .changeModel: ("k", .command)
+        case .pin: ("d", .command)
+        case .find: ("f", .command)
+        case .sidebar: ("s", [.command, .control])
+        case .reload: ("r", .command)
+        case .settings: (",", .command)
+        case .terminal, .showInFinder, .remove: nil
+        }
+    }
+}
+
+@MainActor
+enum MainMenu {
+    /// Every `Command` item sends `action` to `target` with the command as its tag.
+    static func make(target: AnyObject, action: Selector) -> (bar: NSMenu, services: NSMenu, windows: NSMenu, help: NSMenu) {
+        let bar = NSMenu()
+        func menu(_ title: String) -> NSMenu {
+            let menu = NSMenu(title: title)
+            bar.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+            return menu
+        }
+        func add(_ commands: Command..., to menu: NSMenu) {
+            for command in commands {
+                let item = menu.addItem(withTitle: command.title, action: action, keyEquivalent: command.shortcut?.key ?? "")
+                item.keyEquivalentModifierMask = command.shortcut?.modifiers ?? []
+                item.target = target
+                item.tag = command.rawValue
+            }
+        }
+        func standard(_ title: String, _ selector: Selector, _ key: String = "",
+                      _ modifiers: NSEvent.ModifierFlags = .command, to menu: NSMenu) {
+            menu.addItem(withTitle: title, action: selector, keyEquivalent: key).keyEquivalentModifierMask = modifiers
+        }
+
+        let app = menu(appName), services = NSMenu(title: "Services")
+        standard("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), to: app)
+        app.addItem(.separator())
+        add(.settings, to: app)
+        app.addItem(.separator())
+        app.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services
+        app.addItem(.separator())
+        standard("Hide \(appName)", #selector(NSApplication.hide(_:)), "h", to: app)
+        standard("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option], to: app)
+        standard("Show All", #selector(NSApplication.unhideAllApplications(_:)), to: app)
+        app.addItem(.separator())
+        standard("Quit \(appName)", #selector(NSApplication.terminate(_:)), "q", to: app)
+
+        let file = menu("File")
+        add(.newChat, .continueChat, .resume, to: file)
+        file.addItem(.separator())
+        add(.openFolder, .terminal, to: file)
+        file.addItem(.separator())
+        standard("Close Window", #selector(NSWindow.performClose(_:)), "w", to: file)
+
+        let edit = menu("Edit")
+        standard("Undo", Selector(("undo:")), "z", to: edit)
+        standard("Redo", Selector(("redo:")), "z", [.command, .shift], to: edit)
+        edit.addItem(.separator())
+        standard("Cut", #selector(NSText.cut(_:)), "x", to: edit)
+        standard("Copy", #selector(NSText.copy(_:)), "c", to: edit)
+        standard("Paste", #selector(NSText.paste(_:)), "v", to: edit)
+        standard("Select All", #selector(NSText.selectAll(_:)), "a", to: edit)
+        edit.addItem(.separator())
+        add(.find, to: edit)
+
+        let view = menu("View")
+        add(.sidebar, to: view)
+        standard("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control], to: view)
+        view.addItem(.separator())
+        add(.reload, to: view)
+
+        let project = menu("Project")
+        add(.changeModel, .pin, .showInFinder, to: project)
+        project.addItem(.separator())
+        add(.remove, to: project)
+
+        let windows = menu("Window")
+        standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", to: windows)
+        standard("Zoom", #selector(NSWindow.performZoom(_:)), to: windows)
+        windows.addItem(.separator())
+        standard("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), to: windows)
+
+        return (bar, services, windows, menu("Help"))
+    }
+}

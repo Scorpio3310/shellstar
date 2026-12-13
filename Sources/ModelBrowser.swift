@@ -3,7 +3,7 @@ import SwiftUI
 // The in-place picker handles quick changes. This sheet keeps search and context
 // information available for large catalogs and for first-time launches.
 struct ModelBrowser: View {
-    @ObservedObject var state: PickerState
+    @Bindable var state: PickerState
     @FocusState private var field: Bool
 
     private var selection: Binding<String?> {
@@ -28,6 +28,7 @@ struct ModelBrowser: View {
                 List(state.options, selection: selection) { model in
                     HStack(spacing: 10) {
                         Image(systemName: state.chosen?.id == model.id ? "checkmark.circle.fill" : "cpu")
+                            .accessibilityLabel("Current model").accessibilityHidden(state.chosen?.id != model.id)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(model.id).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                             Text([model.availability, model.note].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -54,12 +55,13 @@ struct ModelBrowser: View {
                 }
                 .overlay {
                     if state.options.isEmpty {
-                        ContentUnavailableView(state.modelSearch.isEmpty ? state.catalog.message : "No matching models",
+                        ContentUnavailableView(state.modelSearch.isEmpty ? state.catalog.message : "No Matching Models",
                                                systemImage: "cpu")
                     }
                 }
             }
             Divider()
+            TierIssue(text: state.catalog.issue).padding([.top, .horizontal], 16)
             if !state.notice.isEmpty { Feedback(state: state).padding(.top, 12) }
             HStack {
                 Spacer()
@@ -79,7 +81,7 @@ struct SheetSearchField: NSViewRepresentable {
     @Binding var text: String
     var prompt: String
 
-    final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject {
         let text: Binding<String>
         init(_ text: Binding<String>) { self.text = text }
         @objc func changed(_ field: NSSearchField) { text.wrappedValue = field.stringValue }

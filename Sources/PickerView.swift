@@ -2,8 +2,7 @@ import SwiftUI
 import AppKit
 
 struct PickerView: View {
-    @ObservedObject var state: PickerState
-    @LocalState private var columns: NavigationSplitViewVisibility = .all
+    @Bindable var state: PickerState
 
     private var selection: Binding<String?> {
         Binding(get: { state.selected?.path }, set: { path in
@@ -19,12 +18,13 @@ struct PickerView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
+        NavigationSplitView(columnVisibility: $state.columns) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 190, ideal: 242, max: 310)
         } detail: {
             ProjectDetail(state: state)
-                .navigationTitle("Claude × oMLX")
+                // The window is named after what it shows. The app's name is already in the menu bar.
+                .navigationTitle(state.selected?.name ?? "Projects")
                 .toolbar {
                     ToolbarItem(placement: .status) { serverStatus }
                         .sharedBackgroundVisibility(.hidden)
@@ -33,32 +33,21 @@ struct PickerView: View {
                             Button("Start oMLX", systemImage: "play.fill") { state.startServer() }
                                 .help("Start oMLX")
                         } else if !waiting && state.catalog.state != .ready {
-                            Button("Refresh", systemImage: "arrow.clockwise") { Task { await state.refresh() } }
-                                .help("Refresh (⌘R)")
+                            Button("Reload", systemImage: "arrow.clockwise") { state.perform(.reload) }
+                                .help("Reload (⌘R)")
                         }
+                        Button("Open Folder…", systemImage: "folder.badge.plus") { state.chooseFolder() }
+                            .help("Open Folder (⌘O)")
                         Button("Open Terminal Menu", systemImage: "terminal") { state.openTerminal() }
                             .help("Open Terminal Menu")
-                        Button("Settings…", systemImage: "gearshape") { state.show(.preferences) }
-                            .help("Settings (⌘,)")
                     }
                 }
         }
         .modifier(NativeSearch(text: $state.search, focused: $state.searching,
                                placement: .sidebar, prompt: "Search Projects"))
-        .onChange(of: state.searching) { _, searching in
-            if searching { columns = .all }
-        }
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
-        .sheet(isPresented: presented(.preferences)) { SettingsView(state: state) }
-        .onDrop(of: ["public.file-url"], isTargeted: nil) { providers in
-            guard let item = providers.first else { return false }
-            _ = item.loadObject(ofClass: URL.self) { url, _ in
-                guard let url, url.isFileURL else { return }
-                Task { @MainActor in state.choose(folder(url.path) ? url.path : url.deletingLastPathComponent().path) }
-            }
-            return true
-        }
+        .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
     }
 
     private var sidebar: some View {
@@ -71,8 +60,10 @@ struct PickerView: View {
                 ForEach(sections, id: \.title) { section in
                     Section(section.title) {
                         ForEach(section.items) { project in
-                            ProjectRow(project: project) { state.edit(project, remove: false) }
-                                .tag(project.id)
+                            ProjectRow(project: project, available: state.available(project.path)) {
+                                state.edit(project, remove: false)
+                            }
+                            .tag(project.id)
                         }
                     }
                 }
@@ -87,13 +78,12 @@ struct PickerView: View {
             .id(sections.map(\.title))
             .contextMenu(forSelectionType: String.self) { ids in
                 if let item = state.projects.first(where: { ids.contains($0.id) }) {
-                    Button("Choose Model…", systemImage: "cpu") {
+                    Button("Change Model…", systemImage: "cpu") {
                         state.select(item)
                         state.show(.models)
                     }
-                    Button("Open in Finder", systemImage: "folder") {
-                        NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
-                    }.disabled(!folder(item.path))
+                    Button("Show in Finder", systemImage: "folder") { state.reveal(item) }
+                        .disabled(!state.available(item.path))
                     Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") {
                         state.edit(item, remove: false)
                     }
@@ -114,12 +104,6 @@ struct PickerView: View {
                 guard !Task.isCancelled, !state.path.isEmpty else { return }
                 proxy.scrollTo(state.path)
             }
-            .safeAreaInset(edge: .bottom, alignment: .leading) {
-                Button("Open Folder…", systemImage: "folder.badge.plus") { state.chooseFolder() }
-                    .buttonStyle(.borderless)
-                    .help("Open Folder (⌘O)")
-                    .padding(.horizontal, 17).padding(.vertical, 14)
-            }
         }
     }
 
@@ -128,33 +112,34 @@ struct PickerView: View {
     }
 
     private var serverStatus: some View {
-        let status = state.starting ? "Starting…" : state.catalog.state == .offline ? "Offline" : state.catalog.message
-        return HStack(spacing: 5) {
+        HStack(spacing: 5) {
             if waiting {
                 ProgressView().controlSize(.small)
             } else {
                 Image(systemName: "circle.fill")
                     .font(.caption2).imageScale(.small)
-                    .foregroundStyle(state.catalog.state == .ready ? .green : .orange)
+                    .foregroundStyle(state.catalog.state == .ready && !state.unresponsive ? .green : .orange)
             }
-            Text(status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            Text(state.status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("oMLX status")
-        .accessibilityValue(status)
-        .help(state.catalog.message)
+        .accessibilityValue(state.status)
+        .help(state.unresponsive ? "oMLX has not answered for a while. It may be busy with a long prompt." : state.catalog.message)
     }
 }
 
 private struct ProjectRow: View {
     let project: Project
+    let available: Bool
     let togglePin: () -> Void
-    @LocalState private var hovering = false
+    @State private var hovering = false
 
     var body: some View {
         HStack {
-            Label(project.name, systemImage: folder(project.path) ? "folder" : "externaldrive.badge.exclamationmark")
+            Label(project.name, systemImage: available ? "folder" : "externaldrive.badge.exclamationmark")
                 .lineLimit(1).truncationMode(.middle)
+                .accessibilityValue(available ? "" : "Folder unavailable")
             Spacer(minLength: 4)
             if hovering || project.pinned {
                 Button(project.pinned ? "Unpin" : "Pin", systemImage: project.pinned ? "pin.fill" : "pin",

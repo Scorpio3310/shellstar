@@ -15,7 +15,7 @@ struct ChatRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "bubble.left").foregroundStyle(.secondary)
+            Image(systemName: "bubble.left").foregroundStyle(.secondary).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(chat.title).fontWeight(compact ? .regular : .medium).lineLimit(1).truncationMode(.tail)
                 if !compact && !details.isEmpty {
@@ -37,7 +37,7 @@ struct ChatRow: View {
 // Claude Code's own picker runs in the terminal. This sheet shows the same chats
 // before Terminal opens, with the model and size each one was left at.
 struct ChatBrowser: View {
-    @ObservedObject var state: PickerState
+    @Bindable var state: PickerState
     @FocusState private var field: Bool
 
     private var selection: Binding<String?> {
@@ -78,7 +78,7 @@ struct ChatBrowser: View {
                 .overlay {
                     if state.chatOptions.isEmpty {
                         ContentUnavailableView {
-                            Label(state.chatSearch.isEmpty ? "No earlier chats" : "No matching chats",
+                            Label(state.chatSearch.isEmpty ? "No Earlier Chats" : "No Matching Chats",
                                   systemImage: "bubble.left.and.bubble.right")
                         } description: {
                             Text(state.chatSearch.isEmpty

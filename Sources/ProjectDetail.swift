@@ -1,12 +1,13 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct Feedback: View {
-    @ObservedObject var state: PickerState
+    let state: PickerState
     var body: some View {
         if !state.notice.isEmpty {
             HStack(spacing: 6) {
-                Image(systemName: "info.circle")
+                Image(systemName: "info.circle").accessibilityHidden(true)
                 Text(state.notice).lineLimit(2)
                 if state.notice.contains("undo") {
                     Button("Undo") { state.undo() }.buttonStyle(.link)
@@ -18,10 +19,22 @@ struct Feedback: View {
     }
 }
 
+/// One tier model that is too small blocks every model. Say so wherever a model is chosen.
+struct TierIssue: View {
+    let text: String
+    var body: some View {
+        if !text.isEmpty {
+            Label(text, systemImage: "exclamationmark.triangle")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct ProjectDetail: View {
-    @ObservedObject var state: PickerState
+    let state: PickerState
     private var ready: Bool { state.catalog.state == .ready }
-    private var available: Bool { !state.path.isEmpty && folder(state.path) }
+    private var available: Bool { !state.path.isEmpty && state.available(state.path) }
 
     var body: some View {
         if let project = state.selected {
@@ -36,22 +49,24 @@ struct ProjectDetail: View {
                             Text("Automatic")
                         }
                     } label: {
-                        Label("Context window", systemImage: "rectangle.expand.vertical")
+                        Label("Context Window", systemImage: "rectangle.expand.vertical")
                     }
                     .help(state.chosen?.limit.map { "\($0.formatted()) tokens · Managed by oMLX" } ?? "Managed by oMLX")
                     LabeledContent {
                         if let model = state.chosen {
                             HStack(spacing: 5) {
-                                Image(systemName: "circle.fill").font(.caption2)
+                                Image(systemName: "circle.fill").font(.caption2).accessibilityHidden(true)
                                     .foregroundStyle(model.blocked ? .orange : model.loaded ? .green : Color.secondary)
                                 Text(model.blocked ? "Unavailable" : model.availability)
                             }
+                            .help(model.blocked ? model.reason : model.availability)
                         } else {
                             Text(!ready ? "Waiting for oMLX" : state.modelID.isEmpty ? "No model selected" : "Unavailable")
                         }
                     } label: {
-                        Label("Model status", systemImage: "memorychip")
+                        Label("Model Status", systemImage: "memorychip")
                     }
+                    TierIssue(text: state.catalog.issue)
                 } header: {
                     projectIdentity(project)
                 } footer: {
@@ -67,9 +82,9 @@ struct ProjectDetail: View {
         } else {
             ContentUnavailableView {
                 if state.filter.isEmpty {
-                    Label("Open a project", systemImage: "folder.badge.plus")
+                    Label("Open a Project", systemImage: "folder.badge.plus")
                 } else {
-                    Label("No matching projects", systemImage: "magnifyingglass")
+                    Label("No Matching Projects", systemImage: "magnifyingglass")
                 }
             } description: {
                 Text(state.filter.isEmpty ? "Choose a folder or drop it here to get started." : "Try another name or folder path.")
@@ -88,28 +103,28 @@ struct ProjectDetail: View {
         "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericFolderIcon.icns")
 
     private func projectIdentity(_ project: Project) -> some View {
-        let url = URL(fileURLWithPath: project.path)
-        return VStack(spacing: 5) {
+        VStack(spacing: 5) {
             if available {
-                Button { NSWorkspace.shared.open(url) } label: {
-                    Image(nsImage: Self.defaultFolder ?? NSWorkspace.shared.icon(forFile: project.path))
+                Button { state.reveal(project) } label: {
+                    Image(nsImage: Self.defaultFolder ?? NSWorkspace.shared.icon(for: .folder))
                         .resizable().interpolation(.high).scaledToFit()
                         .frame(width: 92, height: 92)
                 }.buttonStyle(.plain)
-                    .help("Open in Finder (O)").accessibilityLabel("Open in Finder")
+                    .help("Show in Finder (O)").accessibilityLabel("Show in Finder")
             } else {
                 Image(systemName: "externaldrive.badge.exclamationmark")
-                    .font(.largeTitle).foregroundStyle(.orange).frame(height: 78)
+                    .font(.largeTitle).foregroundStyle(.orange).frame(height: 78).accessibilityHidden(true)
             }
             Text(project.name)
                 .font(.title.bold()).foregroundStyle(.primary)
                 .lineLimit(1).truncationMode(.middle).help(project.name)
-            Button { NSWorkspace.shared.open(url) } label: {
+            Button { state.reveal(project) } label: {
                 HStack(spacing: 4) {
                     Text(shortened(project.path)).lineLimit(1).truncationMode(.middle)
-                    Image(systemName: "arrow.up.right").font(.caption2)
+                    Image(systemName: "arrow.up.right").font(.caption2).accessibilityHidden(true)
                 }.font(.body).foregroundStyle(.secondary)
             }.disabled(!available).buttonStyle(.plain).help(project.path)
+                .accessibilityHint("Shows the folder in Finder")
             if !available { Text("Folder unavailable").font(.callout).foregroundStyle(.orange) }
         }
         .frame(maxWidth: .infinity)
@@ -172,7 +187,7 @@ struct ProjectDetail: View {
                     .help(state.chats.first.map { "Continue “\($0.title)” (C)" } ?? "Continue last chat (C)")
             }
             Spacer()
-            Button(state.tool == "claude" ? "New Chat" : "Launch \(state.tool)") { state.launch("new") }
+            Button(state.title(.newChat)) { state.launch("new") }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 .help("Start a new chat (Return)")
         }
@@ -180,14 +195,15 @@ struct ProjectDetail: View {
     }
 }
 
+/// The content of the Settings window. Changes apply as they are made, so there is nothing to confirm.
 struct SettingsView: View {
-    @ObservedObject var state: PickerState
+    let state: PickerState
 
     var body: some View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    Picker("Open in", selection: Binding(get: { state.terminal }, set: state.setMode)) {
+                    Picker("Open In", selection: Binding(get: { state.terminal }, set: state.setMode)) {
                         Text("Quick Window").tag(false)
                         Text("Terminal").tag(true)
                     }
@@ -196,24 +212,18 @@ struct SettingsView: View {
                             Text(item.name).tag(item)
                         }
                     }
-                } header: {
-                    Text("Settings").font(.title2.bold())
                 } footer: {
                     Text("Both views share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.")
                 }
-                Section("Context window") {
+                Section("Context Window") {
                     Text("oMLX manages context automatically. Claude Code uses the smallest limit across the selected models. An estimate can change after loading.")
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Feedback(state: state)
             }
             .formStyle(.grouped)
-            HStack {
-                Text("Claude × oMLX \(version)").font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("Done") { state.show(.projects) }.keyboardShortcut(.defaultAction)
-            }.padding([.horizontal, .bottom], 20)
+            Text(state.settingsNotice.isEmpty ? "Claude × oMLX \(version)" : state.settingsNotice)
+                .font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.bottom, 18)
         }
-        .frame(width: 468, height: 360)
+        .frame(width: LauncherLayout.settings.width, height: LauncherLayout.settings.height)
     }
 }

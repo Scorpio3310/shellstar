@@ -10,7 +10,8 @@ enum Terminal {
         let invocation = ([script] + args).map(quoted).joined(separator: " ")
         return "#!/bin/bash\n/bin/rm -f -- \"$0\"\nexec \(invocation)\n"
     }
-    static func open(_ args: [String] = []) throws {
+    /// Waits for `open` to hand the request to Terminal, so it never runs on the main thread.
+    @concurrent static func open(_ args: [String] = []) async throws {
         guard let script = Bundle.main.path(forResource: "Claude-oMLX", ofType: "command"),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         let url: URL
@@ -41,7 +42,7 @@ enum Terminal {
 #if !TESTING
 @main
 struct Launcher {
-    static func main() {
+    @MainActor static func main() {
         umask(0o077)
         let args = Array(CommandLine.arguments.dropFirst())
         let store = Store()
@@ -98,11 +99,10 @@ struct Launcher {
 @MainActor
 enum LauncherWindow {
     static func make<Content: View>(root: Content, size: CGSize = LauncherLayout.standard,
-                     appearance: NSAppearance? = Appearance.current.style) -> NSWindow {
+                     appearance: NSAppearance? = nil) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],
                               backing: .buffered, defer: false)
-        window.title = "Claude × oMLX"
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.appearance = appearance
@@ -117,11 +117,16 @@ enum LauncherWindow {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+    private static let show = Notification.Name("local.omlx-claude-launcher.show-window")
     private let forceWindow: Bool
     private var opened = false
     private var window: NSWindow?
+    private var settings: NSWindow?
     private var monitor: Any?
+    private var claim: WindowClaim?
+    /// Folders this copy was asked to open, for the copy that already has the window.
+    private var asked: [String] = []
     private let state = PickerState()
     init(forceWindow: Bool) { self.forceWindow = forceWindow }
 
@@ -129,61 +134,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !opened { present() }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let window { window.makeKeyAndOrderFront(nil) }
+        if window != nil { showWindow() }
         return true
     }
+    /// The Terminal menu changes the same files while this window waits behind it.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard window != nil else { return }
+        state.reload()
+        Task { await state.refresh() }
+    }
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.first, url.isFileURL else { return }
-        let path = folder(url.path) ? url.path : url.deletingLastPathComponent().path
         opened = true
-        if state.store.terminal { sendToTerminal([path]) }
-        else {
+        // The Terminal menu takes one folder. An open window takes them all.
+        if window == nil, state.store.terminal, let path = urls.lazy.compactMap(projectFolder).first {
+            sendToTerminal([path])
+        } else {
+            asked = urls.compactMap(projectFolder)
             present()
-            state.choose(path, launch: true)
+            if window != nil { state.open(urls, launch: true) }
         }
     }
     private func sendToTerminal(_ args: [String]) {
-        do { try Terminal.open(args); NSApp.terminate(nil) }
-        catch { state.notice = error.localizedDescription; present(force: true) }
+        Task {
+            do { try await Terminal.open(args); NSApp.terminate(nil) }
+            catch { state.notice = error.localizedDescription; present(force: true) }
+        }
     }
     private func present(force: Bool = false) {
+        if window != nil { showWindow(); return }
         if !force && !forceWindow && state.store.terminal { sendToTerminal([]); return }
-        if let window { window.makeKeyAndOrderFront(nil); return }
+        guard let claim = WindowClaim.take(state.store) else { handOver(); return }
+        self.claim = claim
         NSApp.setActivationPolicy(.regular)
-        let main = NSMenu(), appItem = NSMenuItem(), appMenu = NSMenu()
-        main.addItem(appItem)
-        appItem.submenu = appMenu
-        let preferences = appMenu.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",")
-        preferences.target = self
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Claude oMLX", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        let edit = NSMenuItem(), editMenu = NSMenu(title: "Edit")
-        main.addItem(edit); edit.submenu = editMenu
-        for (name,key,action) in [("Cut","x","cut:"),("Copy","c","copy:"),("Paste","v","paste:"),("Select All","a","selectAll:")] {
-            editMenu.addItem(withTitle: name, action: Selector(action), keyEquivalent: key)
-        }
-        NSApp.mainMenu = main
+        // One window is all there is, so the tab commands have nothing to do.
+        NSWindow.allowsAutomaticWindowTabbing = false
+        let menus = MainMenu.make(target: self, action: #selector(run(_:)))
+        NSApp.mainMenu = menus.bar
+        NSApp.servicesMenu = menus.services
+        NSApp.windowsMenu = menus.windows
+        NSApp.helpMenu = menus.help
+        NSApp.appearance = Appearance.current.style
         let window = LauncherWindow.make(root: PickerView(state: state))
         window.delegate = self
         window.center()
         // A new name lets the taller default apply once now that recent chats are listed.
         window.setFrameAutosaveName("ClaudeOMLXChats")
         self.window = window
-        state.onAppearanceChange = { [weak window] value in window?.appearance = value.style }
+        state.onAppearanceChange = { NSApp.appearance = $0.style }
+        state.openSettings = { [weak self] in self?.showSettings() }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let main = self.window, let source = event.window else { return event }
+            // Settings and panels keep their own keys. A sheet takes them while it is up.
             if self.state.screen == .projects {
                 guard source === main, main.attachedSheet == nil else { return event }
             } else {
                 guard source === main.attachedSheet else { return event }
             }
-            return self.state.key(event) ? nil : event
+            let handled = self.state.key(event, focus: KeyFocus(source.firstResponder),
+                                         voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
+            return handled ? nil : event
         }
+        // Another copy that was asked to open gives way and posts this instead.
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(summoned(_:)), name: Self.show, object: state.store.dir.path,
+            suspensionBehavior: .deliverImmediately)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         state.begin()
     }
-    @objc func settings() { if state.screen == .projects { state.show(.preferences) } }
+    private func showWindow() {
+        guard let window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+    @objc private func summoned(_ note: Notification) {
+        showWindow()
+        // Any process can post this, so the folders are only listed and selected. Starting a chat stays with the person.
+        if let paths = note.userInfo?["folders"] as? [String], !paths.isEmpty {
+            state.open(paths.map { URL(fileURLWithPath: $0) })
+        }
+    }
+    /// Another copy already shows the window for these settings. Bring it forward and leave.
+    private func handOver() {
+        let store = state.store
+        if let pid = WindowClaim.owner(store), let other = NSRunningApplication(processIdentifier: pid),
+           other.bundleIdentifier == Bundle.main.bundleIdentifier {
+            NSApp.yieldActivation(to: other)
+            other.activate(from: .current)
+        }
+        DistributedNotificationCenter.default().postNotificationName(
+            Self.show, object: store.dir.path, userInfo: asked.isEmpty ? nil : ["folders": asked], deliverImmediately: true)
+        NSApp.terminate(nil)
+    }
+    private func showSettings() {
+        if settings == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(state: state)))
+            // No minimize or zoom: the window fits its one pane, and Command-Comma brings it back.
+            window.styleMask = [.titled, .closable]
+            window.title = "\(appName) Settings"
+            window.isReleasedWhenClosed = false
+            // The hosting controller reports its size only after the first layout, which is too late to centre by.
+            window.setContentSize(LauncherLayout.settings)
+            window.center()
+            settings = window
+        }
+        settings?.makeKeyAndOrderFront(nil)
+    }
+    @objc func run(_ sender: NSMenuItem) {
+        if let command = Command(rawValue: sender.tag) { state.perform(command) }
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(run(_:)), let command = Command(rawValue: item.tag) else { return true }
+        item.title = state.title(command)
+        return state.enabled(command)
+    }
+    /// The app is its window. Settings or About left open alone would keep it running with nothing to launch from.
+    func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
+    /// Edit > Undo then names and restores a project that was removed from the list.
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

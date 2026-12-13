@@ -1,12 +1,10 @@
 import SwiftUI
 import AppKit
 
-// Use the property wrapper for builds without a Swift macro host.
-typealias LocalState<Value> = SwiftUI.State<Value>
-
 enum LauncherLayout {
     static let minimum = CGSize(width: 742, height: 482)
     static let standard = CGSize(width: 836, height: 624)
+    static let settings = CGSize(width: 468, height: 318)
 }
 
 enum Appearance: String, CaseIterable {

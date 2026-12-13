@@ -1,58 +1,94 @@
 import SwiftUI
 import AppKit
 
-enum Screen { case projects, models, chats, preferences }
+enum Screen { case projects, models, chats }
 
-@MainActor
-final class PickerState: ObservableObject {
+/// Where the keyboard is when a key arrives. The window's bare keys apply only when nothing else wants them.
+enum KeyFocus {
+    /// The window or a list.
+    case window
+    /// A text field.
+    case text
+    /// A text field whose input method is still composing.
+    case composing
+    /// A button, pop-up or other control that acts on Return and the arrow keys itself.
+    case control
+
+    @MainActor init(_ responder: NSResponder?) {
+        if let text = responder as? NSTextView { self = text.hasMarkedText() ? .composing : .text }
+        else if responder is NSControl && !(responder is NSTableView) { self = .control }
+        else { self = .window }
+    }
+}
+
+@MainActor @Observable
+final class PickerState {
     let store: Store
-    private let handoff: @MainActor ([String]) throws -> Void
+    private let handoff: @MainActor ([String]) async throws -> Void
     private let chatSource: @Sendable (String) -> [Chat]
-    init(store: Store = Store(), handoff: @escaping @MainActor ([String]) throws -> Void = { args in
-        try Terminal.open(args)
+    private let fetch: @Sendable (String) async -> Catalog
+    init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { args in
+        try await Terminal.open(args)
         NSApp.terminate(nil)
-    }, chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) }) {
+    }, chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
+         fetch: @escaping @Sendable (String) async -> Catalog = { await Catalog.fetch($0) }) {
         self.store = store
         self.handoff = handoff
         chatSource = chats
+        self.fetch = fetch
     }
-    @Published var projects: [Project] = []
-    @Published var saved: [String:String] = [:]
-    @Published var catalog = Catalog(state: .checking)
-    @Published var path = "" {
+    var projects: [Project] = []
+    var saved: [String:String] = [:]
+    var catalog = Catalog(state: .checking)
+    var path = "" {
         didSet { if path != oldValue { loadChats() } }
     }
-    @Published var chats: [Chat] = []
-    @Published var highlightedChat = ""
-    @Published var chatSearch = "" {
+    var chats: [Chat] = []
+    var highlightedChat = ""
+    var chatSearch = "" {
         didSet { if chatSearch != oldValue && screen == .chats { filterChanged() } }
     }
-    @Published var chatSearching = false
-    @Published var highlightedModel = ""
-    @Published var screen = Screen.projects
-    @Published var terminal = false
-    @Published private(set) var appearance = Appearance.current
+    var chatSearching = false
+    var highlightedModel = ""
+    var screen = Screen.projects
+    var columns = NavigationSplitViewVisibility.all
+    var terminal = false
+    private(set) var appearance = Appearance.current
     var onAppearanceChange: ((Appearance) -> Void)?
-    @Published var notice = ""
-    @Published var search = "" {
+    var openSettings: () -> Void = {}
+    var notice = ""
+    /// Shown in the Settings window, which has no part in what the main window reports.
+    private(set) var settingsNotice = ""
+    var search = "" {
         didSet { if search != oldValue && screen == .projects { filterChanged() } }
     }
-    @Published var searching = false
-    @Published var modelSearch = "" {
+    var searching = false
+    var modelSearch = "" {
         didSet { if modelSearch != oldValue && screen == .models { filterChanged() } }
     }
-    @Published var modelSearching = false
-    @Published var tool = "claude"
-    @Published var fallback = ""
-    @Published var starting = false
+    var modelSearching = false
+    var tool = "claude"
+    var fallback = ""
+    var starting = false
+    /// Health checks in a row that timed out while the last known state was kept.
+    private(set) var misses = 0
+    /// Folders that were gone at the last look. A disconnected volume can take seconds to answer,
+    /// so the views read this instead of asking the file system while they draw.
+    private(set) var missing: Set<String> = []
+    let undoManager = UndoManager()
     private var requestedMode: String?
     private var requestedChat: String?
     private var chatsPath = ""
     private var loading: Task<Void, Never>?
+    private var looking = false
+    private var work: Task<Void, Never>?
+    private var launching = false
+    private var seen: [Date?] = []
+    private var warned = false
     var pendingLaunch: Bool { requestedMode != nil }
     private var pendingPath: String?
     private var retrieving = false
-    private var staged: Project?
+    private var staged: [Project] = []
     private var removed: (Project, Int)?
 
     var selected: Project? { projects.first { $0.path == path } }
@@ -78,26 +114,61 @@ final class PickerState: ObservableObject {
         guard let limit = chosen?.limit else { return false }
         return chat.tokens > limit
     }
+    func available(_ path: String) -> Bool { !missing.contains(path) }
+    /// A server that is busy with a long prompt answers late. It is reported only after several misses.
+    var unresponsive: Bool { misses >= 3 }
+    var status: String {
+        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Offline" : catalog.message
+    }
+
     func begin() {
-        terminal = store.terminal
         reload()
         Task {
             while !Task.isCancelled {
                 await refresh()
-                try? await Task.sleep(nanoseconds: catalog.state == .loading || starting ? 1_500_000_000 : 6_000_000_000)
+                await sync()
+                try? await Task.sleep(for: catalog.state == .loading || starting ? .seconds(1.5) : .seconds(6))
             }
         }
     }
+    /// The Terminal menu writes the same files. Read them again when one has changed.
+    func sync() async {
+        let store = store
+        if await Task.detached(operation: { store.signature }).value != seen { reload() } else { look() }
+    }
     func reload() {
+        seen = store.signature
         do {
             projects = try store.projects()
-            if let staged, !projects.contains(where: { $0.path == staged.path }) { projects.insert(staged, at: 0) }
-            saved = store.assignments()
-            tool = store.tool
-            fallback = store.config["MODEL"] ?? ""
-            if selected == nil { path = matches.first?.path ?? "" }
-        } catch { notice = "Could not read project history or model preferences." }
+            projects.insert(contentsOf: staged.filter { item in !projects.contains { $0.path == item.path } }, at: 0)
+        } catch { notice = "Could not read project history." }
+        let models = store.savedModels()
+        saved = models ?? [:]
+        if models == nil && !warned {
+            warned = true
+            notice = "Could not read the saved models. Choose a model again. The old file will be kept."
+        }
+        let config = store.config
+        terminal = store.terminal
+        tool = config["TOOL"] ?? "claude"
+        fallback = config["MODEL"] ?? ""
+        if selected == nil {
+            // A sheet was opened for a project. If that project is gone, it must not act on the next one.
+            if screen != .projects && !path.isEmpty { show(.projects) }
+            path = matches.first?.path ?? ""
+        }
+        look()
         loadChats()
+    }
+    private func look() {
+        guard !looking else { return }
+        looking = true
+        let paths = projects.map(\.path)
+        Task {
+            let gone = await Task.detached { Set(paths.filter { !folder($0) }) }.value
+            looking = false
+            if missing != gone { missing = gone }
+        }
     }
     /// Transcripts can be large, so read them away from the main thread.
     func loadChats() {
@@ -117,9 +188,18 @@ final class PickerState: ObservableObject {
     func refresh() async {
         guard !retrieving else { return }
         retrieving = true
-        let result = await Catalog.fetch(tool)
+        let result = await fetch(tool)
         retrieving = false
-        if result.state == .ready && notice == catalog.message { notice = "" }
+        apply(result)
+    }
+    func apply(_ result: Catalog) {
+        // A timeout says the server is there and busy, so what it last reported still stands.
+        if result.state == .timeout && [.ready, .loading].contains(catalog.state) { misses += 1; return }
+        misses = 0
+        if result.state == .ready {
+            starting = false
+            if notice == catalog.message { notice = "" }
+        }
         catalog = result
         if let dropped = pendingPath, dropped == path, result.state == .ready {
             pendingPath = nil
@@ -130,7 +210,7 @@ final class PickerState: ObservableObject {
         }
     }
     func show(_ next: Screen) {
-        if [.models, .chats].contains(next) && selected == nil { chooseFolder(); return }
+        if next != .projects && selected == nil { chooseFolder(); return }
         notice = ""
         searching = false
         modelSearching = false
@@ -156,11 +236,28 @@ final class PickerState: ObservableObject {
     }
     func choose(_ path: String, launch: Bool = false) {
         guard printable(path), folder(path) else { notice = LauncherError.missing.rawValue; return }
+        stage([path], launch: launch)
+    }
+    /// Items dropped on the window or the app icon. Every folder is listed and the first is selected.
+    @discardableResult
+    func open(_ urls: [URL], launch: Bool = false) -> Bool {
+        var paths: [String] = []
+        for path in urls.compactMap(projectFolder) where !paths.contains(path) { paths.append(path) }
+        if paths.isEmpty {
+            // A link from a browser is not a project. A file that is gone deserves a word.
+            if urls.contains(where: \.isFileURL) { notice = LauncherError.missing.rawValue }
+            return false
+        }
+        // Several folders at once are a list to choose from, not a request to start them all.
+        stage(paths, launch: launch && paths.count == 1)
+        return true
+    }
+    private func stage(_ paths: [String], launch: Bool) {
         show(.projects)
         search = ""
-        staged = Project(path: path)
+        staged = paths.map { Project(path: $0) }
         reload()
-        self.path = path
+        path = paths[0]
         if launch {
             if catalog.state == .ready { self.launch("new") }
             else if [.loading,.checking].contains(catalog.state) { pendingPath = path }
@@ -176,8 +273,13 @@ final class PickerState: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url { choose(url.path) }
     }
     func setMode(_ next: Bool) {
-        do { try store.setTerminal(next); terminal = next; notice = "" }
-        catch { notice = "Could not save your preference." }
+        let previous = terminal
+        terminal = next
+        enqueue { [self] in
+            // Set again, because a reload may have read the old file while this was waiting.
+            do { try await save { try $0.setTerminal(next) }; terminal = next; settingsNotice = "" }
+            catch { terminal = previous; settingsNotice = explain(error, "Could not save your preference.") }
+        }
     }
     func setAppearance(_ style: Appearance) {
         appearance = style
@@ -185,26 +287,42 @@ final class PickerState: ObservableObject {
         onAppearanceChange?(style)
     }
     func edit(_ project: Project, remove: Bool) {
-        do {
-            let index = projects.filter(\.pinned).firstIndex(of: project) ?? -1
-            try store.edit(project.path, operation: remove ? "remove" : "toggle")
-            if remove {
-                if staged?.path == project.path { staged = nil }
-                self.removed = (project,index)
-                notice = "Removed from history. Press U to undo."
-            } else { path = project.path; notice = "" }
-            reload()
-        } catch { notice = "Could not update project history." }
+        let index = projects.filter(\.pinned).firstIndex(of: project) ?? -1
+        enqueue { [self] in
+            do {
+                try await save { try $0.edit(project.path, operation: remove ? "remove" : "toggle") }
+                if remove {
+                    staged.removeAll { $0.path == project.path }
+                    removed = (project,index)
+                    notice = "Removed from history. Press U to undo."
+                    offerUndo()
+                } else { path = project.path; notice = "" }
+                reload()
+            } catch { notice = explain(error, "Could not update project history.") }
+        }
     }
+    private func offerUndo() {
+        undoManager.removeAllActions(withTarget: self)
+        undoManager.registerUndo(withTarget: self) { $0.undo() }
+        undoManager.setActionName("Remove from History")
+    }
+    /// U, the Undo link and Edit > Undo all end here.
     func undo() {
         guard let (project,index) = removed else { return }
-        do {
-            try store.edit(project.path, operation: "restore", restore: (project.time,index))
-            removed = nil
-            notice = ""
-            path = project.path
-            reload()
-        } catch { notice = "Could not restore project." }
+        enqueue { [self] in
+            do {
+                try await save { try $0.edit(project.path, operation: "restore", restore: (project.time,index)) }
+                removed = nil
+                undoManager.removeAllActions(withTarget: self)
+                notice = ""
+                path = project.path
+                reload()
+            } catch {
+                // Edit > Undo has used up its entry, and the project is still gone.
+                offerUndo()
+                notice = explain(error, "Could not restore project.")
+            }
+        }
     }
     func pickModel(_ id: String) {
         guard let model = catalog.models.first(where: { $0.id == id }), !model.blocked else { return }
@@ -212,13 +330,21 @@ final class PickerState: ObservableObject {
     }
     private func assign(_ model: Model) {
         guard !model.blocked, selected != nil else { notice = model.reason; return }
-        do {
-            try store.assign(path, model: model.id)
-            saved[path] = model.id
-            let mode = requestedMode, chat = requestedChat
-            show(.projects)
-            if let mode { launch(mode, chat: chat) }
-        } catch { notice = "Could not save this model." }
+        // Taken now, so that a second Return while the first is being saved cannot launch twice.
+        let target = path, mode = requestedMode, chat = requestedChat
+        requestedMode = nil
+        requestedChat = nil
+        enqueue { [self] in
+            do {
+                try await save { try $0.assign(target, model: model.id) }
+                saved[target] = model.id
+                show(.projects)
+                if let mode, path == target { launch(mode, chat: chat) }
+            } catch {
+                if screen == .models { requestedMode = mode; requestedChat = chat }
+                notice = explain(error, "Could not save this model.")
+            }
+        }
     }
     func resume(_ chat: Chat) {
         // The list may still belong to the project that was selected a moment ago.
@@ -228,25 +354,46 @@ final class PickerState: ObservableObject {
     }
     /// `chat` resumes that session. Without it, "resume" opens Claude Code's own picker.
     func launch(_ mode: String, chat: String? = nil) {
+        guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
-        guard folder(project.path) else { notice = LauncherError.missing.rawValue; return }
+        guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
         guard catalog.state == .ready else { notice = catalog.message; Task { await refresh() }; return }
         guard let model = chosen, !model.blocked else {
-            let missing = !modelID.isEmpty
+            let gone = !modelID.isEmpty
             show(.models)
             requestedMode = mode
             requestedChat = chat
-            notice = missing ? "Saved model unavailable. Choose another to launch." : "Choose a model to launch this project."
+            // When a tier model blocks them all, the model list explains it and there is nothing to choose.
+            notice = !catalog.issue.isEmpty ? ""
+                : gone ? "Saved model unavailable. Choose another to launch." : "Choose a model to launch this project."
             return
         }
-        do {
-            if let chat, UUID(uuidString: chat) == nil { throw LauncherError.invalid }
-            try handoff(["--native", mode, project.path, model.id] + (chat.map { [$0] } ?? []))
-        } catch { notice = error.localizedDescription }
+        guard chat.map({ UUID(uuidString: $0) != nil }) ?? true else { notice = LauncherError.invalid.rawValue; return }
+        let args = ["--native", mode, project.path, model.id] + (chat.map { [$0] } ?? [])
+        launching = true
+        enqueue { [self] in
+            defer { launching = false }
+            guard await Task.detached(operation: { folder(project.path) }).value else {
+                missing.insert(project.path)
+                notice = LauncherError.missing.rawValue
+                return
+            }
+            do { try await handoff(args) } catch { notice = error.localizedDescription }
+        }
     }
     func openTerminal() {
-        do { try handoff([]) }
-        catch { notice = error.localizedDescription }
+        guard !launching else { return }
+        launching = true
+        enqueue { [self] in
+            defer { launching = false }
+            do { try await handoff([]) } catch { notice = error.localizedDescription }
+        }
+    }
+    func reveal(_ project: Project) {
+        if !NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) {
+            missing.insert(project.path)
+            notice = LauncherError.missing.rawValue
+        }
     }
     func startServer() {
         guard !starting else { return }
@@ -258,16 +405,95 @@ final class PickerState: ObservableObject {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { [weak self] task in
+            let failed = task.terminationStatus != 0
             Task { @MainActor in
                 guard let self else { return }
                 self.starting = false
                 await self.refresh()
-                if task.terminationStatus != 0 && self.catalog.state == .offline { self.notice = "Start oMLX in Applications, then retry." }
+                if failed && self.catalog.state == .offline { self.notice = "Start oMLX in Applications, then retry." }
             }
         }
         do { try process.run() }
         catch { starting = false; notice = "Open oMLX in Applications." }
     }
+
+    // MARK: Saving and launching
+
+    /// A save waits for a lock that the Terminal menu can hold, and a launch waits for Terminal.
+    /// Both leave the main thread and run one after the other, in the order they were asked for.
+    private func enqueue(_ step: @escaping @MainActor () async -> Void) {
+        let previous = work
+        work = Task {
+            await previous?.value
+            await step()
+        }
+    }
+    private func save(_ change: @escaping @Sendable (Store) throws -> Void) async throws {
+        let store = store
+        try await Task.detached(priority: .userInitiated) { try change(store) }.value
+    }
+    private func explain(_ error: Error, _ fallback: String) -> String {
+        error as? LauncherError == .locked ? LauncherError.locked.rawValue : fallback
+    }
+    /// Returns once every save and launch asked for so far has finished.
+    func settled() async {
+        while let last = work {
+            await last.value
+            if last == work { return }
+        }
+    }
+
+    // MARK: Commands
+
+    /// Whether the selected project and oMLX allow a command right now.
+    func can(_ command: Command) -> Bool {
+        let usable = selected != nil && available(path) && catalog.state == .ready && !launching
+        switch command {
+        case .newChat: return usable
+        case .continueChat, .resume: return usable && tool == "claude"
+        case .changeModel, .pin, .remove: return selected != nil
+        case .showInFinder: return selected != nil && available(path)
+        case .openFolder, .terminal, .find, .sidebar, .reload, .settings: return true
+        }
+    }
+    /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
+    func enabled(_ command: Command) -> Bool {
+        (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
+    }
+    func title(_ command: Command) -> String {
+        switch command {
+        case .newChat where tool != "claude": "Launch \(tool)"
+        case .pin where selected?.pinned == true: "Unpin"
+        case .sidebar where columns == .detailOnly: "Show Sidebar"
+        default: command.title
+        }
+    }
+    func perform(_ command: Command) {
+        guard enabled(command) else { return }
+        switch command {
+        case .newChat: launch("new")
+        case .continueChat: launch("continue")
+        case .resume: show(.chats)
+        case .openFolder: chooseFolder()
+        case .terminal: openTerminal()
+        case .changeModel: show(.models)
+        case .pin: if let selected { edit(selected, remove: false) }
+        case .showInFinder: if let selected { reveal(selected) }
+        case .remove: if let selected { edit(selected, remove: true) }
+        case .find: find()
+        case .sidebar: withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+        case .reload: reload(); Task { await refresh() }
+        case .settings: openSettings()
+        }
+    }
+    func find() {
+        switch screen {
+        case .models: modelSearching = true
+        case .chats: chatSearching = true
+        case .projects: columns = .all; searching = true
+        }
+    }
+
     private func filterChanged() {
         if screen == .models { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
         else if screen == .chats { highlightedChat = chatOptions.first?.id ?? "" }
@@ -278,32 +504,26 @@ final class PickerState: ObservableObject {
         switch screen {
         case .models: ids = options.filter { !$0.blocked }.map(\.id); current = highlightedModel
         case .chats: ids = chatOptions.map(\.id); current = highlightedChat
-        default: ids = matches.map(\.path); current = path
+        case .projects: ids = matches.map(\.path); current = path
         }
         guard !ids.isEmpty else { return }
         let i = ((ids.firstIndex(of: current) ?? 0) + step + ids.count) % ids.count
         switch screen {
         case .models: highlightedModel = ids[i]
         case .chats: highlightedChat = ids[i]
-        default: path = ids[i]; pendingPath = nil
+        case .projects: path = ids[i]; pendingPath = nil
         }
     }
-    func key(_ event: NSEvent) -> Bool {
+    /// The window's own keys. The menu bar handles everything with Command, and returns false here.
+    func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
+        // Until an input method commits its text, Return, Escape and the arrows belong to it.
+        guard focus != .composing else { return false }
         let key = event.charactersIgnoringModifiers?.lowercased()
-        let typing = event.window?.firstResponder is NSTextView
-        let inSearch = (screen == .models ? modelSearching : screen == .chats ? chatSearching : searching) || typing
+        let inSearch = (screen == .models ? modelSearching : screen == .chats ? chatSearching : searching) || focus == .text
         if event.modifierFlags.contains(.command) {
-            switch key {
-            case "," where screen == .projects: show(.preferences)
-            case "f" where screen == .models: modelSearching = true
-            case "f" where screen == .chats: chatSearching = true
-            case "f" where screen == .projects: searching = true
-            case "o" where screen == .projects: chooseFolder()
-            case "r" where screen == .projects: reload(); Task { await refresh() }
-            case "w":
-                if screen == .projects { NSApp.terminate(nil) } else { show(.projects) }
-            default: return false
-            }
+            // Close Window cannot close a sheet, so that one shortcut stays here.
+            guard key == "w", screen != .projects else { return false }
+            show(.projects)
             return true
         }
         if event.keyCode == 53 {
@@ -317,11 +537,14 @@ final class PickerState: ObservableObject {
             else { NSApp.terminate(nil) }
             return true
         }
-        if screen == .preferences { return false }
+        // A focused button or pop-up acts on Return and the arrows itself.
+        guard focus != .control else { return false }
         switch event.keyCode {
         case 125: move(1); return true
         case 126: move(-1); return true
         case 36,76:
+            // A held key must not start a second chat.
+            if event.isARepeat { return true }
             if screen == .models {
                 if let item = options.first(where: { $0.id == highlightedModel }) { assign(item) }
             } else if screen == .chats {
@@ -330,17 +553,16 @@ final class PickerState: ObservableObject {
             return true
         default: break
         }
-        guard !inSearch, event.modifierFlags.intersection([.option, .control]).isEmpty else { return false }
-        if key == "/" {
-            if screen == .models { modelSearching = true }
-            else if screen == .chats { chatSearching = true }
-            else { searching = true }
-            return true
-        }
-        // Chats have no number shortcuts: a stray digit must not reopen an old conversation.
+        // With VoiceOver on, a letter is someone typing to find a row, not a command.
+        // Every command is in the menu bar.
+        guard !inSearch, !voiceOver, event.modifierFlags.intersection([.option, .control]).isEmpty else { return false }
+        if event.isARepeat { return true }
+        if key == "/" { find(); return true }
+        // Rows show no numbers, so a digit only moves the selection. Return starts or picks.
+        // Chats have no number shortcuts at all: a stray digit must not go near an old conversation.
         if screen != .chats, let key, let n = Int(key), (1...9).contains(n) {
-            if screen == .projects && n <= matches.count { select(matches[n-1]); launch("new") }
-            if screen == .models && n <= options.count { assign(options[n-1]) }
+            if screen == .projects && n <= matches.count { select(matches[n-1]) }
+            if screen == .models && n <= options.count && !options[n-1].blocked { highlightedModel = options[n-1].id }
             return true
         }
         guard screen == .projects else { return false }
@@ -351,8 +573,8 @@ final class PickerState: ObservableObject {
         case "n": chooseFolder()
         case "f": if let project = selected { edit(project, remove: false) }
         case "u": undo()
-        case "o": if let project = selected { NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) }
-        case ",": show(.preferences)
+        case "o": if let project = selected { reveal(project) }
+        case ",": openSettings()
         default: return false
         }
         return true

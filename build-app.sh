@@ -16,7 +16,7 @@ export SWIFT_MODULECACHE_PATH="$CLANG_MODULE_CACHE_PATH"
 /bin/bash -n Claude-oMLX.command
 # swiftc takes the oldest supported system from -target. Keep it equal to LSMinimumSystemVersion.
 target="arm64-apple-macosx$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)"
-swiftc -swift-version 5 -parse-as-library -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+swiftc -swift-version 6 -parse-as-library -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     Sources/*.swift -o "$app/Contents/MacOS/Launcher"
 cp Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"

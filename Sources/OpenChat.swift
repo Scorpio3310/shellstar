@@ -149,7 +149,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The chat itself is done after this, unless `restart` gives it a new run.
     func discard() -> Retired {
         var targets = ProcessTree.Targets(leftovers: leftovers)
-        if let leader, phase == .running { targets.leaders = [leader] }
+        if let leader, phase == .running {
+            let live = ProcessTree.targets(for: leader)
+            targets.leaders = live.leaders
+            targets.leftovers += live.leftovers
+        }
         launch = nil
         leader = nil
         leftovers = []

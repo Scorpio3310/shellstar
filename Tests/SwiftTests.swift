@@ -2623,6 +2623,40 @@ extension Tests {
               "Both are gone soon after the two seconds, with what they printed last still unread")
         check(await until(.seconds(4)) { masters() == ptys && !terminals.busy }, "Their pseudo-terminals are closed, and nothing is still being ended")
 
+        // A chat can be closed in the moment after its shell has ended and been collected, before the word of that
+        // has come. The shell then no longer stands for its group and its session, and what they hold is ended as
+        // what it left behind. Here a process in a session of its own plays that shell, and ends when it is told.
+        let orphanage = root.appendingPathComponent("orphanage")
+        try fm.createDirectory(at: orphanage, withIntermediateDirectories: true)
+        let keeper = Process()
+        keeper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        keeper.arguments = ["-c", #"""
+        /usr/bin/python3 -c 'import os, subprocess, sys, time
+        os.setsid()
+        child = subprocess.Popen(["/bin/sleep", "300"])
+        open(sys.argv[1] + "/pids", "w").write("%d %d" % (os.getpid(), child.pid))
+        limit = time.time() + 20
+        while not os.path.exists(sys.argv[1] + "/go") and time.time() < limit: time.sleep(0.02)' "$1" &
+        wait
+        """#, "sh", orphanage.path]
+        keeper.standardInput = FileHandle.nullDevice
+        keeper.standardOutput = FileHandle.nullDevice
+        keeper.standardError = FileHandle.nullDevice
+        try keeper.run()
+        func pair() -> [pid_t] {
+            ((try? String(contentsOf: orphanage.appendingPathComponent("pids"), encoding: .utf8)) ?? "").split(separator: " ").compactMap { pid_t($0) }
+        }
+        check(await until { pair().count == 2 }, "A process in a session of its own has started another")
+        guard let head = ProcessTree.entry(pair()[0]) else { fatalError("FAILED: The head of the session is listed") }
+        let whole = ProcessTree.targets(for: head)
+        check(whole.leaders == [head] && whole.leftovers.isEmpty && !gone(pair()[1]), "While the head of a session runs, the head is what gets ended")
+        fm.createFile(atPath: orphanage.appendingPathComponent("go").path, contents: nil)
+        check(await until { !keeper.isRunning } && ProcessTree.entry(head.pid) == nil && !gone(pair()[1]),
+              "The head ends and is collected, and what it started is still running")
+        let orphaned = ProcessTree.targets(for: head)
+        check(orphaned.leaders.isEmpty && orphaned.leftovers.map(\.pid) == [pair()[1]], "Then what its session still holds is taken instead")
+        check(await ProcessTree.end(orphaned).isEmpty && gone(pair()[1]), "And that is ended")
+
         // MARK: A program that is killed puts nothing back
 
         let csi = "\u{1B}["

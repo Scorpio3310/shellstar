@@ -78,6 +78,13 @@ enum ProcessTree {
         var leftovers: [ProcessEntry] = []
         var isEmpty: Bool { leaders.isEmpty && leftovers.isEmpty }
     }
+    /// What to end for a shell that was running when last heard of. One that has ended and been collected
+    /// since, with the word of it still on its way, no longer stands for its group and session in `end`.
+    /// For that moment its number still names them, so what they hold is taken as what it left behind.
+    static func targets(for leader: ProcessEntry) -> Targets {
+        let table = table()
+        return table.contains(leader) ? Targets(leaders: [leader]) : Targets(leftovers: members(of: leader.pid, in: table))
+    }
     private static func collect(_ targets: Targets) -> [ProcessEntry] {
         let table = table()
         var result: [ProcessEntry] = []

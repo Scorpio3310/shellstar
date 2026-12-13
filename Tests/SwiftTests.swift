@@ -2797,6 +2797,37 @@ extension Tests {
         await picker.settled()
         check(terminals.chats.count == countBefore && picker.notice == LauncherError.missing.rawValue, "A folder that disappears before the start opens no chat")
 
+        // A chat that is closed before its program was started, while another one starts.
+        let unborn = try project("Unborn", "echo BORN; sleep 300")
+        let early = terminals.open(try ChatLaunch.make(mode: .new, path: unborn.path, model: large, setup: setup), mode: .new, model: large)
+        let beside = terminals.open(try ChatLaunch.make(mode: .new, path: quiet.path, model: large, setup: setup), mode: .new, model: large)
+        check(early.phase == .starting && beside.phase == .starting && terminals.quitQuestion?.contains("running chats") == true,
+              "A chat that is about to start counts as running when the app asks before quitting")
+        picker.requestClose(early)
+        check(picker.closeRequest == early.id, "Closing a chat that is still starting asks, as for a running one")
+        picker.confirmClose()
+        // The start that was put off for a moment, in case the window never places the terminal, comes due now.
+        try await Task.sleep(for: .milliseconds(700))
+        check(early.over && !fm.fileExists(atPath: unborn.appendingPathComponent("pid").path) && beside.running
+              && !terminals.chats.contains { $0 === early }, "Closed before its start, a chat never runs its program, and the chat beside it starts")
+        check(await until { screen(beside).contains("READY") }, "The other chat is not disturbed")
+        picker.requestClose(beside)
+        picker.confirmClose()
+
+        // The folder of an ended chat goes away, and then Resume and New Chat are pressed under it.
+        let fleeting = try open(try project("Fleeting", "exit 0"))
+        check(await until { fleeting.phase == .ended(0) }, "A chat ends")
+        try fm.removeItem(atPath: fleeting.folder)
+        picker.resume(in: fleeting)
+        await picker.settled()
+        check(fleeting.phase == .ended(0) && picker.notice == LauncherError.missing.rawValue && terminals.chats.contains { $0 === fleeting },
+              "Resume under a chat whose folder is gone says so and leaves the chat and its text")
+        picker.restart(fleeting)
+        await picker.settled()
+        check(fleeting.over && picker.notice == LauncherError.missing.rawValue, "So does New Chat")
+        picker.requestClose(fleeting)
+        picker.notice = ""
+
         // The same project twice, and a project that leaves the list while its chat runs.
         picker.choose(quiet.path)
         picker.pickModel(medium)
@@ -2897,7 +2928,11 @@ extension Tests {
         let lastPids = [number(stubborn, "pid"), number(stubborn, "grandchild")]
         check(delegate.windowShouldClose(main) && questions.count == 4 && last.running, "A yes lets the window close")
         delegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: main))
-        check(await until { app.quits == ends + 1 } && lastPids.allSatisfy(gone) && desk.terminals.chats.isEmpty && !desk.terminals.busy && questions.count == 4,
+        // AppKit quits an app whose last window has closed. That quit comes before the chats' programs are gone.
+        let replies = app.replies.count
+        check(desk.terminals.chats.isEmpty && desk.terminals.busy && delegate.applicationShouldTerminate(app) == .terminateLater && questions.count == 4,
+              "The quit that AppKit sends after the window has closed asks nothing more, and waits for the programs to end")
+        check(await until { app.quits == ends + 1 && app.replies.count == replies + 1 } && lastPids.allSatisfy(gone) && !desk.terminals.busy && questions.count == 4,
               "Closing the window ends the chats first, by force where it must, and then the app, with no second question")
         check(delegate.applicationShouldTerminate(app) == .terminateNow && questions.count == 4, "The quit that follows asks nothing and waits for nothing")
 

@@ -117,10 +117,12 @@ final class OpenChats {
             ending.removeAll { $0 == task }
         }
     }
+    /// Closes every chat at once. Their processes are ended in the background, and `closeAll` waits for that.
+    func endAll() { for chat in chats { close(chat) } }
     /// Ends every chat and returns when no process of theirs is left. The app quits after this.
     /// Two callers may wait at once: quitting while a closed window is still being cleared up.
     func closeAll() async {
-        for chat in chats { close(chat) }
+        endAll()
         while let task = ending.first {
             await task.value
             ending.removeAll { $0 == task }

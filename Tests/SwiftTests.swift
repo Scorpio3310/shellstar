@@ -217,6 +217,20 @@ struct Tests {
         func children(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap { children($0) }
         }
+        /// Turns black into white and grey into its opposite, and leaves coloured pixels alone. The bitmap holds
+        /// colour that is already multiplied by its alpha, so the opposite of a value is the alpha less the value.
+        func relight(_ rep: NSBitmapImageRep) {
+            guard rep.bitsPerSample == 8, rep.samplesPerPixel == 4, !rep.isPlanar, let data = rep.bitmapData else { return }
+            let alpha = rep.bitmapFormat.contains(.alphaFirst) ? 0 : 3, first = alpha == 0 ? 1 : 0
+            for y in 0 ..< rep.pixelsHigh {
+                for x in 0 ..< rep.pixelsWide {
+                    let pixel = data + y * rep.bytesPerRow + x * 4
+                    let colour = [pixel[first], pixel[first + 1], pixel[first + 2]]
+                    guard colour.max()! - colour.min()! < 24 else { continue }
+                    for i in 0 ..< 3 { pixel[first + i] = pixel[alpha] - min(pixel[alpha], colour[i]) }
+                }
+            }
+        }
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") {
@@ -287,16 +301,19 @@ struct Tests {
                     selected?.isSelected = false
                     appearance?.performAsCurrentDrawingAppearance {
                         list.cacheDisplay(in: list.bounds, to: rows)
-                        rows.draw(in: list.convert(list.bounds, to: output))
-                        if let selected {
-                            var row = selected.convert(selected.bounds, to: output).insetBy(dx: 10, dy: 0)
-                            if output.isFlipped { row.origin.y = bounds.height - row.maxY }
-                            // Multiplied in, the grey leaves the row's text and mark as they are.
-                            graphics.compositingOperation = .multiply
+                        if let selected, let under = NSGraphicsContext(bitmapImageRep: rows) {
+                            // In a dark window the list's text is lit by the material behind it. Off screen there is
+                            // none and the text comes out black on black, so what has no colour is turned around.
+                            if name.hasSuffix("Dark") { relight(rows) }
+                            var row = selected.convert(selected.bounds, to: list).insetBy(dx: 10, dy: 0)
+                            if list.isFlipped { row.origin.y = list.bounds.height - row.maxY }
+                            NSGraphicsContext.current = under
+                            under.compositingOperation = .destinationOver
                             NSColor.unemphasizedSelectedContentBackgroundColor.setFill()
                             NSBezierPath(roundedRect: row, xRadius: 8, yRadius: 8).fill()
-                            graphics.compositingOperation = .sourceOver
+                            NSGraphicsContext.current = graphics
                         }
+                        rows.draw(in: list.convert(list.bounds, to: output))
                     }
                     selected?.isSelected = true
                 }

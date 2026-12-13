@@ -37,6 +37,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
 
     @ObservationIgnored private var launch: ChatLaunch?
     @ObservationIgnored private var leader: ProcessEntry?
+    /// The chat's shell, while it runs. Everything the chat started descends from it.
+    var process: ProcessEntry? { leader }
     /// What an ended run left running, such as a server that the tool started in the background.
     @ObservationIgnored private var leftovers: [ProcessEntry] = []
     /// Stands between the terminal and the clipboard. The view does not keep it alive.
@@ -49,23 +51,23 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var ended: (OpenChat) -> Void = { _ in }
     @ObservationIgnored var bell: (LocalProcessTerminalView) -> Void = { $0.playDefaultBell() }
 
-    private init(folder: String, launch: ChatLaunch?, mode: ChatMode, model: String, fontSize: Int, theme: TerminalTheme) {
+    private init(folder: String, launch: ChatLaunch?, mode: ChatMode, model: String, font: NSFont, theme: TerminalTheme) {
         self.folder = folder
         name = Project(path: folder).name
         self.model = model
         self.mode = mode
         self.launch = launch
-        view = OpenChat.makeView(fontSize: fontSize)
+        view = OpenChat.makeView(font: font)
         adopt(view, theme: theme)
     }
-    convenience init(_ launch: ChatLaunch, mode: ChatMode, model: String, fontSize: Int, theme: TerminalTheme) {
-        self.init(folder: launch.directory, launch: launch, mode: mode, model: model, fontSize: fontSize, theme: theme)
+    convenience init(_ launch: ChatLaunch, mode: ChatMode, model: String, font: NSFont, theme: TerminalTheme) {
+        self.init(folder: launch.directory, launch: launch, mode: mode, model: model, font: font, theme: theme)
     }
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, mode: ChatMode = .new, phase: Phase, title: String = "",
                       attention: Bool = false, call: ChatCall? = nil) -> OpenChat {
-        let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, fontSize: TerminalFont.standard, theme: .light)
+        let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
         chat.title = TerminalText.plain(title)
         chat.attention = attention
@@ -100,10 +102,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Whether this chat is what keeps the Mac awake right now.
     var wakeful: Bool { keepsAwake && !over }
 
-    private static func makeView(fontSize: Int) -> LocalProcessTerminalView {
+    private static func makeView(font: NSFont) -> LocalProcessTerminalView {
         // The size is a stand-in until the window gives the view its place.
         let view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500),
-                                            font: TerminalFont.font(fontSize),
+                                            font: font,
                                             options: TerminalOptions(scrollback: 10_000))
         // Option makes @ [ ] { } \ | on a Slovenian keyboard and many others, so it types and is not Meta.
         // Option with an arrow stays Meta: Claude Code moves by word with it.
@@ -159,7 +161,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
 
     /// Starts the chat again in the same place, with a new terminal. Returns what the run before
     /// left behind, for the caller to end.
-    func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, fontSize: Int, theme: TerminalTheme) -> Retired {
+    func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, font: NSFont, theme: TerminalTheme) -> Retired {
         let old = discard()
         self.launch = launch
         self.mode = mode
@@ -170,7 +172,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         call = nil
         activity = nil
         phase = .starting
-        view = OpenChat.makeView(fontSize: fontSize)
+        view = OpenChat.makeView(font: font)
         adopt(view, theme: theme)
         return old
     }
@@ -198,7 +200,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         return Retired(targets: targets, view: live ? view : nil)
     }
 
-    func setFont(_ size: Int) { view.font = TerminalFont.font(size) }
+    func setFont(_ font: NSFont) { view.font = font }
     func setTheme(_ theme: TerminalTheme) { theme.apply(to: view) }
     /// Types dropped files and folders as paths, through the paste path and its safety rules.
     func drop(_ urls: [URL]) -> Bool {

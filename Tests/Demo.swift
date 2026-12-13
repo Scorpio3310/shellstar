@@ -217,6 +217,8 @@ environment["OCL_OMLX_SETTINGS"] = settings.path
 // Wherever this program was copied to, that is where the window finds its omlx-cli.
 environment["OCL_OMLX_CLI"] = Bundle.main.executablePath
 environment["CLAUDE_CONFIG_DIR"] = nil
+// The pretend chat keeps the records Claude Code would keep, in this throwaway home and nowhere else.
+environment["OCL_DEMO_RECORDS"] = home.appendingPathComponent(".claude").path
 environment["OMLX_BASE_PATH"] = nil
 let app = Process()
 app.executableURL = launcher
@@ -329,9 +331,20 @@ enum Wake {
 /// window title, writes hyperlinks, rings the bell and posts a notification when an answer is
 /// complete, and puts the terminal back as it found it. `/exit`, `/fail`, `/hang` and `/long` are
 /// there to try how the window takes each ending.
+///
+/// Where the demo names a folder for it (`OCL_DEMO_RECORDS`), it also keeps the two records the window
+/// reads about a running chat, laid out as Claude Code lays them out: the list of running sessions and
+/// the transcript, with the model, the effort and the tokens of each reply. `/model` and `/effort`
+/// change what the next reply says. Without that folder nothing is written anywhere.
 @MainActor final class PretendChat {
-    let tool, model, folder: String
+    let tool, folder: String
+    var model: String
     let own: [String]
+    /// The project folder as the system calls it, the session's name, and where its records go.
+    let path: String
+    let session = UUID().uuidString.lowercased()
+    let records = ProcessInfo.processInfo.environment["OCL_DEMO_RECORDS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+    var effort = "high"
     var transcript: [Paragraph] = []
     /// The paragraphs of the answer still to come, and how many pieces of the first are out.
     var answer: [Paragraph] = [], told = 0
@@ -362,6 +375,41 @@ enum Wake {
         let environment = ProcessInfo.processInfo.environment
         let path = environment["PWD"] ?? FileManager.default.currentDirectoryPath, home = environment["HOME"] ?? NSHomeDirectory()
         folder = path == home ? "~" : path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+        self.path = path
+    }
+
+    // MARK: The records Claude Code would keep
+
+    var listing: URL? { records?.appendingPathComponent("sessions/\(getpid()).json") }
+    /// Says that this process runs a session, as Claude Code does when it starts.
+    func enlist() {
+        guard let listing else { return }
+        try? FileManager.default.createDirectory(at: listing.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let record: [String: Any] = ["pid": Int(getpid()), "sessionId": session, "cwd": path, "kind": "interactive", "entrypoint": "cli",
+                                     "startedAt": Int(Date().timeIntervalSince1970 * 1000)]
+        try? JSONSerialization.data(withJSONObject: record).write(to: listing)
+    }
+    /// Adds the newest reply to the transcript: who answered, with what effort, and how full the context is.
+    func record() {
+        guard let records else { return }
+        let name = String(path.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) && $0.isASCII ? Character($0) : "-" })
+        let file = records.appendingPathComponent("projects/\(name)/\(session).jsonl")
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var lines: [[String: Any]] = []
+        if !FileManager.default.fileExists(atPath: file.path) {
+            lines.append(["type": "user", "entrypoint": "cli", "promptSource": "typed", "isSidechain": false,
+                          "message": ["role": "user", "content": topic.isEmpty ? "A pretend chat" : topic]])
+        }
+        lines.append(["type": "assistant", "isSidechain": false, "effort": effort,
+                      "message": ["model": model, "usage": ["input_tokens": 420, "cache_read_input_tokens": 12_000 + messages * 6_400,
+                                                             "output_tokens": 380]]])
+        guard let handle = FileHandle(forWritingAtPath: file.path) ?? {
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+            return FileHandle(forWritingAtPath: file.path)
+        }() else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        for line in lines { try? handle.write(contentsOf: (try! JSONSerialization.data(withJSONObject: line)) + Data("\n".utf8)) }
     }
 
     // MARK: The terminal
@@ -371,6 +419,7 @@ enum Wake {
             fputs("The pretend chat needs a terminal.\n", stderr)
             exit(2)
         }
+        enlist()
         var ends: [Int32] = [0, 0]
         pipe(&ends)
         (Wake.reading, Wake.writing) = (ends[0], ends[1])
@@ -474,6 +523,7 @@ enum Wake {
     }
     /// Puts the terminal back as it was found. What was said stays on it, the live part goes.
     func leave() {
+        if let listing { try? FileManager.default.removeItem(at: listing) }
         erase()
         report("clear")
         out += "\u{1B}[<u\u{1B}[?2004l\u{1B}[0m"
@@ -653,7 +703,8 @@ enum Wake {
             Paragraph(pieces: words("model", "2") + [Piece(text: model, style: "38;5;208")] + words("in", "2") + [Piece(text: folder)]),
             remark("Every answer is the same canned text. /exit or Ctrl+D quits, /fail quits with status 3, "
                 + "/hang stops answering for good, /long prints 300 lines. /ask and /permit wait three "
-                + "seconds and then ask for an answer."),
+                + "seconds and then ask for an answer. /model and /effort with a name change what the "
+                + "next answer is recorded with."),
             Paragraph(),
         ]
         if let mode = own.first, ["--continue", "--resume"].contains(mode) {
@@ -708,6 +759,14 @@ enum Wake {
                 ? (uptime() + 3, "question", "answer: Which colour should the note use? (Red · Blue)", "Which colour should the note use?")
                 : (uptime() + 3, "permission", "approve Bash: echo pretend > note.txt", "Run echo pretend > note.txt?")
             report("working")
+        case _ where message.hasPrefix("/model ") || message.hasPrefix("/effort "):
+            let name = String(message.drop { $0 != " " }.dropFirst()).trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }) else {
+                say([remark("A name of letters, digits, hyphens and dots, please.")])
+                break
+            }
+            if message.hasPrefix("/model ") { model = name } else { effort = name }
+            say([remark("The next answer is recorded with model \(model) and effort \(effort).")])
         case "/long":
             say((1...300).map { Paragraph(pieces: [Piece(text: String($0), style: "38;5;\(16 + $0 % 216)")] + words("of 300 pretend lines", "2")) })
         default:
@@ -729,6 +788,7 @@ enum Wake {
         guard answer.isEmpty else { return }
         // Complete: the title says so, the bell rings, and the terminal is asked to post a notification.
         title()
+        record()
         report("done")
         out += "\u{07}\u{1B}]9;Pretend chat: answer \(messages) is complete\u{07}"
     }

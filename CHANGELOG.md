@@ -5,6 +5,8 @@
 The first release. It comes as a disk image, signed with a Developer ID and notarized by Apple.
 
 - **Keep Mac Awake** for a chat: the cup in the toolbar, **File › Keep Mac Awake** or a right-click on the chat keeps the Mac from going to sleep for as long as that chat runs. The display may still turn off.
+- A **status bar** under each running chat: the model that gave the newest reply, its reasoning effort, the context in use, tokens a second and prefill speed as oMLX measured them just now, and the model's memory. **View › Hide Status Bar** (⌘/) turns it off.
+- **Settings › Terminal Font** sets the font of the built-in terminal, from the installed fonts whose letters are all one width. The system's monospaced font stays the default.
 - Every build runs under the hardened runtime. `./release.sh` makes the signed and notarized disk image.
 - `Tests/bench.sh` measures the built-in terminal against any other. In our run it took in text five to seven times as fast as Terminal.app; `docs/how-it-works.md` has the numbers.
 - Chats open in the app's own window. A built-in terminal runs Claude Code beside the project list, and **Open Chats** in the sidebar lists every chat that is open, so several can run at once. **Settings › Open Chats In › Terminal** keeps the old way.

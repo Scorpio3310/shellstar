@@ -31,34 +31,72 @@ enum Usage {
     /// between the reading of a file that nobody has open and the look at whether somebody wrote to it.
     static func speeds(at url: URL = Usage.database, since: Date = Date().addingTimeInterval(-7 * 86400),
                        meanwhile: () -> Void = {}) -> [String: Speed] {
+        let found = consult(url, meanwhile: meanwhile) { totals($0, since: Int64(since.timeIntervalSince1970)) } ?? [:]
+        return found.compactMapValues { total in
+            rate(tokens: total.completion, seconds: total.generation).map {
+                Speed(generation: $0, prompt: rate(tokens: total.prompt, seconds: total.prefill))
+            }
+        }
+    }
+    /// How fast each model is right now: in the hour that runs, else since the hour before, else today.
+    /// A few seconds of generation are enough here, because the number is about now and not about what
+    /// is typical. A model that has not answered today is left out.
+    static func recent(at url: URL = Usage.database, now: Date = Date()) -> [String: Speed] {
+        // oMLX names an hour by the second it begins.
+        let hour = Int64(now.timeIntervalSince1970) / 3600 * 3600
+        let day = Int64(Calendar.current.startOfDay(for: now).timeIntervalSince1970)
+        return consult(url) { database in
+            var result: [String: Speed] = [:]
+            for since in [hour, hour - 3600, day] {
+                guard let found = totals(database, since: since) else { return nil }
+                for (model, total) in found where result[model] == nil && total.generation >= 3 && total.completion > 0 {
+                    result[model] = Speed(generation: total.completion / total.generation,
+                                          prompt: total.prefill > 0 && total.prompt > 0 ? total.prompt / total.prefill : nil)
+                }
+            }
+            return result
+        } ?? [:]
+    }
+
+    /// Asks the history one thing. Nil when it is missing or cannot be read right now.
+    private static func consult<Value>(_ url: URL, meanwhile: () -> Void = {}, _ ask: (OpaquePointer) -> Value?) -> Value? {
         // Opening a file that is not there must not create it.
-        guard fm.fileExists(atPath: url.path) else { return [:] }
+        guard fm.fileExists(atPath: url.path) else { return nil }
         // While oMLX has the file open, its write-ahead log and the log's index lie beside it, and a
         // connection reads through them. A connection that finds the log without the index makes one,
         // and this app creates nothing in oMLX's folder. So without both the file is read as it stands.
         let open = ["-wal", "-shm"].allSatisfy { fm.fileExists(atPath: url.path + $0) }
-        if open, let found = read(url, since: since, settled: false) { return found }
+        if open, let found = connect(url, settled: false, ask) { return found }
         // oMLX removes the log when it closes the file, and the file is whole then. Should oMLX write
         // to it in that very moment, the answer is dropped.
         func stamp() -> [AnyHashable?] {
             let values = try? fm.attributesOfItem(atPath: url.path)
             return [values?[.modificationDate] as? Date, values?[.size] as? Int]
         }
-        let before = stamp(), found = read(url, since: since, settled: true)
+        let before = stamp(), found = connect(url, settled: true, ask)
         meanwhile()
-        guard let found, stamp() == before else { return [:] }
+        guard let found, stamp() == before else { return nil }
         return found
     }
-
-    /// Nil when the history cannot be opened or does not have the expected table and columns.
-    private static func read(_ url: URL, since: Date, settled: Bool) -> [String: Speed]? {
+    private static func connect<Value>(_ url: URL, settled: Bool, _ ask: (OpaquePointer) -> Value?) -> Value? {
         var database: OpaquePointer?
         defer { sqlite3_close(database) }
         let name = settled ? url.absoluteString + "?immutable=1" : url.path
-        guard sqlite3_open_v2(name, &database, SQLITE_OPEN_READONLY | (settled ? SQLITE_OPEN_URI : 0), nil) == SQLITE_OK
-            else { return nil }
+        guard sqlite3_open_v2(name, &database, SQLITE_OPEN_READONLY | (settled ? SQLITE_OPEN_URI : 0), nil) == SQLITE_OK,
+              let database else { return nil }
         // oMLX writes every few seconds. Wait briefly for it, then go without.
         sqlite3_busy_timeout(database, 250)
+        return ask(database)
+    }
+
+    /// What a model did in the hours that were asked for.
+    private struct Totals {
+        var completion: Double, generation: Double
+        /// Prompt tokens that were read, without the ones the cache held, and the seconds that took.
+        var prompt: Double, prefill: Double
+    }
+    /// Nil when the history does not have the expected table and columns.
+    private static func totals(_ database: OpaquePointer, since: Int64) -> [String: Totals]? {
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
         let query = """
@@ -67,14 +105,13 @@ enum Usage {
             FROM model_usage_hourly WHERE timestamp_hour >= ?1 GROUP BY model_id
             """
         guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK else { return nil }
-        sqlite3_bind_int64(statement, 1, Int64(since.timeIntervalSince1970))
-        var result: [String: Speed] = [:]
+        sqlite3_bind_int64(statement, 1, since)
+        var result: [String: Totals] = [:]
         var code = sqlite3_step(statement)
         while code == SQLITE_ROW {
-            if let id = sqlite3_column_text(statement, 0).map({ String(cString: $0) }),
-               let generation = rate(tokens: sqlite3_column_double(statement, 1), seconds: sqlite3_column_double(statement, 2)) {
-                result[id] = Speed(generation: generation, prompt: rate(tokens: sqlite3_column_double(statement, 3),
-                                                                        seconds: sqlite3_column_double(statement, 4)))
+            if let id = sqlite3_column_text(statement, 0).map({ String(cString: $0) }) {
+                result[id] = Totals(completion: sqlite3_column_double(statement, 1), generation: sqlite3_column_double(statement, 2),
+                                    prompt: sqlite3_column_double(statement, 3), prefill: sqlite3_column_double(statement, 4))
             }
             code = sqlite3_step(statement)
         }

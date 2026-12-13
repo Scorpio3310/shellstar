@@ -309,6 +309,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         leave()
     }
     private func showSettings() {
+        // A font that was installed since the window was last opened is in the list.
+        state.listFonts()
         if settings == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(state: state)))
             // No minimize or zoom: the window fits its one pane, and Command-Comma brings it back.

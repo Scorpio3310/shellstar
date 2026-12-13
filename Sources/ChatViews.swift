@@ -125,6 +125,46 @@ struct ChatDetail: View {
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
+            let facts = state.status(of: chat)
+            if !facts.isEmpty {
+                Divider()
+                ChatStatusBar(items: facts)
+            }
+        }
+    }
+}
+
+/// One line under a running chat: the model that answers, its effort, the context in use, speed and memory.
+/// A window too narrow for all of it drops facts from the end.
+struct ChatStatusBar: View {
+    let items: [StatusItem]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach((1 ... max(1, items.count)).reversed(), id: \.self) { count in
+                HStack(spacing: 14) {
+                    ForEach(items.prefix(count)) { item in
+                        Label(item.text, systemImage: item.symbol)
+                            .labelStyle(StatusLabel())
+                            .help(item.help)
+                            .accessibilityLabel(item.help + ": " + item.text)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+        .padding(.horizontal, 12).frame(height: 26)
+        .accessibilityElement(children: .contain).accessibilityLabel("Chat status")
+    }
+}
+
+/// A small symbol close to its text, and text that never wraps or shrinks out of the row.
+private struct StatusLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.imageScale(.small).accessibilityHidden(true)
+            configuration.title.fixedSize()
         }
     }
 }

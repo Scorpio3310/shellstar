@@ -65,6 +65,7 @@ Choose a folder with **Open Folder…**, or drop one on the window or on the app
 | Close the chat that is shown | ⌘W | |
 | Show the next or previous open chat | ⌥⌘↓ or ⌥⌘↑ | |
 | Bigger, smaller or default text in chats | ⌘+, ⌘− or ⌘0 | |
+| Show or hide the status bar under a chat | ⌘/ | |
 | Filter, or find in the chat that is shown | ⌘F or / | B, then type |
 | Undo a removal | U or ⌘Z | U |
 | Settings | ⌘, | , |
@@ -86,6 +87,11 @@ A chat opens in the window, beside the project list, and is listed under **Open 
 
   ![A chat that keeps the Mac awake: the cup in the toolbar is on, and the chat's row shows a small cup](docs/images/keep-awake.png)
 
+- The **status bar** under a running chat says what the chat is running on: the model that gave the newest reply, the reasoning effort of that reply, how much of the context window the conversation takes, how many tokens a second oMLX generates and reads (prefill), and the memory the model takes. Rest the pointer on a number to read what it is. The model and the effort follow `/model` and `/effort` with the next reply, and the speed is the one oMLX measured in the hour that runs, else since the hour before, else today, else over the last seven days. A narrow window drops facts from the end. **View › Hide Status Bar** (⌘/) or **Settings › Show Status Bar Under a Chat** turns it off.
+
+  ![The status bar under a chat: model, effort, context, tokens a second, prefill and memory](docs/images/status-bar.png)
+
+- **Settings › Terminal Font** sets the font of the built-in terminal for every chat. It lists the installed fonts whose letters are all one width, and starts with the system's monospaced font. The text size stays with ⌘+, ⌘− and ⌘0.
 - Under a chat that has ended, **Resume** continues the folder's last conversation in the same place, **New Chat** starts an empty one, and **Close** removes the chat from the list. The conversation itself stays saved either way.
 - Closing a running chat, closing the window and quitting all ask first, because they stop Claude Code. Nothing is lost: resume the conversation later.
 - The terminal behaves like the one you know. Shift+Return starts a new line, Option types the characters of your keyboard layout (`@`, `[`, `{` and so on), Option with an arrow moves by word, ⌘C and ⌘V copy and paste, and a file dropped on the chat is typed as its path. Faint text is drawn dark or light enough to read in both appearances.
@@ -137,7 +143,8 @@ Under the folder path the window shows the current branch and the number of unco
 - For the speed it reads oMLX's usage history, `usage.sqlite3`, read-only. That file holds token counts and timings per hour, not conversations.
 - For the branch and the changes it reads `.git` and runs `git status` with the repository's own hooks, filters and file-system monitor switched off, so that looking at a folder does not run code from it.
 - To list chats it reads the transcripts under `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`). It shows titles and sizes, writes nothing there, and sends nothing anywhere.
-- Its own state is in `~/.config/omlx-claude-launcher`: recent and pinned folders, the model per folder and the chosen interface. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
+- For the status bar it reads which session Claude Code lists for the chat's own process (`~/.claude/sessions`) and, from that session's transcript, the model, the effort and the token counts of the newest reply. Nothing else of the conversation is looked at, and nothing is read while the status bar is hidden.
+- Its own state is in `~/.config/omlx-claude-launcher`: recent and pinned folders, the model per folder, the chosen interface, and the terminal's font and text size. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
 - If the file with the saved models cannot be read, the launcher starts with an empty list, keeps the damaged file next to it as `project-models.damaged-<time>.json` and says so once.
 - The context window is the smallest one among the selected model and the Opus, Sonnet and Haiku models configured in oMLX, because Claude Code applies one limit to the whole session. An unloaded model may get a smaller window once it loads, so the number is an estimate until then.
 - The Terminal menu reads `~/.config/omlx-claude-launcher/config`, which is a shell file. Only use a config you wrote or trust. The menu refuses a config that belongs to another user or that others can write to.

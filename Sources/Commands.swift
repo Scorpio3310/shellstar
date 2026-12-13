@@ -6,7 +6,7 @@ enum Command: Int, CaseIterable {
     case newChat = 1, continueChat, resume, openFolder, terminal
     case changeModel, load, pin, showInFinder, editor, remove
     case find, sidebar, reload, settings
-    case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake
+    case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
 
     var title: String {
         switch self {
@@ -32,6 +32,7 @@ enum Command: Int, CaseIterable {
         case .nextChat: "Show Next Chat"
         case .previousChat: "Show Previous Chat"
         case .keepAwake: "Keep Mac Awake"
+        case .statusBar: "Hide Status Bar"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -56,6 +57,8 @@ enum Command: Int, CaseIterable {
         // Arrow keys, because the chats are a column, and because [ and ] need Option on many keyboards.
         case .nextChat: (String(UnicodeScalar(NSDownArrowFunctionKey)!), [.command, .option])
         case .previousChat: (String(UnicodeScalar(NSUpArrowFunctionKey)!), [.command, .option])
+        // As in Finder and Safari.
+        case .statusBar: ("/", .command)
         case .terminal, .showInFinder, .editor, .remove, .keepAwake: nil
         }
     }
@@ -119,7 +122,8 @@ enum MainMenu {
         add(.find, to: edit)
 
         let view = menu("View")
-        add(.sidebar, to: view)
+        // The line of facts under a chat's terminal.
+        add(.sidebar, .statusBar, to: view)
         standard("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control], to: view)
         view.addItem(.separator())
         // The text of the built-in terminal.

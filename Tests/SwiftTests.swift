@@ -176,7 +176,8 @@ struct Tests {
     nonisolated static let inert = Services(
         load: { _ in fatalError("Unexpected load") }, unload: { _ in fatalError("Unexpected unload") },
         activity: { fatalError("Unexpected status request") }, repository: { _ in nil }, changes: { _ in nil },
-        editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { [:] })
+        editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { [:] }, recent: { [:] },
+        session: { _ in nil })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -2201,6 +2202,32 @@ struct Tests {
         check(Usage.database.lastPathComponent == "usage.sqlite3" && Usage.database.deletingLastPathComponent().path == temp.path,
               "The history is looked for beside oMLX's settings, wherever those were said to be")
 
+        // The line under a chat asks how fast a model is right now. Ten past noon, so that "today" is the same on every run.
+        let lately = dir.appendingPathComponent("lately.sqlite3")
+        let noon = Calendar.current.startOfDay(for: now).addingTimeInterval(12 * 3600 + 600)
+        let noonHour = Int(noon.timeIntervalSince1970) / 3600 * 3600
+        func at(_ hoursAgo: Int, _ model: String, prompt: Int, completion: Int, cached: Int, prefill: Double, generation: Double) -> String {
+            "INSERT INTO model_usage_hourly VALUES (\(noonHour - hoursAgo * 3600), '\(model)', 4, \(prompt), \(completion), \(cached), "
+                + "\(prefill), \(generation), \(prefill + generation), 4);"
+        }
+        sql(lately, layout + [
+            at(0, "now", prompt: 5000, completion: 300, cached: 1000, prefill: 2, generation: 4),
+            at(1, "now", prompt: 100, completion: 1000, cached: 0, prefill: 1, generation: 100),
+            at(1, "before", prompt: 100, completion: 100, cached: 100, prefill: 1, generation: 5),
+            at(0, "thin", prompt: 10, completion: 10, cached: 0, prefill: 0, generation: 1),
+            at(1, "thin", prompt: 10, completion: 90, cached: 0, prefill: 0, generation: 3),
+            at(6, "morning", prompt: 4000, completion: 600, cached: 0, prefill: 4, generation: 30),
+            at(20, "yesterday", prompt: 4000, completion: 600, cached: 0, prefill: 4, generation: 30),
+            at(0, "silent", prompt: 4000, completion: 0, cached: 0, prefill: 4, generation: 5),
+        ].joined() + "PRAGMA wal_checkpoint(TRUNCATE);")
+        check(Usage.recent(at: lately, now: noon) == ["now": Speed(generation: 75, prompt: 2000), "before": Speed(generation: 20),
+                                                       "thin": Speed(generation: 25), "morning": Speed(generation: 20, prompt: 1000)],
+              "Right now is the hour that runs, else since the hour before, else today: a few seconds of generation are enough, and yesterday is not now")
+        check(Usage.recent(at: history, now: now)["brief"] == Speed(generation: 50, prompt: 900) && Usage.speeds(at: history, since: week)["brief"] == nil,
+              "Three seconds of work an hour ago are a speed for right now and too little for a typical one")
+        check(Usage.recent(at: absent).isEmpty && !fm.fileExists(atPath: absent.path) && [other, narrow, junk].allSatisfy { Usage.recent(at: $0).isEmpty },
+              "And without a history that can be read there is no speed for right now either")
+
         var services = inert
         services.speeds = { Usage.speeds(at: history, since: week) }
         let window = PickerState(store: Store(dir.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] },
@@ -2439,6 +2466,18 @@ extension Tests {
         check(TerminalFont.clamped(3) == 10 && TerminalFont.clamped(99) == 24 && TerminalFont.clamped(13) == 13 && TerminalFont.standard == 13
               && TerminalFont.font(16).pointSize == 16 && TerminalFont.font(16).isFixedPitch && TerminalFont.font(300).pointSize == 24,
               "Terminal text is the system's monospaced font, between 10 and 24 points")
+        let standardFont = TerminalFont.font(16).fontName, menlo = TerminalFont.font(16, family: "Menlo")
+        check(menlo.fontName == "Menlo-Regular" && menlo.pointSize == 16 && TerminalFont.font(99, family: "menlo").pointSize == 24
+              && TerminalFont.font(16, family: "No Such Font 4711").fontName == standardFont
+              && TerminalFont.font(16, family: "Helvetica").fontName == standardFont && TerminalFont.font(16, family: ".AppleSystemUIFont").fontName == standardFont
+              && TerminalFont.font(16, family: TerminalFont.system).fontName == standardFont,
+              "A terminal font is asked for by its family. One that is missing, or whose letters differ in width, gives way to the system's")
+        let offered = TerminalFont.families()
+        check(offered.contains("Menlo") && offered.contains("Courier New") && !offered.contains("Helvetica") && !offered.contains { $0.hasPrefix(".") }
+              && offered == offered.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+              && TerminalFont.usable("Menlo") && TerminalFont.usable(TerminalFont.system) && !TerminalFont.usable("Helvetica")
+              && !TerminalFont.usable("No Such Font 4711"),
+              "The fonts on offer are the installed families whose letters are all one width, by name")
         for theme in [TerminalTheme.light, .dark] {
             check(theme.palette.count == 16 && TerminalTheme.contrast(theme.text, theme.background) >= 12
                   && theme.palette.dropFirst().allSatisfy { TerminalTheme.contrast($0, theme.background) >= 4.5 }
@@ -2498,6 +2537,21 @@ extension Tests {
         try config.setChatPlace(.window)
         try config.setFontSize(13)
         check(ChatPlace.allCases.map(\.name) == ["This Window", "Terminal"], "The setting offers This Window and Terminal")
+        let unset = config.signature
+        check(config.fontFamily == TerminalFont.system && config.statusBar, "Without a settings file the terminal has the system's font and the status bar shows")
+        try config.setFontFamily("Menlo")
+        try config.setStatusBar(false)
+        check(config.fontFamily == "Menlo" && !config.statusBar && Store(config.dir).fontFamily == "Menlo" && !Store(config.dir).statusBar
+              && (try? String(contentsOf: config.file("font-family"), encoding: .utf8)) == "Menlo\n"
+              && (try? String(contentsOf: config.file("status-bar"), encoding: .utf8)) == "off\n" && config.signature != unset,
+              "The terminal's font and the status bar are kept in the settings folder, where a change is noticed")
+        try "Men\u{1B}[31mlo\n".write(to: config.file("font-family"), atomically: true, encoding: .utf8)
+        try "perhaps\n".write(to: config.file("status-bar"), atomically: true, encoding: .utf8)
+        check(config.fontFamily == TerminalFont.system && config.statusBar, "A font name with control characters and a word that is not off count as the default")
+        try config.setFontFamily("Bad\u{07}Name")
+        check((try? String(contentsOf: config.file("font-family"), encoding: .utf8)) == "\n", "And no such name is written")
+        try config.setFontFamily(TerminalFont.system)
+        try config.setStatusBar(true)
         check(config.notifications && Store(config.dir).notifications, "Without a settings file a chat that waits shows a notification")
         try config.setNotifications(false)
         check(!config.notifications && !Store(config.dir).notifications
@@ -2548,8 +2602,16 @@ extension Tests {
         var commands: [[String]] = [], quits = 0, bounces = 0, badges: [Int] = [], beeps = 0
         var notices: [ChatNotice] = [], withdrawn: [OpenChat.ID] = [], prepared = 0
         let active = Shared(true)
+        // Where the checks keep what Claude Code would keep about a running chat, and the speeds oMLX would report.
+        // Nothing is there until a check writes it.
+        let records = root.appendingPathComponent("claude"), registry = records.appendingPathComponent("sessions")
+        let transcripts = records.appendingPathComponent("projects")
+        let pace = Shared<[String: Speed]>([:]), looks = Shared(0)
+        var watching = inert
+        watching.session = { looks.update { $0 += 1 }; return LiveSession.facts(of: $0, registry: registry, root: transcripts) }
+        watching.recent = { pace.get() }
         let picker = PickerState(store: config, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
-                                 services: inert, setup: setup)
+                                 services: watching, setup: setup)
         picker.quit = { quits += 1 }
         let terminals = picker.terminals
         terminals.effects = ChatEffects(active: { active.get() }, bounce: { bounces += 1 }, badge: { badges.append($0) }, bell: { _ in beeps += 1 },
@@ -3087,6 +3149,134 @@ extension Tests {
         check(terminals.shown == nil && picker.selected?.path == first.path, "Searching for a project shows projects again")
         picker.search = ""
 
+        // MARK: The line under a chat
+
+        func lines(_ records: [[String: Any]]) -> Data {
+            records.map { try! JSONSerialization.data(withJSONObject: $0) + Data("\n".utf8) }.reduce(Data(), +)
+        }
+        /// What Claude Code writes when a session starts: a file named after its process.
+        func enlist(_ process: ProcessEntry, _ id: String, in folder: URL, began: Double = Date().timeIntervalSince1970) throws {
+            try fm.createDirectory(at: registry, withIntermediateDirectories: true)
+            try lines([["pid": Int(process.pid), "sessionId": id, "cwd": folder.path, "kind": "interactive", "startedAt": Int(began * 1000)]])
+                .write(to: registry.appendingPathComponent("\(process.pid).json"))
+        }
+        func reply(_ model: String, _ more: [String: Any] = [:], usage: [String: Int] = [:], side: Bool = false) -> [String: Any] {
+            (["type": "assistant", "isSidechain": side, "message": ["model": model, "usage": usage]] as [String: Any]).merging(more) { $1 }
+        }
+        /// Looks until the line says what it should. A look that is already on its way is waited for.
+        func observed(_ done: () -> Bool) async -> Bool {
+            await until(.seconds(10)) {
+                if done() { return true }
+                Task { await picker.observe() }
+                return false
+            }
+        }
+        func texts(_ chat: OpenChat) -> [String] { picker.status(of: chat).map(\.text) }
+        picker.show(other)
+        guard let shell = other.process else { fatalError("FAILED: a running chat has a shell") }
+        check(await observed { looks.get() > 0 } && picker.chatFacts[other.id] == nil && texts(other) == [large, "24 of 48 GB"]
+              && picker.status(of: other).map(\.kind) == [.model, .memory] && picker.status(of: other)[0].help == "The model this chat was started with",
+              "Until Claude Code lists a session for the chat, the line names the model the chat was started with and its memory")
+        let sessionID = "0f6d3c1e-5a1b-4c7e-9d2a-3b4c5d6e7f80"
+        try enlist(shell, sessionID, in: loud)
+        check(await observed { picker.chatFacts[other.id] == ChatFacts() } && texts(other) == [large, "24 of 48 GB"],
+              "A session that has no reply yet adds nothing to the line")
+        let log = transcripts.appendingPathComponent(Sessions.folderName(loud.path)).appendingPathComponent(sessionID + ".jsonl")
+        try fm.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var written = lines([
+            ["type": "user", "entrypoint": "cli", "message": ["role": "user", "content": "words that are nobody's business"]],
+            reply(medium.lowercased(), ["effort": "xhigh"],
+                  usage: ["input_tokens": 1000, "cache_creation_input_tokens": 744, "cache_read_input_tokens": 30000, "output_tokens": 1024]),
+            reply("helper-model", ["effort": "low"], usage: ["input_tokens": 5], side: true),
+            reply("<synthetic>"),
+        ])
+        try written.write(to: log)
+        pace.set(["smaller": Speed(generation: 61.2, prompt: 1234)])
+        check(await observed { picker.chatFacts[other.id] == ChatFacts(model: medium.lowercased(), effort: "xhigh", tokens: 32768) },
+              "The newest reply of the conversation itself is read: not a helper's, and not a note Claude Code wrote on its own")
+        check(await observed { !picker.recent.isEmpty } && texts(other) == [medium, "xhigh", "32K of 256K", "61 tok/s", "prefill 1234 tok/s", "17 of 48 GB"]
+              && picker.status(of: other).map(\.kind) == StatusItem.Kind.allCases && picker.status(of: other)[0].help == "The model that gave the newest reply"
+              && picker.status(of: other)[3].help.contains("last hours"),
+              "The line then says who answered, with what effort, how full the context is, how fast oMLX is right now, and the model's memory")
+        func add(_ record: [String: Any]) throws {
+            written += lines([record])
+            try written.write(to: log)
+        }
+        try add(reply("Some-Other-Model", ["perTurnEffort": "max"], usage: ["input_tokens": 49152]))
+        check(await observed { picker.chatFacts[other.id]?.model == "Some-Other-Model" } && texts(other) == ["Some-Other-Model", "max", "48K"],
+              "After /model the line follows. A model that oMLX does not list is named as Claude Code names it, with what is known of it")
+        try add(reply(large, ["effort": "very high\u{1B}[31m"]))
+        check(await observed { picker.chatFacts[other.id] == ChatFacts(model: large) } && texts(other) == [large, "24 of 48 GB"],
+              "An effort that is not one plain word is not shown")
+        try enlist(shell, sessionID, in: loud, began: Double(shell.started) / 1_000_000 - 3600)
+        check(await observed { picker.chatFacts[other.id] == nil },
+              "A listing that an earlier process with the same number left behind is not this chat's session")
+        try enlist(shell, sessionID, in: loud)
+        check(await observed { picker.chatFacts[other.id] == ChatFacts(model: large) }, "And the chat's own listing is")
+
+        // The listing itself, with processes that never ran.
+        let listing = root.appendingPathComponent("listing"), moment = 1_800_000_000.0
+        try fm.createDirectory(at: listing, withIntermediateDirectories: true)
+        func register(_ pid: Int, _ record: [String: Any]) throws { try lines([record]).write(to: listing.appendingPathComponent("\(pid).json")) }
+        func process(_ pid: Int32, after seconds: Double = 0) -> ProcessEntry {
+            ProcessEntry(pid: pid, parent: 1, group: pid, started: Int64((moment + seconds) * 1_000_000))
+        }
+        let ids = (1 ... 7).map { "0000000\($0)-0000-4000-8000-000000000000" }
+        try register(4001, ["pid": 4001, "sessionId": ids[0], "cwd": "/a", "startedAt": Int((moment + 1) * 1000)])
+        try register(4002, ["pid": 4002, "sessionId": ids[1], "cwd": "/b", "startedAt": Int((moment + 6) * 1000)])
+        try register(4003, ["pid": 4444, "sessionId": ids[2], "cwd": "/c"])
+        try register(4004, ["pid": 4004, "sessionId": "../../elsewhere", "cwd": "/d"])
+        try register(4005, ["pid": 4005, "sessionId": ids[4], "cwd": "relative"])
+        try register(4006, ["pid": 4006, "sessionId": ids[5], "cwd": "/f", "startedAt": Int((moment - 60) * 1000)])
+        try register(4007, ["pid": 4007, "sessionId": ids[6], "cwd": "/g"])
+        try Data("not a listing".utf8).write(to: listing.appendingPathComponent("4008.json"))
+        check(LiveSession.entry(for: [process(4002, after: 5), process(4001)], in: listing) == LiveSession.Entry(id: ids[0], folder: "/a")
+              && LiveSession.entry(for: [process(4002, after: 5)], in: listing) == LiveSession.Entry(id: ids[1], folder: "/b")
+              && LiveSession.entry(for: [process(4007)], in: listing)?.id == ids[6] && LiveSession.entry(for: [], in: listing) == nil,
+              "A chat's session is the one its oldest process lists, and a listing that does not say when it began is believed")
+        check((4003 ... 4009).filter { $0 != 4007 }.allSatisfy { LiveSession.entry(for: [process(Int32($0))], in: listing) == nil },
+              "A listing for another process, with a name that is no session's, a folder that is no path, a start before its process, or no sense at all is passed over")
+        check(LiveSession.transcript(LiveSession.Entry(id: sessionID, folder: loud.path), in: transcripts) == log
+              && LiveSession.transcript(LiveSession.Entry(id: ids[0], folder: loud.path), in: transcripts) == nil
+              && LiveSession.facts(in: log) == ChatFacts(model: large) && LiveSession.facts(in: listing.appendingPathComponent("absent.jsonl")) == nil,
+              "The transcript is found in the project's folder under the session's name")
+
+        try? await Task.sleep(for: .milliseconds(100))
+        let lookedAt = looks.get()
+        picker.perform(.statusBar)
+        await picker.settled()
+        await picker.observe()
+        check(!picker.statusBar && !config.statusBar && texts(other).isEmpty && picker.title(.statusBar) == "Show Status Bar" && looks.get() == lookedAt,
+              "Hide Status Bar takes the line away and is saved, and nothing is read for a line that does not show")
+        picker.perform(.statusBar)
+        await picker.settled()
+        check(picker.statusBar && config.statusBar && texts(other) == [large, "24 of 48 GB"] && picker.title(.statusBar) == "Hide Status Bar",
+              "Show Status Bar brings it back")
+        try config.setStatusBar(false)
+        picker.reload()
+        let hidden = picker.statusBar
+        try config.setStatusBar(true)
+        picker.reload()
+        check(!hidden && picker.statusBar, "A status bar that was switched off elsewhere is taken up when the settings are read again")
+        check(texts(OpenChat.still(folder: loud.path, model: "mini", phase: .running)) == ["mini"]
+              && texts(OpenChat.still(folder: loud.path, model: "gone", phase: .running)) == ["gone"]
+              && texts(OpenChat.still(folder: loud.path, model: large, phase: .ended(0))).isEmpty,
+              "A model that is not loaded shows no memory, and a chat that has ended shows no line")
+        let typical = StatusItem.line(launched: large, facts: nil, catalog: result, typical: [large: Speed(generation: 42.4, prompt: 510)])
+        check(typical.map(\.text) == [large, "42 tok/s", "prefill 510 tok/s", "24 of 48 GB"] && typical[1].help.contains("7 days")
+              && StatusItem.line(launched: "", facts: nil, catalog: Catalog(state: .offline)).isEmpty
+              && Set(StatusItem.Kind.allCases.map { StatusItem(kind: $0, text: "", help: "").symbol }).count == StatusItem.Kind.allCases.count,
+              "Without a speed from the last hours the line falls back on the week's, and says which it is")
+        let brief = try open(try project("Brief", console))
+        check(await until { screen(brief).contains("READY") } && terminals.shown === brief, "One more chat runs and is shown")
+        guard let briefShell = brief.process else { fatalError("FAILED: a running chat has a shell") }
+        try enlist(briefShell, ids[2], in: loud)
+        check(await observed { picker.chatFacts[brief.id] == ChatFacts() }, "Its session is found as well")
+        picker.requestClose(brief)
+        picker.confirmClose()
+        let cleared = await until { !terminals.busy }
+        check(cleared && picker.chatFacts[brief.id] == nil && picker.chatFacts[other.id] != nil, "Closing a chat forgets what was read about it")
+
         // MARK: Shift+Return, dropped files, text size, colours
 
         let raw = try open(try project("Raw", #"""
@@ -3139,6 +3329,41 @@ extension Tests {
         let fresh = try open(plain)
         check(await until { fresh.phase == .ended(0) } && fresh.view.font.pointSize == 13, "A new chat starts at the size that is set")
         picker.requestClose(fresh)
+
+        let system = TerminalFont.font(13).fontName
+        check(terminals.fontFamily == TerminalFont.system && other.view.font.fontName == system, "Until a font is chosen the terminal has the system's")
+        picker.setFontFamily("Menlo")
+        await picker.settled()
+        check(terminals.fontFamily == "Menlo" && other.view.font.fontName == "Menlo-Regular" && shownChat.view.font.fontName == "Menlo-Regular"
+              && other.view.font.pointSize == 13 && config.fontFamily == "Menlo" && picker.settingsNotice.isEmpty,
+              "A font chosen in Settings changes the text of every open chat and is saved")
+        picker.perform(.biggerText)
+        await picker.settled()
+        check(other.view.font.fontName == "Menlo-Regular" && other.view.font.pointSize == 14, "Bigger keeps the font")
+        picker.perform(.defaultText)
+        await picker.settled()
+        let inMenlo = try open(plain)
+        check(await until { inMenlo.phase == .ended(0) } && inMenlo.view.font.fontName == "Menlo-Regular" && inMenlo.view.font.pointSize == 13,
+              "A new chat starts in the font that is set")
+        picker.requestClose(inMenlo)
+        picker.reload()
+        check(terminals.fontFamily == "Menlo" && other.view.font.fontName == "Menlo-Regular", "Reading the settings again keeps the font")
+        // What another window of the app, or a hand, wrote into the settings.
+        try config.setFontFamily("Courier New")
+        picker.reload()
+        check(terminals.fontFamily == "Courier New" && other.view.font.familyName == "Courier New",
+              "A font that was set elsewhere is taken up when the settings are read again")
+        try config.setFontFamily("No Such Font 4711")
+        picker.reload()
+        check(terminals.fontFamily == "No Such Font 4711" && other.view.font.fontName == system,
+              "A font that is not installed leaves the system's font in the terminal, and the choice stands for when it is back")
+        picker.setFontFamily(TerminalFont.system)
+        await picker.settled()
+        check(terminals.fontFamily.isEmpty && config.fontFamily.isEmpty && other.view.font.fontName == system
+              && (try? String(contentsOf: config.file("font-family"), encoding: .utf8)) == "\n", "System Monospaced is the font macOS brings")
+        picker.listFonts()
+        check(await until { picker.fontFamilies.contains("Menlo") } && !picker.fontFamilies.contains("Helvetica"),
+              "The Settings window lists the fonts when it opens")
 
         let colours = try project("Colours", #"""
         ask() { stty raw -echo; printf '\033]11;?\007'; r=$(dd bs=1 count=23 2>/dev/null | od -An -c | tr -d ' \n'); stty sane; echo "BG$1:$r"; }
@@ -3506,6 +3731,8 @@ extension Tests {
         check(item(.biggerText)?.keyEquivalent == "+" && item(.smallerText)?.keyEquivalent == "-" && item(.defaultText)?.keyEquivalent == "0"
               && [Command.biggerText, .smallerText, .defaultText].allSatisfy { item($0)?.keyEquivalentModifierMask == .command && parent($0) == "View" },
               "Bigger, Smaller and Default Text Size are in the View menu with Command-Plus, Command-Minus and Command-0")
+        check(parent(.statusBar) == "View" && item(.statusBar)?.title == "Hide Status Bar" && item(.statusBar)?.keyEquivalent == "/"
+              && item(.statusBar)?.keyEquivalentModifierMask == .command, "Hide Status Bar is a View command with Command-Slash, as in Finder")
         check(parent(.keepAwake) == "File" && item(.keepAwake)?.title == "Keep Mac Awake" && item(.keepAwake)?.keyEquivalent == "",
               "Keep Mac Awake is a File command")
         check(parent(.nextChat) == "Window" && parent(.previousChat) == "Window"
@@ -3541,6 +3768,12 @@ extension Tests {
         let done = OpenChat.still(folder: folders[0], model: large, phase: .ended(0), title: "Explain the build script")
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         for chat in [running, waiting, failed, done] { terminals.add(chat) }
+        // What the app would have read about the running chat and from oMLX's history.
+        state.chatFacts[running.id] = ChatFacts(model: large, effort: "high", tokens: 38 * 1024)
+        state.recent = [large: Speed(generation: 129, prompt: 1040)]
+        check(state.status(of: running).map(\.text) == [large, "high", "38K of 1M", "129 tok/s", "prefill 1040 tok/s", "24 of 48 GB"]
+              && state.status(of: waiting).map(\.text) == [medium, "61 tok/s", "17 of 48 GB"] && state.status(of: failed).isEmpty,
+              "The line under a chat: all of it for the running one, less for one without a session, none for one that ended · " + suffix)
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
         state.show(running)
         check(terminals.chats.map(\.status) == ["Running", "Needs attention", "Ended", "Ended"] && terminals.chats.map(\.subtitle)
@@ -3555,6 +3788,7 @@ extension Tests {
         try render(window, "OpenChat-Notice-" + suffix)
         state.notice = ""
         for chat in terminals.chats { terminals.close(chat) }
+        (state.chatFacts, state.recent) = ([:], [:])
         state.select(state.projects[0])
         check(terminals.chats.isEmpty && !terminals.busy, "The pictures leave no chat behind · " + suffix)
     }

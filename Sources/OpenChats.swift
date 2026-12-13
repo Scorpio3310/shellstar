@@ -39,6 +39,9 @@ final class OpenChats {
     /// The chat in the detail area. Nil while a project is shown.
     private(set) var shownID: OpenChat.ID?
     private(set) var fontSize = TerminalFont.standard
+    /// The family of the terminals' font. Empty for the system's monospaced font.
+    private(set) var fontFamily = TerminalFont.system
+    var font: NSFont { TerminalFont.font(fontSize, family: fontFamily) }
     private(set) var theme = TerminalTheme.light
     /// Counts the requests to put the keyboard into the shown chat's terminal. The window watches it.
     private(set) var focusRequests = 0
@@ -73,7 +76,7 @@ final class OpenChats {
     /// a moment when the window never does.
     @discardableResult
     func open(_ launch: ChatLaunch, mode: ChatMode, model: String) -> OpenChat {
-        let chat = OpenChat(launch, mode: mode, model: model, fontSize: fontSize, theme: theme)
+        let chat = OpenChat(launch, mode: mode, model: model, font: font, theme: theme)
         add(chat)
         show(chat, focus: true)
         startSoon(chat)
@@ -103,7 +106,7 @@ final class OpenChats {
     /// Runs an ended chat again in the same row and the same place in the window.
     func restart(_ chat: OpenChat, _ launch: ChatLaunch, mode: ChatMode, model: String) {
         settle(chat)
-        end(chat.restart(launch, mode: mode, model: model, fontSize: fontSize, theme: theme))
+        end(chat.restart(launch, mode: mode, model: model, font: font, theme: theme))
         show(chat, focus: true)
         startSoon(chat)
     }
@@ -221,7 +224,15 @@ final class OpenChats {
 
     func setFontSize(_ size: Int) {
         fontSize = TerminalFont.clamped(size)
-        for chat in chats { chat.setFont(fontSize) }
+        applyFont()
+    }
+    func setFontFamily(_ family: String) {
+        fontFamily = family
+        applyFont()
+    }
+    private func applyFont() {
+        let font = font
+        for chat in chats { chat.setFont(font) }
     }
     func setTheme(_ next: TerminalTheme) {
         guard theme != next else { return }

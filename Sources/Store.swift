@@ -94,7 +94,7 @@ struct Store {
     }
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
-        ["recent-folders", "pinned-folders", Store.models, "config", "interface", "chats", "font-size"].map {
+        ["recent-folders", "pinned-folders", Store.models, "config", "interface", "chats", "font-size", "font-family", "status-bar"].map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -139,6 +139,23 @@ struct Store {
     }
     func setFontSize(_ size: Int) throws {
         try locked { try write("\(TerminalFont.clamped(size))\n", "font-size") }
+    }
+    /// The family of the built-in terminal's font. Empty means the system's monospaced font.
+    /// Whether the family is installed is for whoever draws with it to find out.
+    var fontFamily: String {
+        let name = ((try? read("font-family")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return Store.familyName(name) ? name : TerminalFont.system
+    }
+    static func familyName(_ name: String) -> Bool { printable(name) && name.count <= 100 }
+    func setFontFamily(_ family: String) throws {
+        try locked { try write((Store.familyName(family) ? family : TerminalFont.system) + "\n", "font-family") }
+    }
+    /// Whether the line of facts under a chat's terminal shows. It does, unless the file says off.
+    var statusBar: Bool {
+        ((try? read("status-bar")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+    }
+    func setStatusBar(_ on: Bool) throws {
+        try locked { try write(on ? "on\n" : "off\n", "status-bar") }
     }
     /// The model per folder, or nil when the file is there but cannot be read or parsed.
     func savedModels() -> [String: String]? {

@@ -296,8 +296,37 @@ enum TerminalReset {
 enum TerminalFont {
     static let sizes = 10 ... 24
     static let standard = 13
+    /// The family that stands for the system's monospaced font. The settings file is empty then.
+    static let system = ""
     static func clamped(_ size: Int) -> Int { min(max(size, sizes.lowerBound), sizes.upperBound) }
-    static func font(_ size: Int) -> NSFont {
-        .monospacedSystemFont(ofSize: CGFloat(clamped(size)), weight: .regular)
+    /// The font of a family at a size. A family that is not installed, or whose letters are not all
+    /// one width, gives way to the system's monospaced font: a terminal is a grid.
+    static func font(_ size: Int, family: String = system) -> NSFont {
+        let points = CGFloat(clamped(size))
+        return named(family, points) ?? .monospacedSystemFont(ofSize: points, weight: .regular)
+    }
+    private static func named(_ family: String, _ points: CGFloat) -> NSFont? {
+        guard !family.isEmpty, !family.hasPrefix("."),
+              let font = NSFont(descriptor: NSFontDescriptor(fontAttributes: [.family: family]), size: points),
+              // Asked for a family it does not have, the system answers with another font.
+              font.familyName?.caseInsensitiveCompare(family) == .orderedSame, fixed(font) else { return nil }
+        return font
+    }
+    /// Whether a font has Latin letters that are all one width. Some fonts made for terminals do not say
+    /// that they are fixed pitch, and some that say so hold only symbols, so the letters themselves are asked.
+    static func fixed(_ font: NSFont) -> Bool {
+        let characters = Array("iM0 ".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: characters.count)
+        guard CTFontGetGlyphsForCharacters(font, characters, &glyphs, characters.count) else { return false }
+        var advances = [CGSize](repeating: .zero, count: glyphs.count)
+        CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, glyphs.count)
+        return advances[0].width > 0 && advances.allSatisfy { abs($0.width - advances[0].width) < 0.01 }
+    }
+    /// Whether a family can be the terminal's font on this Mac. The system's own always can.
+    static func usable(_ family: String) -> Bool { family == system || named(family, CGFloat(standard)) != nil }
+    /// The installed families a terminal can use, in the order of their names.
+    static func families() -> [String] {
+        (CTFontManagerCopyAvailableFontFamilyNames() as? [String] ?? []).filter { named($0, CGFloat(standard)) != nil }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 }

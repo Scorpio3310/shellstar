@@ -293,6 +293,21 @@ struct SettingsView: View {
                             Text(item.name).tag(item)
                         }
                     }
+                    Picker("Terminal Font", selection: Binding(get: { state.terminals.fontFamily }, set: state.setFontFamily)) {
+                        Text("System Monospaced").tag(TerminalFont.system)
+                        Divider()
+                        // A font that was chosen and has been removed since stays in the list, and says so.
+                        let chosen = state.terminals.fontFamily, families = state.fontFamilies
+                        if chosen != TerminalFont.system && !families.contains(chosen) {
+                            Text(TerminalFont.usable(chosen) ? chosen : chosen + " (not installed)").tag(chosen)
+                        }
+                        ForEach(families, id: \.self) { family in
+                            Text(family).tag(family)
+                        }
+                    }
+                    .help("The font of the built-in terminal, for every chat. Only fonts whose letters are all one width are listed. View › Bigger and Smaller change its size.")
+                    Toggle("Show Status Bar Under a Chat", isOn: Binding(get: { state.statusBar }, set: state.setStatusBar))
+                        .help("One line under a running chat: the model that answers, its reasoning effort, the context in use, how fast oMLX generates and reads, and the model's memory.")
                 } footer: {
                     Text("The window and the Terminal menu share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.")
                 }

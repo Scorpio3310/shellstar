@@ -39,6 +39,10 @@ struct Services: Sendable {
     var editor: @Sendable (String?) -> String? = { Editor.choose($0) }
     var open: @Sendable (_ path: String, _ editor: String) async -> Bool = { await Editor.open($0, with: $1) }
     var speeds: @Sendable () -> [String: Speed] = { Usage.speeds() }
+    /// Each model's speed in the hours that just passed.
+    var recent: @Sendable () -> [String: Speed] = { Usage.recent() }
+    /// What Claude Code's records say about the chat whose shell this is. Nil when it does not run there.
+    var session: @Sendable (ProcessEntry) -> ChatFacts? = { LiveSession.facts(of: $0) }
 }
 
 /// A change to a model that this window asked for and has not seen the end of.
@@ -108,8 +112,13 @@ final class PickerState {
     private(set) var chatPlace = ChatPlace.window
     /// Whether a chat that waits for an answer shows a macOS notification.
     private(set) var notifications = true
-    /// Text sizes that are on their way to the settings file. Until they are there, the file is behind.
+    /// Whether a running chat shows a line of facts under its terminal.
+    private(set) var statusBar = true
+    /// The installed fonts a terminal can use, as the Settings window lists them.
+    private(set) var fontFamilies: [String] = []
+    /// Text sizes and fonts that are on their way to the settings file. Until they are there, the file is behind.
     private var fontSaves = 0
+    private var barSaves = 0
     /// The chat that "End this chat?" is asking about.
     private(set) var closeRequest: OpenChat.ID?
     /// Closes the window. Set by whoever owns it.
@@ -170,6 +179,12 @@ final class PickerState {
     private(set) var editor: String?
     var speeds: [String: Speed] = [:]
     private var measuring: Task<Void, Never>?
+    /// The speeds of the last hours, for the line under a chat. Read only while that line shows.
+    var recent: [String: Speed] = [:]
+    /// What Claude Code's records say about each open chat that was looked at.
+    var chatFacts: [OpenChat.ID: ChatFacts] = [:]
+    private var observing = false
+    private var observed = 0
 
     var selected: Project? { projects.first { $0.path == path } }
     var modelID: String { saved[path] ?? fallback }
@@ -210,6 +225,13 @@ final class PickerState {
                 try? await Task.sleep(for: watching ? .seconds(1.5) : .seconds(6))
             }
         }
+        // The line under a chat follows the conversation more closely than the list follows oMLX.
+        Task {
+            while !Task.isCancelled {
+                await observe()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
     }
     /// While oMLX starts or a model loads or unloads, the window follows closely.
     private var watching: Bool {
@@ -237,7 +259,11 @@ final class PickerState {
         chatPlace = store.chatPlace
         notifications = store.notifications
         terminals.setNotifies(notifications)
-        if fontSaves == 0 && terminals.fontSize != store.fontSize { terminals.setFontSize(store.fontSize) }
+        if fontSaves == 0 {
+            if terminals.fontSize != store.fontSize { terminals.setFontSize(store.fontSize) }
+            if terminals.fontFamily != store.fontFamily { terminals.setFontFamily(store.fontFamily) }
+        }
+        if barSaves == 0 { statusBar = store.statusBar }
         tool = config["TOOL"] ?? "claude"
         fallback = config["MODEL"] ?? ""
         editor = services.editor(config["EDITOR_APP"])
@@ -311,6 +337,29 @@ final class PickerState {
     }
     func speed(_ model: Model) -> Speed? {
         speeds[model.id] ?? (model.alias.isEmpty ? nil : speeds[model.alias])
+    }
+    /// Looks up what the shown chat's newest reply says, and how fast oMLX has been in the last hours.
+    /// Nothing is read while no running chat shows the line. The reading happens away from the main thread.
+    func observe() async {
+        guard statusBar, !observing, let chat = terminals.shown, !chat.over, let leader = chat.process else { return }
+        observing = true
+        defer { observing = false }
+        let services = services, id = chat.id
+        let found = await Task.detached { services.session(leader) }.value
+        // The chat may have been closed or started again while the files were read.
+        guard terminals.chats.contains(where: { $0.id == id }), chat.process == leader else { return }
+        let changed = chatFacts[id] != found
+        if changed { chatFacts[id] = found }
+        // A reply just ended, so oMLX has new numbers. Otherwise they are read now and then.
+        observed += 1
+        guard changed || observed % 5 == 1 else { return }
+        let speeds = await Task.detached { services.recent() }.value
+        if recent != speeds { recent = speeds }
+    }
+    /// The facts under a chat's terminal. Empty when the line is turned off or the chat has ended.
+    func status(of chat: OpenChat) -> [StatusItem] {
+        guard statusBar, !chat.over else { return [] }
+        return StatusItem.line(launched: chat.model, facts: chatFacts[chat.id], catalog: catalog, recent: recent, typical: speeds)
     }
     /// One request at a time. A second caller waits for the answer that is already on its way.
     func refresh() async {
@@ -791,6 +840,7 @@ final class PickerState {
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, session: session, setup: setup)
         notice = ""
         if let replacing, replacing.over, terminals.chats.contains(where: { $0 === replacing }) {
+            chatFacts[replacing.id] = nil
             terminals.restart(replacing, launch, mode: mode, model: model)
         } else {
             terminals.open(launch, mode: mode, model: model)
@@ -801,6 +851,8 @@ final class PickerState {
         guard terminals.chats.contains(where: { $0 === chat }) else { return }
         if screen != .projects { show(.projects) }
         terminals.show(chat, focus: focus)
+        // The line under the chat is about this one now.
+        if chatFacts[chat.id] == nil { Task { await observe() } }
         touched &+= 1
         if projects.contains(where: { $0.path == chat.folder }) { path = chat.folder }
         notice = ""
@@ -834,6 +886,7 @@ final class PickerState {
     func cancelClose() { closeRequest = nil }
     private func close(_ chat: OpenChat) {
         terminals.close(chat)
+        chatFacts[chat.id] = nil
         if closeRequest == chat.id { closeRequest = nil }
     }
     func setFontSize(_ size: Int) {
@@ -846,6 +899,44 @@ final class PickerState {
             do { try await save { try $0.setFontSize(next) } }
             catch { notice = explain(error, "Could not save the text size.") }
         }
+    }
+    /// Asks macOS which fonts there are. The Settings window does, each time it opens.
+    func listFonts() {
+        Task {
+            // The first look at every installed font takes a moment, so it happens away from the main thread.
+            let found = await Task.detached { TerminalFont.families() }.value
+            if fontFamilies != found { fontFamilies = found }
+        }
+    }
+    /// The font of every chat's terminal. `TerminalFont.system` is the one macOS brings.
+    func setFontFamily(_ family: String) {
+        let previous = terminals.fontFamily
+        guard family != previous else { return }
+        terminals.setFontFamily(family)
+        fontSaves += 1
+        enqueue { [self] in
+            defer { fontSaves -= 1 }
+            do { try await save { try $0.setFontFamily(family) }; settingsNotice = "" }
+            catch {
+                terminals.setFontFamily(previous)
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+    }
+    func setStatusBar(_ on: Bool) {
+        let previous = statusBar
+        guard on != previous else { return }
+        statusBar = on
+        barSaves += 1
+        enqueue { [self] in
+            defer { barSaves -= 1 }
+            do { try await save { try $0.setStatusBar(on) }; settingsNotice = "" }
+            catch {
+                statusBar = previous
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+        if on { Task { await observe() } }
     }
 
     // MARK: Commands
@@ -864,7 +955,7 @@ final class PickerState {
         case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
         case .showInFinder: return present && available(target)
         case .editor: return present && available(target) && editor != nil
-        case .openFolder, .terminal, .find, .sidebar, .reload, .settings, .close, .defaultText: return true
+        case .openFolder, .terminal, .find, .sidebar, .statusBar, .reload, .settings, .close, .defaultText: return true
         case .biggerText: return terminals.fontSize < TerminalFont.sizes.upperBound
         case .smallerText: return terminals.fontSize > TerminalFont.sizes.lowerBound
         case .nextChat, .previousChat: return terminals.chats.count > (chat == nil ? 0 : 1)
@@ -888,6 +979,7 @@ final class PickerState {
         case .load where chosen?.loaded == true: "Unload Model"
         case .editor: editor.map { "Open in " + Editor.name($0) } ?? command.title
         case .sidebar where columns == .detailOnly: "Show Sidebar"
+        case .statusBar where !statusBar: "Show Status Bar"
         case .close where terminals.shown != nil: "Close Chat"
         default: command.title
         }
@@ -911,6 +1003,7 @@ final class PickerState {
         case .remove: if let selected { edit(selected, remove: true) }
         case .find: if chat != nil { terminals.find() } else { find() }
         case .sidebar: withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+        case .statusBar: setStatusBar(!statusBar)
         case .reload: reload(); Task { await refresh() }
         case .settings: openSettings()
         case .close: if let chat { requestClose(chat) } else { closeWindow() }

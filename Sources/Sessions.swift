@@ -11,7 +11,8 @@ struct Chat: Identifiable, Equatable {
     var tokens = 0
 
     /// Same units as a model's context window, so the two can be compared at a glance.
-    var size: String {
+    var size: String { Chat.size(tokens) }
+    static func size(_ tokens: Int) -> String {
         if tokens >= 1048576 { return String(format: "%.1fM", Double(tokens) / 1048576) }
         return tokens >= 1024 ? "\(tokens / 1024)K" : "\(tokens)"
     }

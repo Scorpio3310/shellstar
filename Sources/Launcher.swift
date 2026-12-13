@@ -128,7 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var claim: WindowClaim?
     /// Folders this copy was asked to open, for the copy that already has the window.
     private var asked: [String] = []
-    private let state = PickerState()
+    private var watch: NSKeyValueObservation?
+    private var quitting = false
+    private let state = PickerState(quit: { NSApp.terminate(nil) })
     init(forceWindow: Bool) { self.forceWindow = forceWindow }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -141,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The Terminal menu changes the same files while this window waits behind it.
     func applicationDidBecomeActive(_ notification: Notification) {
         guard window != nil else { return }
+        // Whoever comes back to the app sees the chat that is shown.
+        state.terminals.seen()
         state.reload()
         Task { await state.refresh() }
     }
@@ -183,8 +187,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         self.window = window
         state.onAppearanceChange = { NSApp.appearance = $0.style }
         state.openSettings = { [weak self] in self?.showSettings() }
+        state.closeWindow = { [weak self] in self?.window?.performClose(nil) }
+        state.terminals.makeRoom = { [weak self] in self?.makeRoom() }
+        // Open chats follow the app between light and dark, also the ones that are not shown.
+        state.terminals.setTheme(.of(dark: TerminalTheme.isDark(NSApp.effectiveAppearance)))
+        watch = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.state.terminals.setTheme(.of(dark: TerminalTheme.isDark(NSApp.effectiveAppearance)))
+            }
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let main = self.window, let source = event.window else { return event }
+            if source === main, main.attachedSheet == nil,
+               self.state.terminals.intercept(event, responder: main.firstResponder) { return nil }
             // Settings and panels keep their own keys. A sheet takes them while it is up.
             if self.state.screen == .projects {
                 guard source === main, main.attachedSheet == nil else { return event }
@@ -250,6 +265,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard item.action == #selector(run(_:)), let command = Command(rawValue: item.tag) else { return true }
         item.title = state.title(command)
         return state.enabled(command)
+    }
+    /// The first chat needs more room than the list of projects. After that the size is the owner's.
+    private func makeRoom() {
+        let key = "ClaudeOMLXMadeRoomForChats"
+        guard let window, !window.styleMask.contains(.fullScreen), !UserDefaults.standard.bool(forKey: key),
+              let screen = window.screen ?? NSScreen.main else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        let frame = LauncherLayout.roomy(window.frame, within: screen.visibleFrame)
+        guard frame != window.frame else { return }
+        window.setFrame(frame, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+    /// Quit, the window's close button and Escape all end here, so that running chats are asked about once.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if quitting { return .terminateLater }
+        let chats = state.terminals
+        if let question = chats.quitQuestion {
+            let alert = NSAlert()
+            alert.messageText = question
+            alert.informativeText = "Claude Code stops now. Every conversation is saved and can be resumed later."
+            alert.addButton(withTitle: "Quit")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        }
+        guard !chats.chats.isEmpty || chats.busy else { return .terminateNow }
+        // No process that a chat started may outlive the app. Ending them takes two seconds at most.
+        quitting = true
+        Task {
+            await chats.closeAll()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+    /// Closing the window quits the app, so it asks the same question as quitting does.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === window, !state.terminals.chats.isEmpty || state.terminals.busy else { return true }
+        NSApp.terminate(nil)
+        return false
     }
     /// The app is its window. Settings or About left open alone would keep it running with nothing to launch from.
     func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }

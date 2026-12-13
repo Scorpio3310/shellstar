@@ -276,17 +276,24 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    Picker("Open In", selection: Binding(get: { state.terminal }, set: state.setMode)) {
-                        Text("Quick Window").tag(false)
-                        Text("Terminal").tag(true)
+                    Picker("Open Chats In", selection: Binding(get: { state.chatPlace }, set: state.setChatPlace)) {
+                        ForEach(ChatPlace.allCases, id: \.self) { place in
+                            Text(place.name).tag(place)
+                        }
                     }
+                    .help("This Window runs Claude Code beside the project list. Terminal hands the chat to Terminal and quits.")
+                    Picker("Launcher", selection: Binding(get: { state.terminal }, set: state.setMode)) {
+                        Text("Project Window").tag(false)
+                        Text("Terminal Menu").tag(true)
+                    }
+                    .help("What opens when the app starts: this window, or the same list as a menu in Terminal.")
                     Picker("Appearance", selection: Binding(get: { state.appearance }, set: state.setAppearance)) {
                         ForEach(Appearance.allCases, id: \.self) { item in
                             Text(item.name).tag(item)
                         }
                     }
                 } footer: {
-                    Text("Both views share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.")
+                    Text("The window and the Terminal menu share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.")
                 }
                 Section("Context Window") {
                     Text("oMLX manages context automatically. Claude Code uses the smallest limit across the selected models. An estimate can change after loading.")

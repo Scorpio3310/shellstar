@@ -6,6 +6,7 @@ enum Command: Int, CaseIterable {
     case newChat = 1, continueChat, resume, openFolder, terminal
     case changeModel, load, pin, showInFinder, editor, remove
     case find, sidebar, reload, settings
+    case close, biggerText, smallerText, defaultText, nextChat, previousChat
 
     var title: String {
         switch self {
@@ -24,6 +25,12 @@ enum Command: Int, CaseIterable {
         case .sidebar: "Hide Sidebar"
         case .reload: "Reload"
         case .settings: "Settings…"
+        case .close: "Close Window"
+        case .biggerText: "Bigger"
+        case .smallerText: "Smaller"
+        case .defaultText: "Default Text Size"
+        case .nextChat: "Show Next Chat"
+        case .previousChat: "Show Previous Chat"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -40,6 +47,14 @@ enum Command: Int, CaseIterable {
         case .sidebar: ("s", [.command, .control])
         case .reload: ("r", .command)
         case .settings: (",", .command)
+        // Closes the shown chat, and the window when a project is shown.
+        case .close: ("w", .command)
+        case .biggerText: ("+", .command)
+        case .smallerText: ("-", .command)
+        case .defaultText: ("0", .command)
+        // Arrow keys, because the chats are a column, and because [ and ] need Option on many keyboards.
+        case .nextChat: (String(UnicodeScalar(NSDownArrowFunctionKey)!), [.command, .option])
+        case .previousChat: (String(UnicodeScalar(NSUpArrowFunctionKey)!), [.command, .option])
         case .terminal, .showInFinder, .editor, .remove: nil
         }
     }
@@ -86,7 +101,7 @@ enum MainMenu {
         file.addItem(.separator())
         add(.openFolder, .terminal, to: file)
         file.addItem(.separator())
-        standard("Close Window", #selector(NSWindow.performClose(_:)), "w", to: file)
+        add(.close, to: file)
 
         let edit = menu("Edit")
         standard("Undo", Selector(("undo:")), "z", to: edit)
@@ -103,6 +118,9 @@ enum MainMenu {
         add(.sidebar, to: view)
         standard("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control], to: view)
         view.addItem(.separator())
+        // The text of the built-in terminal.
+        add(.biggerText, .smallerText, .defaultText, to: view)
+        view.addItem(.separator())
         add(.reload, to: view)
 
         let project = menu("Project")
@@ -115,6 +133,8 @@ enum MainMenu {
         let windows = menu("Window")
         standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", to: windows)
         standard("Zoom", #selector(NSWindow.performZoom(_:)), to: windows)
+        windows.addItem(.separator())
+        add(.nextChat, .previousChat, to: windows)
         windows.addItem(.separator())
         standard("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), to: windows)
 

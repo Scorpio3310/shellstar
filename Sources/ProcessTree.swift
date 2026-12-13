@@ -1,0 +1,126 @@
+import Foundation
+
+/// One process as the kernel lists it. The start time tells it from a later process with the same number.
+struct ProcessEntry: Hashable, Sendable {
+    let pid: pid_t
+    let parent: pid_t
+    let group: pid_t
+    let started: Int64
+    let zombie: Bool
+
+    fileprivate init(_ info: kinfo_proc) {
+        pid = info.kp_proc.p_pid
+        parent = info.kp_eproc.e_ppid
+        group = info.kp_eproc.e_pgid
+        started = Int64(info.kp_proc.p_starttime.tv_sec) * 1_000_000 + Int64(info.kp_proc.p_starttime.tv_usec)
+        zombie = info.kp_proc.p_stat == SZOMB
+    }
+    init(pid: pid_t, parent: pid_t, group: pid_t, started: Int64 = 0, zombie: Bool = false) {
+        self.pid = pid; self.parent = parent; self.group = group; self.started = started; self.zombie = zombie
+    }
+    /// The same process, whatever has become of it since.
+    static func == (a: ProcessEntry, b: ProcessEntry) -> Bool { a.pid == b.pid && a.started == b.started }
+    func hash(into hasher: inout Hasher) { hasher.combine(pid); hasher.combine(started) }
+}
+
+/// Finds and ends everything a chat started. SwiftTerm ends one process, the shell. The launcher
+/// script, the tool and whatever the tool started are separate processes, and none may outlive the app.
+enum ProcessTree {
+    private static func read(_ name: [Int32]) -> [ProcessEntry] {
+        var name = name, size = 0
+        guard sysctl(&name, UInt32(name.count), nil, &size, nil, 0) == 0, size > 0 else { return [] }
+        // Processes can start between the two calls, so there is room for some more.
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var list = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 64)
+        size = list.count * stride
+        guard sysctl(&name, UInt32(name.count), &list, &size, nil, 0) == 0 else { return [] }
+        return list.prefix(size / stride).map(ProcessEntry.init)
+    }
+    static func table() -> [ProcessEntry] { read([CTL_KERN, KERN_PROC, KERN_PROC_ALL]) }
+    static func entry(_ pid: pid_t) -> ProcessEntry? {
+        guard pid > 1 else { return nil }
+        return read([CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]).first { $0.pid == pid }
+    }
+    /// Whether this very process still runs. One that has exited and waits to be collected does not.
+    static func alive(_ entry: ProcessEntry) -> Bool {
+        guard let now = ProcessTree.entry(entry.pid) else { return false }
+        return now.started == entry.started && !now.zombie
+    }
+    /// What belongs to the chat whose shell is `leader`: its process group, its session (job control
+    /// puts background work into groups of its own), and everything any of those started.
+    /// A process that left the session and whose parent has gone cannot be found, and is not.
+    static func members(of leader: pid_t, in table: [ProcessEntry],
+                        session: (pid_t) -> pid_t = { getsid($0) }) -> [ProcessEntry] {
+        guard leader > 1 else { return [] }
+        var found = Set(table.filter { $0.pid == leader || $0.group == leader || session($0.pid) == leader }.map(\.pid))
+        return descendants(of: &found, in: table)
+    }
+    /// The given processes, as far as they still run, and everything they started.
+    static func survivors(of entries: [ProcessEntry], in table: [ProcessEntry]) -> [ProcessEntry] {
+        let known = Set(table)
+        var found = Set(entries.filter(known.contains).map(\.pid))
+        return descendants(of: &found, in: table)
+    }
+    private static func descendants(of found: inout Set<pid_t>, in table: [ProcessEntry]) -> [ProcessEntry] {
+        var grew = true
+        while grew {
+            grew = false
+            for entry in table where found.contains(entry.parent) && found.insert(entry.pid).inserted { grew = true }
+        }
+        // Never this app, and never launchd or the kernel.
+        let own = getpid()
+        return table.filter { found.contains($0.pid) && $0.pid > 1 && $0.pid != own && !$0.zombie }
+    }
+
+    /// What `end` is asked to end: chats whose shell still runs, and what earlier chats left behind.
+    struct Targets: Sendable {
+        var leaders: [ProcessEntry] = []
+        var leftovers: [ProcessEntry] = []
+        var isEmpty: Bool { leaders.isEmpty && leftovers.isEmpty }
+    }
+    private static func collect(_ targets: Targets) -> [ProcessEntry] {
+        let table = table()
+        var result: [ProcessEntry] = []
+        // A group and a session are named after the shell. While the shell is listed, even as one that
+        // has exited, its number cannot go to another process, so the name is safe to search by.
+        for leader in targets.leaders where table.contains(leader) { result += members(of: leader.pid, in: table) }
+        result += survivors(of: targets.leftovers, in: table)
+        var seen = Set<pid_t>()
+        return result.filter { seen.insert($0.pid).inserted }
+    }
+    private static func signal(_ entries: [ProcessEntry], _ signal: Int32) {
+        // The start time was read a moment ago, so the number still stands for the same process.
+        for entry in entries where alive(entry) { kill(entry.pid, signal) }
+    }
+    /// Asks everything to end as a closing terminal does, then asks again, and after `grace` no longer asks.
+    /// Returns what is still running, which is nothing unless the kernel refuses.
+    @concurrent @discardableResult
+    static func end(_ targets: Targets, grace: Duration = .seconds(2)) async -> [ProcessEntry] {
+        guard !targets.isEmpty else { return [] }
+        let clock = ContinuousClock(), began = clock.now
+        var known = collect(targets)
+        // A stopped process acts on a signal only once it continues.
+        signal(known, SIGHUP)
+        signal(known, SIGCONT)
+        var asked = false
+        while !known.isEmpty && clock.now - began < grace {
+            try? await Task.sleep(for: .milliseconds(40))
+            // What was found before still counts: a process whose parent just went is no longer in the tree.
+            let fresh = collect(targets)
+            known = (known + fresh.filter { !known.contains($0) }).filter(alive)
+            if !asked && clock.now - began >= grace / 2 {
+                asked = true
+                signal(known, SIGTERM)
+            }
+        }
+        guard !known.isEmpty else { return [] }
+        signal(known, SIGKILL)
+        for _ in 0 ..< 50 where known.contains(where: alive) {
+            try? await Task.sleep(for: .milliseconds(20))
+            let fresh = collect(targets).filter { !known.contains($0) }
+            signal(fresh, SIGKILL)
+            known += fresh
+        }
+        return known.filter(alive)
+    }
+}

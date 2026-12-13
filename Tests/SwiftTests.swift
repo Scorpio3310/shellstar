@@ -1235,7 +1235,8 @@ struct Tests {
         let notes = root.appendingPathComponent("bin/notes").path, link = root.appendingPathComponent("bin/link").path
         try fm.createSymbolicLink(atPath: link, withDestinationPath: "/usr/bin/git")
         let record = root.appendingPathComponent("bin/arguments").path
-        let three = try script("three", "printf '%s\\n' \"$@\" > '\(record)'\nprintf ' M a.swift\\n?? b.swift\\nR  c -> d\\n'")
+        let three = try script("three", "printf '%s\\n' \"$@\" \"lazy=$GIT_NO_LAZY_FETCH prompt=$GIT_TERMINAL_PROMPT\" > '\(record)'\n"
+                               + "printf ' M a.swift\\n?? b.swift\\nR  c -> d\\n'")
         check(!Git.candidates.contains("/usr/bin/git") && Git.candidates.allSatisfy { $0.hasPrefix("/") && $0.hasSuffix("/bin/git") }
               && Git.candidates.contains("/Library/Developer/CommandLineTools/usr/bin/git") && Git.candidates.contains("/opt/homebrew/bin/git"),
               "/usr/bin/git is never asked: the Command Line Tools, Xcode and Homebrew are looked in directly")
@@ -1245,7 +1246,9 @@ struct Tests {
         let repo = root.appendingPathComponent("repo").path
         let counted = await Git.changes(repo, tool: three)
         let arguments = (try? String(contentsOfFile: record, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
-        check(counted == 3 && arguments == ["-C", repo, "-c", "core.fsmonitor=false", "--no-optional-locks", "status", "--porcelain", "--", "."],
+        check(counted == 3 && arguments == ["-C", repo, "-c", "core.fsmonitor=false", "--no-optional-locks",
+                                            "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "status", "--porcelain", "--", ".",
+                                            "lazy=1 prompt=0"],
               "Changes are the lines of git status, asked for this folder, with the repository's own helper programs switched off")
         let clean = try script("clean", "exit 0"), failing = try script("failing", "echo ' M a.swift'; exit 128")
         let many = try script("many", "yes ' M Sources/a-file-with-a-rather-long-name.swift' | head -n 40000")
@@ -1278,6 +1281,33 @@ struct Tests {
                   && Git.repository(made.path + "/docs") == Repository(branch: "trunk"), "A repository made by the git on this Mac is read the same way")
             counts = [await Git.changes(made.path), await Git.changes(made.path + "/docs")]
             check(counts == [3, 1], "That git counts two new files and a new folder, and inside the folder only what is there")
+            // A repository can name programs in its config: one that watches files, one that filters their
+            // contents. Counting the changes of a folder that was just dropped on the window must run neither.
+            let marker = root.appendingPathComponent("bin/ran").path
+            let probe = try script("probe", "echo ran >> '\(marker)'\ncat")
+            func git(_ arguments: String...) -> Bool {
+                let task = Process()
+                task.executableURL = URL(fileURLWithPath: real)
+                task.arguments = ["-C", made.path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                  "-c", "commit.gpgsign=false"] + arguments
+                // The owner's own git settings stay out of it.
+                task.environment = ["HOME": root.path, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "PATH": "/usr/bin:/bin"]
+                task.standardOutput = FileHandle.nullDevice
+                task.standardError = FileHandle.nullDevice
+                do { try task.run() } catch { return false }
+                task.waitUntilExit()
+                return task.terminationStatus == 0
+            }
+            try "*.txt filter=probe\n".write(to: made.appendingPathComponent(".gitattributes"), atomically: true, encoding: .utf8)
+            let prepared = git("add", ".") && git("commit", "-q", "-m", "one")
+                && git("config", "filter.probe.clean", "'\(probe)'") && git("config", "core.fsmonitor", "'\(probe)'")
+            // The same size as before, so that only the contents can tell git the file has changed.
+            try "y".write(to: made.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+            let after = await Git.changes(made.path)
+            check(prepared && after == 1 && !fm.fileExists(atPath: marker),
+                  "A changed file is counted without running the programs the repository's config names")
+            check(git("status", "--porcelain") && fm.fileExists(atPath: marker),
+                  "Those programs do run for a plain git status, so the check above would notice")
         } else {
             print("SKIP  No git on this Mac: the count against a real repository was not checked")
         }

@@ -77,16 +77,23 @@ enum Git {
         }
     }
 
+    /// The tree with nothing in it, which every repository knows without storing it.
+    static let emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
     /// How many files in a folder have uncommitted changes. Nil when there is no git, when git refuses
     /// the repository, or when it has not answered in time: a huge repository can take longer than this is worth.
     @concurrent static func changes(_ path: String, tool: String? = Git.tool(), patience: Duration = .seconds(5)) async -> Int? {
         guard let tool else { return nil }
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: tool)
-        // A repository's config can name a program for git to run while it looks for changes.
-        // The folder may be one that was only just dropped on the window, so that is switched off.
-        process.arguments = ["-C", path, "-c", "core.fsmonitor=false", "--no-optional-locks",
+        // A repository's config can name programs for git to run while it looks for changes: a file
+        // watcher, filters for the files' contents, a transport for objects it lacks. The folder may be
+        // one that was only just dropped on the window, so none of them is run. The filters go with the
+        // attributes, which are read from the empty tree instead of the folder.
+        process.arguments = ["-C", path, "-c", "core.fsmonitor=false", "--no-optional-locks", "--attr-source=" + emptyTree,
                              "status", "--porcelain", "--", "."]
+        process.environment = env.filter { !$0.key.hasPrefix("GIT_") }
+            .merging(["GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"]) { $1 }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -104,12 +111,23 @@ enum Git {
             drained.signal()
         }
         let deadline = ContinuousClock.now + patience
+        var stopped: ContinuousClock.Instant?
+        // Foundation notices the exit on a queue of its own, so this can be asked from whichever thread
+        // the task resumes on. `waitUntilExit` cannot: it waits on the thread that started git.
         while process.isRunning {
-            // The project on show may have changed while git was working.
-            if Task.isCancelled || ContinuousClock.now >= deadline { process.terminate(); break }
-            try? await Task.sleep(for: .milliseconds(20))
+            let now = ContinuousClock.now
+            if let stopped {
+                // git goes at once when it is told to. Whatever does not is not asked twice.
+                if now >= stopped + .seconds(1) { kill(process.processIdentifier, SIGKILL) }
+                usleep(5_000)
+            } else if Task.isCancelled || now >= deadline {
+                // The project on show may have changed while git was working.
+                process.terminate()
+                stopped = now
+            } else {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
-        process.waitUntilExit()
         // The reader ends when git closes the pipe, which it has done by now unless it left something behind.
         let complete = { drained.wait(timeout: .now() + 1) == .success }()
         guard complete, process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }

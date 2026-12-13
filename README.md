@@ -29,6 +29,8 @@ It is a launcher. oMLX runs the models and Claude Code does the work. This app o
 
 Download `Claude-oMLX-<version>.dmg` from the [Releases](https://github.com/Scorpio3310/claude-omlx-launcher/releases) page, open it and drag **Claude oMLX** to Applications. A release is signed with a Developer ID and notarized by Apple, so it opens without a warning from Gatekeeper.
 
+![The window of the disk image: Claude oMLX, an arrow and the Applications folder](docs/images/disk-image.png)
+
 ### Build it yourself
 
 ```bash

@@ -1,6 +1,98 @@
 import SwiftUI
 import AppKit
 import Synchronization
+import Network
+import SQLite3
+
+/// A value that the stand-ins, which run on other threads, can read and change.
+final class Shared<Value: Sendable>: Sendable {
+    private let value: Mutex<Value>
+    init(_ value: Value) { self.value = Mutex(value) }
+    func get() -> Value { value.withLock { $0 } }
+    func set(_ new: Value) { value.withLock { $0 = new } }
+    func update(_ change: (inout Value) -> Void) { value.withLock { change(&$0) } }
+}
+
+/// A stand-in for oMLX on a loopback port of its own. It records what it is asked and answers from a script.
+final class StubServer: Sendable {
+    let asked = Mutex<[String]>([])
+    let answers = Mutex<[String: (Int, String)]>([:])
+    /// Seconds an answer is held back, by request.
+    let delays = Mutex<[String: Double]>([:])
+    private let listener: NWListener
+    var port: Int { Int(listener.port?.rawValue ?? 0) }
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { [unowned self] connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+                let lines = String(decoding: data ?? Data(), as: UTF8.self).components(separatedBy: "\r\n")
+                let request = lines[0].split(separator: " ").prefix(2).joined(separator: " ")
+                let key = lines.first { $0.lowercased().hasPrefix("authorization:") } ?? ""
+                self.asked.withLock { $0.append(request + (key.isEmpty ? "" : " | " + key)) }
+                let (code, body) = self.answers.withLock { $0[request] } ?? (404, #"{"detail":"Not Found"}"#)
+                let elsewhere = code == 307 ? "Location: http://127.0.0.1:\(self.port)/elsewhere\r\n" : ""
+                let head = "HTTP/1.1 \(code) Stub\r\nContent-Type: application/json\r\n\(elsewhere)"
+                    + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                DispatchQueue.global().asyncAfter(deadline: .now() + (self.delays.withLock { $0[request] } ?? 0)) {
+                    connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
+                }
+            }
+        }
+        listener.start(queue: .global())
+        ready.wait()
+    }
+    func stop() { listener.cancel() }
+}
+
+/// What a window under test takes for oMLX: a model list that changes as models are loaded and unloaded.
+final class FakeServer: Sendable {
+    let catalog: Mutex<Catalog>
+    let calls = Mutex<[String]>([])
+    /// What the next loads and unloads answer. When it is empty they work.
+    let script = Mutex<[Outcome]>([])
+    let active = Mutex<Int?>(0)
+    /// A load waits while this is true, as a real one does for minutes.
+    let held = Mutex(false)
+    /// A model that was asked to go behind a 202, and how many more answers still list it as loaded.
+    let leaving = Mutex<(id: String, answers: Int)?>(nil)
+    init(_ catalog: Catalog) { self.catalog = Mutex(catalog) }
+
+    func fetch() -> Catalog {
+        if let gone = leaving.withLock({ state -> String? in
+            guard let now = state else { return nil }
+            state = now.answers > 0 ? (now.id, now.answers - 1) : nil
+            return now.answers > 0 ? nil : now.id
+        }) { catalog.withLock { $0.mark(gone, loaded: false) } }
+        return catalog.withLock { $0 }
+    }
+    func change(_ change: Catalog.Change, _ id: String) async -> Outcome {
+        calls.withLock { $0.append("\(change.rawValue) \(id)") }
+        while held.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+        let outcome = script.withLock { $0.isEmpty ? .done : $0.removeFirst() }
+        if outcome == .done {
+            catalog.withLock { list in
+                list.mark(id, loaded: change == .load)
+                guard change == .load, let index = list.models.firstIndex(where: { $0.id == id }) else { return }
+                list.models[index].estimated = false
+                list.models[index].footprint = list.models[index].size
+            }
+        }
+        return outcome
+    }
+    func services(_ base: Services) -> Services {
+        var services = base
+        services.load = { await self.change(.load, $0) }
+        services.unload = { await self.change(.unload, $0) }
+        services.activity = { self.active.withLock { $0 } }
+        return services
+    }
+}
 
 @main
 @MainActor
@@ -10,18 +102,37 @@ struct Tests {
         print("PASS  \(label)")
     }
 
+    nonisolated static let gigabyte = 1073741824
     nonisolated static let large = "Qwen4-35B-A3B-oQ6e-mtp", medium = "Qwen3.8-27B-oQ4e-mtp"
     nonisolated static let list = Data(#"""
-    {"models":[
-      {"id":"Qwen4-35B-A3B-oQ6e-mtp","model_type":"llm","loaded":true,"max_context_window":1048576},
-      {"id":"Qwen3.8-27B-oQ4e-mtp","model_alias":"smaller","model_type":"vlm","loaded":true,"max_context_window":262144},
-      {"id":"Qwen4-35B-A3B-Dflash2","model_type":"llm","max_context_window":1048576},
-      {"id":"mini","model_type":"llm","max_context_window":16384},
+    {"final_ceiling":51539607552,"current_model_memory":44023414784,"load_seconds_per_gb_estimate":2.5,"models":[
+      {"id":"Qwen4-35B-A3B-oQ6e-mtp","model_type":"llm","loaded":true,"max_context_window":1048576,"estimated_size":24696061952,"actual_size":25769803776},
+      {"id":"Qwen3.8-27B-oQ4e-mtp","model_alias":"smaller","model_type":"vlm","loaded":true,"max_context_window":262144,"estimated_size":17179869184,"actual_size":18253611008},
+      {"id":"Qwen4-35B-A3B-Dflash2","model_type":"llm","max_context_window":1048576,"estimated_size":16106127360},
+      {"id":"mini","model_type":"llm","max_context_window":16384,"estimated_size":2147483648},
       {"id":"embedding","model_type":"embedding"},
       {"id":"helper","is_helper":true},
       {"id":"hidden","is_hidden":true}
     ]}
     """#.utf8)
+    /// The same route with the memory figures of oMLX 0.8.6: a limit of 48 GB, 22 GB of it in use.
+    nonisolated static let memory = Data(#"""
+    {"final_ceiling":51539607552,"current_model_memory":23622320128,"load_seconds_per_gb_estimate":2.5,"models":[
+      {"id":"big","model_type":"llm","loaded":true,"max_context_window":262144,"estimated_size":21474836480,"actual_size":23622320128,"pinned":false},
+      {"id":"idle","model_type":"llm","loaded":false,"max_context_window":262144,"estimated_size":19756849561,"resident_estimated_size":16106127360,"actual_size":null,"loading_started_at":null},
+      {"id":"huge","model_type":"llm","loaded":false,"max_context_window":262144,"estimated_size":64424509440},
+      {"id":"warming","model_type":"llm","loaded":false,"is_loading":true,"loading_started_at":1000.5,"max_context_window":262144,"estimated_size":8589934592},
+      {"id":"odd","model_type":"llm","max_context_window":262144,"estimated_size":"large","actual_size":-4},
+      {"id":"tiny","model_type":"llm","loaded":true,"max_context_window":16384,"estimated_size":1073741824,"actual_size":1073741824},
+      {"id":"small","model_type":"llm","max_context_window":16384,"estimated_size":1073741824}
+    ]}
+    """#.utf8)
+    /// Stand-ins for everything outside the process. A check that needs one of them replaces it,
+    /// so no check can load a model, run git on a project or open an editor on this Mac.
+    nonisolated static let inert = Services(
+        load: { _ in fatalError("Unexpected load") }, unload: { _ in fatalError("Unexpected unload") },
+        activity: { fatalError("Unexpected status request") }, repository: { _ in nil }, changes: { _ in nil },
+        editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { [:] })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -37,8 +148,13 @@ struct Tests {
     ]
 
     static func main() throws {
-        let temp = fm.temporaryDirectory.appendingPathComponent("ocl-test-" + UUID().uuidString)
-        try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("ocl-test-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
+        // Before anything reads the environment: should a check ever fall through to the real requests,
+        // they find settings without a key that point at a port nothing listens on, not at the oMLX on this Mac.
+        let nowhere = temp.appendingPathComponent("no-omlx.json")
+        try Data(#"{"server":{"host":"127.0.0.1","port":1}}"#.utf8).write(to: nowhere)
+        setenv("OCL_OMLX_SETTINGS", nowhere.path, 1)
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))
@@ -57,9 +173,15 @@ struct Tests {
     static func render(_ store: Store) throws {
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         _ = NSApplication.shared
+        var services = inert
+        // The first project is in a repository with three changed files. The others are plain folders.
+        services.repository = { $0.hasSuffix("/claude-omlx-launcher") ? Repository(branch: "main") : nil }
+        services.changes = { _ in 3 }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
-                                chats: { _ in sample }, fetch: { _ in fatalError("Unexpected request during render") })
+                                chats: { _ in sample }, fetch: { _ in fatalError("Unexpected request during render") },
+                                services: services)
         state.catalog = result
+        state.speeds = [large: Speed(generation: 42.4, prompt: 510), medium: Speed(generation: 61)]
         let stamp = Int(Date().timeIntervalSince1970)
         state.projects = ["claude-omlx-launcher", "design-system", "coffee-store", "studio-site"].enumerated().map {
             Project(path: home + "/Sites/" + $0.element, time: stamp - [120,2040,7200,172800][$0.offset], pinned: $0.offset < 1)
@@ -105,6 +227,12 @@ struct Tests {
             if name.hasPrefix("Models") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }, "Model search field · " + name)
             }
+            if name.hasPrefix("Projects"), let model = state.chosen {
+                // The row's button gives way to a spinner while the model is on its way in, and only then.
+                check(controls.contains { $0 is NSProgressIndicator } == state.loading(model),
+                      "Model Status shows a spinner only while the model loads · " + name)
+                check(state.repository?.summary == "main · 3 changed files", "The branch and its changes are in the header · " + name)
+            }
             if name.hasPrefix("Chats") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
                       && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == sample.count,
@@ -149,6 +277,7 @@ struct Tests {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
             }
         }
+        let unloaded = "Qwen4-35B-A3B-Dflash2"
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let suffix = scheme == .light ? "Light" : "Dark"
             let appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
@@ -158,8 +287,21 @@ struct Tests {
                 let compact = size == LauncherLayout.minimum
                 try render(PickerView(state: state), "Projects-" + suffix + (compact ? "-Small" : ""), size, appearance)
             }
+            // The states of the Model Status row: on disk with a Load button, loading with an estimate,
+            // and too large for the limit, which is the longest line and so is drawn in the small window.
+            state.saved[state.path] = unloaded
+            try render(PickerView(state: state), "Projects-" + suffix + "-OnDisk", LauncherLayout.standard, appearance)
+            let index = state.catalog.models.firstIndex { $0.id == unloaded }!
+            state.catalog.models[index].size = 60 * gigabyte
+            try render(PickerView(state: state), "Projects-" + suffix + "-TooLarge-Small", LauncherLayout.minimum, appearance)
+            state.catalog.models[index].size = 15 * gigabyte
+            state.catalog.models[index].loading = true
+            state.apply(state.catalog)
+            try render(PickerView(state: state), "Projects-" + suffix + "-Loading-Small", LauncherLayout.minimum, appearance)
             state.show(.models)
             try render(ModelBrowser(state: state), "Models-" + suffix, CGSize(width: 520, height: 384), appearance)
+            state.catalog.models[index].loading = false
+            state.saved[state.path] = large
             state.show(.chats)
             try render(ChatBrowser(state: state), "Chats-" + suffix, CGSize(width: 560, height: 420), appearance)
             state.show(.projects)
@@ -217,7 +359,8 @@ struct Tests {
         close(silent)
         check(await Catalog.fetch("claude", settings: local).state == .offline, "A refused connection is offline")
         let quiet = PickerState(store: Store(temp.appendingPathComponent("quiet")), handoff: { _ in }, chats: { _ in [] },
-                                fetch: { _ in replies.withLock { $0.isEmpty ? Catalog(state: .timeout) : $0.removeFirst() } })
+                                fetch: { _ in replies.withLock { $0.isEmpty ? Catalog(state: .timeout) : $0.removeFirst() } },
+                                services: inert)
         await quiet.refresh()
         check(quiet.catalog.state == .timeout && quiet.status == "oMLX is not responding", "A first check that times out says so")
         replies.withLock { $0 = [result] }
@@ -262,7 +405,7 @@ struct Tests {
         try garbage.write(to: broken.file(Store.models))
         try "5\t\(one)\n".write(to: broken.file("recent-folders"), atomically: true, encoding: .utf8)
         check(broken.assignments().isEmpty && broken.savedModels() == nil, "A damaged model file counts as empty")
-        let recovering = PickerState(store: broken, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in result })
+        let recovering = PickerState(store: broken, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in result }, services: inert)
         recovering.reload()
         check(recovering.projects.map(\.path) == [one] && recovering.path == one && recovering.saved.isEmpty
               && recovering.notice.contains("saved models"), "The project list still loads, and says the models could not be read")
@@ -348,7 +491,16 @@ struct Tests {
 
         var commands: [[String]] = []
         // The catalog is handed in, so no check here can reach the real oMLX or its settings.
-        let picker = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result })
+        // Zed stands for the one editor that is installed, and opening it only writes down what was asked.
+        let opened = Shared<[[String]]>([]), editorWorks = Shared(true)
+        var around = inert
+        around.editor = { Editor.choose($0, installed: { $0 == "Zed" }) }
+        around.open = { path, editor in
+            opened.update { $0.append([path, editor]) }
+            return editorWorks.get()
+        }
+        let picker = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+                                 services: around)
         let project = temp.appendingPathComponent("Demo")
         try fm.createDirectory(at: project, withIntermediateDirectories:false)
         picker.catalog = result
@@ -565,7 +717,8 @@ struct Tests {
             do { try impatient.setTerminal(true) } catch LauncherError.locked { refused = true } catch {}
         }
         check(refused && waited >= .milliseconds(300) && waited < .seconds(2) && !store.terminal, "A lock held elsewhere is given up on after a bounded wait")
-        let blocked = PickerState(store: impatient, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result })
+        let blocked = PickerState(store: impatient, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+                                  services: inert)
         blocked.catalog = result
         blocked.choose(project.path)
         let returned = clock.measure { blocked.pickModel(large); blocked.setMode(true); blocked.edit(Project(path: project.path), remove: false) }
@@ -626,9 +779,13 @@ struct Tests {
               && shortcut("Close Window") == "⌘W" && shortcut("Find") == "⌘F" && shortcut("Quit Claude oMLX") == "⌘Q"
               && shortcut("Minimize") == "⌘M" && shortcut("Hide Sidebar") == "⌃⌘S" && shortcut("Undo") == "⌘Z",
               "Standard commands have their standard shortcuts")
-        check(["About Claude oMLX", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Change Model…", "Pin", "Show in Finder",
-               "Remove from History", "Reload", "Hide Others", "Zoom", "Bring All to Front", "Enter Full Screen"]
+        check(["About Claude oMLX", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Change Model…", "Load Model", "Pin",
+               "Show in Finder", "Open in Editor", "Remove from History", "Reload", "Hide Others", "Zoom", "Bring All to Front",
+               "Enter Full Screen"]
             .allSatisfy { title in items.contains { $0.title == title } }, "Window commands have menu items")
+        let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
+        check(projectMenu.prefix(2) == ["Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
+              && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
 
         picker.select(Project(path: project.path))
         check(Command.allCases.allSatisfy(picker.enabled), "With a project, a model and oMLX, every command is enabled")
@@ -648,7 +805,8 @@ struct Tests {
               && picker.title(.newChat) == "Launch codex", "Continue and Resume belong to Claude Code")
         picker.tool = "claude"
         picker.search = "no such project"
-        check(picker.selected == nil && !([.newChat, .changeModel, .pin, .showInFinder, .remove] as [Command]).contains(where: picker.enabled)
+        check(picker.selected == nil
+              && !([.newChat, .changeModel, .load, .pin, .showInFinder, .editor, .remove] as [Command]).contains(where: picker.enabled)
               && picker.enabled(.openFolder), "Without a project only Open Folder and the window commands remain")
         picker.search = ""
         picker.select(Project(path: project.path))
@@ -694,5 +852,572 @@ struct Tests {
         await send("u")
         check(picker.projects.contains { $0.path == other.path } && !picker.undoManager.canUndo && picker.notice.isEmpty,
               "U restores it too, and leaves nothing to undo twice")
+
+        // Open in an editor: the one named in the config, else the first that is installed.
+        check(Editor.choose("Nova", installed: { _ in false }) == "Nova" && Editor.choose("/Apps/My Editor.app", installed: { _ in true })
+              == "/Apps/My Editor.app", "EDITOR_APP from the config wins, installed or not, as it does in the Terminal menu")
+        check(Editor.choose("", installed: { ["Sublime Text", "Zed"].contains($0) }) == "Zed"
+              && Editor.choose(nil, installed: { $0 != "Cursor" }) == "Visual Studio Code"
+              && Editor.choose(nil, installed: { _ in true }) == "Cursor", "Without one, the first installed of the usual editors")
+        check(Editor.choose(nil, installed: { _ in false }) == nil && Editor.choose("-x", installed: { _ in false }) == nil
+              && Editor.choose("bad\u{7}name", installed: { _ in false }) == nil, "No editor, or a name that is not one, is no editor")
+        check(Editor.name("Zed") == "Zed" && Editor.name("/Applications/Visual Studio Code.app") == "Visual Studio Code"
+              && Editor.name(".app") == ".app", "The command is titled with the editor's name, not its path")
+        picker.select(Project(path: project.path))
+        check(picker.editor == "Zed" && picker.title(.editor) == "Open in Zed" && picker.enabled(.editor), "The one installed editor is offered")
+        picker.perform(.editor)
+        await send("e")
+        check(opened.get() == [[project.path, "Zed"], [project.path, "Zed"]] && picker.notice.isEmpty && commands.count == 8,
+              "The menu and the E key open the project in the editor, and start no chat")
+        try "TOOL=\"claude\"\nEDITOR_APP=\"Visual Studio Code\"\n".write(to: store.file("config"), atomically: true, encoding: .utf8)
+        await picker.sync()
+        editorWorks.set(false)
+        await send("e")
+        check(picker.title(.editor) == "Open in Visual Studio Code" && opened.get().last == [project.path, "Visual Studio Code"]
+              && picker.notice.contains("Visual Studio Code") && picker.notice.contains("EDITOR_APP"),
+              "EDITOR_APP is read from the config, and an editor that does not open is named")
+        picker.searching = true
+        await send("e")
+        picker.searching = false
+        picker.show(.models)
+        await send("e")
+        picker.show(.projects)
+        check(opened.get().count == 3, "E typed into a search or over a sheet opens nothing")
+        let bare = PickerState(store: Store(temp.appendingPathComponent("bare")), handoff: { _ in }, chats: { _ in [] },
+                               fetch: { _ in result }, services: inert)
+        bare.catalog = result
+        bare.choose(project.path)
+        bare.perform(.editor)
+        await bare.settled()
+        check(bare.editor == nil && bare.title(.editor) == "Open in Editor" && !bare.enabled(.editor) && bare.enabled(.showInFinder),
+              "Without an editor the command stays in the menu, disabled")
+
+        try await models(temp)
+        try await repositories(temp)
+        try await usage(temp, catalog: result)
+    }
+
+    // MARK: Loading and unloading
+
+    static func models(_ temp: URL) async throws {
+        let gb = gigabyte
+        let parsed = try Catalog.parse(memory, tool: "claude", settings: LocalSettings(), defaultID: "", uptime: 1010.5, now: now)
+        func model(_ id: String) -> Model { parsed.model(id)! }
+        check(parsed.ceiling == 48 * gb && parsed.used == 22 * gb && parsed.loadRate == 2.5,
+              "The memory limit, what is in use and oMLX's own load speed are read")
+        check(model("big").footprint == 22 * gb && model("big").memory == 22 * gb && model("idle").size == 15 * gb
+              && model("idle").footprint == nil && model("idle").memory == 15 * gb,
+              "A loaded model has its live footprint, one on disk what loading it would take")
+        check(parsed.memory(model("big")) == "22 of 48 GB" && parsed.memory(model("idle")) == "needs 15 of 48 GB",
+              "Memory is set against the limit")
+        check(parsed.fits(model("idle")) && !parsed.fits(model("huge")) && parsed.memory(model("huge")) == "needs 60 GB, limit 48 GB",
+              "A model larger than the limit says so before anyone tries to load it")
+        check(model("odd").size == nil && model("odd").footprint == nil && parsed.memory(model("odd")).isEmpty && parsed.fits(model("odd")),
+              "A size that is not a number costs that one figure, not the model list")
+        check(model("warming").loading && model("warming").since == now.addingTimeInterval(-10) && model("idle").since == nil,
+              "A load in progress is dated by oMLX's clock, which counts from the start of this Mac")
+        check(Catalog.started(1000.5, uptime: 900, now: now) == nil && Catalog.started(1.78e9, uptime: 1010, now: now) == nil
+              && Catalog.started(nil, uptime: 1010, now: now) == nil && Catalog.started(10, uptime: 9000, now: now) == nil,
+              "A stamp that cannot be from that clock is not used")
+        check(parsed.loadTime(model("idle")) == 37.5 && parsed.loadTime(model("odd")) == nil, "A usual load time needs a size and a measured speed")
+        var open = parsed
+        open.ceiling = nil
+        open.loadRate = nil
+        check(open.memory(model("idle")) == "needs 15 GB" && open.memory(model("big")) == "22 GB" && open.fits(model("huge"))
+              && open.loadTime(model("idle")) == nil, "Without a limit or a measured speed nothing is made up")
+        let plain = try Catalog.parse(Data(#"{"final_ceiling":0,"models":[{"id":"a","loaded":true,"max_context_window":262144}]}"#.utf8),
+                                      tool: "claude", settings: LocalSettings(), defaultID: "")
+        check(plain.ceiling == nil && plain.used == 0 && plain.loadRate == nil && plain.models[0].memory == nil && plain.models[0].loaded,
+              "An oMLX that reports no memory still lists its models")
+        check(Catalog.bytes(512 << 20) == "512 MB" && Catalog.bytes(19756849561) == "18.4 GB" && Catalog.bytes(48 * gb) == "48 GB"
+              && Catalog.bytes(0) == "0 MB" && Catalog.share(512 << 20, of: 48 * gb) == "512 MB of 48 GB"
+              && Catalog.share(19756849561, of: 48 * gb) == "18.4 of 48 GB", "Memory is written in the units oMLX uses")
+
+        // What oMLX answers to a load or an unload, status by status.
+        func said(_ text: String) -> Data { try! JSONSerialization.data(withJSONObject: ["detail": text]) }
+        check(Catalog.outcome(.load, code: 200, data: Data(#"{"status":"ok","message":"Already loaded: idle"}"#.utf8)) == .done
+              && Catalog.outcome(.unload, code: 200, data: Data(#"{"status":"ok"}"#.utf8)) == .done, "200 means the model is loaded, or gone")
+        check(Catalog.outcome(.unload, code: 202, data: Data(#"{"status":"unloading"}"#.utf8)) == .pending,
+              "202 means oMLX is still stopping replies before the model goes")
+        check(Catalog.outcome(.unload, code: 400, data: said("Model not loaded: idle")) == .done, "400: a model that was not loaded needs no unloading")
+        let refusals = [(404, "Model not found: idle"),
+                        (507, "Model 'huge' (60.00GB) does not fit under the memory ceiling (48.00GB). Free system memory."),
+                        (409, "Model 'idle' is already being loaded"), (500, "Metal ran out of memory")]
+        check(refusals.allSatisfy { Catalog.outcome(.load, code: $0.0, data: said($0.1)) == .failed($0.1) },
+              "A load that is refused is reported in oMLX's own words: 404, 507, 409 and 500")
+        check(Catalog.outcome(.unload, code: 404, data: said("Model not found: idle")) == .failed("Model not found: idle")
+              && Catalog.outcome(.unload, code: 409, data: said("Model still loading: idle")) == .failed("Model still loading: idle"),
+              "So is an unload: 404 and 409")
+        func plainWords(_ change: Catalog.Change, _ code: Int) -> String {
+            if case .failed(let text) = Catalog.outcome(change, code: code, data: Data("<html>oops</html>".utf8)) { return text }
+            return ""
+        }
+        check([404, 409, 500, 503, 507].allSatisfy { !plainWords(.load, $0).isEmpty && !plainWords(.load, $0).contains("oops") }
+              && plainWords(.load, 507).contains("memory") && plainWords(.unload, 500).contains("unload") && plainWords(.load, 202).contains("202"),
+              "An answer without a detail still gets a plain sentence")
+        check(Catalog.outcome(.load, code: 401, data: said("Invalid API key")) == .failed("Check the oMLX API key")
+              && Catalog.outcome(.unload, code: 403, data: Data()) == .failed("Check the oMLX API key"), "A refused key is named as that")
+        check(Catalog.detail(said("  two\n\tlines \u{7} here ")) == "two lines here"
+              && Catalog.detail(said(String(repeating: "x", count: 900)))?.count == 280
+              && Catalog.detail(Data(#"{"detail":[{"msg":"field required"}]}"#.utf8)) == nil && Catalog.detail(said(" ")) == nil,
+              "The detail is shown as one tidy line of bounded length")
+        check(Catalog.activity(Data(#"{"active_requests":1,"waiting_requests":2}"#.utf8)) == 3
+              && Catalog.activity(Data(#"{"active_requests":0,"waiting_requests":0}"#.utf8)) == 0
+              && Catalog.activity(Data(#"{"status":"ok"}"#.utf8)) == nil && Catalog.activity(Data("nope".utf8)) == nil,
+              "Requests being answered and requests in the queue both count, and no answer is not zero")
+
+        // The same over HTTP, against a stand-in on a loopback port of its own.
+        let stub = try StubServer()
+        var local = LocalSettings()
+        local.port = stub.port
+        local.token = "test-key"
+        stub.answers.withLock {
+            $0 = ["GET /health": (200, #"{"status":"healthy","default_model":"big"}"#),
+                  "GET /v1/models/status": (200, String(decoding: memory, as: UTF8.self)),
+                  "GET /api/status": (200, #"{"status":"ok","active_requests":2,"waiting_requests":1,"models_loading":0}"#),
+                  "POST /v1/models/idle/load": (200, #"{"status":"ok","model_id":"idle","message":"Loaded idle"}"#),
+                  "POST /v1/models/huge/load": (507, #"{"detail":"Model 'huge' (60.00GB) does not fit under the memory ceiling (48.00GB)."}"#),
+                  "POST /v1/models/big/unload": (202, #"{"status":"unloading","model_id":"big"}"#),
+                  "POST /v1/models/idle/unload": (400, #"{"detail":"Model not loaded: idle"}"#),
+                  "POST /v1/models/a%2Fb%3Fc%20d%23e/load": (409, #"{"detail":"Model 'a/b?c d#e' is already being loaded"}"#),
+                  "POST /v1/models/moved/load": (307, "{}")]
+        }
+        let fetched = await Catalog.fetch("claude", settings: local)
+        check(fetched.state == .ready && fetched.ceiling == 48 * gb && fetched.model("idle")?.size == 15 * gb
+              && fetched.model("warming")?.loading == true, "The model list arrives with its memory figures")
+        // A load answers only when the model is in memory. Three seconds is longer than any other request may take.
+        stub.delays.withLock { $0 = ["POST /v1/models/idle/load": 3] }
+        check(await Catalog.change(.load, "idle", settings: local) == .done, "A load is waited for, past the time other requests get")
+        check(await Catalog.change(.load, "huge", settings: local)
+              == .failed("Model 'huge' (60.00GB) does not fit under the memory ceiling (48.00GB)."), "507 arrives with oMLX's reason")
+        var answers = [await Catalog.change(.unload, "big", settings: local), await Catalog.change(.unload, "idle", settings: local),
+                       await Catalog.change(.unload, "gone", settings: local)]
+        check(answers == [.pending, .done, .failed("Not Found")], "Unload: 202, 400 and 404 over HTTP")
+        check(await Catalog.change(.load, "a/b?c d#e", settings: local) == .failed("Model 'a/b?c d#e' is already being loaded"),
+              "The model id travels as one percent-encoded path segment")
+        check(await Catalog.activity(settings: local) == 3, "Requests in flight are read from /api/status")
+        var asked = stub.asked.withLock { $0 }
+        check(asked.filter { !$0.hasPrefix("GET /health") }.allSatisfy { $0.hasSuffix("| Authorization: Bearer test-key") }
+              && asked.contains("GET /health") && asked.count == 9, "The key goes with every request except the health check")
+        if case .failed(let text) = await Catalog.change(.load, "moved", settings: local) {
+            check(text.contains("307") && !stub.asked.withLock { $0.contains { $0.contains("/elsewhere") } }, "A redirect is not followed")
+        } else { fatalError("FAILED: A redirect is not followed") }
+        asked = stub.asked.withLock { $0 }
+        var remote = local
+        remote.host = "192.168.1.20"
+        answers = [await Catalog.change(.load, "idle", settings: remote), await Catalog.change(.unload, "idle", settings: remote)]
+        var active = await Catalog.activity(settings: remote)
+        check(answers == [.failed("Use a local oMLX server"), .failed("Use a local oMLX server")] && active == nil
+              && stub.asked.withLock { $0 } == asked, "Nothing is sent to a server that is not on this Mac")
+        var gone = local
+        gone.port = 1
+        answers = [await Catalog.change(.load, "idle", settings: gone), await Catalog.change(.load, "idle", settings: nil)]
+        active = await Catalog.activity(settings: gone)
+        check(answers == [.failed("oMLX offline"), .failed("Check oMLX settings and server response")] && active == nil,
+              "A server that is not there, or settings that cannot be read, are said in the window's own words")
+        stub.stop()
+
+        // The window: what it shows and allows while a model is on its way in or out.
+        let fake = FakeServer(parsed)
+        let folder = temp.appendingPathComponent("Memory")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let window = PickerState(store: Store(temp.appendingPathComponent("memory-settings")), handoff: { _ in }, chats: { _ in [] },
+                                 fetch: { _ in fake.fetch() }, services: fake.services(inert))
+        await window.refresh()
+        window.choose(folder.path)
+        window.pickModel("idle")
+        await window.settled()
+        func current(_ id: String) -> Model { window.catalog.model(id)! }
+        func calls() -> [String] { fake.calls.withLock { $0 } }
+        func press(_ letter: String) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                         characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 0)!
+            _ = window.key(event)
+        }
+        check(window.facts(current("idle")) == ["On disk", "needs 15 of 48 GB"] && window.facts(current("big")) == ["Loaded", "22 of 48 GB"]
+              && window.facts(current("huge")) == ["Too large", "needs 60 GB, limit 48 GB"] && window.facts(current("odd")) == ["On disk"]
+              && window.facts(current("tiny")).first == "Unavailable", "The status row says where the model is and what it takes")
+        var crowded = window.catalog
+        crowded.used = 40 * gb
+        window.apply(crowded)
+        check(window.explanation(current("idle")).contains("Needs about 15 GB") && window.explanation(current("idle")).contains("40 GB in use")
+              && window.explanation(current("idle")).contains("unload another model") && window.explanation(current("big")).contains("Uses 22 GB"),
+              "Its tooltip adds what is in use, and that a load may push another model out")
+        await window.refresh()
+        check(window.enabled(.load) && window.title(.load) == "Load Model" && window.canChange(current("idle"))
+              && !window.canChange(current("warming")) && !window.canChange(current("small")) && window.canChange(current("tiny"))
+              && !window.explanation(current("idle")).contains("unload another"),
+              "Load applies to a model on disk. One that is loading is left alone, and one too small for Claude Code can only be unloaded")
+
+        // A load that takes a while.
+        fake.held.withLock { $0 = true }
+        window.perform(.load)
+        check(window.transitions["idle"] == .loading && window.loading(current("idle")) && !window.canChange(current("idle"))
+              && !window.enabled(.load) && window.progress(current("idle")) == "Loading… about 40 s left",
+              "While it loads the row says so, with an estimate from oMLX's own measurements, and offers nothing")
+        window.perform(.load)
+        window.toggleLoaded("idle")
+        press("l")
+        try await Task.sleep(for: .milliseconds(60))
+        check(calls() == ["load idle"] && window.enabled(.newChat) && window.transitions["idle"] == .loading,
+              "A second request for the same model is ignored, and a chat can still be started")
+        fake.held.withLock { $0 = false }
+        await window.settled()
+        check(window.chosen?.loaded == true && window.chosen?.estimated == false && window.transitions.isEmpty
+              && window.title(.load) == "Unload Model" && window.facts(current("idle")) == ["Loaded", "15 of 48 GB"] && window.notice.isEmpty,
+              "Once it is loaded the row offers Unload, and the context window is no longer an estimate")
+        for (code, words) in refusals {
+            fake.script.withLock { $0 = [Catalog.outcome(.load, code: code, data: said(words))] }
+            window.toggleLoaded("huge")
+            await window.settled()
+            check(window.notice == words && window.transitions.isEmpty && !current("huge").loaded && window.canChange(current("huge")),
+                  "A load refused with \(code) shows oMLX's reason and leaves the model as it was")
+        }
+
+        // Unloading stops replies in flight, so it asks first when there are any.
+        window.perform(.load)
+        await window.settled()
+        check(calls().last == "unload idle" && window.unloadRequest == nil && window.chosen?.loaded == false
+              && window.title(.load) == "Load Model" && window.notice.isEmpty, "With nothing in flight, Unload unloads without asking")
+        window.perform(.load)
+        await window.settled()
+        fake.active.withLock { $0 = 2 }
+        window.perform(.load)
+        await window.settled()
+        check(window.unloadRequest == UnloadRequest(id: "idle", active: 2) && window.unloadRequest?.message.contains("2 requests") == true
+              && window.unloadRequest?.message.contains("Claude Code session") == true && window.transitions["idle"] == .checking
+              && !window.canChange(current("idle")) && calls().last == "load idle",
+              "With requests in flight it asks in plain words, and has sent nothing yet")
+        window.cancelUnload()
+        check(window.unloadRequest == nil && window.transitions.isEmpty && window.chosen?.loaded == true && calls().last == "load idle",
+              "Cancel leaves the model loaded")
+        window.perform(.load)
+        await window.settled()
+        window.confirmUnload()
+        await window.settled()
+        check(calls().last == "unload idle" && window.chosen?.loaded == false && window.unloadRequest == nil && window.transitions.isEmpty,
+              "Unload in the question unloads")
+        window.perform(.load)
+        await window.settled()
+        window.perform(.load)
+        await window.settled()
+        let question = window.unloadRequest
+        let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                     characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                      characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!
+        check(question != nil && !window.key(enter) && !window.key(escape) && window.unloadRequest == question && calls().last == "load idle",
+              "While the question is up, Return and Escape are its own")
+        window.cancelUnload()
+        window.confirmUnload(question)
+        await window.settled()
+        check(calls().last == "unload idle" && window.chosen?.loaded == false && window.transitions.isEmpty,
+              "An answer counts even when the question was taken down a moment before it")
+        window.perform(.load)
+        await window.settled()
+        fake.active.withLock { $0 = nil }
+        window.perform(.load)
+        await window.settled()
+        check(window.unloadRequest?.id == "idle" && window.unloadRequest?.active == nil
+              && window.unloadRequest?.message.contains("did not say") == true, "No answer about requests is not taken for none")
+        check(UnloadRequest(id: "x", active: 1).message.contains("a request right now"), "One request is called one request")
+        window.show(.models)
+        check(window.unloadRequest == nil && window.transitions.isEmpty && window.chosen?.loaded == true && calls().last == "load idle",
+              "A question that loses its window is withdrawn")
+        window.show(.projects)
+
+        // 202: oMLX stops the replies first. The row says Unloading until the model has gone.
+        fake.active.withLock { $0 = 0 }
+        fake.script.withLock { $0 = [.pending] }
+        fake.leaving.withLock { $0 = ("idle", 1) }
+        window.perform(.load)
+        try await Task.sleep(for: .milliseconds(250))
+        check(window.unloading(current("idle")) && current("idle").loaded && !window.canChange(current("idle")),
+              "After a 202 the model is still there and on its way out")
+        await window.settled()
+        check(!current("idle").loaded && window.transitions.isEmpty && window.notice.isEmpty, "It is shown as gone when oMLX reports it gone")
+        window.perform(.load)
+        await window.settled()
+        fake.script.withLock { $0 = [.failed("Model still loading: idle")] }
+        window.perform(.load)
+        await window.settled()
+        check(window.notice == "Model still loading: idle" && window.chosen?.loaded == true && window.transitions.isEmpty,
+              "An unload that is refused says why and leaves the model loaded")
+
+        // A load that began elsewhere: in oMLX's own window, or with the first prompt of a chat.
+        check(window.loading(current("warming")) && window.progress(current("warming"), at: now) == "Loading… about 10 s left"
+              && window.progress(current("warming"), at: now.addingTimeInterval(25)) == "Loading… longer than usual",
+              "A load started elsewhere shows the same line, counted from when oMLX began it")
+        var unseen = window.catalog
+        let index = unseen.models.firstIndex { $0.id == "huge" }!
+        unseen.models[index].loading = true
+        window.apply(unseen)
+        check(window.loading(current("huge")) && window.progress(current("huge"), at: Date().addingTimeInterval(100)) == "Loading… about 50 s left",
+              "Without a start time from oMLX, a load counts from when the window first saw it")
+        check(PickerState.progress(elapsed: 0, usual: nil) == "Loading…" && PickerState.progress(elapsed: 5, usual: 0.4) == "Loading…"
+              && PickerState.progress(elapsed: 0, usual: 37.5) == "Loading… about 40 s left"
+              && PickerState.progress(elapsed: 3, usual: 60) == "Loading… about 1 min left"
+              && PickerState.progress(elapsed: 0, usual: 200) == "Loading… about 3 min left"
+              && PickerState.progress(elapsed: 36, usual: 37.5) == "Loading… about 5 s left"
+              && PickerState.progress(elapsed: 90, usual: 37.5) == "Loading… longer than usual",
+              "The estimate is a time, rounded, and admits when it has run out. It is never a percentage")
+        await window.refresh()
+
+        // L in the window and in the model list.
+        press("l")
+        await window.settled()
+        check(calls().last == "unload idle" && window.chosen?.loaded == false, "L loads or unloads the selected project's model")
+        window.show(.models)
+        window.highlightedModel = "big"
+        press("l")
+        await window.settled()
+        check(calls().last == "unload big" && window.screen == .models && !current("big").loaded, "In the model list, L acts on the highlighted model")
+        window.modelSearching = true
+        press("l")
+        await window.settled()
+        window.modelSearching = false
+        check(calls().last == "unload big" && calls().count == 16, "L typed into the search loads nothing")
+        window.show(.projects)
+        window.apply(Catalog(state: .offline))
+        check(!window.enabled(.load), "Without oMLX there is nothing to load")
+        await window.refresh()
+        window.saved[folder.path] = nil
+        check(window.chosen == nil && !window.enabled(.load) && window.title(.load) == "Load Model", "Without a model the command is there, disabled")
+    }
+
+    // MARK: Git
+
+    static func repositories(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("Git")
+        func write(_ text: String, _ path: String) throws {
+            let url = root.appendingPathComponent(path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        func at(_ path: String) -> Repository? { Git.repository(root.appendingPathComponent(path).path) }
+        try fm.createDirectory(at: root.appendingPathComponent("plain/deep"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent("repo/src/deep"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent("empty/.git"), withIntermediateDirectories: true)
+        try write("ref: refs/heads/main\n", "repo/.git/HEAD")
+        try write("ref: refs/heads/feature/login\n", "slash/.git/HEAD")
+        try write("8f3b2a91c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9\n", "detached/.git/HEAD")
+        try write("ref: refs/heads/topic\n", "repo/.git/worktrees/tree/HEAD")
+        try write("gitdir: \(root.path)/repo/.git/worktrees/tree\n", "tree/.git")
+        try write("ref: refs/heads/vendored\n", "repo/.git/modules/lib/HEAD")
+        try write("gitdir: ../.git/modules/lib\n", "repo/lib/.git")
+        try write("not a head\n", "garbage/.git/HEAD")
+        try write("nothing useful\n", "stray/.git")
+        try write("ref: refs/heads/.invalid\n", "reftable/.git/HEAD")
+        check(at("plain") == nil && at("plain/deep") == nil && at("missing") == nil, "A folder that is not in a repository shows nothing")
+        check(at("repo") == Repository(branch: "main") && at("repo/src/deep") == Repository(branch: "main"),
+              "The branch is read from .git/HEAD, also for a folder inside the repository")
+        check(at("slash")?.branch == "feature/login", "A branch name keeps its slashes")
+        check(at("detached") == Repository(branch: "8f3b2a9", detached: true), "A detached HEAD is shown as a short hash")
+        check(at("tree")?.branch == "topic", "A worktree's .git file leads to its own HEAD")
+        check(at("repo/lib")?.branch == "vendored", "So does a submodule's, by a relative path")
+        check(at("garbage") == nil && at("stray") == nil && at("reftable") == nil && at("empty") == nil,
+              "What cannot be read as a branch shows nothing")
+        check(Git.head("ref: refs/heads/main") == Repository(branch: "main") && Git.head("ref:refs/tags/v1")?.branch == "refs/tags/v1"
+              && Git.head(String(repeating: "a", count: 64))?.detached == true && Git.head("abc123") == nil && Git.head("") == nil,
+              "HEAD is a branch, another ref, or a full hash, and anything else is not trusted")
+        check(Repository(branch: "main").summary == "main" && Repository(branch: "main", changes: 0).summary == "main · no changes"
+              && Repository(branch: "main", changes: 1).summary == "main · 1 changed file"
+              && Repository(branch: "main", changes: 12).summary == "main · 12 changed files", "The line names the branch and counts the changes")
+
+        // Finding git without running the stand-in that offers to install the developer tools.
+        func script(_ name: String, _ body: String) throws -> String {
+            try write("#!/bin/sh\n" + body + "\n", "bin/" + name)
+            let path = root.appendingPathComponent("bin/" + name).path
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+            return path
+        }
+        try write("notes", "bin/notes")
+        let notes = root.appendingPathComponent("bin/notes").path, link = root.appendingPathComponent("bin/link").path
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: "/usr/bin/git")
+        let record = root.appendingPathComponent("bin/arguments").path
+        let three = try script("three", "printf '%s\\n' \"$@\" \"lazy=$GIT_NO_LAZY_FETCH prompt=$GIT_TERMINAL_PROMPT\" > '\(record)'\n"
+                               + "printf ' M a.swift\\n?? b.swift\\nR  c -> d\\n'")
+        check(!Git.candidates.contains("/usr/bin/git") && Git.candidates.allSatisfy { $0.hasPrefix("/") && $0.hasSuffix("/bin/git") }
+              && Git.candidates.contains("/Library/Developer/CommandLineTools/usr/bin/git") && Git.candidates.contains("/opt/homebrew/bin/git"),
+              "/usr/bin/git is never asked: the Command Line Tools, Xcode and Homebrew are looked in directly")
+        check(Git.tool(among: [root.path + "/bin/absent", notes, link, three, "/bin/sh"]) == three
+              && Git.tool(among: [notes, link]) == nil && Git.tool(among: []) == nil,
+              "The first real executable is taken, and a link back to /usr/bin/git is not one")
+        let repo = root.appendingPathComponent("repo").path
+        let counted = await Git.changes(repo, tool: three)
+        let arguments = (try? String(contentsOfFile: record, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
+        check(counted == 3 && arguments == ["-C", repo, "-c", "core.fsmonitor=false", "--no-optional-locks",
+                                            "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "status", "--porcelain", "--", ".",
+                                            "lazy=1 prompt=0"],
+              "Changes are the lines of git status, asked for this folder, with the repository's own helper programs switched off")
+        let clean = try script("clean", "exit 0"), failing = try script("failing", "echo ' M a.swift'; exit 128")
+        let many = try script("many", "yes ' M Sources/a-file-with-a-rather-long-name.swift' | head -n 40000")
+        let slow = try script("slow", "exec sleep 30")
+        var counts = [await Git.changes(repo, tool: clean), await Git.changes(repo, tool: failing), await Git.changes(repo, tool: many)]
+        check(counts == [0, nil, 40000], "No lines is no changes, a refusal is no answer, and a long list is counted whole")
+        counts = [await Git.changes(repo, tool: nil), await Git.changes(repo, tool: root.path + "/bin/absent")]
+        check(counts == [nil, nil], "Without git there is no count")
+        let clock = ContinuousClock()
+        var start = clock.now
+        let late = await Git.changes(repo, tool: slow, patience: .milliseconds(300))
+        check(late == nil && clock.now - start < .seconds(3), "A git that takes too long is stopped")
+        let abandoned = Task { await Git.changes(repo, tool: slow, patience: .seconds(20)) }
+        try await Task.sleep(for: .milliseconds(150))
+        start = clock.now
+        abandoned.cancel()
+        check(await abandoned.value == nil && clock.now - start < .seconds(3), "So is one whose project is no longer on show")
+        if let real = Git.tool() {
+            let made = root.appendingPathComponent("made")
+            try fm.createDirectory(at: made.appendingPathComponent("docs"), withIntermediateDirectories: true)
+            let create = Process()
+            create.executableURL = URL(fileURLWithPath: real)
+            create.arguments = ["-c", "init.defaultBranch=trunk", "init", "-q", made.path]
+            create.standardOutput = FileHandle.nullDevice
+            create.standardError = FileHandle.nullDevice
+            try create.run()
+            create.waitUntilExit()
+            for name in ["a.txt", "b.txt", "docs/c.txt"] { try "x".write(to: made.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+            check(create.terminationStatus == 0 && Git.repository(made.path) == Repository(branch: "trunk")
+                  && Git.repository(made.path + "/docs") == Repository(branch: "trunk"), "A repository made by the git on this Mac is read the same way")
+            counts = [await Git.changes(made.path), await Git.changes(made.path + "/docs")]
+            check(counts == [3, 1], "That git counts two new files and a new folder, and inside the folder only what is there")
+            // A repository can name programs in its config: one that watches files, one that filters their
+            // contents. Counting the changes of a folder that was just dropped on the window must run neither.
+            let marker = root.appendingPathComponent("bin/ran").path
+            let probe = try script("probe", "echo ran >> '\(marker)'\ncat")
+            func git(_ arguments: String...) -> Bool {
+                let task = Process()
+                task.executableURL = URL(fileURLWithPath: real)
+                task.arguments = ["-C", made.path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                  "-c", "commit.gpgsign=false"] + arguments
+                // The owner's own git settings stay out of it.
+                task.environment = ["HOME": root.path, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "PATH": "/usr/bin:/bin"]
+                task.standardOutput = FileHandle.nullDevice
+                task.standardError = FileHandle.nullDevice
+                do { try task.run() } catch { return false }
+                task.waitUntilExit()
+                return task.terminationStatus == 0
+            }
+            try "*.txt filter=probe\n".write(to: made.appendingPathComponent(".gitattributes"), atomically: true, encoding: .utf8)
+            let prepared = git("add", ".") && git("commit", "-q", "-m", "one")
+                && git("config", "filter.probe.clean", "'\(probe)'") && git("config", "core.fsmonitor", "'\(probe)'")
+            // The same size as before, so that only the contents can tell git the file has changed.
+            try "y".write(to: made.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+            let after = await Git.changes(made.path)
+            check(prepared && after == 1 && !fm.fileExists(atPath: marker),
+                  "A changed file is counted without running the programs the repository's config names")
+            check(git("status", "--porcelain") && fm.fileExists(atPath: marker),
+                  "Those programs do run for a plain git status, so the check above would notice")
+        } else {
+            print("SKIP  No git on this Mac: the count against a real repository was not checked")
+        }
+
+        // The window: the branch at once, the count when git has answered.
+        let known = Shared<[String: (Repository?, Int?)]>([:])
+        var services = inert
+        services.repository = { known.get()[$0]?.0 }
+        services.changes = { known.get()[$0]?.1 }
+        let a = repo, b = root.appendingPathComponent("plain").path, c = root.appendingPathComponent("detached").path
+        known.set([a: (Repository(branch: "main"), 3), c: (Repository(branch: "8f3b2a9", detached: true), nil)])
+        let window = PickerState(store: Store(temp.appendingPathComponent("git-settings")), handoff: { _ in }, chats: { _ in [] },
+                                 fetch: { _ in Catalog(state: .offline) }, services: services)
+        window.open([a, b, c].map { URL(fileURLWithPath: $0) })
+        await window.settled()
+        check(window.path == a && window.repository == Repository(branch: "main", changes: 3)
+              && window.repository?.summary == "main · 3 changed files", "The selected project shows its branch and its changes")
+        window.select(Project(path: b))
+        await window.settled()
+        check(window.repository == nil, "A plain folder shows neither")
+        window.select(Project(path: c))
+        await window.settled()
+        check(window.repository == Repository(branch: "8f3b2a9", detached: true) && window.repository?.summary == "8f3b2a9",
+              "Without git, or when git does not answer, only the branch is shown")
+        known.update { $0[a] = (Repository(branch: "main"), 5) }
+        window.select(Project(path: a))
+        check(window.repository == Repository(branch: "main", changes: 3), "Coming back to a project shows at once what was last known")
+        await window.settled()
+        check(window.repository?.changes == 5, "Then it shows what git says now")
+        known.update { $0[a] = (Repository(branch: "release"), 0) }
+        window.reload()
+        await window.settled()
+        check(window.repository?.summary == "release · no changes", "Reload reads the branch again")
+        known.update { $0[a] = nil }
+        window.reload()
+        await window.settled()
+        check(window.repository == nil, "A repository that is gone is no longer shown")
+    }
+
+    // MARK: Typical speed
+
+    static func usage(_ temp: URL, catalog: Catalog) async throws {
+        let dir = temp.appendingPathComponent("usage")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        func sql(_ url: URL, _ statements: String) {
+            var database: OpaquePointer?
+            precondition(sqlite3_open(url.path, &database) == SQLITE_OK
+                         && sqlite3_exec(database, statements, nil, nil, nil) == SQLITE_OK, String(cString: sqlite3_errmsg(database)))
+            sqlite3_close(database)
+        }
+        // The table as oMLX 0.8.6 creates it.
+        let layout = """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE model_usage_hourly (timestamp_hour INTEGER NOT NULL, model_id TEXT NOT NULL, requests INTEGER NOT NULL,
+                prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL,
+                prefill_seconds REAL NOT NULL, generation_seconds REAL NOT NULL, request_seconds REAL NOT NULL,
+                timed_requests INTEGER NOT NULL, PRIMARY KEY (timestamp_hour, model_id)) WITHOUT ROWID;
+            """
+        let hour = Int(now.timeIntervalSince1970) / 3600 * 3600
+        func row(_ hoursAgo: Int, _ model: String, prompt: Int, completion: Int, cached: Int, prefill: Double, generation: Double) -> String {
+            "INSERT INTO model_usage_hourly VALUES (\(hour - hoursAgo * 3600), '\(model)', 4, \(prompt), \(completion), \(cached), "
+                + "\(prefill), \(generation), \(prefill + generation), 4);"
+        }
+        let history = dir.appendingPathComponent("usage.sqlite3")
+        sql(history, layout + [
+            row(2, large, prompt: 50000, completion: 3000, cached: 40000, prefill: 20, generation: 60),
+            row(30, large, prompt: 8000, completion: 1200, cached: 2000, prefill: 12, generation: 40),
+            row(24 * 30, large, prompt: 1, completion: 100000, cached: 0, prefill: 1, generation: 100),
+            row(1, "brief", prompt: 900, completion: 150, cached: 0, prefill: 1, generation: 3),
+            row(24 * 9, "last-month", prompt: 90000, completion: 9000, cached: 0, prefill: 90, generation: 90),
+            row(5, "smaller", prompt: 400, completion: 800, cached: 300, prefill: 0.5, generation: 20),
+        ].joined() + "PRAGMA wal_checkpoint(TRUNCATE);")
+        let week = now.addingTimeInterval(-7 * 86400)
+        let expected = [large: Speed(generation: 42, prompt: 500), "smaller": Speed(generation: 40)]
+        check(Usage.rate(tokens: 4200, seconds: 100) == 42 && Usage.rate(tokens: 4200, seconds: 9) == nil
+              && Usage.rate(tokens: 150, seconds: 100) == nil && Usage.rate(tokens: 0, seconds: 0) == nil,
+              "Speed is tokens over seconds, and too little timed work is no speed")
+        check(Usage.speeds(at: history, since: week) == expected,
+              "A week of generation per model: old hours and thin data are left out, and prompt speed leaves out cached tokens")
+        // oMLX removes the write-ahead log each time it closes the file. That is the state the app usually finds.
+        for suffix in ["-wal", "-shm"] { try? fm.removeItem(atPath: history.path + suffix) }
+        let before = try Data(contentsOf: history)
+        check(Usage.speeds(at: history, since: week) == expected, "The history is read the same without its write-ahead log")
+        check(try Data(contentsOf: history) == before && fm.contentsOfDirectory(atPath: dir.path) == ["usage.sqlite3"],
+              "Reading changes nothing in the history and leaves nothing beside it")
+        check(Speed(generation: 42.4).text == "42 tok/s" && Speed(generation: 8.46).text == "8.5 tok/s"
+              && Speed(generation: 99.6).text == "100 tok/s", "Speeds are rounded to what the eye can use")
+        let absent = dir.appendingPathComponent("absent.sqlite3"), other = dir.appendingPathComponent("other.sqlite3")
+        let narrow = dir.appendingPathComponent("narrow.sqlite3"), junk = dir.appendingPathComponent("junk.sqlite3")
+        sql(other, "CREATE TABLE something_else (a);")
+        sql(narrow, "CREATE TABLE model_usage_hourly (timestamp_hour INTEGER, model_id TEXT, completion_tokens INTEGER);"
+            + "INSERT INTO model_usage_hourly VALUES (\(hour), 'x', 5000);")
+        try Data(String(repeating: "not a database ", count: 400).utf8).write(to: junk)
+        check(Usage.speeds(at: absent, since: week).isEmpty && !fm.fileExists(atPath: absent.path), "No history shows nothing and creates nothing")
+        check([other, narrow, junk].allSatisfy { Usage.speeds(at: $0, since: week).isEmpty },
+              "A history without the table, without a column, or that is not a database shows nothing")
+        check(Usage.database.lastPathComponent == "usage.sqlite3" && Usage.database.deletingLastPathComponent().path == temp.path,
+              "The history is looked for beside oMLX's settings, wherever those were said to be")
+
+        var services = inert
+        services.speeds = { Usage.speeds(at: history, since: week) }
+        let window = PickerState(store: Store(dir.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] },
+                                 fetch: { _ in catalog }, services: services)
+        window.catalog = catalog
+        window.reload()
+        await window.settled()
+        let first = catalog.model(large)!, second = catalog.model(medium)!
+        check(window.speed(first)?.text == "42 tok/s" && window.speed(second)?.text == "40 tok/s" && window.speed(catalog.model("mini")!) == nil,
+              "A model's speed is found by its id or its alias")
+        check(window.facts(first) == ["Loaded", "24 of 48 GB", "42 tok/s"] && window.explanation(first).contains("generates 42 tokens a second")
+              && window.explanation(first).contains("reads 500"), "The selected model's row ends with its typical speed")
     }
 }

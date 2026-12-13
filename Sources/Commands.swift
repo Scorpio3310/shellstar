@@ -4,7 +4,7 @@ import AppKit
 /// so the menus, the buttons and the keys cannot disagree.
 enum Command: Int, CaseIterable {
     case newChat = 1, continueChat, resume, openFolder, terminal
-    case changeModel, pin, showInFinder, remove
+    case changeModel, load, pin, showInFinder, editor, remove
     case find, sidebar, reload, settings
 
     var title: String {
@@ -15,6 +15,8 @@ enum Command: Int, CaseIterable {
         case .openFolder: "Open Folder…"
         case .terminal: "Open Terminal Menu"
         case .changeModel: "Change Model…"
+        case .load: "Load Model"
+        case .editor: "Open in Editor"
         case .pin: "Pin"
         case .showInFinder: "Show in Finder"
         case .remove: "Remove from History"
@@ -32,12 +34,13 @@ enum Command: Int, CaseIterable {
         case .resume: ("o", [.command, .shift])
         case .openFolder: ("o", .command)
         case .changeModel: ("k", .command)
+        case .load: ("l", .command)
         case .pin: ("d", .command)
         case .find: ("f", .command)
         case .sidebar: ("s", [.command, .control])
         case .reload: ("r", .command)
         case .settings: (",", .command)
-        case .terminal, .showInFinder, .remove: nil
+        case .terminal, .showInFinder, .editor, .remove: nil
         }
     }
 }
@@ -103,7 +106,9 @@ enum MainMenu {
         add(.reload, to: view)
 
         let project = menu("Project")
-        add(.changeModel, .pin, .showInFinder, to: project)
+        add(.changeModel, .load, to: project)
+        project.addItem(.separator())
+        add(.pin, .showInFinder, .editor, to: project)
         project.addItem(.separator())
         add(.remove, to: project)
 

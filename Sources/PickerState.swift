@@ -21,27 +21,67 @@ enum KeyFocus {
     }
 }
 
+/// What the window asks of oMLX, git and the editor beyond the model list. It is handed in, so that
+/// the checks and the renders use stand-ins and cannot reach a real server, repository or app.
+struct Services: Sendable {
+    var load: @Sendable (String) async -> Outcome = { await Catalog.change(.load, $0) }
+    var unload: @Sendable (String) async -> Outcome = { await Catalog.change(.unload, $0) }
+    /// Requests oMLX is answering or holding. Nil when it does not say.
+    var activity: @Sendable () async -> Int? = { await Catalog.activity() }
+    var repository: @Sendable (String) -> Repository? = { Git.repository($0) }
+    var changes: @Sendable (String) async -> Int? = { await Git.changes($0) }
+    /// The editor to use, given `EDITOR_APP` from the config.
+    var editor: @Sendable (String?) -> String? = { Editor.choose($0) }
+    var open: @Sendable (_ path: String, _ editor: String) async -> Bool = { await Editor.open($0, with: $1) }
+    var speeds: @Sendable () -> [String: Speed] = { Usage.speeds() }
+}
+
+/// A change to a model that this window asked for and has not seen the end of.
+enum Transition {
+    /// Finding out whether an unload would stop a reply.
+    case checking
+    case loading, unloading
+}
+
+/// An unload that would stop something, waiting for a yes or a no.
+struct UnloadRequest: Equatable {
+    let id: String
+    /// Requests oMLX is answering or holding. Nil when it did not say.
+    let active: Int?
+    var message: String {
+        let busy = switch active {
+        case nil: "oMLX did not say whether it is answering a request."
+        case 1: "oMLX is answering a request right now."
+        case let count?: "oMLX is answering \(count) requests right now."
+        }
+        return busy + " Unloading the model stops any reply in progress, which can cut off a running Claude Code session."
+    }
+}
+
 @MainActor @Observable
 final class PickerState {
     let store: Store
     private let handoff: @MainActor ([String]) async throws -> Void
     private let chatSource: @Sendable (String) -> [Chat]
     private let fetch: @Sendable (String) async -> Catalog
+    private let services: Services
     init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { args in
         try await Terminal.open(args)
         NSApp.terminate(nil)
     }, chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
-         fetch: @escaping @Sendable (String) async -> Catalog = { await Catalog.fetch($0) }) {
+         fetch: @escaping @Sendable (String) async -> Catalog = { await Catalog.fetch($0) },
+         services: Services = Services()) {
         self.store = store
         self.handoff = handoff
         chatSource = chats
         self.fetch = fetch
+        self.services = services
     }
     var projects: [Project] = []
     var saved: [String:String] = [:]
     var catalog = Catalog(state: .checking)
     var path = "" {
-        didSet { if path != oldValue { loadChats() } }
+        didSet { if path != oldValue { loadChats(); inspect() } }
     }
     var chats: [Chat] = []
     var highlightedChat = ""
@@ -87,9 +127,22 @@ final class PickerState {
     private var warned = false
     var pendingLaunch: Bool { requestedMode != nil }
     private var pendingPath: String?
-    private var retrieving = false
+    private var retrieval: Task<Void, Never>?
     private var staged: [Project] = []
     private var removed: (Project, Int)?
+    private(set) var transitions: [String: Transition] = [:]
+    private(set) var unloadRequest: UnloadRequest?
+    /// When each load in progress began or was first seen, for the estimate of what is left.
+    private var loadStarts: [String: Date] = [:]
+    private var changes: [String: Task<Void, Never>] = [:]
+    /// The branch and changes of the selected project. Nil when it is not in a repository.
+    private(set) var repository: Repository?
+    private var repositories: [String: Repository] = [:]
+    private var inspecting: Task<Void, Never>?
+    /// The app that "Open in …" uses. Nil when none is set or installed.
+    private(set) var editor: String?
+    var speeds: [String: Speed] = [:]
+    private var measuring: Task<Void, Never>?
 
     var selected: Project? { projects.first { $0.path == path } }
     var modelID: String { saved[path] ?? fallback }
@@ -127,9 +180,13 @@ final class PickerState {
             while !Task.isCancelled {
                 await refresh()
                 await sync()
-                try? await Task.sleep(for: catalog.state == .loading || starting ? .seconds(1.5) : .seconds(6))
+                try? await Task.sleep(for: watching ? .seconds(1.5) : .seconds(6))
             }
         }
+    }
+    /// While oMLX starts or a model loads or unloads, the window follows closely.
+    private var watching: Bool {
+        catalog.state == .loading || starting || !transitions.isEmpty || catalog.models.contains(where: \.loading)
     }
     /// The Terminal menu writes the same files. Read them again when one has changed.
     func sync() async {
@@ -152,6 +209,7 @@ final class PickerState {
         terminal = store.terminal
         tool = config["TOOL"] ?? "claude"
         fallback = config["MODEL"] ?? ""
+        editor = services.editor(config["EDITOR_APP"])
         if selected == nil {
             // A sheet was opened for a project. If that project is gone, it must not act on the next one.
             if screen != .projects && !path.isEmpty { show(.projects) }
@@ -159,6 +217,8 @@ final class PickerState {
         }
         look()
         loadChats()
+        inspect()
+        measure()
     }
     private func look() {
         guard !looking else { return }
@@ -185,12 +245,57 @@ final class PickerState {
             }
         }
     }
+    /// The branch comes from two small files and shows at once. The count needs git and follows when it is ready.
+    func inspect() {
+        inspecting?.cancel()
+        let target = path, services = services
+        repository = repositories[target]
+        guard !target.isEmpty else { return }
+        inspecting = Task { [weak self] in
+            var found = await Task.detached(priority: .userInitiated) { services.repository(target) }.value
+            guard let self, !Task.isCancelled, self.path == target else { return }
+            // The last count stands while git looks again, unless the branch is another one now.
+            if found?.branch == self.repository?.branch { found?.changes = self.repository?.changes }
+            self.keep(found, for: target)
+            guard found != nil else { return }
+            let count = await services.changes(target)
+            guard !Task.isCancelled, self.path == target else { return }
+            found?.changes = count
+            self.keep(found, for: target)
+        }
+    }
+    private func keep(_ found: Repository?, for target: String) {
+        repositories[target] = found
+        if repository != found { repository = found }
+    }
+    /// oMLX writes to its usage history every few seconds, so it is read away from the main thread.
+    private func measure() {
+        guard measuring == nil else { return }
+        let source = services.speeds
+        measuring = Task {
+            let found = await Task.detached { source() }.value
+            measuring = nil
+            if speeds != found { speeds = found }
+        }
+    }
+    func speed(_ model: Model) -> Speed? {
+        speeds[model.id] ?? (model.alias.isEmpty ? nil : speeds[model.alias])
+    }
+    /// One request at a time. A second caller waits for the answer that is already on its way.
     func refresh() async {
-        guard !retrieving else { return }
-        retrieving = true
-        let result = await fetch(tool)
-        retrieving = false
-        apply(result)
+        if let retrieval { return await retrieval.value }
+        // The task clears its own slot, so that whoever waited for it and asks again gets a new answer.
+        let task = Task {
+            apply(await fetch(tool))
+            retrieval = nil
+        }
+        retrieval = task
+        await task.value
+    }
+    /// An answer that was asked for after this call. One already on its way may predate the change it should show.
+    private func renew() async {
+        await retrieval?.value
+        await refresh()
     }
     func apply(_ result: Catalog) {
         // A timeout says the server is there and busy, so what it last reported still stands.
@@ -201,6 +306,10 @@ final class PickerState {
             if notice == catalog.message { notice = "" }
         }
         catalog = result
+        for model in result.models where model.loading {
+            loadStarts[model.id] = model.since ?? loadStarts[model.id] ?? Date()
+        }
+        loadStarts = loadStarts.filter { transitions[$0.key] == .loading || result.model($0.key)?.loading == true }
         if let dropped = pendingPath, dropped == path, result.state == .ready {
             pendingPath = nil
             launch("new")
@@ -220,6 +329,7 @@ final class PickerState {
         requestedMode = nil
         requestedChat = nil
         pendingPath = nil
+        cancelUnload()
         screen = next
         if next == .chats { highlightedChat = chats.first?.id ?? "" }
         if next == .models {
@@ -395,6 +505,15 @@ final class PickerState {
             notice = LauncherError.missing.rawValue
         }
     }
+    func openInEditor(_ project: Project) {
+        guard let editor, available(project.path) else { return }
+        let open = services.open
+        enqueue { [self] in
+            if await !open(project.path, editor) {
+                notice = "Could not open \(Editor.name(editor)). Check EDITOR_APP in the launcher config."
+            }
+        }
+    }
     func startServer() {
         guard !starting else { return }
         starting = true
@@ -435,12 +554,109 @@ final class PickerState {
     private func explain(_ error: Error, _ fallback: String) -> String {
         error as? LauncherError == .locked ? LauncherError.locked.rawValue : fallback
     }
-    /// Returns once every save and launch asked for so far has finished.
+    /// Returns once everything asked for so far has finished: saves and launches, then what was
+    /// asked of oMLX, git and the usage history.
     func settled() async {
         while let last = work {
             await last.value
-            if last == work { return }
+            if last == work { break }
         }
+        for task in Array(changes.values) + [inspecting, measuring].compactMap({ $0 }) { await task.value }
+    }
+
+    // MARK: Model memory
+
+    func loading(_ model: Model) -> Bool { model.loading || transitions[model.id] == .loading }
+    func unloading(_ model: Model) -> Bool { transitions[model.id] == .unloading }
+    /// Whether Load or Unload can be asked for a model right now. One that is too small for Claude Code
+    /// is not worth loading, but it can still be taken out of memory.
+    func canChange(_ model: Model) -> Bool {
+        catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded || !model.blocked)
+    }
+    /// The state of a model, then its memory, then its speed. A narrow window shows as many as fit.
+    func facts(_ model: Model) -> [String] {
+        let state = model.blocked ? "Unavailable" : !model.loaded && !catalog.fits(model) ? "Too large" : model.availability
+        return [state, catalog.memory(model), speed(model)?.text ?? ""].filter { !$0.isEmpty }
+    }
+    func explanation(_ model: Model) -> String {
+        if model.blocked { return model.reason }
+        var parts: [String] = []
+        if let bytes = model.memory {
+            parts.append(model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")
+        }
+        if let ceiling = catalog.ceiling {
+            parts.append("oMLX allows its models \(Catalog.bytes(ceiling)) and has \(Catalog.bytes(catalog.used)) in use")
+            if !model.loaded, let size = model.size, size <= ceiling, size > ceiling - catalog.used {
+                parts.append("Loading it makes oMLX unload another model")
+            }
+        }
+        if let speed = speed(model) {
+            parts.append("Typically generates \(Speed.rounded(speed.generation)) tokens a second"
+                + (speed.prompt.map { " and reads \(Speed.rounded($0))" } ?? "") + " (last 7 days)")
+        }
+        return parts.isEmpty ? model.availability : parts.joined(separator: " · ")
+    }
+    /// What to say while a model loads. A time is named only when oMLX has measured earlier loads,
+    /// and never as a percentage: the estimate is not that good.
+    static func progress(elapsed: TimeInterval, usual: TimeInterval?) -> String {
+        guard let usual, usual >= 1 else { return "Loading…" }
+        let left = usual - elapsed
+        guard left >= 1 else { return "Loading… longer than usual" }
+        let time = left < 55 ? "\(max(1, Int((left / 5).rounded(.up))) * 5) s" : "\(Int((left / 60).rounded())) min"
+        return "Loading… about \(time) left"
+    }
+    func progress(_ model: Model, at date: Date = Date()) -> String {
+        PickerState.progress(elapsed: loadStarts[model.id].map { date.timeIntervalSince($0) } ?? 0, usual: catalog.loadTime(model))
+    }
+    /// Loads a model that is on disk and unloads one that is in memory.
+    func toggleLoaded(_ id: String) {
+        guard let model = catalog.models.first(where: { $0.id == id }), canChange(model) else { return }
+        notice = ""
+        guard model.loaded else { start(.load, id); return }
+        // Unloading stops whatever oMLX is answering, so find out first whether anything is.
+        transitions[id] = .checking
+        let activity = services.activity
+        changes[id] = Task {
+            let active = await activity()
+            if active == 0 { await carryOut(.unload, id) }
+            // One question at a time. A second unload that needs one is dropped, not left hanging.
+            else if unloadRequest == nil { unloadRequest = UnloadRequest(id: id, active: active) }
+            else { transitions[id] = nil }
+        }
+    }
+    /// The answer names its request, because the question may have been taken down a moment before it arrives.
+    func confirmUnload(_ answered: UnloadRequest? = nil) {
+        guard let request = answered ?? unloadRequest else { return }
+        unloadRequest = nil
+        if [nil, .checking].contains(transitions[request.id]) { start(.unload, request.id) }
+    }
+    func cancelUnload() {
+        guard let request = unloadRequest else { return }
+        unloadRequest = nil
+        transitions[request.id] = nil
+    }
+    private func start(_ change: Catalog.Change, _ id: String) {
+        // Set now, so that a second click before the task runs finds the model taken.
+        transitions[id] = change == .load ? .loading : .unloading
+        changes[id] = Task { await carryOut(change, id) }
+    }
+    /// A load can take minutes, so it does not queue with the saves and launches.
+    private func carryOut(_ change: Catalog.Change, _ id: String) async {
+        transitions[id] = change == .load ? .loading : .unloading
+        if change == .load { loadStarts[id] = Date() }
+        let outcome = await (change == .load ? services.load : services.unload)(id)
+        switch outcome {
+        case .done: catalog.mark(id, loaded: change == .load)
+        case .failed(let message): notice = message
+        case .pending: break
+        }
+        await renew()
+        // oMLX said it is still stopping replies. Wait for the model to go, but not for ever.
+        for _ in 0 ..< 30 where outcome == .pending && catalog.model(id)?.loaded == true {
+            try? await Task.sleep(for: .milliseconds(700))
+            await renew()
+        }
+        transitions[id] = nil
     }
 
     // MARK: Commands
@@ -452,7 +668,9 @@ final class PickerState {
         case .newChat: return usable
         case .continueChat, .resume: return usable && tool == "claude"
         case .changeModel, .pin, .remove: return selected != nil
+        case .load: return selected != nil && chosen.map(canChange) == true
         case .showInFinder: return selected != nil && available(path)
+        case .editor: return selected != nil && available(path) && editor != nil
         case .openFolder, .terminal, .find, .sidebar, .reload, .settings: return true
         }
     }
@@ -464,6 +682,8 @@ final class PickerState {
         switch command {
         case .newChat where tool != "claude": "Launch \(tool)"
         case .pin where selected?.pinned == true: "Unpin"
+        case .load where chosen?.loaded == true: "Unload Model"
+        case .editor: editor.map { "Open in " + Editor.name($0) } ?? command.title
         case .sidebar where columns == .detailOnly: "Show Sidebar"
         default: command.title
         }
@@ -477,8 +697,10 @@ final class PickerState {
         case .openFolder: chooseFolder()
         case .terminal: openTerminal()
         case .changeModel: show(.models)
+        case .load: if let chosen { toggleLoaded(chosen.id) }
         case .pin: if let selected { edit(selected, remove: false) }
         case .showInFinder: if let selected { reveal(selected) }
+        case .editor: if let selected { openInEditor(selected) }
         case .remove: if let selected { edit(selected, remove: true) }
         case .find: find()
         case .sidebar: withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
@@ -517,7 +739,8 @@ final class PickerState {
     /// The window's own keys. The menu bar handles everything with Command, and returns false here.
     func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
-        guard focus != .composing else { return false }
+        // The question before an unload answers to Return and Escape itself.
+        guard focus != .composing, unloadRequest == nil else { return false }
         let key = event.charactersIgnoringModifiers?.lowercased()
         let inSearch = (screen == .models ? modelSearching : screen == .chats ? chatSearching : searching) || focus == .text
         if event.modifierFlags.contains(.command) {
@@ -565,9 +788,12 @@ final class PickerState {
             if screen == .models && n <= options.count && !options[n-1].blocked { highlightedModel = options[n-1].id }
             return true
         }
+        if screen == .models && key == "l" { toggleLoaded(highlightedModel); return true }
         guard screen == .projects else { return false }
         switch key {
         case "m": show(.models)
+        case "l": perform(.load)
+        case "e": perform(.editor)
         case "c" where tool == "claude": launch("continue")
         case "r" where tool == "claude": show(.chats)
         case "n": chooseFolder()

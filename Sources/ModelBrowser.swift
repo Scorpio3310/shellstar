@@ -11,6 +11,15 @@ struct ModelBrowser: View {
                 set: { if let id = $0 { state.highlightedModel = id } })
     }
 
+    private var highlighted: Model? { state.options.first { $0.id == state.highlightedModel } }
+
+    /// Where the model is, what limits it and how fast it has been.
+    private func caption(_ model: Model) -> String {
+        let place = state.loading(model) ? "Loading…" : state.unloading(model) ? "Unloading…"
+            : !model.loaded && !state.catalog.fits(model) ? "Too large" : model.availability
+        return [place, model.note, state.speed(model)?.text ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -31,20 +40,31 @@ struct ModelBrowser: View {
                             .accessibilityLabel("Current model").accessibilityHidden(state.chosen?.id != model.id)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(model.id).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                            Text([model.availability, model.note].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.callout).foregroundStyle(.secondary)
+                            Text(caption(model)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer()
-                        Text(model.context).monospacedDigit()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(model.context)
+                            if let bytes = model.memory {
+                                Text(Catalog.bytes(bytes)).font(.callout)
+                                    .foregroundStyle(model.loaded || state.catalog.fits(model) ? Color.secondary : .orange)
+                            }
+                        }
+                        .monospacedDigit()
                     }
                     .padding(.vertical, 4)
                     .tag(model.id)
                     .selectionDisabled(model.blocked)
                     .disabled(model.blocked)
-                    .help(model.blocked ? model.reason : model.id)
+                    .help(model.blocked ? model.reason : model.id + " · " + state.explanation(model))
                 }
                 .listStyle(.inset)
-                .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { ids in
+                .contextMenu(forSelectionType: String.self) { ids in
+                    if let model = state.options.first(where: { ids.contains($0.id) }) {
+                        Button(model.loaded ? "Unload Model" : "Load Model") { state.toggleLoaded(model.id) }
+                            .disabled(!state.canChange(model))
+                    }
+                } primaryAction: { ids in
                     if let id = ids.first { state.pickModel(id) }
                 }
                 .task(id: state.highlightedModel) {
@@ -64,6 +84,16 @@ struct ModelBrowser: View {
             TierIssue(text: state.catalog.issue).padding([.top, .horizontal], 16)
             if !state.notice.isEmpty { Feedback(state: state).padding(.top, 12) }
             HStack {
+                if let model = highlighted {
+                    Button(model.loaded ? "Unload" : "Load") { state.toggleLoaded(model.id) }
+                        .disabled(!state.canChange(model))
+                        .help(model.loaded ? "Free the memory this model uses (L)" : "Load the model now (L)")
+                }
+                if let ceiling = state.catalog.ceiling {
+                    Text("\(Catalog.share(state.catalog.used, of: ceiling)) in use")
+                        .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                        .help("The memory oMLX's loaded models take, and the most it allows them")
+                }
                 Spacer()
                 Button("Cancel") { state.show(.projects) }.keyboardShortcut(.cancelAction)
                 Button(state.pendingLaunch ? "Launch" : "Use Model") {
@@ -73,6 +103,7 @@ struct ModelBrowser: View {
             }.padding(16)
         }
         .frame(width: 520, height: 384)
+        .modifier(UnloadConfirmation(state: state, screen: .models))
     }
 }
 

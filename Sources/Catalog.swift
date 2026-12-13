@@ -8,14 +8,20 @@ struct LocalSettings {
     var roles: [(String,String)] = []
     var address: String { "http://\(host == "::1" ? "[::1]" : host):\(port)" }
 
-    static func load() throws -> LocalSettings {
-        var settings = LocalSettings()
+    /// oMLX's folder and the settings file in it. The usage history is found beside that file, without opening it.
+    static func location() -> (base: URL, file: URL) {
+        var base = LocalSettings().base
         let bootstrap = homeURL.appendingPathComponent("Library/Application Support/oMLX/base-path")
         let path = env["OMLX_BASE_PATH"] ?? (try? String(contentsOf: bootstrap, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !path.isEmpty { settings.base = URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
-        let url = env["OCL_OMLX_SETTINGS"].map { URL(fileURLWithPath: $0) }
-            ?? settings.base.appendingPathComponent("settings.json")
+        if !path.isEmpty { base = URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
+        return (base, env["OCL_OMLX_SETTINGS"].map { URL(fileURLWithPath: $0) } ?? base.appendingPathComponent("settings.json"))
+    }
+
+    static func load() throws -> LocalSettings {
+        var settings = LocalSettings()
+        let url: URL
+        (settings.base, url) = location()
         guard fm.fileExists(atPath: url.path) else { return settings }
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String:Any]
         let server = json?["server"] as? [String:Any]
@@ -45,6 +51,13 @@ struct Model: Identifiable {
     var reason: String
     var blocked: Bool
     var estimated: Bool
+    /// The memory oMLX expects the model to take, in bytes.
+    var size: Int? = nil
+    /// What it takes right now. Known only while it is loaded.
+    var footprint: Int? = nil
+    /// When the load in progress began, if oMLX said so in a clock this app can read.
+    var since: Date? = nil
+    var memory: Int? { loaded ? footprint ?? size : size }
     var context: String { limit.map(Catalog.size) ?? "Unknown" }
     var availability: String { loading ? "Loading" : loaded ? "Loaded" : "On disk" }
     var note: String {
@@ -56,13 +69,24 @@ struct Model: Identifiable {
     }
 }
 
+/// A number that decodes to nothing when it is not one. The memory figures are extras: a surprise in one
+/// of them must not cost the whole model list.
+private struct Loose: Decodable {
+    let value: Double?
+    init(from decoder: Decoder) { value = try? decoder.singleValueContainer().decode(Double.self) }
+    var bytes: Int? { value.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil } }
+}
 private struct Entry: Decodable {
     let id: String
     let model_alias, model_type: String?
     let max_context_window: Int?
     let is_loading, loaded, is_favorite, is_hidden, is_helper: Bool?
+    let estimated_size, resident_estimated_size, actual_size, loading_started_at: Loose?
 }
-private struct Status: Decodable { let models: [Entry] }
+private struct Status: Decodable {
+    let models: [Entry]
+    let final_ceiling, current_model_memory, load_seconds_per_gb_estimate: Loose?
+}
 private struct Health: Decodable { let status: String; let default_model: String? }
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -71,6 +95,43 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }
+}
+
+/// The only way this app talks to oMLX: a loopback address, no proxy, no cache and no redirect.
+/// Every request goes through here, so none of them can relax those rules.
+private struct Link {
+    let settings: LocalSettings
+    private let session: URLSession
+    /// Nil when the settings point anywhere but this Mac.
+    init?(_ settings: LocalSettings, wait: TimeInterval = 2, total: TimeInterval = 4) {
+        guard ["127.0.0.1","localhost","::1"].contains(settings.host), (1...65535).contains(settings.port) else { return nil }
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = wait
+        config.timeoutIntervalForResource = total
+        config.urlCache = nil
+        session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        self.settings = settings
+    }
+    func close() { session.invalidateAndCancel() }
+    func send(_ endpoint: String, method: String = "GET", authenticated: Bool = true) async throws -> (Int, Data) {
+        guard let url = URL(string: settings.address + endpoint) else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if authenticated && !settings.token.isEmpty {
+            request.setValue("Bearer " + settings.token, forHTTPHeaderField: "Authorization")
+        }
+        let (body, response) = try await session.data(for: request)
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, body)
+    }
+}
+
+/// What oMLX answered when it was asked to load or unload a model.
+enum Outcome: Equatable {
+    case done
+    /// oMLX first has to stop the replies in flight. The model goes a moment later.
+    case pending
+    case failed(String)
 }
 
 struct Catalog {
@@ -82,6 +143,12 @@ struct Catalog {
     var defaultID = ""
     /// Why no model can be used, when one tier model is the cause.
     var issue = ""
+    /// The memory oMLX allows its models, in bytes. Nil when it sets no limit.
+    var ceiling: Int? = nil
+    /// What the loaded models take together.
+    var used = 0
+    /// Seconds per gigabyte, measured by oMLX on earlier loads. Nil until it has timed one.
+    var loadRate: Double? = nil
     var message: String {
         switch state {
         case .ready: return "Online"
@@ -104,6 +171,49 @@ struct Catalog {
         if n % 1024 == 0 { return "\(n / 1024)K" }
         return n.formatted(.number.locale(Locale(identifier: "en_US")))
     }
+    /// Memory in the binary units oMLX reports, so that the numbers match its own.
+    static func bytes(_ n: Int) -> String {
+        let gigabytes = Double(n) / 1073741824
+        if gigabytes < 1 { return "\(Int((Double(n) / 1048576).rounded())) MB" }
+        let text = String(format: "%.1f", gigabytes)
+        return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + " GB"
+    }
+    /// A model alone can be larger than the limit. An unknown size or no limit counts as fitting.
+    func fits(_ model: Model) -> Bool {
+        guard let size = model.size, let ceiling else { return true }
+        return size <= ceiling
+    }
+    /// "18.4 of 48 GB". The unit is said once when both share it.
+    static func share(_ part: Int, of whole: Int) -> String {
+        let text = bytes(part), limit = bytes(whole)
+        return (text.hasSuffix(" GB") && limit.hasSuffix(" GB") ? String(text.dropLast(3)) : text) + " of " + limit
+    }
+    /// What a model takes while it is loaded and what it needs before, set against the limit when there is one.
+    func memory(_ model: Model) -> String {
+        guard let bytes = model.memory else { return "" }
+        guard let ceiling else { return (model.loaded ? "" : "needs ") + Catalog.bytes(bytes) }
+        if model.loaded { return Catalog.share(bytes, of: ceiling) }
+        return "needs " + (fits(model) ? Catalog.share(bytes, of: ceiling) : Catalog.bytes(bytes) + ", limit " + Catalog.bytes(ceiling))
+    }
+    /// How long a load usually takes. Nil until oMLX has timed one, because a guess is not an estimate.
+    func loadTime(_ model: Model) -> TimeInterval? {
+        guard let size = model.size, let loadRate, loadRate > 0 else { return nil }
+        return Double(size) / 1073741824 * loadRate
+    }
+    /// Seconds since boot. Python's monotonic clock reads the same counter on macOS.
+    static var uptime: Double { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 }
+    /// oMLX stamps a load with its monotonic clock. The server is on this Mac, so that clock can be read here too.
+    /// A stamp that does not fit it is ignored, and the load counts from when the window first saw it.
+    static func started(_ stamp: Double?, uptime: Double, now: Date) -> Date? {
+        guard let stamp, (0 ... 3600).contains(uptime - stamp) else { return nil }
+        return now.addingTimeInterval(stamp - uptime)
+    }
+    mutating func mark(_ id: String, loaded: Bool) {
+        guard let index = models.firstIndex(where: { $0.id == id }) else { return }
+        models[index].loaded = loaded
+        models[index].loading = false
+        if !loaded { models[index].footprint = nil }
+    }
     /// A refused connection means nothing is listening. A timeout means something is, and is busy.
     static func failure(_ error: Error) -> State {
         (error as? URLError)?.code == .timedOut ? .timeout : .offline
@@ -118,8 +228,10 @@ struct Catalog {
     }
 
     // Mirror oMLX's process-wide minimum. The CLI remains responsible for setting Claude's environment.
-    static func parse(_ data: Data, tool: String, settings: LocalSettings, defaultID: String) throws -> Catalog {
-        let entries = try JSONDecoder().decode(Status.self, from: data).models
+    static func parse(_ data: Data, tool: String, settings: LocalSettings, defaultID: String,
+                      uptime: Double = Catalog.uptime, now: Date = Date()) throws -> Catalog {
+        let status = try JSONDecoder().decode(Status.self, from: data)
+        let entries = status.models
         var byID: [String:Entry] = [:]
         for entry in entries {
             if let alias = entry.model_alias, printable(alias) { byID[alias] = entry }
@@ -151,7 +263,11 @@ struct Catalog {
             }
             items.append(Model(id: entry.id, alias: entry.model_alias.flatMap { printable($0) ? $0 : nil } ?? "",
                 loaded: entry.loaded == true, loading: entry.is_loading == true, favorite: entry.is_favorite == true,
-                limit: window, reason: reason, blocked: blocked, estimated: estimated))
+                limit: window, reason: reason, blocked: blocked, estimated: estimated,
+                // What this process will hold is what oMLX checks against its limit.
+                size: entry.resident_estimated_size?.bytes ?? entry.estimated_size?.bytes,
+                footprint: entry.loaded == true ? entry.actual_size?.bytes : nil,
+                since: entry.is_loading == true ? started(entry.loading_started_at?.value, uptime: uptime, now: now) : nil))
         }
         func priority(_ model: Model) -> Int {
             (model.blocked ? 0 : 8) + (model.loaded ? 4 : 0) + (model.favorite ? 2 : 0)
@@ -159,6 +275,9 @@ struct Catalog {
         }
         items.sort { priority($0) > priority($1) }
         var catalog = Catalog(state: items.isEmpty ? .empty : .ready, models: items, defaultID: defaultID)
+        catalog.ceiling = status.final_ceiling?.bytes
+        catalog.used = status.current_model_memory?.bytes ?? 0
+        catalog.loadRate = status.load_seconds_per_gb_estimate?.value.flatMap { $0 > 0 && $0 < 3600 ? $0 : nil }
         // A tier model below the minimum blocks every model at once, so name it and say where to change it.
         if tool == "claude" {
             for (role, id) in settings.roles {
@@ -173,29 +292,13 @@ struct Catalog {
 
     static func fetch(_ tool: String, settings: LocalSettings? = try? LocalSettings.load()) async -> Catalog {
         guard let settings else { return Catalog(state: .invalid) }
-        guard ["127.0.0.1","localhost","::1"].contains(settings.host), (1...65535).contains(settings.port)
-            else { return Catalog(state: .localOnly) }
-        let config = URLSessionConfiguration.ephemeral
-        config.connectionProxyDictionary = [:]
-        config.timeoutIntervalForRequest = 2
-        config.timeoutIntervalForResource = 4
-        config.urlCache = nil
-        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        func request(_ endpoint: String, authenticated: Bool = false) async throws -> (Int, Data) {
-            guard let url = URL(string: settings.address + endpoint) else { throw URLError(.badURL) }
-            var request = URLRequest(url: url)
-            if authenticated && !settings.token.isEmpty {
-                request.setValue("Bearer " + settings.token, forHTTPHeaderField: "Authorization")
-            }
-            let (body, response) = try await session.data(for: request)
-            return ((response as? HTTPURLResponse)?.statusCode ?? 0, body)
-        }
+        guard let link = Link(settings) else { return Catalog(state: .localOnly) }
+        defer { link.close() }
         do {
-            let (code, body) = try await request("/health")
+            let (code, body) = try await link.send("/health", authenticated: false)
             let health = healthState(code: code, data: body)
             guard health.state == .ready else { return health }
-            let (status, data) = try await request("/v1/models/status", authenticated: true)
+            let (status, data) = try await link.send("/v1/models/status")
             if [401,403].contains(status) { return Catalog(state: .auth) }
             if status == 503 { return Catalog(state: .loading) }
             guard status == 200 else { return Catalog(state: .invalid) }
@@ -203,5 +306,62 @@ struct Catalog {
         } catch is DecodingError {
             return Catalog(state: .invalid)
         } catch { return Catalog(state: failure(error)) }
+    }
+
+    // MARK: Loading and unloading
+
+    enum Change: String { case load, unload }
+
+    /// The text FastAPI puts in an error, cut to what a notice can show.
+    static func detail(_ data: Data) -> String? {
+        guard let text = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String else { return nil }
+        let line = text.components(separatedBy: CharacterSet.whitespacesAndNewlines.union(.controlCharacters))
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        return line.isEmpty ? nil : line.count > 280 ? line.prefix(279) + "…" : line
+    }
+    static func outcome(_ change: Change, code: Int, data: Data) -> Outcome {
+        switch (change, code) {
+        case (_, 200): return .done
+        case (.unload, 202): return .pending
+        // Not loaded is what an unload is for. A list that was a moment old asked for it.
+        case (.unload, 400): return .done
+        default: break
+        }
+        if [401,403].contains(code) { return .failed(Catalog(state: .auth).message) }
+        if let said = detail(data) { return .failed(said) }
+        switch code {
+        case 404: return .failed("oMLX no longer has this model.")
+        case 409: return .failed("oMLX is busy with this model. Try again in a moment.")
+        case 507: return .failed("Not enough memory to load this model.")
+        case 503: return .failed(Catalog(state: .loading).message)
+        default: return .failed("oMLX could not \(change.rawValue) this model (HTTP \(code)).")
+        }
+    }
+    /// Asks oMLX to load or unload one model. A load answers only once the model is in memory, which can take minutes.
+    static func change(_ change: Change, _ id: String, settings: LocalSettings? = try? LocalSettings.load()) async -> Outcome {
+        guard let settings else { return .failed(Catalog(state: .invalid).message) }
+        let patience: TimeInterval = change == .load ? 1800 : 15
+        // The route takes the id as one path segment, so a slash or a question mark in it must not start another.
+        guard let link = Link(settings, wait: patience, total: patience), let name = id.addingPercentEncoding(
+            withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) else {
+            return .failed(Catalog(state: .localOnly).message)
+        }
+        defer { link.close() }
+        do {
+            let (code, body) = try await link.send("/v1/models/\(name)/\(change.rawValue)", method: "POST")
+            return outcome(change, code: code, data: body)
+        } catch { return .failed(Catalog(state: failure(error)).message) }
+    }
+    /// The requests oMLX is answering or has in its queue, from `/api/status`. Nil when it does not say.
+    static func activity(_ data: Data) -> Int? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let active = (json["active_requests"] as? NSNumber)?.intValue else { return nil }
+        return max(0, active) + max(0, (json["waiting_requests"] as? NSNumber)?.intValue ?? 0)
+    }
+    static func activity(settings: LocalSettings? = try? LocalSettings.load()) async -> Int? {
+        guard let settings, let link = Link(settings) else { return nil }
+        defer { link.close() }
+        guard let (code, body) = try? await link.send("/api/status"), code == 200 else { return nil }
+        return activity(body)
     }
 }

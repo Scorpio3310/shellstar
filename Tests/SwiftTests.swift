@@ -424,7 +424,7 @@ struct Tests {
               "An unreadable file is moved aside whole, not overwritten")
 
         let wrapper = temp.appendingPathComponent("command")
-        try Terminal.command(script:"/usr/bin/printf", args:["%s",one]).write(to:wrapper, atomically:true, encoding:.utf8)
+        try TerminalApp.command(script:"/usr/bin/printf", args:["%s",one]).write(to:wrapper, atomically:true, encoding:.utf8)
         let shell = Process(), pipe = Pipe()
         shell.executableURL = URL(fileURLWithPath:"/bin/bash")
         shell.arguments = [wrapper.path]

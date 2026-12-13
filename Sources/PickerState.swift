@@ -66,7 +66,7 @@ final class PickerState {
     private let fetch: @Sendable (String) async -> Catalog
     private let services: Services
     init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { args in
-        try await Terminal.open(args)
+        try await TerminalApp.open(args)
         NSApp.terminate(nil)
     }, chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
          fetch: @escaping @Sendable (String) async -> Catalog = { await Catalog.fetch($0) },

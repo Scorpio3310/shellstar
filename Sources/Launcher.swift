@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-enum Terminal {
+/// The hand-off to Terminal.app. The terminal inside the window is SwiftTerm, which has a `Terminal` of its own.
+enum TerminalApp {
     static func quoted(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
@@ -156,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     private func sendToTerminal(_ args: [String]) {
         Task {
-            do { try await Terminal.open(args); NSApp.terminate(nil) }
+            do { try await TerminalApp.open(args); NSApp.terminate(nil) }
             catch { state.notice = error.localizedDescription; present(force: true) }
         }
     }

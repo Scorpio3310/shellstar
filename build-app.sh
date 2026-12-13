@@ -21,10 +21,13 @@ mkdir -p "$resources" "$app/Contents/MacOS"
 export CLANG_MODULE_CACHE_PATH="$PWD/build/ModuleCache"
 export SWIFT_MODULECACHE_PATH="$CLANG_MODULE_CACHE_PATH"
 /bin/bash -n Claude-oMLX.command
+# The built-in terminal is SwiftTerm, built once into build/TerminalKit and linked statically.
+source TerminalKit/build.sh
+terminal_kit
 # swiftc takes the oldest supported system from -target. Keep it equal to LSMinimumSystemVersion.
 target="arm64-apple-macosx$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)"
 swiftc -swift-version 6 -parse-as-library -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    Sources/*.swift -o "$app/Contents/MacOS/Launcher"
+    "${TERMINAL_KIT[@]}" Sources/*.swift -o "$app/Contents/MacOS/Launcher"
 cp Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
 # Every path is absolute. actool hands the work to a daemon that outlives it, and that daemon reads
@@ -42,7 +45,16 @@ for key in CFBundleIconFile CFBundleIconName; do
 done
 cp Claude-oMLX.command "$resources/"
 chmod +x "$resources/Claude-oMLX.command"
-codesign --force --sign - "$app"
+# The MIT licence asks that its notice travels with every copy. The app carries the text of the
+# SwiftTerm that was built, and THIRD-PARTY-NOTICES.md has to say the same.
+if grep -vxFf THIRD-PARTY-NOTICES.md "$TERMINAL_KIT_LICENSE" | grep -q .; then
+    echo "THIRD-PARTY-NOTICES.md does not have the licence of the SwiftTerm that was built" >&2; exit 1
+fi
+mkdir -p "$resources/Licenses"
+cp "$TERMINAL_KIT_LICENSE" "$resources/Licenses/SwiftTerm.txt"
+# macOS ties privacy permissions to the signature, and an ad hoc one changes with every build.
+# OCL_SIGN_IDENTITY names a signing identity to use instead.
+codesign --force --sign "${OCL_SIGN_IDENTITY:--}" "$app"
 codesign --verify --strict "$app"
 dest="$PWD/build/Claude-oMLX-$version.app"
 if [[ -e "$dest" ]]; then mv "$dest" "$work/previous.app"; fi

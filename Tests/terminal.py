@@ -707,6 +707,31 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     reopened = opened()
     print("PASS  The tool gets the same arguments, folder, environment, signals and terminal as in Terminal")
 
+    # The app starts the script through the user's login shell, which then becomes the script. A shell
+    # that reads commands from a keyboard ignores TERM for itself, and a signal ignored at its start
+    # is one that bash can never trap: the script must not begin that way. (The home folder here is
+    # the tests' own, so no startup file of yours is read.)
+    (root/"hang").touch()
+    (root/"deaf").touch()
+    for shell in ("/bin/zsh", "/bin/bash"):
+        through = ("-l", "-i", "-c", 'exec "$@"', Path(shell).name, str(script), "--native", "new", str(one), "Qwen4")
+        start(*through, run=shell, embedded=True, OCL_OMLX_CLI=str(root/"probe"))
+        stop()
+        probed = json.loads((root/"probed").read_text())
+        (root/"probed").unlink()
+        assert probed["ignored"] == inside["ignored"] and not probed["blocked"] and probed["group"] == probed["front"], shell
+        assert probed["args"] == ["launch","claude","--model","Qwen4"] and quiet()
+        for sent in (signal.SIGTERM, signal.SIGHUP):
+            (root/"pid").unlink(missing_ok=True)
+            start(*through, run=shell, embedded=True)
+            pid = tool()
+            proc.send_signal(sent)
+            stop(128 + sent)
+            assert gone(pid) and quiet(), (shell, sent)
+    (root/"hang").unlink()
+    (root/"deaf").unlink()
+    print("PASS  Started through a login shell, as the app starts it, the script still ends itself and the tool on TERM and HUP")
+
     # The card is the top of the chat: it clears nothing, fits the window, and nothing resizes the window.
     (config/"config").write_text(settings.replace('WINDOW_SIZE=""','WINDOW_SIZE="120x34"'))
     start("--native", "new", str(one), "Qwen4", TERM_PROGRAM="Apple_Terminal")
@@ -799,7 +824,8 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     if not demo.exists() or demo.stat().st_mtime < (ROOT / "Tests/Demo.swift").stat().st_mtime:
         cache = str(ROOT / "build/ModuleCache")
         subprocess.run(["swiftc", "-swift-version", "6", "-O", "-module-cache-path", cache, "Tests/Demo.swift", "-o", str(demo)],
-                       cwd=ROOT, env=dict(os.environ, CLANG_MODULE_CACHE_PATH=cache), check=True, timeout=600)
+                       cwd=ROOT, env=dict(os.environ, CLANG_MODULE_CACHE_PATH=cache), check=True, timeout=600,
+                       stdin=subprocess.DEVNULL)
     CODES = re.compile(r"\x1b\[([0-9;?<>]*)([@-~])|\x1b\][^\a\x1b]*(?:\a|\x1b\\)")
     def screen(rows, columns, since=None):
         """What a terminal of this size shows after `raw`, or after `raw` from the last `since` on: its rows, and the rows gone above them."""
@@ -873,6 +899,20 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     for wrong in (["launch","claude"], ["launch","claude","--model","Qwen4"]):  # no model, and no terminal
         assert answered(*wrong).returncode == 2, wrong
     print("PASS  The demo's stand-in for omlx-cli lists Claude Code, has nothing to start, and opens a chat only in a terminal")
+    # The demo gives its window this program as omlx-cli, wherever the two were copied to, and nothing
+    # to read. Here a stand-in for the app's own program writes down what it was given: no window opens.
+    away = root / "away"
+    (away / "Stand-in.app/Contents/MacOS").mkdir(parents=True)
+    (away / "Demo").write_bytes(demo.read_bytes())
+    (away / "Demo").chmod(0o700)
+    executable(away / "Stand-in.app/Contents/MacOS/Launcher", f"""
+{{ printf '%s\\n' "$OCL_OMLX_CLI" "$*"; [ /dev/stdin -ef /dev/null ] && echo unread; "$OCL_OMLX_CLI" launch list; }} > '{away}/given'
+""")
+    subprocess.run(["./Demo", "./Stand-in.app"], cwd=away, env=env, stdin=subprocess.PIPE, capture_output=True, timeout=20, check=True)
+    given = (away / "given").read_text().splitlines()
+    assert os.path.isabs(given[0]) and os.path.samefile(given[0], away / "Demo") and given[1:3] == ["--window","unread"], given
+    assert given[3].endswith("Claude Code (installed)"), given
+    print("PASS  The demo's window gets the demo program as its omlx-cli, by the place it was copied to, and no input")
 
     pretend()
     settle()
@@ -1000,8 +1040,11 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
         else:
             # The terminal stays open here, and stop() goes on reading it. A process that ends with
             # unread output in its terminal is held by macOS until that is read or the terminal closed.
+            # The chat was killed with keys unechoed and unbuffered. The script puts that back.
+            assert not cooked()
             os.killpg(proc.pid, signal.SIGTERM)
-            stop(143)
+            after = stop(143)
+            assert after[3] & termios.ECHO and after[3] & termios.ICANON and after[3] & termios.ISIG
         assert 0.9 < time.monotonic() - began < 2, how
         try:
             os.killpg(proc.pid, 0)

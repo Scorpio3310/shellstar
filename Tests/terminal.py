@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import termios
 import time
+import unicodedata
 
 import plistlib
 
@@ -53,6 +54,7 @@ with tempfile.TemporaryDirectory() as temp:
     executable(root / "Contents/MacOS/Launcher", r'''
 if [ "$1" != --snapshot ]; then exec "$OCL_TEST_HELPER" "$@"; fi
 if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; exit; fi
+if [ -e "$HOME/offline" ]; then printf 'status\toffline\toMLX offline\n'; exit; fi
 if [ -e "$HOME/refuse" ]; then exit 1; fi
 if [ -e "$HOME/small" ]; then
   printf 'status\tready\tOnline\nissue\tHaiku is set to Tiny (32K) in oMLX settings. Claude Code needs 48K.\n'
@@ -66,14 +68,39 @@ printf '%s\n' "$saved" | grep '^saved' || true
     env["OCL_OMLX_SETTINGS"] = str(root / "fixture")
     (root / "fixture").write_text('{"server":{"port":99999}}')
     # "slow" outlasts MIN_SESSION, "hang" runs until the file goes, "fail" ends with an error.
+    # "deaf" ignores HUP and TERM, "child" leaves a process of its own that does too, "caught" notes
+    # the signals a terminal sends, "raw" leaves the terminal in raw mode, and "signal" names the
+    # signal the tool ends itself with. `start` brings the stand-in server up.
     executable(root / "fake-omlx", r'''
 if [ "$*" = "launch list" ]; then printf '  %s (installed)\n' "claude    Claude Code" "codex     Codex CLI"; exit; fi
+if [ "$*" = start ]; then rm -f "$HOME/offline"; exit; fi
 printf '%s\t%s\n' "$PWD" "$*" >> "$HOME/launches"
+if [ -e "$HOME/deaf" ]; then trap '' HUP TERM; fi
+if [ -e "$HOME/child" ]; then ( trap '' HUP TERM; exec sleep 30 ) & echo $! > "$HOME/child"; fi
+if [ -e "$HOME/caught" ]; then for s in INT QUIT WINCH; do trap "echo $s >> \"\$HOME/caught\"" $s; done; fi
+if [ -e "$HOME/raw" ]; then stty raw -echo; fi
+echo $$ > "$HOME/pid"
+if [ -s "$HOME/signal" ]; then kill -s "$(cat "$HOME/signal")" $$; fi
 if [ -e "$HOME/slow" ]; then sleep 2.3; fi
 while [ -e "$HOME/hang" ]; do sleep 0.1; done
 if [ -e "$HOME/fail" ]; then exit 13; fi
 exit 0
 ''')
+    # A tool that writes down what it was given: arguments, folder, environment, signals, terminal.
+    (root / "probe").write_text(r'''#!/usr/bin/python3
+import json, os, signal, sys
+numbers = [n for n in range(1, signal.NSIG) if n not in (signal.SIGKILL, signal.SIGSTOP)]
+try:
+    front = os.tcgetpgrp(0)   # the group that the keyboard belongs to
+except OSError:
+    front = None              # the terminal is not this session's own: the tests' plain start()
+json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.environ),
+           "ignored": [n for n in numbers if signal.getsignal(n) == signal.SIG_IGN],
+           "blocked": sorted(signal.pthread_sigmask(signal.SIG_BLOCK, [])),
+           "terminal": [os.isatty(n) for n in (0, 1, 2)], "group": os.getpgrp(), "front": front},
+          open(os.environ["HOME"] + "/probed", "w"))
+''')
+    (root / "probe").chmod(0o700)
     executable(root / "bin/open", 'printf "%s\\n" "$*" >> "$HOME/opened"')
     settings = 'MODEL=""\nWINDOW_SIZE=""\nANIMATE=0\nMOUSE=0\nMIN_SESSION=2\n'
     (config / "config").write_text(settings)
@@ -90,14 +117,20 @@ exit 0
             (root / "claude/projects" / name / f"{n}.jsonl").write_text("{}\n")
     chats(two, 1)
     chats(three, 2)
-    def start(*args, cwd=temp, size=(24, 80), run=script):
+    def start(*args, cwd=temp, size=(24, 80), run=script, embedded=False, **more):
         global master, proc, raw
         raw = b""
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH',size[0],size[1],0,0))
+        # The app starts the script as forkpty does: at the head of a session of its own, with this
+        # terminal as that session's. Closing the terminal and signalling the group then mean what
+        # they mean in the app's window.
+        if embedded:
+            more = dict(more, OCL_EMBEDDED="1")
         # PWD as a shell would pass it. Without it bash asks the system, which answers /private/var for /var.
-        proc = subprocess.Popen([str(run), *args], env=dict(env, PWD=str(cwd)), stdin=slave, stdout=slave,
-                                stderr=slave, cwd=cwd)
+        proc = subprocess.Popen([str(run), *args], env=dict(env, PWD=str(cwd), **more), stdin=slave, stdout=slave,
+                                stderr=slave, cwd=cwd, start_new_session=embedded,
+                                preexec_fn=(lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0)) if embedded else None)
         os.close(slave)
     def wait_for(needle):
         global raw
@@ -235,7 +268,11 @@ exit 0
     (root/"hang").touch()
     count = launches()
     start(str(two))
+    end = time.monotonic() + 8
     while launches() == count:
+        if time.monotonic() > end:
+            proc.kill()
+            raise AssertionError("The tool did not start")
         time.sleep(0.05)
     time.sleep(2.3)
     proc.send_signal(signal.SIGHUP)
@@ -432,6 +469,304 @@ exit 0
     stop()
     print("PASS  --last reuses the saved model")
 
+    # In the app's window (--native with OCL_EMBEDDED=1) the chat is the tool and nothing else.
+    def chat(*args, **more):
+        (root/"pid").unlink(missing_ok=True)
+        start("--native", *args, embedded=True, **more)
+    def printed():
+        return ANSI.sub(b"", raw).decode(errors="replace")
+    def opened():
+        return (root/"opened").read_text()
+    def tool(name="pid"):  # the stand-in tool's process, once it runs
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            try:
+                return int((root/name).read_text())
+            except (OSError, ValueError):
+                time.sleep(0.02)
+        proc.kill()
+        raise AssertionError("The tool did not start")
+    def gone(pid):
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.02)
+        return False
+    def ended(code, within=4):  # stop() for a script whose terminal is closed, so that nothing is left to read
+        try:
+            status = proc.wait(timeout=within)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            raise AssertionError(f"Still running {within} seconds after its terminal was closed") from None
+        assert status == code, status
+    def quiet():  # nothing asks for a key, goes back to the app, or reads as an error of the script
+        text = printed()
+        assert "press any key" not in text and "session ended" not in text and "exited with code" not in text, text
+        assert b": line " not in raw and b"Killed" not in raw and b"Terminated" not in raw and b"warning" not in raw, text
+        return text
+    reopened, title = opened(), b"\x1b]0;"
+    chat("new", str(one), "Qwen4")
+    stop()
+    assert args() == [str(one),"launch claude --model Qwen4"]
+    assert "new chat" in quiet() and title not in raw
+    chat("continue", str(two), "Qwen3.8")
+    stop()
+    assert args() == [str(two),"launch claude --model Qwen3.8 -- --continue"]
+    chat("resume", str(one), "Qwen4", session)
+    stop()
+    assert args() == [str(one),"launch claude --model Qwen4 -- --resume " + session]
+    assert "resuming the selected chat" in quiet()
+    (root/"fail").touch()
+    chat("new", str(one), "Qwen4")
+    stop(13)
+    (root/"fail").unlink()
+    assert title not in raw and quiet() and opened() == reopened
+    print("PASS  In the app's window the script ends with the tool and its status, shows no menu and reopens nothing")
+    for name, code in (("KILL",137),("INT",130),("QUIT",131)):
+        (root/"signal").write_text(name)
+        (root/"raw").touch()
+        chat("new", str(one), "Qwen4")
+        after = stop(code)
+        assert quiet() and after[3] & termios.ECHO and after[3] & termios.ICANON, name
+    (root/"signal").unlink()
+    (root/"raw").unlink()
+    print("PASS  A tool that a signal ended gives 128 + the signal, and the terminal is put back")
+
+    # The same rule as in Terminal: a launch counts when it ended normally or outlasted MIN_SESSION.
+    recents.write_text(original)
+    chat("new", str(three), "Qwen4")
+    stop()
+    assert newest()[1] == str(three)
+    before = recents.read_bytes()
+    (root/"fail").touch()
+    chat("new", str(two), "Qwen3.8")
+    stop(13)
+    assert recents.read_bytes() == before
+    (root/"slow").touch()
+    chat("new", str(two), "Qwen3.8")
+    stop(13)
+    assert newest()[1] == str(two)
+    (root/"slow").unlink()
+    (root/"fail").unlink()
+    (root/"hang").touch()
+    for wait, counts in ((0, False), (2.3, True)):
+        before = recents.read_bytes()
+        chat("new", str(one), "Qwen4")
+        tool()
+        time.sleep(wait)
+        proc.send_signal(signal.SIGHUP)
+        stop(129)
+        assert (newest()[1] == str(one)) == counts and (recents.read_bytes() != before) == counts, wait
+    print("PASS  History is kept by the same rule there: an early failure or an early end does not count")
+
+    # The app closes the terminal (HUP to the script alone) and signals the process group (TERM to all).
+    # Either ends the script and the tool at once. A tool that ignores both is killed after a second.
+    before = recents.read_bytes()
+    for deaf in (False, True):
+        if deaf:
+            # None of the quick ends counted. (The slow ones may: the script counts in whole seconds.)
+            assert recents.read_bytes() == before
+            (root/"deaf").touch()
+        for how, code in (("hup",129),("term",143),("close",129),("group",143),("both",129)):
+            chat("new", str(one), "Qwen4")
+            pid = tool()
+            assert os.getpgid(pid) == proc.pid
+            began = time.monotonic()
+            if how == "hup":
+                proc.send_signal(signal.SIGHUP)
+            if how == "term":
+                proc.send_signal(signal.SIGTERM)
+            if how in ("close","both"):
+                os.close(master)
+            if how in ("group","both"):
+                os.killpg(proc.pid, signal.SIGTERM)
+            if how in ("close","both"):
+                ended(code)
+            else:
+                stop(code)
+                quiet()
+            took = time.monotonic() - began
+            assert gone(pid), (deaf, how)
+            assert (0.9 < took < 2) if deaf else took < 1, (deaf, how, took)
+    # What the tool itself started is not the script's to find. It is still in the process group, where
+    # the app's last resort reaches it.
+    (root/"child").touch()
+    chat("new", str(one), "Qwen4")
+    pid, child = tool(), tool("child")
+    proc.send_signal(signal.SIGTERM)
+    stop(143)
+    assert gone(pid) and os.getpgid(child) == proc.pid
+    os.killpg(proc.pid, signal.SIGKILL)
+    assert gone(child)
+    for flag in ("child","deaf","hang"):
+        (root/flag).unlink()
+    print("PASS  A closed terminal or TERM ends the script and the tool, also a tool that ignores both")
+
+    # Ctrl+C, Ctrl+\ and a resized window are the tool's. The script goes on waiting for it.
+    (root/"hang").touch()
+    (root/"caught").touch()
+    chat("new", str(one), "Qwen4")
+    tool()
+    for sent, name in ((b"\x03","INT"),(b"\x1c","QUIT"),(None,"WINCH")):
+        if sent:
+            os.write(master, sent)
+        else:
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH',30,100,0,0))
+        end = time.monotonic() + 3
+        while name not in (root/"caught").read_text() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert (root/"caught").read_text().split()[-1] == name and proc.poll() is None, name
+    (root/"hang").unlink()
+    stop()
+    (root/"caught").unlink()
+    quiet()
+    print("PASS  Ctrl+C, Ctrl+\\ and a resized window reach the tool and leave the script waiting")
+
+    # What cannot start says why and ends at once. stop() fails when the script waits for a key.
+    count = launches()
+    def refused(*words, code=1):
+        stop(code)
+        text = quiet()
+        assert all(word in text for word in words), text
+        assert raw.count(title) == 1 and title + b"Could not start\a" in raw
+        assert launches() == count and opened() == reopened
+        assert b"\x1b[?1049h" not in raw   # no picker, no menu
+    chat("new", str(root/"gone"), "Qwen4")
+    refused("Can't open that folder")
+    chat("new", str(one), "Qwen9")
+    refused("Qwen9 is unavailable", "Choose another model for this project")
+    (root/"small").touch()
+    chat("new", str(one), "Qwen4")
+    refused("Qwen4 is unavailable", "Haiku is set to Tiny (32K) in oMLX settings")
+    (root/"small").unlink()
+    assert json.loads(models.read_text())[str(one)] == "Qwen4"
+    (root/"loading").touch()
+    chat("new", str(one), "Qwen4")
+    refused("Loading models", "Try again when ready")
+    (root/"loading").unlink()
+    chat("new", str(one), "Qwen4", OCL_OMLX_CLI=str(root/"nowhere"))
+    refused("oMLX's command-line tool isn't at")
+    (config/"config").chmod(0o664)
+    chat("new", str(one), "Qwen4")
+    refused("group or others can write")
+    (config/"config").chmod(0o644)
+    print("PASS  There, what cannot start says why and ends with status 1 without waiting for a key")
+    (root/"offline").touch()
+    chat("new", str(one), "Qwen4")
+    wait_for("Start it now?")
+    press("n")
+    refused("oMLX offline", "Try again when ready")
+    chat("new", str(one), "Qwen4")
+    wait_for("Start it now?")
+    press("\x03")
+    refused(code=130)
+    assert "See you" not in printed()
+    for sent, code in ((signal.SIGTERM,143),(signal.SIGHUP,129),(None,129)):
+        chat("new", str(one), "Qwen4")
+        wait_for("Start it now?")
+        if sent:
+            proc.send_signal(sent)
+            stop(code)
+        else:
+            os.close(master)
+            ended(code)
+    assert launches() == count
+    chat("new", str(one), "Qwen4")
+    wait_for("Start it now?")
+    press("\r")
+    stop()
+    assert launches() == count + 1 and not (root/"offline").exists() and "Starting oMLX" in quiet() and title not in raw
+    print("PASS  The question about starting oMLX stays: no, Ctrl+C or a closed terminal give the chat up, yes starts it")
+
+    # The tool finds what it finds in Terminal: arguments, folder, environment, signals and terminal.
+    found = []
+    for inside in (False, True):
+        start("--native", "continue", str(two), "Qwen3.8", embedded=inside, OCL_OMLX_CLI=str(root/"probe"))
+        if not inside:
+            wait_for("session ended")
+            press("\r")
+        stop()
+        found.append(json.loads((root/"probed").read_text()))
+        (root/"probed").unlink()
+    outside, inside = found
+    # zsh names the command it starts in "_", as most shells do. bash's exec does not.
+    assert inside["environment"].pop("_") == str(root/"probe") and "_" not in outside["environment"]
+    assert "OCL_EMBEDDED" not in inside["environment"]
+    for key in ("args","folder","environment","ignored","blocked","terminal"):
+        assert inside[key] == outside[key], (key, inside[key], outside[key])
+    assert inside["args"] == ["launch","claude","--model","Qwen3.8","--","--continue"]
+    assert inside["folder"] == os.path.realpath(two) and inside["environment"]["PWD"] == str(two)
+    assert inside["terminal"] == [True] * 3 and inside["group"] == inside["front"]
+    assert signal.SIGINT not in inside["ignored"] and signal.SIGQUIT not in inside["ignored"]
+    reopened = opened()
+    print("PASS  The tool gets the same arguments, folder, environment, signals and terminal as in Terminal")
+
+    # The app starts the script through the user's login shell, which then becomes the script. A shell
+    # that reads commands from a keyboard ignores TERM for itself, and a signal ignored at its start
+    # is one that bash can never trap: the script must not begin that way. (The home folder here is
+    # the tests' own, so no startup file of yours is read.)
+    (root/"hang").touch()
+    (root/"deaf").touch()
+    for shell in ("/bin/zsh", "/bin/bash"):
+        through = ("-l", "-i", "-c", 'exec "$@"', Path(shell).name, str(script), "--native", "new", str(one), "Qwen4")
+        start(*through, run=shell, embedded=True, OCL_OMLX_CLI=str(root/"probe"))
+        stop()
+        probed = json.loads((root/"probed").read_text())
+        (root/"probed").unlink()
+        assert probed["ignored"] == inside["ignored"] and not probed["blocked"] and probed["group"] == probed["front"], shell
+        assert probed["args"] == ["launch","claude","--model","Qwen4"] and quiet()
+        for sent in (signal.SIGTERM, signal.SIGHUP):
+            (root/"pid").unlink(missing_ok=True)
+            start(*through, run=shell, embedded=True)
+            pid = tool()
+            proc.send_signal(sent)
+            stop(128 + sent)
+            assert gone(pid) and quiet(), (shell, sent)
+    (root/"hang").unlink()
+    (root/"deaf").unlink()
+    print("PASS  Started through a login shell, as the app starts it, the script still ends itself and the tool on TERM and HUP")
+
+    # The card is the top of the chat: it clears nothing, fits the window, and nothing resizes the window.
+    (config/"config").write_text(settings.replace('WINDOW_SIZE=""','WINDOW_SIZE="120x34"'))
+    start("--native", "new", str(one), "Qwen4", TERM_PROGRAM="Apple_Terminal")
+    wait_for("session ended")
+    press("\r")
+    stop()
+    assert b"\x1b[8;34;120t" in raw and b"\x1b[H\x1b[2J" in raw and "Claude × oMLX" in printed()
+    chat("new", str(one), "Qwen4", TERM_PROGRAM="Apple_Terminal")
+    stop()
+    assert b"\x1b[8;" not in raw and b"\x1b[2J" not in raw and b"\x1b[H" not in raw and "Claude × oMLX" not in printed()
+    assert "claude  ·  Qwen4 · 1M · Loaded  ·  new chat" in printed()
+    long = work/"a folder with a rather long name, for a narrow window"
+    long.mkdir()
+    for columns in (100, 60, 44, 20):
+        chat("continue", str(long), "Qwen3.8", size=(12, columns))
+        stop()
+        lines = quiet().replace("\r", "").split("\n")
+        assert max(map(len, lines)) < columns and ("…" in printed()) == (columns != 60), (columns, lines)
+        assert args() == [str(long),"launch claude --model Qwen3.8 -- --continue"]
+        assert any(line.strip() == "claude  ·  continuing the last chat" for line in lines) == (columns in (60, 44))
+    (config/"config").write_text(settings)
+    reopened = opened()
+    print("PASS  There the card clears nothing and fits a narrow window, and the window is not resized")
+
+    # The variable alone is not the app's hand-off: without --native everything is as it was.
+    start(str(one), OCL_EMBEDDED="1", OCL_OMLX_CLI=str(root/"probe"))
+    wait_for("session ended")
+    assert json.loads((root/"probed").read_text())["environment"]["OCL_EMBEDDED"] == "1"
+    assert b"\x1b[H\x1b[2J" in raw and title + "✻ Project".encode() in raw
+    press("\r","settings")
+    press("g")
+    stop()
+    assert opened() == reopened + f"{root} --args --window\n"
+    print("PASS  OCL_EMBEDDED without --native changes nothing")
+
     # Every way out puts the terminal back: echo and line input, cursor, mouse, wrapping, the main screen.
     (config/"config").write_text(settings.replace("MOUSE=0","MOUSE=1"))
     for sent, code in ((signal.SIGTERM,143),(signal.SIGHUP,129),(signal.SIGQUIT,131),(signal.SIGINT,0)):
@@ -482,3 +817,243 @@ exit 0
     press("q")
     stop()
     print("PASS  Long lists scroll, and Browse skips a name that is not one line")
+
+    # The demo's pretend chat stands in for Claude Code where the app's window is tried without a
+    # model. It is the demo program itself, started as omlx-cli is, and Tests/demo.sh builds it the same way.
+    demo = ROOT / "build/Demo"
+    if not demo.exists() or demo.stat().st_mtime < (ROOT / "Tests/Demo.swift").stat().st_mtime:
+        cache = str(ROOT / "build/ModuleCache")
+        subprocess.run(["swiftc", "-swift-version", "6", "-O", "-module-cache-path", cache, "Tests/Demo.swift", "-o", str(demo)],
+                       cwd=ROOT, env=dict(os.environ, CLANG_MODULE_CACHE_PATH=cache), check=True, timeout=600,
+                       stdin=subprocess.DEVNULL)
+    CODES = re.compile(r"\x1b\[([0-9;?<>]*)([@-~])|\x1b\][^\a\x1b]*(?:\a|\x1b\\)")
+    def screen(rows, columns, since=None):
+        """What a terminal of this size shows after `raw`, or after `raw` from the last `since` on: its rows, and the rows gone above them."""
+        text = raw[raw.rfind(since) if since else 0:].decode()
+        grid, history, row, column, wraps, at = [[" "] * columns for _ in range(rows)], [], 0, 0, True, 0
+        def down():
+            nonlocal row
+            if row < rows - 1:
+                row += 1
+            else:
+                history.append("".join(grid.pop(0)).rstrip())
+                grid.append([" "] * columns)
+        while at < len(text):
+            code = CODES.match(text, at)
+            if code:
+                at = code.end()
+                numbers, kind = code.group(1) or "", code.group(2)   # no kind: a title, a link, a notification
+                count = int(numbers) if numbers.isdigit() else 1
+                if not kind: pass
+                elif kind == "A": row = max(row - count, 0)
+                elif kind == "C": column = min(column + count, columns - 1)
+                elif kind == "H": row = column = 0
+                elif kind == "J" and numbers == "2": grid = [[" "] * columns for _ in range(rows)]
+                elif kind == "J" and numbers == "3": history.clear()
+                elif kind == "J":
+                    grid[row][column:] = [" "] * (columns - column)
+                    grid[row + 1:] = [[" "] * columns for _ in range(rows - row - 1)]
+                elif kind in "hl" and numbers == "?7": wraps = kind == "h"
+                continue
+            character, at = text[at], at + 1
+            if character == "\r": column = 0
+            elif character == "\n": down()
+            elif character >= " ":
+                wide = 2 if unicodedata.east_asian_width(character) in "WF" else 1
+                if column + wide > columns:
+                    if not wraps:
+                        continue
+                    column = 0
+                    down()
+                grid[row][column:column + wide] = [character] + [""] * (wide - 1)
+                column += wide
+        return ["".join(line).rstrip() for line in grid], history
+    def pretend(*own, size=(24, 80)):
+        start("launch", "claude", "--model", "Qwen4", *own, run=demo, cwd=one, size=size, embedded=True)
+        wait_for("╰")
+    def settle():  # reads until the chat has nothing more to say
+        global raw
+        end = time.monotonic() + 8
+        while select.select([master], [], [], 0.25)[0]:
+            chunk = os.read(master, 65536)
+            if not chunk or time.monotonic() > end:
+                proc.kill()
+                raise AssertionError("The chat ended" if not chunk else "The chat does not stop writing")
+            raw += chunk
+    def box(rows, columns, since=None):  # the rows of the box, and the rows above and below it
+        lines, history = screen(rows, columns, since)
+        tops = [n for n, line in enumerate(lines) if line.startswith("╭")]
+        ends = [n for n, line in enumerate(lines) if line.startswith("╰")]
+        assert len(tops) == len(ends) == 1 and lines[tops[0]] == "╭" + "─" * (columns - 2) + "╮", lines
+        assert all(len(line) == columns and line[0] == line[-1] == "│" for line in lines[tops[0] + 1:ends[0]]), lines
+        return [line[1:-1].rstrip() for line in lines[tops[0] + 1:ends[0]]], history + lines[:tops[0]], lines[ends[0] + 1:]
+    def cooked():
+        modes = termios.tcgetattr(master)[3]
+        return bool(modes & termios.ECHO and modes & termios.ICANON and modes & termios.ISIG)
+
+    def answered(*asked):  # the demo program as omlx-cli, without a terminal
+        return subprocess.run([demo, *asked], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10)
+    listed = answered("launch", "list")
+    assert listed.returncode == 0 and re.findall(r"(?m)^ *([a-z_]+) +(.*) \(installed\)$", listed.stdout) == [("claude","Claude Code")]
+    assert answered("start").returncode == 0
+    for wrong in (["launch","claude"], ["launch","claude","--model","Qwen4"]):  # no model, and no terminal
+        assert answered(*wrong).returncode == 2, wrong
+    print("PASS  The demo's stand-in for omlx-cli lists Claude Code, has nothing to start, and opens a chat only in a terminal")
+    # The demo gives its window this program as omlx-cli, wherever the two were copied to, and nothing
+    # to read. Here a stand-in for the app's own program writes down what it was given: no window opens.
+    away = root / "away"
+    (away / "Stand-in.app/Contents/MacOS").mkdir(parents=True)
+    (away / "Demo").write_bytes(demo.read_bytes())
+    (away / "Demo").chmod(0o700)
+    executable(away / "Stand-in.app/Contents/MacOS/Launcher", f"""
+{{ printf '%s\\n' "$OCL_OMLX_CLI" "$*"; [ /dev/stdin -ef /dev/null ] && echo unread; "$OCL_OMLX_CLI" launch list; }} > '{away}/given'
+""")
+    subprocess.run(["./Demo", "./Stand-in.app"], cwd=away, env=env, stdin=subprocess.PIPE, capture_output=True, timeout=20, check=True)
+    given = (away / "given").read_text().splitlines()
+    assert os.path.isabs(given[0]) and os.path.samefile(given[0], away / "Demo") and given[1:3] == ["--window","unread"], given
+    assert given[3].endswith("Claude Code (installed)"), given
+    print("PASS  The demo's window gets the demo program as its omlx-cli, by the place it was copied to, and no input")
+
+    pretend()
+    settle()
+    typed, said, state = box(24, 80)
+    assert typed == [" >"] and "kitty keyboard" not in state[0] and "80×24" in state[0], (typed, state)
+    assert any("Pretend chat" in line for line in said) and any("Qwen4 in ~/Project 'One' $1" in line for line in said), said
+    assert raw.count(b"\x1b]0;") == 1 and b"\x1b]0;\xe2\x9c\xb3 Pretend chat\a" in raw
+    assert b"\x1b[>1u" in raw and b"\x1b[?u" in raw and b"\x1b[?2004h" in raw and b"\x1b[<u" not in raw and not cooked()
+    press("\x1b[?1u")  # the terminal's answer: it reports keys the kitty way
+    press("helo\x1b[Dl\x1b[C!\x7f", "> hello")
+    settle()
+    assert box(24, 80)[0] == [" > hello"] and "kitty keyboard" in box(24, 80)[2][0]
+    frames = raw.count(b"\x1b[?2026h")
+    press("\r", "\x1b]9;")
+    settle()
+    typed, said, state = box(24, 80)
+    assert typed == [" >"] and "> hello" in said and any("You sent 5 characters on 1 line." in line for line in said), said
+    assert all(any(text in line for line in said) for text in ("```swift", "日本語 한국어 中文 🎉", "https://example.com/pretend-chat"))
+    # Word by word: each word is one update of the screen. Colours of both kinds, a hyperlink, then the bell.
+    assert raw.count(b"\x1b[?2026h") - frames > 60
+    assert b"\x1b[38;2;255;69;58mred" in raw and b"\x1b[38;5;196m196" in raw
+    assert b"\x1b]8;;https://example.com/pretend-chat\x1b\\" in raw and b"\x1b]8;;\x1b\\" in raw
+    assert raw.count(b"\a\x1b]9;Pretend chat: answer 1 is complete\a") == 1
+    titles = re.findall(rb"\x1b\]0;([^\a]*)\a", raw)
+    assert [title.decode() for title in titles] == ["✳ Pretend chat", "⠂ Pretend: hello", "✳ Pretend: hello"], titles
+    print("PASS  The pretend chat draws its box, answers a sent line word by word in colour, renames the window and rings")
+
+    press("a\x1b[13;2ub\nc", "c")
+    settle()
+    assert box(24, 80)[0] == [" > a", "   b", "   c"], box(24, 80)[0]
+    press("\r", "\x1b]9;")
+    settle()
+    assert any("You sent 5 characters on 3 lines." in line for line in box(24, 80)[1])
+    press("\x1b[200~one\rtwo\x1b[201~", "pasted")
+    settle()
+    typed, said, state = box(24, 80)
+    assert typed == [" > one", "   two"] and "pasted 7 characters as one piece" in state[0] and raw.count(b"\x1b]9;") == 2, (typed, state)
+    press("\r", "\x1b]9;")
+    settle()
+    assert any("You sent 7 characters on 2 lines." in line for line in box(24, 80)[1])
+    print("PASS  There Shift+Return and Ctrl+J begin a new line, and a paste goes in as one piece without being sent")
+
+    # A terminal wraps its rows anew when its width changes, so the chat writes everything again.
+    again = b"\x1b[H\x1b[2J\x1b[3J"
+    for rows, columns in ((16, 50), (6, 20), (30, 100)):
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+        wait_for("╰")
+        settle()
+        typed, said, state = box(rows, columns, again)
+        assert typed == [" >"] and f"{columns}×{rows}" in state[0] and len(state) == 1, (typed, state)
+        assert sum("You sent" in line for line in said) == 3 and said[-1] == "", said
+    for rows, columns in ((5, 19), (2, 6), (1, 1), (24, 80)):  # too small for a box, and back
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+        wait_for("\x1b[3J")
+    settle()
+    assert box(24, 80, again)[0] == [" >"] and proc.poll() is None
+    print("PASS  A resized window gets the chat again with one box of the new width")
+    press("/long\r", "m300\x1b[0m")
+    settle()
+    typed, said, state = box(24, 80, again)
+    assert [line.strip() for line in said if "pretend lines" in line] == [f"{n} of 300 pretend lines" for n in range(1, 301)]
+    assert typed == [" >"] and said[-1].endswith("300 of 300 pretend lines")
+    press("/exit\r")
+    after = stop()
+    assert raw.endswith(b"\x1b[<u\x1b[?2004l\x1b[0m\x1b[?2026l") and after[3] & termios.ECHO and after[3] & termios.ICANON
+    print("PASS  /long fills the terminal's history with 300 numbered lines, and /exit puts the terminal back")
+
+    for own, earlier in (((), None), (("--","--continue"), "Continuing the last pretend chat."),
+                         (("--","--resume"), "Resuming a pretend chat."), (("--","--resume",session), f"Resuming pretend chat {session}.")):
+        pretend(*own)
+        settle()
+        said = box(24, 80)[1]
+        assert [line.strip() for line in said if "pretend chat" in line] == ([earlier] if earlier else []), said
+        assert any("made up as well" in line for line in said) == bool(earlier)
+        press("\x04")
+        after = stop()
+        assert b"\x1b[<u\x1b[?2004l" in raw and after[3] & termios.ECHO and after[3] & termios.ICANON
+    pretend()
+    press("/fail\r")
+    after = stop(3)
+    assert "  A pretend failure: quitting with status 3." in screen(24, 80)[0]
+    assert b"\x1b[<u\x1b[?2004l" in raw and after[3] & termios.ECHO and after[3] & termios.ICANON
+    print("PASS  --continue and --resume begin with an earlier pretend chat, Ctrl+D ends with 0 and /fail with 3")
+    for sent in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        pretend()
+        proc.send_signal(sent)
+        after = stop(-sent)
+        assert b"\x1b[<u\x1b[?2004l" in raw and after[3] & termios.ECHO and after[3] & termios.ICANON, sent
+    pretend()
+    try:
+        press("/hang\r", "\x1b[1m/hang\x1b[0m")
+        settle()
+        proc.send_signal(signal.SIGTERM)
+        proc.send_signal(signal.SIGHUP)
+        press("\x03\x04/exit\r")
+        time.sleep(0.5)
+        assert proc.poll() is None and not select.select([master], [], [], 0)[0] and not cooked()
+    finally:
+        proc.kill()
+    stop(-signal.SIGKILL)
+    print("PASS  TERM, HUP and INT end the pretend chat by that signal with the terminal put back, and /hang only KILL ends")
+
+    # The two together, as in the demo's window: the launcher script starts the pretend chat.
+    recents.write_text(original)
+    reopened = opened()
+    chat("continue", str(three), "Qwen4", OCL_OMLX_CLI=str(demo))
+    wait_for("╰")
+    press("/fail\r")
+    stop(3)
+    assert recents.read_text() == original and "  Continuing the last pretend chat." in screen(24, 80)[0] and quiet()
+    chat("new", str(three), "Qwen4", OCL_OMLX_CLI=str(demo))
+    wait_for("╰")
+    press("hello\r", "\x1b]9;")
+    press("/exit\r")
+    stop()
+    assert newest()[1] == str(three) and quiet() and opened() == reopened
+    for how in ("close", "group"):
+        chat("new", str(one), "Qwen4", OCL_OMLX_CLI=str(demo))
+        wait_for("╰")
+        press("/hang\r", "\x1b[1m/hang\x1b[0m")
+        began = time.monotonic()
+        if how == "close":
+            os.close(master)
+            ended(129)
+        else:
+            # The terminal stays open here, and stop() goes on reading it. A process that ends with
+            # unread output in its terminal is held by macOS until that is read or the terminal closed.
+            # The chat was killed with keys unechoed and unbuffered. The script puts that back.
+            assert not cooked()
+            os.killpg(proc.pid, signal.SIGTERM)
+            after = stop(143)
+            assert after[3] & termios.ECHO and after[3] & termios.ICANON and after[3] & termios.ISIG
+        assert 0.9 < time.monotonic() - began < 2, how
+        try:
+            os.killpg(proc.pid, 0)
+            raise AssertionError("A process of the chat is left")
+        except ProcessLookupError:
+            pass
+    start("--native", "new", str(one), "Qwen4", OCL_OMLX_CLI=str(demo))
+    wait_for("╰")
+    press("/exit\r", "session ended")
+    press("q")
+    stop()
+    print("PASS  Started by the launcher, the pretend chat's status is the chat's status, and one that hangs is ended")

@@ -61,7 +61,7 @@ esac
 
 E=$'\033'
 SEL=0; TOP=0; IT_N=0; NPINS=0; TOAST=""; IN_ALT=0; UI_ON=0; STTY_SAVED=""
-SERVER_UP=0; HAS_GIT=""; MODELS_NOTE=""; MODELS_KEPT=""; MODELS_TRIED=0
+SERVER_UP=0; HAS_GIT=""; MODELS_NOTE=""; MODELS_KEPT=""; MODELS_TRIED=0; MODEL_ISSUE=""; LAST_NOTICE=""
 RUN_DIR=""; RUN_STAMP=0; RUN_T0=0
 LAST_RM_P=""; LAST_RM_T=0; LAST_RM_I=0
 FIRST_DRAW=1
@@ -452,7 +452,7 @@ check_server() {
   local data kind a b c d was=""
   SAVED_PATHS=(); SAVED_IDS=()
   MODEL_IDS=(); MODEL_INFOS=(); MODEL_OK=(); MODEL_ALIASES=()
-  SERVER_STATE="invalid"; STATUS_TEXT="Check launcher settings"; SERVER_UP=0
+  SERVER_STATE="invalid"; STATUS_TEXT="Check launcher settings"; SERVER_UP=0; MODEL_ISSUE=""
   if [ -e "$MODELS_FILE" ]; then was=$(models_id); fi
   # The helper's own complaints go to stderr and would be drawn over the menu.
   if ! data=$("$HELPER" --snapshot "$TOOL" 2>/dev/null); then
@@ -470,6 +470,9 @@ check_server() {
       status) SERVER_STATE=$a; STATUS_TEXT=$b ;;
       model) MODEL_IDS+=("$a"); MODEL_INFOS+=("$b"); MODEL_OK+=("$c"); MODEL_ALIASES+=("$d") ;;
       saved) SAVED_PATHS+=("$a"); SAVED_IDS+=("$b") ;;
+      issue) MODEL_ISSUE=$a ;;   # why models are unavailable, e.g. a tier model in oMLX that is too small
+      # Something the app wants said, such as saved models it could not read. Once, not on every refresh.
+      notice) if [ -n "$a" ] && [ "$a" != "$LAST_NOTICE" ]; then LAST_NOTICE=$a; TOAST="${WARN}${a}${RST}"; fi ;;
     esac
   done <<< "$data"
   if [ "$SERVER_STATE" = ready ]; then SERVER_UP=1; fi
@@ -1183,7 +1186,7 @@ pick_model() {
   done
   dname "$path"; PL_START=$cur
   pick_list "Model" "for $DNAME" "use" 0 || return 1
-  if [ "${MODEL_OK[PL_PICK]}" != 1 ]; then TOAST="${WARN}${MODEL_INFOS[PL_PICK]}${RST}"; return 1; fi
+  if [ "${MODEL_OK[PL_PICK]}" != 1 ]; then TOAST="${WARN}${MODEL_ISSUE:-${MODEL_INFOS[PL_PICK]}}${RST}"; return 1; fi
   MODEL=${MODEL_IDS[PL_PICK]}
   if ! "$HELPER" --assign "$path" "$MODEL" 2>/dev/null; then TOAST="Cannot save project model"; return 1; fi
   SAVED_PATHS=("$path" "${SAVED_PATHS[@]}"); SAVED_IDS=("$MODEL" "${SAVED_IDS[@]}")

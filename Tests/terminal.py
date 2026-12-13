@@ -54,6 +54,10 @@ with tempfile.TemporaryDirectory() as temp:
 if [ "$1" != --snapshot ]; then exec "$OCL_TEST_HELPER" "$@"; fi
 if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; exit; fi
 if [ -e "$HOME/refuse" ]; then exit 1; fi
+if [ -e "$HOME/small" ]; then
+  printf 'status\tready\tOnline\nissue\tHaiku is set to Tiny (32K) in oMLX settings. Claude Code needs 48K.\n'
+  printf 'notice\tSaved models could not be read\nmodel\tQwen4\t1M · Haiku limit\t0\n'; exit
+fi
 if [ -e "$HOME/swap" ]; then mv "$HOME/swap" "$OCL_CONFIG_DIR/project-models.json"; exit 1; fi
 saved=$("$OCL_TEST_HELPER" --snapshot "$2") || exit 1
 printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\nmodel\tQwen3.8\t256K · On disk · estimated\t1\n'
@@ -314,6 +318,17 @@ exit 0
             f.unlink()
     models.write_bytes(good)
     print("PASS  Unreadable model choices are kept aside, never overwritten, and the menu still works")
+    (root/"small").touch()
+    start()
+    first = wait_for("settings")
+    assert "Saved models could not be read" in first, first
+    shown = press("m","Haiku limit")
+    assert "Saved models could not be read" not in shown, shown
+    assert "Haiku is set to Tiny (32K) in oMLX settings" in press("1","oMLX settings")
+    press("q")
+    stop()
+    (root/"small").unlink()
+    print("PASS  The app's notice shows once, and a blocked model says which oMLX setting is too small")
     (root/"refuse").touch()
     start()
     assert "Check launcher" in wait_for("settings")

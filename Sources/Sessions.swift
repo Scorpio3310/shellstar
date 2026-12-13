@@ -1,0 +1,178 @@
+import Foundation
+
+/// An earlier Claude Code conversation in a project folder.
+struct Chat: Identifiable, Equatable {
+    let id: String
+    var title: String
+    var time: Date
+    var model = ""
+    var branch = ""
+    var tokens = 0
+
+    /// Same units as a model's context window, so the two can be compared at a glance.
+    var size: String {
+        if tokens >= 1048576 { return String(format: "%.1fM", Double(tokens) / 1048576) }
+        return tokens >= 1024 ? "\(tokens / 1024)K" : "\(tokens)"
+    }
+}
+
+/// Reads the transcripts Claude Code keeps on this Mac. Nothing is written and nothing leaves the machine.
+/// The record layout is internal to Claude Code, so every lookup tolerates missing or unknown fields.
+enum Sessions {
+    static let limit = 50
+    private static let scanned = 150
+    private static let head = 2 << 20, tail = 4 << 20, longest = 4 << 20
+    private static var cache: [String: (time: Date, size: Int, chat: Chat?)] = [:]
+    private static let lock = NSLock()
+
+    static var root: URL {
+        let custom = env["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
+        return (custom.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? homeURL.appendingPathComponent(".claude"))
+            .appendingPathComponent("projects", isDirectory: true)
+    }
+
+    /// Claude Code names a project's folder after its path, with every character
+    /// other than an ASCII letter or digit replaced by a hyphen.
+    static func folderName(_ path: String) -> String {
+        var name = ""
+        for unit in path.utf16 {
+            let plain = (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit)
+            name.append(plain ? Character(UnicodeScalar(UInt8(unit))) : "-")
+        }
+        return name
+    }
+
+    static func folders(for path: String, in root: URL = Sessions.root) -> [URL] {
+        var paths = [path]
+        if let real = realpath(path, nil) {
+            paths.append(String(cString: real))
+            free(real)
+        }
+        var names: [String] = []
+        for item in paths {
+            // The file system and the open panel can disagree about how an accent is composed.
+            for form in [item, item.precomposedStringWithCanonicalMapping, item.decomposedStringWithCanonicalMapping] {
+                let name = folderName(form)
+                if !names.contains(name) { names.append(name) }
+            }
+        }
+        // Names over 200 characters are cut there and end in a hash this app cannot reproduce.
+        let cut = names.filter { $0.count > 200 }.map { String($0.prefix(200)) }
+        if !cut.isEmpty, let all = try? fm.contentsOfDirectory(atPath: root.path) {
+            names += all.filter { name in cut.contains { name.hasPrefix($0) } && !names.contains(name) }
+        }
+        return names.map { root.appendingPathComponent($0, isDirectory: true) }.filter { folder($0.path) }
+    }
+
+    /// Terminal chats for a project, newest first.
+    static func list(for path: String, in root: URL = Sessions.root) -> [Chat] {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
+        var files: [(url: URL, id: String, time: Date, size: Int)] = []
+        var seen = Set<String>()
+        for dir in folders(for: path, in: root) {
+            let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(keys))) ?? []
+            for url in items where url.pathExtension == "jsonl" {
+                // Only "<session id>.jsonl" is a chat. Set-aside copies and sidecar files are not.
+                let id = url.deletingPathExtension().lastPathComponent
+                guard UUID(uuidString: id) != nil, let values = try? url.resourceValues(forKeys: keys),
+                      values.isRegularFile == true, let time = values.contentModificationDate,
+                      let size = values.fileSize, size > 0, seen.insert(id).inserted else { continue }
+                files.append((url, id, time, size))
+            }
+        }
+        files.sort { $0.time > $1.time }
+        var chats: [Chat] = []
+        for file in files.prefix(scanned) where chats.count < limit {
+            lock.lock()
+            let known = cache[file.url.path]
+            lock.unlock()
+            let chat: Chat?
+            if let known, known.time == file.time, known.size == file.size {
+                chat = known.chat
+            } else {
+                chat = summary(file.url, id: file.id, time: file.time)
+                lock.lock()
+                cache[file.url.path] = (file.time, file.size, chat)
+                lock.unlock()
+            }
+            if let chat { chats.append(chat) }
+        }
+        return chats
+    }
+
+    static func summary(_ url: URL, id: String, time: Date) -> Chat? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return nil }
+        let start = data.startIndex, end = data.endIndex
+        let opening = start ..< min(end, start + head), recent = max(start, end - tail) ..< end
+        // A chat has at least one turn. Launching and quitting leaves a file without any.
+        guard let first = record("user", in: data, range: opening, newest: false)
+                ?? (opening.upperBound < end ? record("user", in: data, range: start ..< end, newest: false) : nil)
+        else { return nil }
+        // The desktop app and the Agent SDK store their sessions here too. Like Claude Code's
+        // own picker, list only chats that were started in a terminal.
+        if let entry = first["entrypoint"] as? String, entry != "cli" { return nil }
+        let reply = record("assistant", in: data, range: recent, newest: true) {
+            guard $0["isSidechain"] as? Bool != true,
+                  let model = ($0["message"] as? [String: Any])?["model"] as? String else { return false }
+            return !model.hasPrefix("<")
+        }
+        // Claude Code repeats the title records on every turn, so the newest copy is near the end.
+        let named = tidy(record("custom-title", in: data, range: recent, newest: true)?["customTitle"])
+            ?? tidy(record("ai-title", in: data, range: recent, newest: true)?["aiTitle"])
+            ?? record("user", in: data, range: opening, newest: false) { prompt($0) != nil }.flatMap(prompt)
+            ?? tidy(record("last-prompt", in: data, range: recent, newest: true)?["lastPrompt"])
+        guard named != nil || reply != nil else { return nil }
+        var chat = Chat(id: id, title: named ?? "Untitled chat", time: time)
+        let message = reply?["message"] as? [String: Any]
+        chat.model = message?["model"] as? String ?? ""
+        chat.branch = (reply ?? first)["gitBranch"] as? String ?? ""
+        // The last reply's usage is the size of the conversation that a resume has to load.
+        if let usage = message?["usage"] as? [String: Any] {
+            chat.tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
+                .reduce(0) { $0 + ((usage[$1] as? NSNumber)?.intValue ?? 0) }
+        }
+        return chat
+    }
+
+    /// Finds one top-level record of a type without decoding the whole transcript, which can be tens of megabytes.
+    static func record(_ type: String, in data: Data, range: Range<Data.Index>, newest: Bool,
+                       where accept: ([String: Any]) -> Bool = { _ in true }) -> [String: Any]? {
+        let needle = Data(("\"type\":\"" + type + "\"").utf8)
+        var range = range
+        for _ in 0 ..< 48 {
+            guard let hit = data.range(of: needle, options: newest ? .backwards : [], in: range) else { return nil }
+            let from = data[data.startIndex ..< hit.lowerBound].lastIndex(of: 0x0A).map { $0 + 1 } ?? data.startIndex
+            let to = data[hit.upperBound ..< data.endIndex].firstIndex(of: 0x0A) ?? data.endIndex
+            // Nested objects use the same key, so confirm the type at the top level.
+            if to - from <= longest,
+               let object = try? JSONSerialization.jsonObject(with: Data(data[from ..< to])) as? [String: Any],
+               object["type"] as? String == type, accept(object) { return object }
+            range = newest ? range.lowerBound ..< max(range.lowerBound, from) : min(range.upperBound, to) ..< range.upperBound
+            if range.isEmpty { return nil }
+        }
+        return nil
+    }
+
+    /// The text of a prompt someone typed. Tool results, slash commands and injected notes are not prompts.
+    static func prompt(_ record: [String: Any]) -> String? {
+        guard record["isMeta"] as? Bool != true, record["isSidechain"] as? Bool != true,
+              record["isCompactSummary"] as? Bool != true, record["toolUseResult"] == nil,
+              ["typed", "queued"].contains(record["promptSource"] as? String ?? "typed"),
+              let content = (record["message"] as? [String: Any])?["content"] else { return nil }
+        let text: String
+        if let plain = content as? String { text = plain }
+        else if let parts = content as? [[String: Any]] {
+            text = parts.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: " ")
+        } else { return nil }
+        guard let line = tidy(text), !line.hasPrefix("<") else { return nil }
+        return line
+    }
+
+    static func tidy(_ value: Any?) -> String? {
+        guard let text = value as? String else { return nil }
+        let line = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+            .components(separatedBy: .controlCharacters).joined()
+        guard !line.isEmpty else { return nil }
+        return line.count > 140 ? line.prefix(139) + "…" : line
+    }
+}

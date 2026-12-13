@@ -1,0 +1,15 @@
+# Build output and local copies of other apps
+/build/
+/oMLX.app/
+/Claude oMLX.app/
+*.zip
+*.dmg
+*.log
+
+# Private working notes
+/HANDOFF.md
+
+# Editor and system files
+.DS_Store
+.claude/
+xcuserdata/

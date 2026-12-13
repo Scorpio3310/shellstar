@@ -39,6 +39,9 @@ struct PickerView: View {
                     ToolbarItem(placement: .status) { serverStatus }
                         .sharedBackgroundVisibility(.hidden)
                     ToolbarItemGroup(placement: .primaryAction) {
+                        if let chat = state.terminals.shown {
+                            KeepAwakeToggle(state: state, chat: chat).help(KeepAwakeToggle.help)
+                        }
                         if !waiting && state.catalog.state == .offline {
                             Button("Start oMLX", systemImage: "play.fill") { state.startServer() }
                                 .help("Start oMLX")
@@ -99,6 +102,7 @@ struct PickerView: View {
             .contextMenu(forSelectionType: String.self) { ids in
                 if let chat = open.first(where: { ids.contains(OpenChatRow.tag($0.id)) }) {
                     Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: chat.folder)) }
+                    KeepAwakeToggle(state: state, chat: chat)
                     Divider()
                     Button("Close Chat", systemImage: "xmark") { state.requestClose(chat) }
                 } else if let item = state.projects.first(where: { ids.contains($0.id) }) {

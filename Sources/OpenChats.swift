@@ -27,6 +27,8 @@ struct ChatEffects {
     var notify: @MainActor (ChatNotice) -> Void = { _ in }
     /// Takes back the notification about a chat that has been looked at or closed.
     var withdraw: @MainActor (OpenChat.ID) -> Void = { _ in }
+    /// Holds the Mac awake or lets it sleep again, and answers whether it is held now.
+    var awake: @MainActor (Bool) -> Bool = { $0 }
 }
 
 /// The chats that run in the window, and which of them the detail area shows.
@@ -42,6 +44,8 @@ final class OpenChats {
     private(set) var focusRequests = 0
     @ObservationIgnored private var focusHandled = 0
     @ObservationIgnored private var reported = 0
+    /// Whether the Mac is held awake for a chat.
+    @ObservationIgnored private(set) var awake = false
     @ObservationIgnored var effects = ChatEffects()
     /// Whether a waiting chat also shows a macOS notification. The mark and the Dock badge do not depend on it.
     @ObservationIgnored private(set) var notifies = true
@@ -145,12 +149,25 @@ final class OpenChats {
         // A bell has made its own sound, and one is enough.
         if notifies { effects.notify(ChatNotice(id: chat.id, project: chat.name, call: call, sound: first && !call.plain)) }
     }
-    /// The Dock badge counts the chats that need attention. It is touched only when that number changes.
+    /// The Dock badge counts the chats that need attention, and the Mac stays awake while a chat that
+    /// asked for it runs. Each is touched only when it changes.
     private func report() {
         let count = attention
-        guard count != reported else { return }
-        reported = count
-        effects.badge(count)
+        if count != reported {
+            reported = count
+            effects.badge(count)
+        }
+        let wanted = chats.contains(where: \.wakeful)
+        guard wanted != awake else { return }
+        awake = effects.awake(wanted)
+        // macOS refused. The chats say so by not showing the mark, and the next try is the person's.
+        if wanted && !awake { for chat in chats { chat.keepsAwake = false } }
+    }
+    /// Keeps the Mac awake for as long as this chat runs, or stops doing so.
+    func keepAwake(_ chat: OpenChat, _ on: Bool) {
+        guard chats.contains(where: { $0 === chat }), chat.keepsAwake != on else { return }
+        chat.keepsAwake = on
+        report()
     }
 
     /// Closes a chat for good: its terminal goes, and so does everything it started.

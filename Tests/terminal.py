@@ -510,7 +510,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
             except OSError:
                 pass
             raise AssertionError(f"Still running {within} seconds after its terminal was closed") from None
-        assert status == code, status
+        assert status in (code if isinstance(code, tuple) else (code,)), status
     def quiet():  # nothing asks for a key, goes back to the app, or reads as an error of the script
         text = printed()
         assert "press any key" not in text and "session ended" not in text and "exited with code" not in text, text
@@ -593,7 +593,10 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
             if how in ("group","both"):
                 os.killpg(proc.pid, signal.SIGTERM)
             if how in ("close","both"):
-                ended(code)
+                # The first signal decides when they come a moment apart, as the app sends them. Here
+                # they come at once, and bash may take up TERM while it is still starting on HUP.
+                # Either status is the script's own orderly end.
+                ended((129, 143) if how == "both" else code)
             else:
                 stop(code)
                 quiet()

@@ -22,8 +22,12 @@ struct OpenChatRow: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(chat.name), \(chat.subtitle)")
-            .accessibilityValue(chat.status)
+            .accessibilityValue(chat.wakeful ? chat.status + ", keeps the Mac awake" : chat.status)
             Spacer(minLength: 4)
+            if chat.wakeful {
+                Image(systemName: KeepAwakeToggle.symbol(on: true)).font(.caption).foregroundStyle(.secondary)
+                    .help("Keeps the Mac awake while it runs").accessibilityHidden(true)
+            }
             if hovering {
                 Button("Close Chat", systemImage: "xmark", action: close)
                     .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
@@ -51,6 +55,21 @@ struct OpenChatRow: View {
         } else {
             Image(systemName: "circle.dotted")
         }
+    }
+}
+
+/// Turns keeping the Mac awake on and off for one chat. The toolbar and the chat's menu both show it.
+struct KeepAwakeToggle: View {
+    let state: PickerState
+    let chat: OpenChat
+
+    static func symbol(on: Bool) -> String { on ? "cup.and.heat.waves.fill" : "cup.and.heat.waves" }
+    static let help = "Keep the Mac from going to sleep while this chat runs. The display may still turn off."
+
+    var body: some View {
+        Toggle(Command.keepAwake.title, systemImage: Self.symbol(on: chat.wakeful), isOn: Binding(
+            get: { chat.wakeful }, set: { state.terminals.keepAwake(chat, $0) }))
+            .disabled(chat.over)
     }
 }
 

@@ -23,6 +23,29 @@ The built-in terminal is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)
 - **Untrusted text.** A window title or a notification that a program sends is cut to one line of limited length, with control and direction-changing characters removed, before it is shown anywhere.
 - **Clipboard.** SwiftTerm on its own lets whatever is printed read and replace the clipboard (`OSC 52`). The app answers those requests itself: nothing is read and nothing is replaced, as in Terminal. ⌘C, ⌘V and the Edit menu work as usual.
 - **Colours.** A program chooses greys for a dark terminal or a light one without knowing which this is. The terminal draws text at a contrast of at least 4.5 to 1 against its background, so faint text stays readable in both appearances. Block characters that draw shapes keep their colours. In the app's window the script's own card uses the terminal's text colour instead of fixed greys.
+- **Staying awake.** **Keep Mac Awake** is a choice for one chat. While at least one such chat runs, the app holds a single power assertion of the kind `caffeinate -i` takes (`PreventUserIdleSystemSleep`): the Mac does not go to sleep by itself, the display may still turn off, and closing a notebook's lid still puts it to sleep. `pmset -g assertions` lists the hold under the app's name. It is let go when the last of those chats ends or is closed, and macOS drops it by itself if the app ends in any other way.
+
+## How fast the terminal is
+
+`Tests/bench.sh` measures a terminal from inside it: it writes large files and waits for the terminal to answer a cursor report, which it does only after it has taken in everything before it. The same script ran in a chat of the app and in Terminal.app, both in a window of 92 columns and 38 rows, twice each, in a macOS 27.2 virtual machine with 8 cores of an M5 Ultra. The numbers are the mean of the two runs.
+
+| What was written | Built-in terminal | Terminal.app |
+| --- | --- | --- |
+| Plain text, 200 MB | 1.3 s (149 MB/s) | 7.8 s (26 MB/s) |
+| Text with colours on every word, 219 MB | 1.7 s (133 MB/s) | 12.2 s (18 MB/s) |
+| Accents, Asian text and emoji, 97 MB | 0.7 s (139 MB/s) | 4.0 s (24 MB/s) |
+| A full screen drawn again 15,000 times | 0.43 s | 2.3 s |
+| The last 12 lines drawn again 30,000 times, as Claude Code draws | 0.26 s | 1.15 s |
+| A working chat for 20 seconds: 13 lines drawn again 12 times a second | 0.95 s of processor time | 1.13 s of processor time |
+| Memory of the app afterwards | 158 MB, as before | 973 MB, up from 151 MB |
+
+What this says and what it does not:
+
+- The built-in terminal takes in text five to seven times as fast. Neither is ever the slow part of a chat: a model that writes 40 tokens a second sends a few hundred bytes a second.
+- At the pace of a real chat both need about a twentieth of one processor core.
+- The memory differs because of what is kept. The built-in terminal keeps the last 10,000 lines of a chat, and Terminal.app with its standard settings keeps everything.
+- The time is until the terminal has taken the text in, not until every line was painted: both draw only what is on screen when the display refreshes. How long a key takes to appear was not measured.
+- All of it was measured in a virtual machine. On the Mac itself the times will differ, and that was not measured.
 
 ## How the app knows that a chat waits
 
@@ -144,3 +167,9 @@ Claude Code writes one transcript per conversation to
 It lists the 50 newest chats, skips transcripts without a prompt and those started outside a terminal, and reads large files from both ends instead of loading them whole. The record layout is internal to Claude Code and can change. When a field is missing the row shows less. It does not break the list.
 
 `claude --continue` opens the newest conversation in the current folder. `claude --resume <session id>` opens a specific one, and `claude --resume` alone shows Claude Code's own picker. Transcripts older than `cleanupPeriodDays` (30 by default) are removed when Claude Code starts.
+
+## How a release is signed
+
+Every build runs under the hardened runtime, also the one `./build-app.sh` signs for local use, so what the checks run is what a release runs. Under the hardened runtime macOS refuses a program the camera, the microphone, Apple events, contacts, calendars, photos and the location unless the app that is responsible for it holds the matching entitlement, and for a program in a chat that app is the launcher. `Launcher.entitlements` therefore lists those seven, and `Info.plist` says for each of them that a program in a chat is asking. The launcher itself uses none of them, loads no code from outside its bundle and needs no other exception.
+
+`./release.sh` signs with a Developer ID certificate and Apple's timestamp, sends the app and then the disk image to Apple's notary service, and staples the tickets into both, so that neither the first mount nor the first launch has to ask Apple online. The window of the disk image is laid out by `Release/DS_Store`, a file that Finder wrote once for a folder with the same two names.

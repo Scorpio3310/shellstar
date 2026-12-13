@@ -1,7 +1,12 @@
 # Changelog
 
-## 0.3
+## 0.4
 
+The first release. It comes as a disk image, signed with a Developer ID and notarized by Apple.
+
+- **Keep Mac Awake** for a chat: the cup in the toolbar, **File › Keep Mac Awake** or a right-click on the chat keeps the Mac from going to sleep for as long as that chat runs. The display may still turn off.
+- Every build runs under the hardened runtime. `./release.sh` makes the signed and notarized disk image.
+- `Tests/bench.sh` measures the built-in terminal against any other. In our run it took in text five to seven times as fast as Terminal.app; `docs/how-it-works.md` has the numbers.
 - Chats open in the app's own window. A built-in terminal runs Claude Code beside the project list, and **Open Chats** in the sidebar lists every chat that is open, so several can run at once. **Settings › Open Chats In › Terminal** keeps the old way.
 - The app tells you when a chat waits for you. Claude Code reports what it is doing to the terminal, and when it asks for permission, has a question or finishes in a chat you are not looking at, the chat gets a bell and says what it waits for, the Dock icon bounces and counts the waiting chats, and macOS shows a notification that opens the chat. **Settings › Notify When a Chat Is Waiting** turns the notifications off.
 - A chat's mark shows whether Claude Code runs, works, waits, has ended or has failed. An ended chat stays on screen with **Resume**, **New Chat** and **Close** under it.
@@ -13,7 +18,11 @@
 - The terminal is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), pinned to an exact revision and linked into the app. The first build downloads it.
 - `Tests/demo.sh` now runs a pretend chat in the window, with `/ask` and `/permit` to try the notifications.
 
-## 0.2
+## Previews
+
+Before 0.4 the launcher was a private preview, numbered up to 0.3. Preview 0.3 brought the chats in the window, which are listed above.
+
+### Preview 0.2
 
 - **Load** and **Unload** in Model Status, with the memory a model uses or needs against the limit set in oMLX, and a time estimate while it loads. Unloading asks first when oMLX is answering a request.
 - Tokens per second for a model, from oMLX's own usage history of the last seven days.
@@ -28,7 +37,7 @@
 - Built with Swift 6 for macOS 27. The app icon is compiled from `AppIcon.icon` at build time, which needs Xcode.
 - MIT licence.
 
-## 0.1
+### Preview 0.1
 
 - Earlier chats: the main window shows the three newest chats of the selected folder, and **Resume…** (R) opens a searchable list of up to 50 with the model, branch and size of each. Choosing one resumes exactly that chat.
 - A warning marks a chat that is larger than the selected model's context window.
@@ -37,6 +46,6 @@
 - Requires macOS 27. The version is now defined once, in `Info.plist`.
 - `Tests/demo.sh` opens the app with example data for screenshots.
 
-## Before 0.1
+### Earlier previews
 
-Private previews: the native quick window, per-folder models, the model browser with context limits, appearance settings and the shared state with the Terminal menu.
+The native quick window, per-folder models, the model browser with context limits, appearance settings and the shared state with the Terminal menu.

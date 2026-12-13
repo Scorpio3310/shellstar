@@ -254,6 +254,15 @@ listener.cancel()
         fputs("usage: Demo launch <tool> --model <id> [-- --continue | -- --resume [session]]\n", stderr)
         exit(2)
     }
+    // OCL_DEMO_CHAT names a program to run in the pretend chat's place, with the same arguments.
+    // It puts anything at all into a chat's terminal, such as a measurement of the terminal itself.
+    if let program = ProcessInfo.processInfo.environment["OCL_DEMO_CHAT"], !program.isEmpty {
+        var words: [UnsafeMutablePointer<CChar>?] = ([program] + arguments).map { strdup($0) }
+        words.append(nil)
+        execv(program, words)
+        perror(program)
+        exit(127)
+    }
     PretendChat(tool: arguments[1], model: arguments[3], own: Array(arguments.dropFirst(4).drop { $0 == "--" })).run()
 }
 

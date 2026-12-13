@@ -3,6 +3,7 @@ import AppKit
 import Synchronization
 import Network
 import SQLite3
+import IOKit.pwr_mgt
 
 /// A value that the stand-ins, which run on other threads, can read and change.
 final class Shared<Value: Sendable>: Sendable {
@@ -406,7 +407,7 @@ struct Tests {
 
     static func run(_ temp: URL) async throws {
         let store = Store(temp)
-        // The checks below are about the hand-off to Terminal. Since 0.3 a chat opens in the window unless
+        // The checks below are about the hand-off to Terminal. A chat opens in the window unless
         // this setting says Terminal. `terminal(_:)` at the end has the checks for chats in the window.
         try store.setChatPlace(.terminal)
         let one = "/Volumes/Test/My 'app' $1", two = "/Sites/Črna mapa"
@@ -974,10 +975,10 @@ struct Tests {
               && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
 
         picker.select(Project(path: project.path))
-        // 0.3 added two commands that move between open chats, and none is open here.
-        check(Command.allCases.filter { ![.nextChat, .previousChat].contains($0) }.allSatisfy(picker.enabled)
-              && !picker.enabled(.nextChat) && !picker.enabled(.previousChat),
-              "With a project, a model and oMLX, every command is enabled except the two that need an open chat")
+        // Two commands move between open chats and one is about the chat that is shown, and none is open here.
+        check(Command.allCases.filter { ![.nextChat, .previousChat, .keepAwake].contains($0) }.allSatisfy(picker.enabled)
+              && !picker.enabled(.nextChat) && !picker.enabled(.previousChat) && !picker.enabled(.keepAwake) && !picker.checked(.keepAwake),
+              "With a project, a model and oMLX, every command is enabled except the three that need an open chat")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -2215,7 +2216,7 @@ struct Tests {
     }
 }
 
-// MARK: - Built-in terminal (0.3)
+// MARK: - Built-in terminal
 //
 // The checks for chats that run in the window. The real launcher script, Claude Code and oMLX are never
 // run: a stand-in script does what a file in the project folder tells it, the shell is /bin/sh, which
@@ -2315,7 +2316,7 @@ extension Tests {
         var setup = ChatSetup()
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.3"
+        setup.release = "0.4"
         // What an app that was started from another terminal would have, and must not pass on.
         setup.environment = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "OCL_KEEP": "kept", "TERM": "dumb",
                              "TERM_PROGRAM": "Apple_Terminal", "TERM_PROGRAM_VERSION": "455", "TERM_SESSION_ID": "w0t0p0:1",
@@ -2334,23 +2335,23 @@ extension Tests {
               && ChatShell.named("bash") == zsh && ChatShell.named("/bin/sh") == zsh && ChatShell.account.flags == ["-l", "-i"],
               "Any other shell, and one that is not there, gives way to /bin/zsh")
 
-        let made = ChatEnvironment.make(setup.environment, version: "0.3", language: "sl_SI.UTF-8")
+        let made = ChatEnvironment.make(setup.environment, version: "0.4", language: "sl_SI.UTF-8")
         check(made["TERM"] == "xterm-256color" && made["COLORTERM"] == "truecolor" && made["TERM_PROGRAM"] == "Claude_oMLX"
-              && made["TERM_PROGRAM_VERSION"] == "0.3" && made["OCL_EMBEDDED"] == "1" && made["LANG"] == "sl_SI.UTF-8",
+              && made["TERM_PROGRAM_VERSION"] == "0.4" && made["OCL_EMBEDDED"] == "1" && made["LANG"] == "sl_SI.UTF-8",
               "A chat is told which terminal it runs in, and that the app shows the end itself")
         let foreign = ["TERMINFO", "TERMINFO_DIRS", "TERMCAP", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION", "WINDOWID",
                        "TMUX", "TMUX_PANE", "STY", "LINES", "KITTY_PID", "WEZTERM_PANE", "GHOSTTY_BIN_DIR", "ALACRITTY_SOCKET", "WARP_IS_LOCAL_SHELL_SESSION",
                        "KONSOLE_VERSION"]
         let dressed = ChatEnvironment.make(Dictionary(uniqueKeysWithValues: foreign.map { ($0, "x") }).merging(["KEEP": "1", "TERMINAL_EMULATOR": "kept"]) { $1 },
-                                           version: "0.3", language: "x")
+                                           version: "0.4", language: "x")
         check(foreign.allSatisfy { dressed[$0] == nil } && dressed["KEEP"] == "1" && dressed["TERMINAL_EMULATOR"] == "kept",
               "tmux, screen, iTerm, kitty, WezTerm, Ghostty, Alacritty, Warp and Konsole leave no trace in a chat's environment")
         check(made["TERM_SESSION_ID"] == nil && made["ITERM_SESSION_ID"] == nil && made["KITTY_WINDOW_ID"] == nil && made["COLUMNS"] == nil
               && made["OCL_KEEP"] == "kept" && made["HOME"] == throwaway.path && made["PATH"] == "/usr/bin:/bin",
               "Another terminal's identity is not passed on, and everything else is")
-        check(ChatEnvironment.make(["LANG": "de_DE.UTF-8"], version: "0.3", language: "x")["LANG"] == "de_DE.UTF-8"
-              && ChatEnvironment.make(["LC_ALL": "C"], version: "0.3", language: "x")["LANG"] == nil
-              && ChatEnvironment.make(["LANG": ""], version: "0.3", language: "x")["LANG"] == "x"
+        check(ChatEnvironment.make(["LANG": "de_DE.UTF-8"], version: "0.4", language: "x")["LANG"] == "de_DE.UTF-8"
+              && ChatEnvironment.make(["LC_ALL": "C"], version: "0.4", language: "x")["LANG"] == nil
+              && ChatEnvironment.make(["LANG": ""], version: "0.4", language: "x")["LANG"] == "x"
               && ChatEnvironment.language(Locale(identifier: "sl_SI")) == "sl_SI.UTF-8"
               && ChatEnvironment.language(Locale(identifier: "xx_QQ")) == "en_US.UTF-8",
               "A UTF-8 locale is set only when the app has none")
@@ -2555,6 +2556,9 @@ extension Tests {
                                         prepare: { prepared += 1 }, notify: { notices.append($0) }, withdraw: { withdrawn.append($0) })
         var rooms = 0
         terminals.makeRoom = { rooms += 1 }
+        // What the chats ask about keeping the Mac awake, and whether macOS would agree.
+        var holds: [Bool] = [], granted = true
+        terminals.effects.awake = { holds.append($0); return $0 && granted }
         picker.catalog = result
         let first = try project("We'ird \"$HOME\" `id` š 名前", #"""
         printf '\033]0;Fixing the build\007'
@@ -2599,7 +2603,7 @@ extension Tests {
         check(given == ["--native", "new", first.path, large].map { $0 + "\0" }.joined(),
               "The script gets its arguments byte for byte: spaces, quotes, a dollar, backticks and accents in the folder name")
         let received = Set(((try? String(contentsOf: first.appendingPathComponent("env"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
-        check(received.isSuperset(of: ["TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Claude_oMLX", "TERM_PROGRAM_VERSION=0.3",
+        check(received.isSuperset(of: ["TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Claude_oMLX", "TERM_PROGRAM_VERSION=0.4",
                                         "OCL_EMBEDDED=1", "OCL_KEEP=kept", "HOME=" + throwaway.path])
               && !received.contains { $0.hasPrefix("TERM_SESSION_ID=") || $0.hasPrefix("ITERM_SESSION_ID=") || $0.hasPrefix("KITTY_") || $0.hasPrefix("COLUMNS=") }
               && received.contains { $0.hasPrefix("LANG=") && $0.hasSuffix(".UTF-8") },
@@ -2634,11 +2638,18 @@ extension Tests {
         check(terminals.shown === chat && chat.view === view && view.superview === again && number(first, "pid") == started
               && screen(chat).contains("READY") && view.process.shellPid == started,
               "Shown again, it is the same terminal with the same text and the same process")
+        check(!terminals.awake && holds.isEmpty && !chat.wakeful && picker.enabled(.keepAwake) && !picker.checked(.keepAwake),
+              "No chat keeps the Mac awake until it is told to")
+        picker.perform(.keepAwake)
+        check(chat.keepsAwake && chat.wakeful && terminals.awake && holds == [true] && picker.checked(.keepAwake),
+              "Keep Mac Awake holds the Mac awake for the chat that is shown, and the menu marks it")
         view.send(txt: "hello š @[]{}\n")
         check(await until { screen(chat).contains("GOT:hello š @[]{}") }, "What is typed reaches the program, accents and brackets included")
         check(await until { chat.over } && chat.phase == .ended(7) && chat.outcome == "Claude Code quit with an error (code 7)"
               && chat.status == "Ended" && screen(chat).contains("GOT:hello") && terminals.chats.count == 1 && terminals.quitQuestion == nil,
               "When the program ends the chat stays with its text, and says with which status it ended")
+        check(holds == [true, false] && !terminals.awake && chat.keepsAwake && !chat.wakeful && !picker.enabled(.keepAwake) && !picker.checked(.keepAwake),
+              "When its program ends the Mac may sleep again, and the chat remembers what it was told")
 
         // MARK: Resume and New Chat under an ended chat
 
@@ -2648,6 +2659,7 @@ extension Tests {
         check(terminals.chats.count == 1 && terminals.chats[0] === chat && chat.view !== view && chat.phase == .starting && chat.mode == .continue
               && chat.subtitle == "Continued chat" && chat.title.isEmpty && view.superview == nil,
               "Resume starts the folder's last chat in the same row, with a fresh terminal")
+        check(holds == [true, false, true] && chat.wakeful && terminals.awake, "Run again in the same row, it keeps the Mac awake again")
         again.show(chat, view: chat.view, theme: terminals.theme)
         check(await until { screen(chat).contains("AGAIN:continue") } && chat.running && number(first, "pid") != started,
               "The resumed chat runs the script again with `continue`")
@@ -2655,6 +2667,7 @@ extension Tests {
         check(await until { chat.phase == .ended(0) } && chat.outcome == "Chat ended", "A chat that ends with status 0 just says that it ended")
         picker.restart(chat)
         await picker.settled()
+        check(holds == [true, false, true, false, true] && chat.wakeful, "New Chat under it does the same")
         again.show(chat, view: chat.view, theme: terminals.theme)
         check(await until { screen(chat).contains("AGAIN:new") } && chat.mode == .new && terminals.chats.count == 1, "New Chat under an ended chat takes its place too")
 
@@ -2678,6 +2691,7 @@ extension Tests {
         picker.confirmClose()
         check(terminals.chats.isEmpty && terminals.shown == nil && picker.closeRequest == nil && chat.view.superview == nil && picker.path == first.path,
               "After a yes the chat is gone from the window, and its project is shown")
+        check(holds.last == false && holds.count == 6 && !terminals.awake, "A closed chat keeps the Mac awake no longer")
         await terminals.closeAll()
         check(gone(leaderOfFirst) && !terminals.busy, "The closed chat's program has ended")
         second.close()
@@ -2967,6 +2981,41 @@ extension Tests {
         shownChat.view.send(txt: "s-idle\n")
         other.view.send(txt: "s-idle\n")
         check(await until { shownChat.activity == .idle && other.activity == .idle }, "Both chats are idle again")
+
+        // MARK: Keeping the Mac awake
+
+        holds = []
+        picker.perform(.keepAwake)
+        terminals.keepAwake(other, true)
+        check(shownChat.wakeful && other.wakeful && terminals.awake && holds == [true], "Two chats that keep the Mac awake are one hold")
+        picker.perform(.keepAwake)
+        check(!shownChat.keepsAwake && other.wakeful && terminals.awake && holds == [true] && !picker.checked(.keepAwake),
+              "Switched off for one of them, the Mac stays awake for the other")
+        terminals.keepAwake(other, false)
+        check(!terminals.awake && holds == [true, false], "Switched off for the last one, the Mac may sleep again")
+        granted = false
+        picker.perform(.keepAwake)
+        check(!shownChat.keepsAwake && !shownChat.wakeful && !terminals.awake && holds == [true, false, true] && !picker.checked(.keepAwake),
+              "When macOS refuses the hold, no chat claims to keep the Mac awake")
+        granted = true
+        terminals.keepAwake(OpenChat.still(folder: quiet.path, model: large, phase: .running), true)
+        check(!terminals.awake && holds.count == 3, "A chat that is not in the window holds nothing")
+
+        /// The holds of this very process, as macOS lists them.
+        func holdsListed() -> Int {
+            var all: Unmanaged<CFDictionary>?
+            guard IOPMCopyAssertionsByProcess(&all) == kIOReturnSuccess,
+                  let byProcess = all?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return -1 }
+            return (byProcess[NSNumber(value: getpid())] ?? []).count {
+                $0[kIOPMAssertionTypeKey] as? String == kIOPMAssertionTypePreventUserIdleSystemSleep
+                    && $0[kIOPMAssertionNameKey] as? String == KeepAwake.reason
+            }
+        }
+        let wakeKeeper = KeepAwake()
+        check(holdsListed() == 0 && !wakeKeeper.holding, "Before anyone asks, macOS lists no hold of this process")
+        check(wakeKeeper.hold(true) && wakeKeeper.hold(true) && holdsListed() == 1,
+              "The hold is one that keeps the Mac from idle sleep, listed once under the app's reason however often it is asked for")
+        check(!wakeKeeper.hold(false) && !wakeKeeper.hold(false) && holdsListed() == 0, "Let go, it is gone from the list")
 
         // MARK: Untrusted titles
 
@@ -3274,7 +3323,7 @@ extension Tests {
         var genuine = ChatSetup()
         genuine.script = { genuineScript.path }
         genuine.shell = ChatShell(path: "/bin/sh", flags: [])
-        genuine.release = "0.3"
+        genuine.release = "0.4"
         genuine.environment = ["HOME": throwaway.path, "PATH": tools.path + ":/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "en_US.UTF-8",
                                "OCL_CONFIG_DIR": settings.path, "OCL_OMLX_CLI": demo, "CLAUDE_CONFIG_DIR": root.appendingPathComponent("claude").path]
         let tea = try project("Pretend Čaj", "")
@@ -3440,7 +3489,7 @@ extension Tests {
         check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
               && reasons.values.allSatisfy { $0.hasPrefix("A program running in Claude oMLX wants to ") && $0.hasSuffix(".") },
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
-        check(plist["CFBundleShortVersionString"] as? String == "0.3" && plist["CFBundleVersion"] as? String == "40", "This is version 0.3, build 40")
+        check(plist["CFBundleShortVersionString"] as? String == "0.4" && plist["CFBundleVersion"] as? String == "1", "This is version 0.4, build 1")
 
         // MARK: Menus
 
@@ -3457,6 +3506,8 @@ extension Tests {
         check(item(.biggerText)?.keyEquivalent == "+" && item(.smallerText)?.keyEquivalent == "-" && item(.defaultText)?.keyEquivalent == "0"
               && [Command.biggerText, .smallerText, .defaultText].allSatisfy { item($0)?.keyEquivalentModifierMask == .command && parent($0) == "View" },
               "Bigger, Smaller and Default Text Size are in the View menu with Command-Plus, Command-Minus and Command-0")
+        check(parent(.keepAwake) == "File" && item(.keepAwake)?.title == "Keep Mac Awake" && item(.keepAwake)?.keyEquivalent == "",
+              "Keep Mac Awake is a File command")
         check(parent(.nextChat) == "Window" && parent(.previousChat) == "Window"
               && item(.nextChat)?.keyEquivalentModifierMask == [.command, .option] && item(.previousChat)?.keyEquivalentModifierMask == [.command, .option]
               && item(.nextChat)?.keyEquivalent == "\u{F701}" && item(.previousChat)?.keyEquivalent == "\u{F700}",
@@ -3482,6 +3533,8 @@ extension Tests {
     static func renderOpenChats(_ state: PickerState, _ suffix: String, render: (AnyView, String) throws -> Void) throws {
         let folders = state.projects.map(\.path), terminals = state.terminals
         let running = OpenChat.still(folder: folders[0], model: large, phase: .running, title: "Fix the login redirect loop")
+        // The pictures show the mark of a chat that keeps the Mac awake.
+        running.keepsAwake = true
         let waiting = OpenChat.still(folder: folders[1], model: medium, mode: .continue, phase: .running, attention: true,
                                      call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm test"))
         let failed = OpenChat.still(folder: folders[2], model: large, mode: .resume, phase: .ended(1))

@@ -12,6 +12,7 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 - Starts a new chat, continues the last one, or resumes any earlier chat in that folder.
 - Runs the chats in its own window, several at a time, each in a built-in terminal. Terminal.app is still there if you prefer it.
 - Tells you when Claude Code asks for permission, has a question or has finished in a chat you are not looking at: a mark in the sidebar, a number on the Dock icon and a notification.
+- Keeps the Mac awake while a chat runs, for the chats you choose.
 - Shows the git branch of the folder and how many uncommitted changes it has.
 - Offers the same launcher as a keyboard-driven Terminal menu, if you prefer that.
 
@@ -24,9 +25,11 @@ It is a launcher. oMLX runs the models and Claude Code does the work. This app o
 - Claude Code available as `claude` in your login shell (zsh, bash or fish).
 - To build: Xcode 27. The Command Line Tools alone are not enough, because only Xcode can compile the app icon. The first build downloads [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), the terminal the chats run in, from GitHub. Later builds work offline.
 
-## Build and install
+## Install
 
-There is no download. Build it on the Mac that will run it:
+Download `Claude-oMLX-<version>.dmg` from the [Releases](https://github.com/Scorpio3310/claude-omlx-launcher/releases) page, open it and drag **Claude oMLX** to Applications. A release is signed with a Developer ID and notarized by Apple, so it opens without a warning from Gatekeeper.
+
+### Build it yourself
 
 ```bash
 git clone https://github.com/Scorpio3310/claude-omlx-launcher.git
@@ -35,6 +38,10 @@ cd claude-omlx-launcher
 ```
 
 The app lands in `build/Claude-oMLX-<version>.app`. Open it from there or drag it to Applications. An app you build yourself opens without a Gatekeeper prompt. It is signed for local use only and has not been notarized, so a copy sent to another Mac is blocked until its owner allows it in **System Settings › Privacy & Security › Open Anyway**.
+
+### Make a release
+
+`./release.sh` builds the app, signs it with your Developer ID certificate, has Apple notarize it and packs it into `build/release/Claude-oMLX-<version>.dmg`. The top of the script says what it needs once: the certificate, and a password for Apple's notary service in the Keychain.
 
 ## Using it
 
@@ -73,12 +80,17 @@ A chat opens in the window, beside the project list, and is listed under **Open 
 
   ![A notification about a chat that asks for permission, with its bell in the sidebar and the number on the Dock icon](docs/images/chat-waiting.png)
 
+- **Keep Mac Awake** keeps the Mac from going to sleep for as long as a chat runs, so that a long task is not cut off when you walk away. Turn it on for the chat that is shown with the cup in the toolbar or **File › Keep Mac Awake**, or right-click a chat in the list. The chat shows a cup while it holds the Mac awake. The display may still turn off, and a notebook still sleeps when its lid is closed. When the chat ends or is closed, the Mac sleeps again as it always did.
+
+  ![A chat that keeps the Mac awake: the cup in the toolbar is on, and the chat's row shows a small cup](docs/images/keep-awake.png)
+
 - Under a chat that has ended, **Resume** continues the folder's last conversation in the same place, **New Chat** starts an empty one, and **Close** removes the chat from the list. The conversation itself stays saved either way.
 - Closing a running chat, closing the window and quitting all ask first, because they stop Claude Code. Nothing is lost: resume the conversation later.
 - The terminal behaves like the one you know. Shift+Return starts a new line, Option types the characters of your keyboard layout (`@`, `[`, `{` and so on), Option with an arrow moves by word, ⌘C and ⌘V copy and paste, and a file dropped on the chat is typed as its path. Faint text is drawn dark or light enough to read in both appearances.
 - Claude Code starts through your login shell, as it does in Terminal, so it sees the same `PATH` and environment.
+- The terminal is not the slow part. Measured side by side, it takes in text five to seven times as fast as Terminal.app and needs about as little of the processor while a chat works. [How it works](docs/how-it-works.md#how-fast-the-terminal-is) has the numbers.
 
-To keep using Terminal.app for chats, choose **Settings › Open Chats In › Terminal**. The launcher then hands each chat to Terminal and quits, as it did before version 4.
+To keep using Terminal.app for chats, choose **Settings › Open Chats In › Terminal**. The launcher then hands each chat to Terminal and quits.
 
 ### New chat, Continue and Resume
 
@@ -136,7 +148,7 @@ Under the folder path the window shows the current branch and the number of unco
 
 The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is no Xcode project. The one dependency is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the built-in terminal. It is pinned to an exact revision in `TerminalKit/Package.resolved`, built into `build/TerminalKit` and linked statically, and a pin that no longer matches stops the build. The Terminal menu is one bash script, `Claude-oMLX.command`, that also works on its own.
 
-The build signs the app for local use. Set `OCL_SIGN_IDENTITY` to the name of a signing identity to sign with that instead.
+The build signs the app for local use, under the hardened runtime and with the entitlements in `Launcher.entitlements`. Set `OCL_SIGN_IDENTITY` to the name of a signing identity to sign with that instead.
 
 ```bash
 ./Tests/run.sh
@@ -157,7 +169,9 @@ Layout:
 | `Sources/` | The app: window, built-in terminal, model catalog, chat discovery, storage |
 | `TerminalKit/` | The package that pins and builds SwiftTerm |
 | `Claude-oMLX.command` | The Terminal menu, and the script that starts Claude Code |
-| `Tests/` | Checks, the off-screen renderer and the demo |
+| `Tests/` | Checks, the off-screen renderer, the demo and `bench.sh`, which measures a terminal |
+| `release.sh`, `Release/` | Makes the signed and notarized disk image, and the layout of its window |
+| `Launcher.entitlements` | What a program in a chat may ask macOS for under the hardened runtime |
 | `AppIcon.icon` | The icon as an Icon Composer document. The build compiles it |
 | `docs/how-it-works.md` | What `omlx launch claude` does and how the context window is chosen |
 | `THIRD-PARTY-NOTICES.md` | The licence of SwiftTerm, which every built app also carries |

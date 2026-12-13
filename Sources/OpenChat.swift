@@ -25,6 +25,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var attention = false
     /// Why it asked for attention. Nil while it has no mark.
     var call: ChatCall?
+    /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
+    /// with the chat when the chat ends, for the next run in the same row.
+    var keepsAwake = false
     /// What the program says it is doing, when it says so. Claude Code does.
     private(set) var activity: ChatActivity?
     /// Why nothing could be started, when nothing could.
@@ -94,6 +97,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         attention ? "Needs attention" : over ? "Ended" : phase == .starting ? "Starting"
             : activity == .working ? "Working" : "Running"
     }
+    /// Whether this chat is what keeps the Mac awake right now.
+    var wakeful: Bool { keepsAwake && !over }
 
     private static func makeView(fontSize: Int) -> LocalProcessTerminalView {
         // The size is a stand-in until the window gives the view its place.

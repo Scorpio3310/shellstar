@@ -54,7 +54,14 @@ mkdir -p "$resources/Licenses"
 cp "$TERMINAL_KIT_LICENSE" "$resources/Licenses/SwiftTerm.txt"
 # macOS ties privacy permissions to the signature, and an ad hoc one changes with every build.
 # OCL_SIGN_IDENTITY names a signing identity to use instead.
-codesign --force --sign "${OCL_SIGN_IDENTITY:--}" "$app"
+# Every build runs under the hardened runtime, so that what is tested is what a release runs with.
+# Under it macOS refuses a program in a chat the camera, the microphone and the like unless the app
+# that started it holds the entitlement: Launcher.entitlements lists the ones Info.plist explains.
+# OCL_SIGN_TIMESTAMP=1 adds Apple's timestamp, which notarization asks for and which needs the network.
+stamp=(--timestamp=none)
+if [[ "${OCL_SIGN_TIMESTAMP:-}" == 1 ]]; then stamp=(--timestamp); fi
+plutil -lint Launcher.entitlements > /dev/null
+codesign --force --sign "${OCL_SIGN_IDENTITY:--}" --options runtime "${stamp[@]}" --entitlements Launcher.entitlements "$app"
 codesign --verify --strict "$app"
 dest="$PWD/build/Claude-oMLX-$version.app"
 if [[ -e "$dest" ]]; then mv "$dest" "$work/previous.app"; fi

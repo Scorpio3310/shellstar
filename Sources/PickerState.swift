@@ -868,7 +868,13 @@ final class PickerState {
         case .biggerText: return terminals.fontSize < TerminalFont.sizes.upperBound
         case .smallerText: return terminals.fontSize > TerminalFont.sizes.lowerBound
         case .nextChat, .previousChat: return terminals.chats.count > (chat == nil ? 0 : 1)
+        // An ended chat has nothing running to stay awake for.
+        case .keepAwake: return chat.map { !$0.over } == true
         }
+    }
+    /// Whether the menu shows a checkmark beside a command.
+    func checked(_ command: Command) -> Bool {
+        command == .keepAwake && terminals.shown?.wakeful == true
     }
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
@@ -913,6 +919,7 @@ final class PickerState {
         case .defaultText: setFontSize(TerminalFont.standard)
         case .nextChat: stepChat(1)
         case .previousChat: stepChat(-1)
+        case .keepAwake: if let chat { terminals.keepAwake(chat, !chat.keepsAwake) }
         }
     }
     private func stepChat(_ offset: Int) {

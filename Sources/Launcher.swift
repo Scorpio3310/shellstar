@@ -141,6 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let state: PickerState
     /// macOS notifications about chats that wait. Nil outside the app's own bundle.
     private let notifier = ChatNotifier.make()
+    /// Holds the Mac awake for the chats that ask for it.
+    private let awake = KeepAwake()
     /// How long quitting waits for a change that is still being saved. One save gives up on a held lock after two seconds.
     var grace = Duration.seconds(3)
     /// The wait in `leave` is over, so the quit that follows is not to wait again.
@@ -177,6 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.quit = { [weak self] in self?.leave() }
         state.closeWindow = { [weak self] in self?.window?.performClose(nil) }
         state.terminals.makeRoom = { [weak self] in self?.makeRoom() }
+        state.terminals.effects.awake = { [awake] in awake.hold($0) }
         if let notifier {
             state.terminals.effects.prepare = { notifier.ask() }
             state.terminals.effects.notify = { notifier.post($0) }
@@ -337,6 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return true
         }
         item.title = state.title(command)
+        item.state = state.checked(command) ? .on : .off
         return state.enabled(command)
     }
     /// The first chat needs more room than the list of projects. After that the size is the owner's.

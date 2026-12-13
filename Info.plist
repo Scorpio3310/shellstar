@@ -27,15 +27,17 @@
 	<key>CFBundleIconName</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.omlx-claude-launcher.preview.native</string>
+	<string>io.github.scorpio3310.claude-omlx</string>
 	<key>CFBundleName</key>
 	<string>Claude oMLX</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3</string>
+	<string>0.4</string>
 	<key>CFBundleVersion</key>
-	<string>40</string>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>27.0</string>
 	<key>NSAppleEventsUsageDescription</key>
@@ -62,6 +64,8 @@
 	<string>A program running in Claude oMLX wants to use files that a file provider keeps, such as iCloud Drive.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 Nik Klemenc. MIT License.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>A program running in Claude oMLX wants to find and reach devices on your local network.</string>
 	<key>NSLocationUsageDescription</key>

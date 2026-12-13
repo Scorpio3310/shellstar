@@ -6,7 +6,7 @@ enum Command: Int, CaseIterable {
     case newChat = 1, continueChat, resume, openFolder, terminal
     case changeModel, load, pin, showInFinder, editor, remove
     case find, sidebar, reload, settings
-    case close, biggerText, smallerText, defaultText, nextChat, previousChat
+    case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake
 
     var title: String {
         switch self {
@@ -31,6 +31,7 @@ enum Command: Int, CaseIterable {
         case .defaultText: "Default Text Size"
         case .nextChat: "Show Next Chat"
         case .previousChat: "Show Previous Chat"
+        case .keepAwake: "Keep Mac Awake"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -55,7 +56,7 @@ enum Command: Int, CaseIterable {
         // Arrow keys, because the chats are a column, and because [ and ] need Option on many keyboards.
         case .nextChat: (String(UnicodeScalar(NSDownArrowFunctionKey)!), [.command, .option])
         case .previousChat: (String(UnicodeScalar(NSUpArrowFunctionKey)!), [.command, .option])
-        case .terminal, .showInFinder, .editor, .remove: nil
+        case .terminal, .showInFinder, .editor, .remove, .keepAwake: nil
         }
     }
 }
@@ -100,6 +101,9 @@ enum MainMenu {
         add(.newChat, .continueChat, .resume, to: file)
         file.addItem(.separator())
         add(.openFolder, .terminal, to: file)
+        file.addItem(.separator())
+        // For the chat that is shown, with a checkmark while it is on.
+        add(.keepAwake, to: file)
         file.addItem(.separator())
         add(.close, to: file)
 

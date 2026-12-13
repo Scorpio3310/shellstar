@@ -2,7 +2,12 @@
 //
 // Everything lives in a temporary home folder and a stub server on a loopback port.
 // The real oMLX, Claude Code and launcher settings are not read or changed. Close the
-// window to clean up. Launching from this window fails on purpose: there is no oMLX CLI.
+// window to clean up.
+//
+// This program is also the demo's omlx-cli: the window and the launcher script run it with
+// `start`, `launch list` and `launch claude --model <id> [-- --continue | -- --resume [session]]`.
+// A launch opens a pretend chat, written at the end of this file. It asks of the terminal what a
+// chat in Claude Code asks, and every answer in it is the same canned text.
 //
 // The stub loads and unloads its models after a short wait and counts their memory against a
 // limit of 48 GB. While the largest model is loaded it reports one request in progress, so
@@ -13,11 +18,13 @@ import SQLite3
 import Synchronization
 
 let fm = FileManager.default
-guard CommandLine.arguments.count == 2 else {
+let arguments = Array(CommandLine.arguments.dropFirst())
+if let first = arguments.first, ["start", "launch"].contains(first) { standIn(arguments) }
+guard arguments.count == 1 else {
     fputs("usage: Demo <Claude-oMLX app bundle>\n", stderr)
     exit(2)
 }
-let launcher = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("Contents/MacOS/Launcher")
+let launcher = URL(fileURLWithPath: arguments[0]).appendingPathComponent("Contents/MacOS/Launcher")
 guard fm.isExecutableFile(atPath: launcher.path) else {
     fputs("Build the app first: ./build-app.sh\n", stderr)
     exit(1)
@@ -207,13 +214,16 @@ var environment = ProcessInfo.processInfo.environment
 environment["HOME"] = home.path
 environment["OCL_CONFIG_DIR"] = config.path
 environment["OCL_OMLX_SETTINGS"] = settings.path
-environment["OCL_OMLX_CLI"] = "/usr/bin/false"
+// Wherever this program was copied to, that is where the window finds its omlx-cli.
+environment["OCL_OMLX_CLI"] = Bundle.main.executablePath
 environment["CLAUDE_CONFIG_DIR"] = nil
 environment["OMLX_BASE_PATH"] = nil
 let app = Process()
 app.executableURL = launcher
 app.arguments = ["--window"]
 app.environment = environment
+// The window reads nothing from the terminal that the demo was started in.
+app.standardInput = FileHandle.nullDevice
 try! app.run()
 // Stopping the demo closes its window too.
 signal(SIGINT, SIG_IGN)
@@ -229,3 +239,470 @@ fflush(stdout)
 app.waitUntilExit()
 withExtendedLifetime(stops) {}
 listener.cancel()
+
+// MARK: - In place of omlx-cli
+
+/// What the window and the launcher script ask of omlx-cli. The demo's server is up already, so
+/// `start` has nothing to do. A launch becomes the pretend chat.
+@MainActor func standIn(_ arguments: [String]) -> Never {
+    if arguments == ["start"] { exit(0) }
+    if arguments == ["launch", "list"] {
+        print("  claude    Claude Code (installed)")
+        exit(0)
+    }
+    guard arguments.count >= 4, arguments[2] == "--model" else {
+        fputs("usage: Demo launch <tool> --model <id> [-- --continue | -- --resume [session]]\n", stderr)
+        exit(2)
+    }
+    PretendChat(tool: arguments[1], model: arguments[3], own: Array(arguments.dropFirst(4).drop { $0 == "--" })).run()
+}
+
+/// Columns a character takes in a terminal: two for East Asian wide characters and emoji, none for
+/// marks and controls. Close enough for the chat's own text and for what is typed into it.
+func columns(_ character: Character) -> Int {
+    let scalars = character.unicodeScalars
+    if scalars.contains(where: { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }) { return 2 }
+    switch scalars.first!.value {
+    case 0x1100...0x115F, 0x2E80...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF00...0xFF60,
+         0xFFE0...0xFFE6, 0x1F300...0x1FAFF, 0x20000...0x3FFFD: return 2
+    case 0..<0x20, 0x7F..<0xA0: return 0
+    default: return scalars.first!.properties.generalCategory == .nonspacingMark ? 0 : 1
+    }
+}
+func columns(_ text: String) -> Int { text.reduce(0) { $0 + columns($1) } }
+
+/// Text that stays on one row, with its colour and, for a hyperlink, its address.
+struct Piece {
+    var text: String
+    /// The numbers of an SGR sequence: "1" is bold, "38;5;208" a colour of the 256, "38;2;255;90;0" one of 16 million.
+    var style = ""
+    var link = ""
+    var shown: String {
+        let styled = style.isEmpty ? text : "\u{1B}[\(style)m\(text)\u{1B}[0m"
+        return link.isEmpty ? styled : "\u{1B}]8;;\(link)\u{1B}\\\(styled)\u{1B}]8;;\u{1B}\\"
+    }
+}
+func words(_ text: String, _ style: String = "") -> [Piece] {
+    text.split(separator: " ").map { Piece(text: String($0), style: style) }
+}
+/// Pieces that fill rows as wide as the window, or an empty row.
+struct Paragraph {
+    /// The first two columns of the first row: a mark, or the indent that the other rows get.
+    var lead = "  "
+    var pieces: [Piece] = []
+    func rows(_ width: Int) -> [String] {
+        guard !pieces.isEmpty else { return [""] }
+        var rows = [lead], used = 2
+        for piece in pieces {
+            let wide = columns(piece.text)
+            if used > 2 && used + 1 + wide > width { rows.append("  "); used = 2 }
+            if used > 2 { rows[rows.count - 1] += " "; used += 1 }
+            rows[rows.count - 1] += piece.shown
+            used += wide
+        }
+        return rows
+    }
+}
+
+/// The pipe that signals arrive on. Its writing end is all that a signal handler can reach.
+enum Wake {
+    nonisolated(unsafe) static var reading: Int32 = -1
+    nonisolated(unsafe) static var writing: Int32 = -1
+}
+
+/// A chat that looks and behaves like one in a terminal coding tool, without a model behind it.
+///
+/// Like such a tool it stays on the terminal's main screen, so what was said scrolls into the
+/// terminal's history. Below that it keeps a few rows that it draws again after every change: the
+/// words of the answer so far, the box with what was typed, and a line of state.
+///
+/// It reads keys in raw mode, the kitty keyboard protocol and bracketed paste included, sets the
+/// window title, writes hyperlinks, rings the bell and posts a notification when an answer is
+/// complete, and puts the terminal back as it found it. `/exit`, `/fail`, `/hang` and `/long` are
+/// there to try how the window takes each ending.
+@MainActor final class PretendChat {
+    let tool, model, folder: String
+    let own: [String]
+    var transcript: [Paragraph] = []
+    /// The paragraphs of the answer still to come, and how many pieces of the first are out.
+    var answer: [Paragraph] = [], told = 0
+    /// Seconds between two words, and when the next one is due.
+    let pace = 0.02
+    var due = 0.0
+    var typed: [Character] = [], caret = 0
+    var topic = "", note = ""
+    var messages = 0
+    var width = 80, height = 24
+    /// What the next write sends to the terminal.
+    var out = ""
+    /// The rows of the live part above the row with the cursor.
+    var above = 0
+    /// Bytes from the keyboard that are not yet a whole key, and whether they are part of a paste.
+    var pending: [UInt8] = [], pasting = false
+    /// Whether the terminal said that it reports keys the kitty way.
+    var kitty = false
+    var saved = termios()
+
+    init(tool: String, model: String, own: [String]) {
+        (self.tool, self.model, self.own) = (tool, model, own)
+        // The folder as the launcher named it, which for a folder in /var is not what the system calls it.
+        let environment = ProcessInfo.processInfo.environment
+        let path = environment["PWD"] ?? FileManager.default.currentDirectoryPath, home = environment["HOME"] ?? NSHomeDirectory()
+        folder = path == home ? "~" : path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+
+    // MARK: The terminal
+
+    func run() -> Never {
+        guard tcgetattr(0, &saved) == 0, isatty(1) == 1 else {
+            fputs("The pretend chat needs a terminal.\n", stderr)
+            exit(2)
+        }
+        var ends: [Int32] = [0, 0]
+        pipe(&ends)
+        (Wake.reading, Wake.writing) = (ends[0], ends[1])
+        _ = fcntl(Wake.writing, F_SETFL, O_NONBLOCK)
+        for number in [SIGWINCH, SIGHUP, SIGTERM, SIGINT] {
+            signal(number) { number in
+                var byte = UInt8(truncatingIfNeeded: number)
+                _ = write(Wake.writing, &byte, 1)
+            }
+        }
+        // Keys arrive as they are pressed and unechoed, Ctrl+C is a key like any other, and what is
+        // written reaches the terminal unchanged.
+        var raw = saved
+        raw.c_iflag &= ~tcflag_t(BRKINT | ICRNL | INPCK | ISTRIP | IXON)
+        raw.c_oflag &= ~tcflag_t(OPOST)
+        raw.c_lflag &= ~tcflag_t(ECHO | ICANON | IEXTEN | ISIG)
+        withUnsafeMutableBytes(of: &raw.c_cc) { $0[Int(VMIN)] = 1; $0[Int(VTIME)] = 0 }
+        tcsetattr(0, TCSANOW, &raw)
+        _ = measure()
+        // Tell keys apart the kitty way (Shift+Return from Return), ask whether that took, and have
+        // pasted text marked as such.
+        out += "\u{1B}[>1u\u{1B}[?u\u{1B}[?2004h"
+        title()
+        say(opening())
+        while true {
+            refresh()
+            var wait = answer.isEmpty ? -1 : max(Int32((due - uptime()) * 1000), 0)
+            // An Esc byte alone is the Esc key once nothing follows it. Otherwise it begins a longer key.
+            if pending == [0x1B] { wait = wait < 0 ? 30 : min(wait, 30) }
+            var sources = [pollfd(fd: 0, events: Int16(POLLIN), revents: 0), pollfd(fd: Wake.reading, events: Int16(POLLIN), revents: 0)]
+            guard poll(&sources, 2, wait) >= 0 else { continue }
+            if sources[1].revents != 0 { signals() }
+            if sources[0].revents != 0 {
+                var bytes = [UInt8](repeating: 0, count: 4096)
+                let count = read(0, &bytes, bytes.count)
+                guard count > 0 else { quit(1) }   // the terminal is gone
+                pending += bytes[..<count]
+                keys(alone: false)
+            } else if pending == [0x1B] {
+                keys(alone: true)
+            }
+            if !answer.isEmpty && uptime() >= due { word() }
+        }
+    }
+    func uptime() -> Double { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 }
+    /// Reads the window's size, and says whether it changed.
+    func measure() -> Bool {
+        var size = winsize()
+        guard ioctl(1, TIOCGWINSZ, &size) == 0, size.ws_col > 0, size.ws_row > 0,
+              (Int(size.ws_col), Int(size.ws_row)) != (width, height) else { return false }
+        (width, height) = (Int(size.ws_col), Int(size.ws_row))
+        return true
+    }
+    func signals() {
+        var bytes = [UInt8](repeating: 0, count: 64)
+        let count = read(Wake.reading, &bytes, bytes.count)
+        for number in bytes.prefix(max(count, 0)).map(Int32.init) {
+            guard number == SIGWINCH else {
+                // Ended by the signal, as the one who sent it expects to find it.
+                leave()
+                signal(number, SIG_DFL)
+                kill(getpid(), number)
+                exit(128 + number)
+            }
+            guard measure() else { continue }
+            // The terminal has wrapped its rows anew, each terminal in its own way, so where the live
+            // part begins can no longer be counted. Everything is written again, history included.
+            out += "\u{1B}[H\u{1B}[2J\u{1B}[3J"
+            above = 0
+            for paragraph in transcript { out += paragraph.rows(width).joined(separator: "\r\n") + "\r\n" }
+        }
+    }
+    func title() {
+        out += "\u{1B}]0;\(answer.isEmpty ? "✳" : "⠂") \(topic.isEmpty ? "Pretend chat" : "Pretend: " + topic)\u{07}"
+    }
+    func flush() {
+        // One synchronized update, so that the terminal never shows the live part half drawn.
+        var bytes = Array(("\u{1B}[?2026h" + out + "\u{1B}[?2026l").utf8)
+        out = ""
+        while !bytes.isEmpty {
+            let count = write(1, bytes, bytes.count)
+            if count > 0 { bytes.removeFirst(count) } else if errno == EAGAIN { usleep(2000) } else if errno != EINTR { return }
+        }
+    }
+    /// Puts the terminal back as it was found. What was said stays on it, the live part goes.
+    func leave() {
+        erase()
+        out += "\u{1B}[<u\u{1B}[?2004l\u{1B}[0m"
+        flush()
+        tcsetattr(0, TCSANOW, &saved)
+    }
+    func quit(_ status: Int32) -> Never {
+        leave()
+        exit(status)
+    }
+
+    // MARK: Drawing
+
+    func erase() {
+        out += "\r" + (above > 0 ? "\u{1B}[\(above)A" : "") + "\u{1B}[J"
+        above = 0
+    }
+    func refresh() {
+        erase()
+        let (rows, row, column) = live()
+        // Without wrapping, a row too wide for the window is cut: the rows drawn are the rows counted.
+        out += "\u{1B}[?7l" + rows.joined(separator: "\r\n") + "\u{1B}[?7h\r"
+        if rows.count - 1 > row { out += "\u{1B}[\(rows.count - 1 - row)A" }
+        if column > 0 { out += "\u{1B}[\(column)C" }
+        above = row
+        flush()
+    }
+    /// Adds finished paragraphs to what was said, above the live part.
+    func say(_ paragraphs: [Paragraph]) {
+        erase()
+        for paragraph in paragraphs { out += paragraph.rows(width).joined(separator: "\r\n") + "\r\n" }
+        transcript = (transcript + paragraphs).suffix(2000)
+    }
+    /// The rows of the live part, and where in them the cursor belongs.
+    func live() -> (rows: [String], row: Int, column: Int) {
+        var rows = told > 0 ? Paragraph(lead: answer[0].lead, pieces: Array(answer[0].pieces.prefix(told))).rows(width) : []
+        let boxed = width >= 20 && height >= 6
+        let room = boxed ? width - 6 : max(width - 3, 1)
+        // The typed text, broken where a row is full and where it has a new line.
+        var text = [""], used = [0], at = (row: 0, column: 0)
+        for index in 0...typed.count {
+            let character = index < typed.count ? typed[index] : " "   // the cursor can stand after the last one
+            let wide = columns(character)
+            if character != "\n" && used[used.count - 1] + wide > room { text.append(""); used.append(0) }
+            if index == caret { at = (text.count - 1, used[used.count - 1]) }
+            if character == "\n" { text.append(""); used.append(0); continue }
+            text[text.count - 1].append(character)
+            used[used.count - 1] += wide
+        }
+        // In a low window only the rows around the cursor fit.
+        let most = max(height - (boxed ? 4 : 1), 1), first = max(min(at.row, text.count - most), 0)
+        let edge = "\u{1B}[38;5;244m", plain = "\u{1B}[0m", rule = String(repeating: "─", count: max(width - 2, 0))
+        if boxed { rows.append("\(edge)╭\(rule)╮\(plain)") }
+        let caretRow = rows.count + at.row - first
+        for index in first..<min(first + most, text.count) {
+            let line = (index == 0 ? "> " : "  ") + text[index]
+            rows.append(boxed ? "\(edge)│\(plain) \(line)\(String(repeating: " ", count: room - used[index])) \(edge)│\(plain)" : line)
+        }
+        if boxed {
+            let state = [note, "\(width)×\(height)", kitty ? "kitty keyboard" : "plain keyboard", "/exit /fail /hang /long"]
+            rows.append("\(edge)╰\(rule)╯\(plain)")
+            rows.append("\u{1B}[2m  " + state.filter { !$0.isEmpty }.joined(separator: " · ").prefix(width - 3) + plain)
+        }
+        let cut = max(rows.count - height, 0)
+        return (Array(rows.dropFirst(cut)), max(caretRow - cut, 0), (boxed ? 4 : 2) + at.column)
+    }
+
+    // MARK: Keys
+
+    /// Takes whole keys off the front of `pending`. `alone` says that nothing followed a single Esc byte.
+    func keys(alone: Bool) {
+        while let byte = pending.first {
+            if pasting {
+                // Text between the paste marks goes in as it is: a Return in it sends nothing.
+                let end = Array("\u{1B}[201~".utf8)
+                guard let stop = pending.indices.first(where: { pending[$0...].starts(with: end) }) else { return }
+                let pasted = String(decoding: pending[..<stop], as: UTF8.self)
+                pending.removeFirst(stop + end.count)
+                pasting = false
+                insert(pasted)
+                note = "pasted \(pasted.count) characters as one piece"
+            } else if byte == 0x1B {
+                guard pending.count > 1 else {
+                    if alone { pending = []; key(27, 0) }
+                    return
+                }
+                if pending[1] == UInt8(ascii: "[") {
+                    guard let last = pending.indices.dropFirst(2).first(where: { (0x40...0x7E).contains(pending[$0]) }) else { return }
+                    let numbers = String(decoding: pending[2..<last], as: UTF8.self), final = Character(UnicodeScalar(pending[last]))
+                    pending.removeFirst(last + 1)
+                    sequence(numbers, final)
+                } else {
+                    // Option+Return is Esc and Return. Other keys with Option are not used here.
+                    if pending[1] == 0x0D { insert("\n") }
+                    pending.removeFirst(2)
+                }
+            } else if byte < 0x20 || byte == 0x7F {
+                pending.removeFirst()
+                // Without the kitty protocol Ctrl with a letter is the letter's place in the alphabet.
+                switch byte {
+                case 0x0D: key(13, 0)
+                case 0x7F, 0x08: key(127, 0)
+                default: key(Int(byte) + 96, 4)
+                }
+            } else {
+                // Text, up to the next control byte. The bytes of a character may arrive in two reads.
+                let end = pending.firstIndex { $0 < 0x20 || $0 == 0x7F } ?? pending.count
+                var whole = end
+                while whole > 0 && pending[whole - 1] & 0xC0 == 0x80 { whole -= 1 }
+                if whole > 0 && pending[whole - 1] >= 0xC0 { whole -= 1 }
+                if whole < end, String(validating: pending[whole..<end], as: UTF8.self) != nil { whole = end }
+                guard whole > 0 || end < pending.count else { return }
+                insert(String(decoding: pending[..<max(whole, 1)], as: UTF8.self))
+                pending.removeFirst(max(whole, 1))
+            }
+        }
+    }
+    /// A control sequence: `ESC [`, numbers, and a final character that says what it is.
+    func sequence(_ numbers: String, _ final: Character) {
+        let fields = numbers.split(separator: ";", omittingEmptySubsequences: false).map { Int($0.prefix { $0 != ":" }) ?? 1 }
+        let modifiers = (fields.count > 1 ? fields[1] : 1) - 1
+        switch final {
+        case "u" where numbers.hasPrefix("?"): kitty = numbers != "?0"   // the answer to the question at the start
+        case "u": key(fields[0], modifiers)                              // a key, the kitty way
+        case "~" where fields[0] == 27 && fields.count > 2: key(fields[2], modifiers)   // a key, the xterm way
+        case "~" where fields[0] == 200: pasting = true
+        case "~" where fields[0] == 3: if caret < typed.count { typed.remove(at: caret) }
+        case "D": caret = max(caret - 1, 0)
+        case "C": caret = min(caret + 1, typed.count)
+        case "H": caret = 0
+        case "F": caret = typed.count
+        default: break   // Up and Down, and what the terminal says about itself
+        }
+    }
+    /// A key by its Unicode number, with the kitty protocol's modifiers: 1 is Shift, 2 Option, 4 Control.
+    func key(_ code: Int, _ modifiers: Int) {
+        let control = modifiers & 4 != 0
+        switch (code, control) {
+        case (13, _): if modifiers == 0 { send() } else { insert("\n") }
+        case (106, true): insert("\n")   // Ctrl+J
+        case (127, _): if caret > 0 { caret -= 1; typed.remove(at: caret) }
+        case (27, _), (99, true):
+            // Esc and Ctrl+C stop the answer. Ctrl+C also empties the box, and quits when it is empty.
+            if !answer.isEmpty {
+                say([Paragraph(lead: answer[0].lead, pieces: Array(answer[0].pieces.prefix(told))), remark("Interrupted.")])
+                (answer, told) = ([], 0)
+                title()
+            } else if code == 99 {
+                if typed.isEmpty { quit(0) }
+                (typed, caret) = ([], 0)
+            }
+        case (100, true): quit(0)
+        case (97, true): caret = 0
+        case (101, true): caret = typed.count
+        case (117, true): (typed, caret) = ([], 0)
+        default: break
+        }
+    }
+    /// Typed or pasted text goes in where the cursor is.
+    func insert(_ text: String) {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let characters = lines.replacingOccurrences(of: "\t", with: "    ").filter { $0 == "\n" || columns($0) > 0 }
+        typed.insert(contentsOf: characters, at: caret)
+        caret += characters.count
+        note = ""
+    }
+
+    // MARK: The conversation
+
+    func remark(_ text: String) -> Paragraph { Paragraph(pieces: words(text, "2")) }
+    func opening() -> [Paragraph] {
+        var paragraphs = [
+            Paragraph(),
+            Paragraph(lead: "\u{1B}[38;5;208m✳\u{1B}[0m ", pieces: [Piece(text: "Pretend chat", style: "1")]
+                + words("in place of \(tool) for the demo. Nothing here reaches a model.", "2")),
+            Paragraph(pieces: words("model", "2") + [Piece(text: model, style: "38;5;208")] + words("in", "2") + [Piece(text: folder)]),
+            remark("Every answer is the same canned text. /exit or Ctrl+D quits, /fail quits with status 3, "
+                + "/hang stops answering for good, /long prints 300 lines."),
+            Paragraph(),
+        ]
+        if let mode = own.first, ["--continue", "--resume"].contains(mode) {
+            // Without a session the real tool lists its chats to choose from. Here one is as good as another.
+            let which = mode == "--continue" ? "Continuing the last pretend chat."
+                : own.count > 1 ? "Resuming pretend chat \(own[1])." : "Resuming a pretend chat."
+            paragraphs += [
+                remark(which),
+                Paragraph(lead: "\u{1B}[2m>\u{1B}[0m ", pieces: words("What did we talk about before?", "2")),
+                Paragraph(lead: "\u{1B}[2m●\u{1B}[0m ", pieces: words("Nothing. This earlier conversation is made up as well.", "2")),
+                Paragraph(),
+            ]
+        }
+        return paragraphs
+    }
+    func send() {
+        let message = String(typed).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return }
+        guard answer.isEmpty else { note = "Esc stops the answer"; return }
+        (typed, caret, note) = ([], 0, "")
+        let lines = message.split(separator: "\n", omittingEmptySubsequences: false)
+        say(lines.enumerated().map { Paragraph(lead: $0.offset == 0 ? "\u{1B}[1m>\u{1B}[0m " : "  ", pieces: [Piece(text: String($0.element), style: "1")]) })
+        switch message {
+        case "/exit": quit(0)
+        case "/fail":
+            say([remark("A pretend failure: quitting with status 3.")])
+            quit(3)
+        case "/hang":
+            // What a tool that has stopped responding looks like from outside: only SIGKILL ends it.
+            // It lasts as long as the program that started it, so that none is left behind for good.
+            say([remark("A pretend hang: no key is read from here on, and SIGHUP and SIGTERM are ignored.")])
+            refresh()
+            signal(SIGHUP, SIG_IGN)
+            signal(SIGTERM, SIG_IGN)
+            while getppid() != 1 { sleep(1) }
+            exit(1)
+        case "/long":
+            say((1...300).map { Paragraph(pieces: [Piece(text: String($0), style: "38;5;\(16 + $0 % 216)")] + words("of 300 pretend lines", "2")) })
+        default:
+            messages += 1
+            if topic.isEmpty { topic = String(lines[0].prefix(40)) }
+            answer = [Paragraph()] + canned(message.count, lines.count)
+            (told, due) = (0, uptime() + pace)
+            title()
+        }
+    }
+    /// Brings out the next word of the answer. A paragraph that is complete joins what was said.
+    func word() {
+        told += 1
+        due = uptime() + pace
+        guard told >= answer[0].pieces.count else { return }
+        say([answer.removeFirst()])
+        told = 0
+        guard answer.isEmpty else { return }
+        // Complete: the title says so, the bell rings, and the terminal is asked to post a notification.
+        title()
+        out += "\u{07}\u{1B}]9;Pretend chat: answer \(messages) is complete\u{07}"
+    }
+    /// The answer to every message: one of each thing a terminal has to draw.
+    func canned(_ characters: Int, _ lines: Int) -> [Paragraph] {
+        func each(_ names: String, _ styles: [String]) -> [Piece] {
+            zip(names.split(separator: " "), styles).map { Piece(text: String($0), style: $1) }
+        }
+        let code = ["let answer = \"pretend\"        ", "print(answer)   // every time"].map {
+            Paragraph(pieces: [Piece(text: " \($0) ", style: "38;5;223;48;5;236")])
+        }
+        let address = "https://example.com/pretend-chat"
+        return [
+            Paragraph(lead: "\u{1B}[38;5;208m●\u{1B}[0m ", pieces: [Piece(text: "Pretend answer \(messages).", style: "1")]
+                + words("No model wrote this. You sent \(characters) characters on \(lines) \(lines == 1 ? "line" : "lines").")),
+            Paragraph(),
+            Paragraph(pieces: words("16 million colours:") + each("red orange yellow green cyan blue violet",
+                ["38;2;255;69;58", "38;2;255;159;10", "38;2;255;214;10", "38;2;50;215;75", "38;2;100;210;255", "38;2;10;132;255", "38;2;191;90;242"])),
+            Paragraph(pieces: words("256 colours:") + each("196 208 226 46 51 33 129", ["196", "208", "226", "46", "51", "33", "129"].map { "38;5;" + $0 })),
+            Paragraph(pieces: words("Styles:") + each("bold faint italic underlined reversed struck", ["1", "2", "3", "4", "7", "9"])),
+            Paragraph(pieces: words("Wide: 日本語 한국어 中文 🎉 take two columns each.")),
+            Paragraph(),
+            remark("```swift"), code[0], code[1], remark("```"),
+            Paragraph(),
+            Paragraph(pieces: words("An address as text: \(address)")),
+            Paragraph(pieces: words("The same as a hyperlink:") + [Piece(text: "the pretend page", style: "4;38;5;39", link: address)]),
+            Paragraph(),
+        ]
+    }
+}

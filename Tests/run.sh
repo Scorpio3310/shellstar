@@ -9,6 +9,9 @@ source TerminalKit/build.sh
 terminal_kit
 swiftc -D TESTING -swift-version 6 -parse-as-library -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift -o build/SwiftTests
+# The demo program stands in for omlx-cli with a pretend chat. Both sets of checks start it, and
+# Tests/demo.sh builds it with this same line.
+swiftc -swift-version 6 -O -module-cache-path "$CLANG_MODULE_CACHE_PATH" Tests/Demo.swift -o build/Demo
 ./build/SwiftTests
 /usr/bin/python3 -u Tests/terminal.py
 if [[ "${1:-}" = --render ]]; then

@@ -3038,6 +3038,78 @@ extension Tests {
               "A folder opened with the app while chats run starts one more chat in the window")
         terminals.shown?.begin()
 
+        // MARK: The launcher script itself, with a pretend chat
+        //
+        // Up to here a stand-in played the script. This is the real Claude-oMLX.command, as the app starts it. It is
+        // copied into a bundle of its own, whose helper knows one model and asks no server. Its omlx-cli is the demo
+        // program, which opens a pretend chat. `open` and `osascript` are stand-ins that only write down that they ran.
+        let demo = fm.currentDirectoryPath + "/build/Demo"
+        guard fm.isExecutableFile(atPath: demo) else { fatalError("FAILED: build/Demo is there. Tests/run.sh builds it") }
+        let bundle = root.appendingPathComponent("Real.app/Contents"), tools = root.appendingPathComponent("bin")
+        let settings = root.appendingPathComponent("real-config")
+        for folder in [bundle.appendingPathComponent("Resources"), bundle.appendingPathComponent("MacOS"), tools, settings] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let genuineScript = bundle.appendingPathComponent("Resources/Claude-oMLX.command")
+        try fm.copyItem(atPath: "Claude-oMLX.command", toPath: genuineScript.path)
+        func tool(_ url: URL, _ text: String) throws {
+            try ("#!/bin/sh\n" + text + "\n").write(to: url, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        try tool(bundle.appendingPathComponent("MacOS/Launcher"),
+                 #"if [ "$1" = --snapshot ]; then printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'; fi"#)
+        for name in ["open", "osascript"] { try tool(tools.appendingPathComponent(name), #"echo "$0 $*" >> "$HOME/windows""#) }
+        try "MODEL=\"\"\nWINDOW_SIZE=\"\"\nANIMATE=0\nMOUSE=0\nMIN_SESSION=2\n".write(to: settings.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        var genuine = ChatSetup()
+        genuine.script = { genuineScript.path }
+        genuine.shell = ChatShell(path: "/bin/sh", flags: [])
+        genuine.release = "0.3"
+        genuine.environment = ["HOME": throwaway.path, "PATH": tools.path + ":/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "en_US.UTF-8",
+                               "OCL_CONFIG_DIR": settings.path, "OCL_OMLX_CLI": demo, "CLAUDE_CONFIG_DIR": root.appendingPathComponent("claude").path]
+        let tea = try project("Pretend Čaj", "")
+        func pretend(_ mode: ChatMode, model: String = "Qwen4", in chat: OpenChat? = nil) throws -> OpenChat {
+            let launch = try ChatLaunch.make(mode: mode, path: tea.path, model: model, setup: genuine)
+            let chat = chat.map { terminals.restart($0, launch, mode: mode, model: model); return $0 } ?? terminals.open(launch, mode: mode, model: model)
+            chat.begin()
+            return chat
+        }
+        let acted = try pretend(.new)
+        check(await until { screen(acted).contains("╰") } && screen(acted).contains("Pretend Čaj") && screen(acted).contains("new chat")
+              && screen(acted).contains("Qwen4") && screen(acted).contains("Pretend chat") && acted.title == "✳ Pretend chat" && acted.running
+              && !acted.view.keyboardEnhancementFlags.isEmpty,
+              "The script prints its card for the folder and the model, and starts the tool, which names the chat and asks for the keyboard protocol")
+        let cast = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table())
+        check(cast.count >= 2 && cast.contains { $0.pid == acted.view.process.shellPid }, "The script and the tool are both the chat's processes")
+        terminals.show(nil)
+        acted.view.send(txt: "hello\r")
+        check(await until { acted.attention && acted.title == "✳ Pretend: hello" } && screen(acted).contains("Pretend answer 1."),
+              "A message is answered, and the answer's bell and notification mark the chat while another thing is shown")
+        acted.view.send(txt: "/exit\r")
+        check(await until { acted.over } && acted.phase == .ended(0) && acted.outcome == "Chat ended" && acted.view.keyboardEnhancementFlags.isEmpty
+              && screen(acted).contains("Pretend answer 1.") && !screen(acted).contains("session ended") && cast.allSatisfy { !ProcessTree.alive($0) },
+              "/exit ends the script with the tool's status 0: the chat has ended, its text stays, and no menu of the script follows")
+        _ = try pretend(.continue, in: acted)
+        check(await until { screen(acted).contains("╰") } && screen(acted).contains("Continuing the last pretend chat.") && screen(acted).contains("continuing the last chat"),
+              "Resume under it starts the script again with continue, and the tool gets --continue")
+        acted.view.send(txt: "/fail\r")
+        check(await until { acted.over } && acted.phase == .ended(3) && acted.outcome == "Claude Code quit with an error (code 3)",
+              "A tool that quits with status 3 gives the chat that status")
+        _ = try pretend(.new, model: "Qwen9", in: acted)
+        check(await until { acted.over } && acted.phase == .ended(1) && acted.title == "Could not start" && acted.subtitle == "Could not start"
+              && screen(acted).contains("Qwen9 is unavailable") && acted.outcome == "Claude Code quit with an error (code 1)",
+              "A model that is gone starts nothing: the script says why, calls the chat Could not start and ends with status 1, without waiting for a key")
+        _ = try pretend(.new, in: acted)
+        check(await until { screen(acted).contains("╰") }, "The chat starts once more")
+        acted.view.send(txt: "/hang\r")
+        check(await until { screen(acted).contains("A pretend hang") }, "Its tool stops answering and ignores SIGHUP and SIGTERM")
+        let hung = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table()), holding = masters(), closing = ContinuousClock().now
+        terminals.close(acted)
+        check(await until(.seconds(6)) { !hung.contains(where: ProcessTree.alive) } && hung.count >= 2 && holding > ptys,
+              "Closing the chat ends the script and the tool that hangs")
+        let lasted = ContinuousClock().now - closing
+        check(lasted > .seconds(0.9) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
+              "The script gives the tool its second and then kills it, sooner than the app would have. Nothing was opened")
+
         // MARK: Terminal as the place for chats
 
         picker.setChatPlace(.terminal)

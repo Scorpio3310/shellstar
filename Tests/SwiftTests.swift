@@ -2814,6 +2814,26 @@ extension Tests {
         await picker.settled()
         check(terminals.chats.count == countBefore && picker.notice == LauncherError.missing.rawValue, "A folder that disappears before the start opens no chat")
 
+        // The shells the app really starts, as it starts them: a login shell that is interactive and hands over
+        // to the script. Their own files come from the throwaway home, so nothing of the owner's is read.
+        try "".write(to: throwaway.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+        for path in ["/bin/zsh", "/bin/bash"] {
+            var real = setup
+            real.shell = ChatShell.named(path)
+            let odd = try project("-e \"$(id)\" 'x' `id` \\ š 名 " + real.shell.name, "echo SHELL-DONE; exit 4")
+            let model = "odd $HOME `id` 'm' \"q\" -x"
+            let chat = terminals.open(try ChatLaunch.make(mode: .new, path: odd.path, model: model, setup: real), mode: .new, model: model)
+            chat.begin()
+            check(await until { chat.over } && chat.phase == .ended(4) && screen(chat).contains("SHELL-DONE") && real.shell.flags == ["-l", "-i"],
+                  "\(real.shell.name) -l -i runs the script and passes its exit status on")
+            let passed = (try? Data(contentsOf: odd.appendingPathComponent("args"))).map { String(decoding: $0, as: UTF8.self) }
+            let handed = ((try? String(contentsOf: odd.appendingPathComponent("env"), encoding: .utf8)) ?? "").split(separator: "\n")
+            check(passed == ["--native", "new", odd.path, model].map { $0 + "\0" }.joined() && handed.contains("HOME=\(throwaway.path)")
+                  && handed.contains("OCL_EMBEDDED=1") && handed.contains("TERM=xterm-256color"),
+                  "\(real.shell.name) hands a folder that starts with a dash, quotes, a dollar, backticks and a backslash over byte for byte")
+            picker.requestClose(chat)
+        }
+
         // A chat that is closed before its program was started, while another one starts.
         let unborn = try project("Unborn", "echo BORN; sleep 300")
         let early = terminals.open(try ChatLaunch.make(mode: .new, path: unborn.path, model: large, setup: setup), mode: .new, model: large)

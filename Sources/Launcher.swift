@@ -44,6 +44,7 @@ enum Terminal {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         task.arguments = ["-a", "Terminal", url.path]
+        task.standardInput = FileHandle.nullDevice
         do {
             try task.run()
             task.waitUntilExit()

@@ -46,15 +46,19 @@ enum Transition {
 /// An unload that would stop something, waiting for a yes or a no.
 struct UnloadRequest: Equatable {
     let id: String
-    /// Requests oMLX is answering or holding. Nil when it did not say.
+    /// Requests oMLX is answering or holding, for whichever model. Nil when it did not say.
     let active: Int?
+    /// Another model is loaded as well, so a request may be that one's and not be stopped at all.
+    var shared = false
     var message: String {
         let busy = switch active {
         case nil: "oMLX did not say whether it is answering a request."
         case 1: "oMLX is answering a request right now."
         case let count?: "oMLX is answering \(count) requests right now."
         }
-        return busy + " Unloading the model stops any reply in progress, which can cut off a running Claude Code session."
+        let effect = !shared ? "Unloading the model stops any reply in progress"
+            : "If \(active == 1 ? "it" : active == nil ? "one" : "any") is for this model, unloading stops that reply"
+        return busy + " " + effect + ", which can cut off a running Claude Code session."
     }
 }
 
@@ -537,6 +541,7 @@ final class PickerState {
         let cli = env["OCL_OMLX_CLI"] ?? store.config["OMLX_CLI"] ?? "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
         process.executableURL = URL(fileURLWithPath: cli)
         process.arguments = ["start"]
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { [weak self] task in
@@ -598,11 +603,26 @@ final class PickerState {
 
     func loading(_ model: Model) -> Bool { model.loading || transitions[model.id] == .loading }
     func unloading(_ model: Model) -> Bool { transitions[model.id] == .unloading }
+    /// oMLX does one of these at a time. An unload asked for during a load waits behind it, longer than
+    /// this app waits for the answer, and would be reported as failed while oMLX still means to do it.
+    private var loadingAny: Bool { transitions.values.contains(.loading) || catalog.models.contains(where: \.loading) }
     /// Whether Load or Unload can be asked for a model right now. One that is too small for Claude Code
-    /// is not worth loading, but it can still be taken out of memory.
+    /// is not worth loading, but it can still be taken out of memory. Unload waits until no model is loading.
     func canChange(_ model: Model) -> Bool {
-        catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded || !model.blocked)
+        catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked)
     }
+    /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
+    func hint(_ model: Model, load: String = "Load the model now (L)") -> String {
+        guard model.loaded else { return load }
+        return transitions[model.id] == nil && loadingAny ? "oMLX is loading a model. Unload this one when that has finished."
+            : "Free the memory this model uses (L)"
+    }
+    /// Why an unload that was asked for is not sent after all. The model stays loaded and can be asked again.
+    private func hold(_ id: String, _ reason: String) {
+        transitions[id] = nil
+        notice = "\(id) is still loaded: " + reason
+    }
+    private static let loadFirst = "oMLX began to load a model. Unload when that has finished."
     /// The state of a model, then its memory, then its speed. A narrow window shows as many as fit.
     func facts(_ model: Model) -> [String] {
         let state = model.blocked ? "Unavailable" : !model.loaded && !catalog.fits(model) ? "Too large" : model.availability
@@ -645,20 +665,31 @@ final class PickerState {
         guard model.loaded else { start(.load, id); return }
         // Unloading stops whatever oMLX is answering, so find out first whether anything is.
         transitions[id] = .checking
-        let activity = services.activity
+        let activity = services.activity, asked = touched
         changes[id] = Task {
             let active = await activity()
-            if active == 0 { await carryOut(.unload, id) }
+            // oMLX can take seconds to say, and the window is not held meanwhile.
+            if loadingAny { hold(id, Self.loadFirst) }
+            else if active == 0 { await carryOut(.unload, id) }
             // One question at a time. A second unload that needs one is dropped, not left hanging.
-            else if unloadRequest == nil { unloadRequest = UnloadRequest(id: id, active: active) }
-            else { transitions[id] = nil }
+            else if unloadRequest != nil { transitions[id] = nil }
+            else if touched == asked {
+                let loaded = catalog.models.filter(\.loaded).count + catalog.unlisted
+                unloadRequest = UnloadRequest(id: id, active: active, shared: loaded > 1)
+            } else {
+                // The question belongs over the screen and the project it was asked from. Those have gone:
+                // another sheet has no place for it, and would lose its keys to a question nobody sees.
+                hold(id, "oMLX may be answering a request. Choose Unload again to decide.")
+            }
         }
     }
     /// The answer names its request, because the question may have been taken down a moment before it arrives.
     func confirmUnload(_ answered: UnloadRequest? = nil) {
         guard let request = answered ?? unloadRequest else { return }
         unloadRequest = nil
-        if [nil, .checking].contains(transitions[request.id]) { start(.unload, request.id) }
+        // An answer that comes twice, or after the model was given other work, starts nothing.
+        guard [nil, .checking].contains(transitions[request.id]) else { return }
+        if loadingAny { hold(request.id, Self.loadFirst) } else { start(.unload, request.id) }
     }
     func cancelUnload() {
         guard let request = unloadRequest else { return }

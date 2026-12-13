@@ -105,8 +105,11 @@ struct Store {
             let pair = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             guard pair.count == 2, ["MODEL","TOOL","OMLX_CLI","EDITOR_APP"].contains(pair[0]) else { continue }
             var value = String(pair[1])
-            if value.hasPrefix("\"") && value.hasSuffix("\"") { value = String(value.dropFirst().dropLast()) }
-            result[String(pair[0])] = value.replacingOccurrences(of: "$HOME/", with: home + "/")
+            // The Terminal menu runs this file as shell. A plain value may be quoted either way there,
+            // and single quotes keep `$HOME` as it is written.
+            let literal = value.hasPrefix("'") && value.hasSuffix("'")
+            if literal || value.hasPrefix("\"") && value.hasSuffix("\"") { value = String(value.dropFirst().dropLast()) }
+            result[String(pair[0])] = literal ? value : value.replacingOccurrences(of: "$HOME/", with: home + "/")
         }
         return result
     }

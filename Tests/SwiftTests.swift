@@ -183,8 +183,8 @@ struct Tests {
         newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil },
         // A Mac that says nothing of its load. The checks that need some hand it in.
         sample: { LoadSample() },
-        // No transcript of Claude Code's is read unless a check hands in its own.
-        turnEnd: { _, _, _ in .replied })
+        // No transcript and no settings file of Claude Code's is read unless a check hands in its own.
+        turnEnd: { _, _, _ in .replied }, claudeSettings: { _ in [] })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -213,9 +213,10 @@ struct Tests {
         setenv("SHELLSTAR_OMLX_SETTINGS", nowhere.path, 1)
         // "Start oMLX" runs this. A check puts a stand-in there.
         setenv("SHELLSTAR_OMLX_CLI", temp.appendingPathComponent("omlx-cli").path, 1)
-        // Claude Code's folder, with its transcripts: a check that falls through to the real readers finds an empty
-        // folder of its own, never this Mac's, which can hold tokens.
+        // Claude Code's folder, with its transcripts and settings, and an administrator's settings: a check that falls
+        // through to the real readers finds empty folders of its own, never this Mac's, which can hold tokens.
         setenv("CLAUDE_CONFIG_DIR", temp.appendingPathComponent("claude-config").path, 1)
+        setenv("SHELLSTAR_CLAUDE_MANAGED_SETTINGS", temp.appendingPathComponent("managed-settings.json").path, 1)
         // As in an app started from a shell that has git's variables set.
         setenv("GIT_AUTHOR_NAME", "Leftover", 1)
         if CommandLine.arguments.contains("--render") {
@@ -258,6 +259,9 @@ struct Tests {
         let installed = Shared<String?>(nil)
         services.version = { _, _ in installed.get() }
         services.newest = { _ in "2.1.346" }
+        // Claude Code's settings files that send its chats elsewhere, for the pictures that show the warning.
+        let overrides = Shared<[ClaudeOverride]>([])
+        services.claudeSettings = { _ in overrides.get() }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _ in fatalError("Unexpected request during render") },
                                 services: services)
@@ -462,6 +466,19 @@ struct Tests {
             try render(PickerView(state: state), "Projects-" + suffix + "-Update-Small", LauncherLayout.minimum, appearance)
             read(nil)
             check(state.upgrade == nil, "And without one · " + suffix)
+            // Claude Code's settings send this project's chats elsewhere: the details say which files, what each sets, and offer them.
+            func settings(_ found: [ClaudeOverride]) {
+                overrides.set(found)
+                state.readClaudeSettings()
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+            }
+            let userSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user,
+                                              keys: ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"], local: false)
+            let projectSettings = ClaudeOverride(file: state.path + "/.claude/settings.local.json", place: .local, keys: ["ANTHROPIC_MODEL"])
+            settings([projectSettings, userSettings])
+            check(state.claudeOverrides == [projectSettings, userSettings], "A project whose chats Claude Code's settings send elsewhere · " + suffix)
+            try render(PickerView(state: state), "Projects-" + suffix + "-ClaudeSettings", LauncherLayout.standard, appearance)
+            settings([])
             // Settings is a window of its own, drawn here at the size it opens at: each pane, and what a search finds.
             for pane in SettingsPane.allCases {
                 state.settingsNavigation.show(pane)
@@ -489,6 +506,17 @@ struct Tests {
             check(state.selected == nil && state.requirements.allSatisfy(\.met) && state.requirements[1].text == "Claude Code and 2 more",
                   "A first start with all a chat needs · " + suffix)
             try render(PickerView(state: state), "Welcome-" + suffix, LauncherLayout.standard, appearance)
+            // The person's own settings send every Claude Code chat elsewhere: Get Started says so among its checks.
+            let ownSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user, keys: ["ANTHROPIC_BASE_URL"], local: false)
+            overrides.set([ownSettings])
+            state.readClaudeSettings()
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+            check(state.requirements.map(\.kind) == [.server, .harness, .models, .settings] && !state.requirements[3].met,
+                  "A first start whose Claude Code settings send chats elsewhere · " + suffix)
+            try render(PickerView(state: state), "Welcome-" + suffix + "-ClaudeSettings", LauncherLayout.standard, appearance)
+            overrides.set([])
+            state.readClaudeSettings()
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
             state.catalog = Catalog(state: .offline)
             list(Harness.known.map { item -> Harness in var item = item; item.installed = false; return item })
             check(state.requirements.map(\.remedy) == [.start, .install, .none] && !state.requirements.contains(where: \.met),
@@ -1264,6 +1292,7 @@ struct Tests {
         try await histories(temp, catalog: result)
         try await application(temp, catalog: result)
         try await stops(temp)
+        try await claudeSettings(temp)
         try await terminal(temp)
         try await settingsWindow(temp)
         try await browser(temp)
@@ -4303,6 +4332,9 @@ extension Tests {
         watching.pace = { inquiries.update { $0 += 1 }; return live.get() }
         watching.session = { looks.update { $0 += 1 }; return LiveSession.facts(of: $0, registry: registry, root: transcripts) }
         watching.recent = { pace.get() }
+        // Claude Code's settings files that send a chat elsewhere, as the window would read them. None until a check says.
+        let overrides = Shared<[ClaudeOverride]>([])
+        watching.claudeSettings = { _ in overrides.get() }
         let picker = PickerState(store: config, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
                                  services: watching, setup: setup)
         picker.quit = { quits += 1 }
@@ -4832,6 +4864,28 @@ extension Tests {
         terminals.leaving = false
         check(notices.count == quietly && badges.count == counted && terminals.attention == 0, "None of them notified, bounced or counted")
         for chat in [stopping, striking, interrupted, departing] { picker.requestClose(chat) }
+
+        // A Claude Code chat that starts while Claude Code's settings send it elsewhere says so over its terminal, and runs.
+        let elsewhere = try project("Elsewhere", console)
+        let sent = ClaudeOverride(file: elsewhere.appendingPathComponent(".claude/settings.json").path, place: .project,
+                                  keys: ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"], local: false)
+        overrides.set([sent])
+        picker.choose(elsewhere.path)
+        picker.pickModel(large)
+        await picker.settled()
+        picker.launch("new")
+        await picker.settled()
+        guard let warned = terminals.shown, warned.folder == elsewhere.path else { fatalError("FAILED: no chat opened in Elsewhere") }
+        check(picker.startWarnings[warned.id] == [sent] && picker.claudeOverrides == [sent] && warned.phase != .ended(nil),
+              "The chat starts, and the warning about the settings file goes with it")
+        picker.dismissStartWarning(warned.id)
+        check(picker.startWarnings[warned.id] == nil, "Put away, it is gone for that chat")
+        overrides.set([])
+        picker.requestClose(warned)
+        picker.confirmClose()
+        // The list is the one the checks below expect: the first project, as it was.
+        picker.choose(first.path)
+        await picker.settled()
         picker.show(shownChat)
 
         // MARK: Keeping the Mac awake
@@ -6019,6 +6073,11 @@ extension Tests {
               "The sidebar's chats: one running, one that needs attention, one whose turn stopped, one that quit with an error, one that ended, "
               + "one from the last run · " + suffix)
         try render(window, "OpenChats-" + suffix)
+        // A Claude Code chat that started while its settings send it elsewhere: the bar over its terminal says which file.
+        state.startWarnings[running.id] = [ClaudeOverride(file: home + "/.claude/settings.json", place: .user,
+                                                          keys: ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"], local: false)]
+        try render(window, "OpenChat-Warning-" + suffix)
+        state.startWarnings = [:]
         state.show(failed)
         check(failed.outcome == "Claude Code quit with an error (code 1)" && done.outcome == "Chat ended", "What the bar under an ended chat says · " + suffix)
         try render(window, "OpenChat-Ended-" + suffix)
@@ -6036,10 +6095,11 @@ extension Tests {
     }
 }
 
-// MARK: - Chats that stop by themselves
+// MARK: - Chats that stop by themselves, and Claude Code's settings
 //
-// How a run's end and a turn's end are told, from exit codes and from fixture transcripts written here. No real
-// transcript is read: every file is in the check's own folder.
+// How a run's end and a turn's end are told, from exit codes and from fixture transcripts written here, and which
+// of Claude Code's settings files send a chat elsewhere, from fixture settings with tokens in them. No real
+// transcript or settings file is read: every file is in the checks' own folders.
 
 extension Tests {
     static func stops(_ temp: URL) async throws {
@@ -6156,5 +6216,105 @@ extension Tests {
         let said = ["guard", "aborted", "server", "replied", "again", "helper", "older", "partial"]
             .map { String(describing: TurnError.end(in: root.appendingPathComponent($0 + ".jsonl"))) }
         check(!said.joined().contains("SECRET"), "Nothing that was said in the conversation comes out of a transcript")
+    }
+
+    /// Claude Code's settings files that send a chat elsewhere than oMLX, from fixture files with tokens in them.
+    static func claudeSettings(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("claude-settings")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let home = root.appendingPathComponent("home"), project = root.appendingPathComponent("site")
+        let user = home.appendingPathComponent(".claude/settings.json"), managed = root.appendingPathComponent("managed-settings.json")
+        for folder in [user.deletingLastPathComponent(), project.appendingPathComponent(".claude")] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let local = project.appendingPathComponent(".claude/settings.local.json"), shared = project.appendingPathComponent(".claude/settings.json")
+        try #"{"model":"opus","env":{"ANTHROPIC_DEFAULT_SONNET_MODEL":"claude-sonnet","ANTHROPIC_AUTH_TOKEN":"sk-ant-oat01-USERSECRET","DISABLE_TELEMETRY":"1","ANTHROPIC_BASE_URL":"https://gateway.example.com/USERSECRETPATH"}}"#
+            .write(to: user, atomically: true, encoding: .utf8)
+        try #"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8000"},"permissions":{"allow":["Bash(ls)"]}}"#.write(to: shared, atomically: true, encoding: .utf8)
+        try #"{"env":{"ANTHROPIC_API_KEY":"sk-ant-api03-LOCALSECRET","CLAUDE_CODE_MAX_CONTEXT_TOKENS":"200000"}}"#.write(to: local, atomically: true, encoding: .utf8)
+        try #"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1","AWS_BEARER_TOKEN_BEDROCK":"MANAGEDSECRET"}}"#.write(to: managed, atomically: true, encoding: .utf8)
+        let found = ClaudeSettings.scan(project: project.path, user: user, managed: managed)
+        check(found.map(\.place) == [.managed, .local, .project, .user] && found.map(\.file) == [managed.path, local.path, shared.path, user.path],
+              "The files that set any of the variables are found, in the order Claude Code lets them win")
+        check(found[3].keys == ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_SONNET_MODEL"] && found[3].local == false
+              && found[2].keys == ["ANTHROPIC_BASE_URL"] && found[2].local == true
+              && found[1].keys == ["ANTHROPIC_API_KEY", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"] && found[1].local == nil
+              && found[0].keys == ["AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_USE_BEDROCK"],
+              "Of each file only the names that matter are kept, where to first, and of a base URL only whether it is this Mac")
+        check(found[3].line == shortened(user.path) + " sets ANTHROPIC_BASE_URL (not this Mac), ANTHROPIC_AUTH_TOKEN and ANTHROPIC_DEFAULT_SONNET_MODEL"
+              && found[2].line == ".claude/settings.json in this project sets ANTHROPIC_BASE_URL (this Mac)"
+              && found[1].name == ".claude/settings.local.json in this project",
+              "Each says which file and what it sets")
+        check(found[3].effect == "Claude Code sends its requests there instead of to oMLX."
+              && found[2].effect == "Claude Code sends its requests to that address, which may not be oMLX's."
+              && found[1].effect == "Claude Code sends another key, which oMLX may refuse."
+              && found[0].effect == "Claude Code sends its requests there instead of to oMLX.",
+              "And what that does to a chat, the weightiest first")
+        var shown = ""
+        dump(found, to: &shown)
+        let everything = shown + found.map { "\($0) \($0.line) \($0.names) \($0.effect) \($0.name) \(String(reflecting: $0))" }.joined()
+            + Requirement.list(catalog: Catalog(state: .ready), listed: nil, standard: Harness.named("claude"), overrides: found).map { "\($0)" }.joined()
+        check(!everything.contains("SECRET") && !everything.contains("gateway.example.com") && !everything.contains("127.0.0.1")
+              && !everything.contains("claude-sonnet"),
+              "No value of any variable is kept or comes out: not the tokens, the address, nor the model")
+        check(ClaudeSettings.scan(project: nil, user: user, managed: managed).map(\.place) == [.managed, .user]
+              && ClaudeSettings.scan(project: project.path, user: root.appendingPathComponent("none.json"), managed: root.appendingPathComponent("none2.json")).map(\.place) == [.local, .project],
+              "Without a project only the person's and the administrator's files count, and missing files are none")
+        // A change is read again, and only a change.
+        try #"{"env":{"DISABLE_TELEMETRY":"1"}}"#.write(to: shared, atomically: true, encoding: .utf8)
+        check(ClaudeSettings.read(shared, place: .project) == nil, "A file that no longer sets any of them is no longer listed")
+        try #"{"env":{"ANTHROPIC_MODEL":"some-model"}}"#.write(to: shared, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 5)], ofItemAtPath: shared.path)
+        check(ClaudeSettings.read(shared, place: .project)?.keys == ["ANTHROPIC_MODEL"]
+              && ClaudeSettings.read(shared, place: .project)?.effect == "Claude Code asks for another model than the one chosen here.",
+              "A file that changed is read again")
+        for (name, text) in [("broken", #"{"env":{"ANTHROPIC_BASE_URL":"#), ("list", #"{"env":["ANTHROPIC_BASE_URL"]}"#), ("plain", #"{"model":"opus"}"#),
+                             ("other", #"{"env":{"PATH":"/bin","ANTHROPIC_LOG":"debug"}}"#), ("array", "[1,2]")] {
+            let url = root.appendingPathComponent(name + ".json")
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            check(ClaudeSettings.read(url, place: .user) == nil, "A file that is not Claude Code's settings, or sets nothing of this, is none · " + name)
+        }
+        let huge = root.appendingPathComponent("huge.json"), pipe = root.appendingPathComponent("pipe.json")
+        try Data(#"{"env":{"ANTHROPIC_BASE_URL":"x"},"pad":""#.utf8 + Data(repeating: 0x61, count: 1 << 20) + Data(#""}"#.utf8)).write(to: huge)
+        check(ClaudeSettings.read(huge, place: .user) == nil && mkfifo(pipe.path, 0o600) == 0 && ClaudeSettings.read(pipe, place: .project) == nil,
+              "A file far larger than settings, and a pipe in a settings file's place, are not read")
+        check(["http://localhost:8000", "http://127.0.0.1:8000/v1", "http://[::1]:8000", "http://0.0.0.0:8000", "http://omlx.localhost:1", "HTTP://LOCALHOST"]
+                .allSatisfy(ClaudeSettings.loopback)
+              && !["https://api.anthropic.com", "http://127.0.0.1.example.com", "http://localhost.example.com", "localhost:8000", "", "http://10.0.0.2:8000"]
+                .contains(where: ClaudeSettings.loopback),
+              "An address on this Mac is told by its host, not by its look")
+        check(ClaudeSettings.matters("ANTHROPIC_DEFAULT_HAIKU_MODEL") && ClaudeSettings.matters("CLAUDE_CODE_USE_VERTEX")
+              && !ClaudeSettings.matters("ANTHROPIC_DEFAULT_HAIKU") && !ClaudeSettings.matters("CLAUDE_CODE_ENABLE_TELEMETRY"),
+              "The model variables are known by their shape, and others are left alone")
+        check(ClaudeSettings.managed.path == env["SHELLSTAR_CLAUDE_MANAGED_SETTINGS"] && ClaudeSettings.user.path.hasPrefix(temp.path),
+              "The checks read an administrator's settings and the person's own from their own folder, never this Mac's")
+
+        // MARK: Where the warning shows
+
+        let overrides = Shared<[ClaudeOverride]>([]), asked = Shared<[String?]>([])
+        var services = inert
+        services.claudeSettings = { path in asked.update { $0.append(path) }; return overrides.get() }
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let window = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in }, chats: { _ in [] }, fetch: { _ in result },
+                                 services: services)
+        window.catalog = result
+        overrides.set(Array(found.suffix(1)))
+        window.reload()
+        check(await until { !window.claudeOverrides.isEmpty } && asked.get().last == .some(nil) && window.selected == nil
+              && window.requirements.map(\.kind) == [.server, .harness, .models, .settings]
+              && window.requirements[3].remedy == .reveal(Array(found.suffix(1))) && !window.requirements[3].met,
+              "Get Started lists the person's own settings file among what a chat needs, when it sends Claude Code elsewhere")
+        overrides.set(found)
+        window.choose(project.path)
+        await window.settled()
+        check(await until { window.claudeOverrides.count == 4 } && asked.get().last == project.path,
+              "The project's details list each file, read again when another project is chosen")
+        window.pickHarness("codex")
+        await window.settled()
+        check(await until { window.claudeOverrides.isEmpty } && window.tool == "codex", "A project that uses another harness has nothing to warn about")
+        let reads = asked.get().count
+        window.reload()
+        try await Task.sleep(for: .milliseconds(100))
+        check(asked.get().count == reads, "And its folder's settings are not read")
     }
 }

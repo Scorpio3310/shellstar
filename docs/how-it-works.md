@@ -492,6 +492,21 @@ It also adds two arguments unless you pass your own: `--settings '{"useAutoModeD
 
 Because oMLX sets the tier models, a resumed chat runs on the model you pick in the launcher, not on the one it was started with.
 
+### Settings that win over these
+
+Claude Code applies the `env` block of its settings over the environment it was started with ([oMLX issue #2715](https://github.com/jundot/omlx/issues/2715), closed without a fix), so a block that sets any of the variables above sends the chat elsewhere than oMLX, or with another key or model, without a word. The app reads the `env` blocks of the files Claude Code reads, in the order they win:
+
+| File | Shown as |
+| --- | --- |
+| `/Library/Application Support/ClaudeCode/managed-settings.json` (`SHELLSTAR_CLAUDE_MANAGED_SETTINGS` names another, for the checks) | Its path |
+| `<project>/.claude/settings.local.json` | `.claude/settings.local.json in this project` |
+| `<project>/.claude/settings.json` | `.claude/settings.json in this project` |
+| `settings.json` in `CLAUDE_CONFIG_DIR`, else `~/.claude` | Its path |
+
+Of each block only the names are kept: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_<tier>_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` and the Bedrock, Vertex and Foundry addresses and keys. The one value that is looked at is the base URL's, for whether its host is this Mac (`localhost`, a name under it, `127.x.x.x`, `::1` or `0.0.0.0`), and it is dropped once that is known. No value is kept, shown, logged or compared with anything else. A file that is not a regular file, or is larger than 1 MB, is not read.
+
+A project whose harness is Claude Code lists each such file in its details, with what it sets, what that does, **Show in Finder** and **Open**. With no project chosen, Get Started adds the files that apply to every project as a fourth check. A chat in the window that starts while one is there gets a bar over its terminal with the first file, which **Dismiss** puts away; the chat runs either way. The files are read off the main thread when the app starts or comes to the front, when another project or harness is chosen, and before a Claude Code chat starts, and a file is parsed again only when its device, inode, size or modification time has changed.
+
 ## How oMLX decides a model's window
 
 `_configured_max_context_window()` in `omlx/server.py` ([L2422](https://github.com/jundot/omlx/blob/v0.8.6rc2/omlx/server.py#L2422)) tries three sources:

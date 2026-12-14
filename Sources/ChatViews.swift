@@ -139,6 +139,10 @@ struct ChatDetail: View {
     private var terminal: some View {
         let terminals = state.terminals
         return VStack(spacing: 0) {
+            if let found = state.startWarnings[chat.id], let first = found.first {
+                ClaudeOverrideBar(state: state, chat: chat, item: first, more: found.count - 1)
+                Divider()
+            }
             if let standIn { standIn } else {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,
                              focusRequests: terminals.focusRequests)
@@ -153,6 +157,36 @@ struct ChatDetail: View {
             }
             ChatStatusLine(state: state, chat: chat)
         }
+    }
+}
+
+/// Over a Claude Code chat that started while one of Claude Code's settings files sends it elsewhere than oMLX.
+/// The chat runs either way. The bar says which file and what it sets, offers the file, and goes when put away.
+struct ClaudeOverrideBar: View {
+    let state: PickerState
+    let chat: OpenChat
+    let item: ClaudeOverride
+    /// Other files that do the same, which the project's details list.
+    let more: Int
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.line + (more > 0 ? more == 1 ? " (and 1 more file)" : " (and \(more) more files)" : ""))
+                    .lineLimit(2).truncationMode(.middle)
+                Text(item.effect).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .help(ClaudeOverride.why)
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            ClaudeOverrideActions(state: state, item: item)
+            Button("Dismiss", systemImage: "xmark") { state.dismissStartWarning(chat.id) }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                .help("Hide this for this chat")
+        }
+        .font(.callout)
+        .padding(.horizontal, 14).padding(.vertical, 8)
     }
 }
 

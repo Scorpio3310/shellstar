@@ -3,9 +3,10 @@ import SwiftUI
 /// One thing a chat needs before it can start, and what there is of it. The window lists them
 /// where a project would be, until a folder is chosen: that is all a first start has to show.
 struct Requirement: Identifiable, Equatable {
-    enum Kind: String, CaseIterable { case server, harness, models }
-    /// What the window can offer when it is missing.
-    enum Remedy: Equatable { case none, start, download, install }
+    enum Kind: String, CaseIterable { case server, harness, models, settings }
+    /// What the window can offer when it is missing. `reveal`: Claude Code's settings files that send chats
+    /// elsewhere, each with a way to it.
+    enum Remedy: Equatable { case none, start, download, install, reveal([ClaudeOverride]) }
     let kind: Kind
     var id: Kind { kind }
     /// What there is of it, in a few words.
@@ -18,6 +19,7 @@ struct Requirement: Identifiable, Equatable {
         case .server: "oMLX"
         case .harness: "Harness"
         case .models: "Models"
+        case .settings: "Claude Code Settings"
         }
     }
     var symbol: String {
@@ -25,15 +27,17 @@ struct Requirement: Identifiable, Equatable {
         case .server: "server.rack"
         case .harness: "terminal"
         case .models: "cpu"
+        case .settings: "doc.badge.gearshape"
         }
     }
     /// Where oMLX is to be had.
     static let source = URL(string: "https://github.com/jundot/omlx")!
 
     /// `listed` is what oMLX found of the harnesses, nil until it has said. `standard` is the one a
-    /// project starts with. `absent` says that oMLX's own tool is not where it is looked for.
+    /// project starts with. `absent` says that oMLX's own tool is not where it is looked for. `overrides` are
+    /// Claude Code's settings files that send its chats elsewhere: a fourth check, only when there are any.
     static func list(catalog: Catalog, starting: Bool = false, absent: Bool = false, listed: [Harness]?,
-                     standard: Harness) -> [Requirement] {
+                     standard: Harness, overrides: [ClaudeOverride] = []) -> [Requirement] {
         let server: Requirement
         switch catalog.state {
         case .ready, .empty, .loading:
@@ -77,7 +81,9 @@ struct Requirement: Identifiable, Equatable {
         default:
             models = Requirement(kind: .models, text: "Waiting for oMLX", met: false)
         }
-        return [server, harness, models]
+        guard standard.id == Harness.standard, let first = overrides.first else { return [server, harness, models] }
+        let settings = Requirement(kind: .settings, text: first.line, met: false, remedy: .reveal(overrides))
+        return [server, harness, models, settings]
     }
 }
 
@@ -93,6 +99,9 @@ struct GetStarted: View {
                     // With a harness to choose from, the row is the choice of the one a project starts with.
                     if item.kind == .harness, item.met || item.remedy == .install && state.harnesses.contains(where: \.installed) {
                         harnessChoice
+                    } else if case .reveal(let found) = item.remedy {
+                        // The same rows as in a project's details: each file, what it sets, and a way to it.
+                        ForEach(found) { ClaudeOverrideRow(state: state, item: $0) }
                     } else {
                         row(item)
                     }
@@ -149,6 +158,7 @@ struct GetStarted: View {
                     Link("Get oMLX", destination: Requirement.source)
                         .help("Opens oMLX's page in your browser. It serves the models and sets up each harness.")
                 case .install: installMenu
+                case .reveal: EmptyView()
                 }
             }
         } label: {

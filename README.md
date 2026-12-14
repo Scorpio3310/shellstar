@@ -94,6 +94,8 @@ While the project list is empty, the window shows what a chat needs and where ea
 - **Harness**: which ones oMLX finds. When none is installed, **How to Install** shows the command for the one you choose. The launcher installs nothing itself.
 - **Models**: how many oMLX has that the harness can use, and how many are loaded.
 
+A fourth line shows up only when it is needed: when the default harness is Claude Code and Claude Code's own settings send its requests elsewhere than oMLX (see [Claude Code's settings](#claude-codes-settings)).
+
 **Default Harness** there, and later in **Settings › Harnesses**, is the harness a new project starts with. Then choose a folder: **Open Folder…**, or drop one on the window.
 
 ### Chats in the window
@@ -164,6 +166,16 @@ Things to know:
 - The line belongs to one harness in one folder. Switch the project to Codex and it has Codex's line, which starts empty.
 - `--cross-session` makes the chat reachable from other Claude Code sessions. For that, oMLX lets Claude Code send telemetry and feature-flag requests to Anthropic, which it otherwise keeps off. The sheet says so when you type it.
 - A tier model set with `--opus`, `--sonnet` or `--haiku` is not counted in the context window the project shows. That number still comes from the tier models in oMLX's settings.
+
+### Claude Code's settings
+
+oMLX starts Claude Code with its own address, key and model in the environment. An `env` block in Claude Code's settings wins over them, and the chat then quietly goes elsewhere: to another server, with another key, or to another model ([oMLX issue #2715](https://github.com/jundot/omlx/issues/2715)). The app looks for that in:
+
+- `~/.claude/settings.json` (or the folder `CLAUDE_CONFIG_DIR` names),
+- the project's `.claude/settings.json` and `.claude/settings.local.json`,
+- managed settings in `/Library/Application Support/ClaudeCode/managed-settings.json`.
+
+When one of them sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, an `ANTHROPIC_DEFAULT_…_MODEL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or a similar variable, the project's details list the file and the names it sets, with **Show in Finder** and **Open**. For a base URL they say whether it points at this Mac. So does Get Started for the files that apply to every project, and a bar over a Claude Code chat that starts while such a file is there. The chat starts either way; what to change is yours to decide. The files are read when the app starts or comes to the front and when you choose another project, and again only if they have changed.
 
 ### Other harnesses
 
@@ -291,6 +303,7 @@ Under the folder path the window shows the current branch and the number of unco
 - What is printed in a chat cannot read or replace the clipboard. Only you copy and paste.
 - The app learns that a chat waits from what Claude Code tells its terminal (the program status protocol, and a bell or a notification escape from other tools). The notification shows those words, such as the command that needs approval. It is made on your Mac and sent nowhere.
 - When a Claude Code turn ends, the app reads the newest record of that conversation in Claude Code's transcript, and of it only whether it is an error and the error's type and first line. Nothing else of the conversation is read, and the reason is shown, not logged.
+- To warn about Claude Code's settings, the app reads the `env` block of Claude Code's settings files and keeps only the names of the variables it knows, and for a base URL whether it points at this Mac. It never keeps or shows a value, a token or a key.
 - The browser for agents keeps each project's cookies, storage and caches in a website data store of its own, which WebKit keeps for the app. It reads nothing of Safari's or another browser's, and they see nothing of it.
 - A chat's agent reaches its browser through `shellstar-browser` in the app, over a socket that only your user can open, `browser.sock` in `~/.config/shellstar`. The app tells which chat is asking from the process at the other end, so a program outside the window's chats gets no browser, and one chat cannot drive another's.
 - The browser's settings and the sites each project always allows are in `browser.json`. A picture the agent takes of a page goes to `~/.config/shellstar/browser/shots`. The MCP server removes it once it has passed it on; one taken with the `shellstar-browser` command stays until you delete it.
@@ -310,7 +323,7 @@ The build signs the app for local use, under the hardened runtime and with the e
 ./Tests/run.sh
 ```
 
-builds the app, checks the signature, and tests model limits, storage, chat discovery, keyboard handling and the Terminal flow against a stub for oMLX. Add `--render` to draw the views off screen as images in `build/`. The tests use throwaway data. They do not run a model and do not read your conversations. They point `CLAUDE_CONFIG_DIR` at an empty folder of their own, so not even a reader they reach by accident sees your `~/.claude`.
+builds the app, checks the signature, and tests model limits, storage, chat discovery, keyboard handling and the Terminal flow against a stub for oMLX. Add `--render` to draw the views off screen as images in `build/`. The tests use throwaway data. They do not run a model and do not read your conversations. They point `CLAUDE_CONFIG_DIR` and `SHELLSTAR_CLAUDE_MANAGED_SETTINGS` (where the app reads Claude Code's managed settings, normally `/Library/Application Support/ClaudeCode/managed-settings.json`) at empty folders of their own, so not even a reader they reach by accident sees your `~/.claude`.
 
 ```bash
 ./Tests/browser.sh

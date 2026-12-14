@@ -92,6 +92,8 @@ struct Services: Sendable {
     var turnEnd: @Sendable (_ leader: ProcessEntry?, _ folder: String, _ session: String?) -> TurnEnd = {
         TurnError.end(of: $0, folder: $1, session: $2)
     }
+    /// Claude Code's settings files that send a chat in this folder elsewhere than oMLX. Names of variables only.
+    var claudeSettings: @Sendable (_ project: String?) -> [ClaudeOverride] = { ClaudeSettings.scan(project: $0) }
 }
 
 /// A change to a model that this window asked for and has not seen the end of.
@@ -169,7 +171,7 @@ final class PickerState {
     /// git is at work on a worktree. The sheet waits for it.
     private(set) var worktreeBusy = false
     var path = "" {
-        didSet { if path != oldValue { fit(); loadChats(); inspect(); versionSoon() } }
+        didSet { if path != oldValue { fit(); loadChats(); readClaudeSettings(); inspect(); versionSoon() } }
     }
     var chats: [Chat] = []
     var highlightedChat = ""
@@ -296,6 +298,13 @@ final class PickerState {
     /// When each load in progress began or was first seen, for the estimate of what is left.
     private var loadStarts: [String: Date] = [:]
     private var changes: [String: Task<Void, Never>] = [:]
+    /// Claude Code's settings files that send a chat elsewhere than oMLX: for the selected project, or for any while
+    /// none is selected. Empty when its harness is another. See `readClaudeSettings`.
+    private(set) var claudeOverrides: [ClaudeOverride] = []
+    private var settingsReading: Task<Void, Never>?
+    /// Chats in the window that started while such a file was there. A bar over the terminal says which, until the
+    /// person puts it away or closes the chat. The chat starts either way: the person decides.
+    var startWarnings: [OpenChat.ID: [ClaudeOverride]] = [:]
     /// The branch and changes of the selected project. Nil when it is not in a repository.
     private(set) var repository: Repository?
     private var repositories: [String: Repository] = [:]
@@ -487,6 +496,7 @@ final class PickerState {
         }
         look()
         loadChats()
+        readClaudeSettings()
         inspect()
         measure()
     }
@@ -521,6 +531,37 @@ final class PickerState {
             }
         }
     }
+    /// Reads which of Claude Code's settings files send a chat elsewhere than oMLX, for the selected project or, with
+    /// none, for any. Only names of variables come back. The files are read again only when they have changed, and
+    /// this is asked when the app starts or comes to the front, when another project or harness is chosen, and before
+    /// a Claude Code chat starts: never in a loop. A project that uses another harness has nothing to read.
+    func readClaudeSettings() {
+        settingsReading?.cancel()
+        let target = path, scan = services.claudeSettings
+        guard tool == Harness.standard else {
+            if !claudeOverrides.isEmpty { claudeOverrides = [] }
+            return
+        }
+        settingsReading = Task { [weak self] in
+            let found = await Task.detached(priority: .utility) { scan(target.isEmpty ? nil : target) }.value
+            guard let self, !Task.isCancelled, self.path == target, self.tool == Harness.standard else { return }
+            if self.claudeOverrides != found { self.claudeOverrides = found }
+        }
+    }
+    /// Shows one of Claude Code's settings files in the Finder, from a warning about it.
+    func revealClaudeSettings(_ item: ClaudeOverride) {
+        let url = URL(fileURLWithPath: item.file)
+        guard fm.fileExists(atPath: url.path) else { notice = "That settings file is not there any more."; readClaudeSettings(); return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+    /// Opens one of Claude Code's settings files in the app that opens JSON files, for the person to change.
+    func openClaudeSettings(_ item: ClaudeOverride) {
+        let url = URL(fileURLWithPath: item.file)
+        guard fm.fileExists(atPath: url.path) else { notice = "That settings file is not there any more."; readClaudeSettings(); return }
+        if !NSWorkspace.shared.open(url) { notice = "Could not open \(shortened(item.file))." }
+    }
+    /// The bar over a chat that warned about Claude Code's settings is put away. It does not come back for that chat.
+    func dismissStartWarning(_ id: OpenChat.ID) { startWarnings[id] = nil }
     /// The branch comes from two small files and shows at once. The count needs git and follows when it is ready.
     func inspect() {
         inspecting?.cancel()
@@ -902,6 +943,7 @@ final class PickerState {
                 guard path == target else { return }
                 fit()
                 loadChats()
+                readClaudeSettings()
                 versionSoon()
                 if notice.hasSuffix(Self.unfit) { notice = "" }
             } catch { notice = explain(error, "Could not save this harness.") }
@@ -922,6 +964,7 @@ final class PickerState {
                 // The shown project may be one that follows it.
                 fit()
                 loadChats()
+                readClaudeSettings()
                 if notice.hasSuffix(Self.unfit) { notice = "" }
             } catch {
                 fallbackTool = previous
@@ -942,6 +985,7 @@ final class PickerState {
                 // The shown project may be one that follows it.
                 fit()
                 loadChats()
+                readClaudeSettings()
                 if notice.hasSuffix(Self.unfit) { notice = "" }
             } catch {
                 settingsNotice = explain(error, "Could not save your preference.")
@@ -1202,7 +1246,8 @@ final class PickerState {
     }
     /// What a chat needs before a folder is chosen: oMLX, a harness, a model.
     var requirements: [Requirement] {
-        Requirement.list(catalog: catalog, starting: starting, absent: absent, listed: listed, standard: harness(fallbackTool))
+        Requirement.list(catalog: catalog, starting: starting, absent: absent, listed: listed, standard: harness(fallbackTool),
+                         overrides: claudeOverrides)
     }
     /// The end of what a notice says when the harness has no such way to start.
     private static let unfit = "from the launcher."
@@ -1281,6 +1326,7 @@ final class PickerState {
         }
         guard chat.map({ harness.names(session: $0) }) ?? true else { notice = LauncherError.invalid.rawValue; return }
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
+        let scan = harness.id == Harness.standard ? services.claudeSettings : nil
         launching = true
         enqueue { [self] in
             defer { launching = false }
@@ -1289,11 +1335,16 @@ final class PickerState {
                 notice = LauncherError.missing.rawValue
                 return
             }
+            // Claude Code's settings may send this chat elsewhere than oMLX. The chat starts anyway, and says so.
+            let found = if let scan { await Task.detached { scan(project.path) }.value } else { [ClaudeOverride]() }
+            if path == project.path, scan != nil, claudeOverrides != found { claudeOverrides = found }
             do {
                 if chatPlace == .window {
-                    try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, replacing: replacing)
+                    let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, replacing: replacing)
+                    startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
                     try await handoff(args)
+                    if let first = found.first { notice = first.line + ". " + first.effect }
                     leave()
                 }
             } catch { notice = error.localizedDescription }
@@ -1515,14 +1566,16 @@ final class PickerState {
     // MARK: Open chats
 
     /// Starts a chat in the window, in the place of `replacing` when that chat has ended and is still open.
-    private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, replacing: OpenChat?) throws {
+    @discardableResult
+    private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, replacing: OpenChat?) throws -> OpenChat {
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, setup: setup)
         notice = ""
         if let replacing, replacing.over, terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session)
+            return replacing
         } else {
-            terminals.open(launch, mode: mode, model: model, tool: tool, session: session)
+            return terminals.open(launch, mode: mode, model: model, tool: tool, session: session)
         }
     }
     /// Shows an open chat in the detail area. Its project becomes the selected one, as far as it is still listed.
@@ -1573,6 +1626,7 @@ final class PickerState {
         terminals.close(chat)
         browsers.close(chat.id)
         chatFacts[chat.id] = nil
+        startWarnings[chat.id] = nil
         if closeRequest == chat.id { closeRequest = nil }
     }
     func setFontSize(_ size: Int) {

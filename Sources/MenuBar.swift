@@ -291,7 +291,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     }
     /// The marks of the sidebar's rows.
     static func symbol(_ chat: OpenChat) -> String {
-        if chat.attention { return "bell.badge.fill" }
+        if chat.attention { return chat.stopped ? "exclamationmark.circle.fill" : "bell.badge.fill" }
         if chat.dormant { return "clock.arrow.circlepath" }
         if case .ended(let code) = chat.phase { return code == 0 ? "checkmark.circle" : "exclamationmark.circle" }
         return chat.running ? "circle.fill" : "circle.dotted"

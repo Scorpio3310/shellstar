@@ -36,7 +36,8 @@ struct OpenChatRow: View {
         }
         .onHover { hovering = $0 }
         .accessibilityAction(named: "Close Chat", close)
-        .help("\(shortened(chat.folder)) · \(chat.about) · \(chat.status)")
+        // What a chat waits for or why it stopped can be longer than the row. The tooltip has all of it.
+        .help("\(shortened(chat.folder)) · \(chat.about) · \(chat.status)" + (chat.attention ? " · " + chat.subtitle : ""))
     }
 
     // Plain colours, not the system's green and orange: in a sidebar those are drawn with vibrancy,
@@ -46,7 +47,8 @@ struct OpenChatRow: View {
     /// Each state has a shape of its own, so that the colour is not the only thing that tells them apart.
     @ViewBuilder private var mark: some View {
         if chat.attention {
-            Image(systemName: "bell.badge.fill").foregroundStyle(Self.waiting)
+            // A chat that stopped by itself is told apart from one that waits for an answer.
+            Image(systemName: chat.stopped ? "exclamationmark.circle.fill" : "bell.badge.fill").foregroundStyle(Self.waiting)
         } else if chat.dormant {
             Image(systemName: "clock.arrow.circlepath")
         } else if case .ended(let code) = chat.phase {

@@ -59,6 +59,13 @@ final class OpenChats {
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
     /// Processes of closed chats that are still being ended. Quitting waits for them.
     @ObservationIgnored private var ending: [Task<Void, Never>] = []
+    /// How Claude Code's newest turn in a chat ended, from its transcript: given the chat's shell, its folder and the
+    /// conversation last known to run in it. The checks hand in their own.
+    @ObservationIgnored var turnEnd: @Sendable (_ leader: ProcessEntry?, _ folder: String, _ session: String?) -> TurnEnd = { _, _, _ in .replied }
+    /// How long after a turn's end its record is looked for. Claude Code writes it a moment after it says so.
+    @ObservationIgnored var settling = Duration.milliseconds(300)
+    /// The app is on its way out: the chats that end now were ended by it, and nobody is told.
+    @ObservationIgnored var leaving = false
 
     var shown: OpenChat? { chats.first { $0.id == shownID } }
     /// Chats with a process, or about to have one.
@@ -89,7 +96,8 @@ final class OpenChats {
     func add(_ chat: OpenChat) {
         chat.signalled = { [weak self] in self?.signalled($0, $1) }
         chat.calmed = { [weak self] in self?.calmed($0) }
-        chat.ended = { [weak self] _ in self?.report() }
+        chat.finished = { [weak self] in self?.finished($0, failed: $1) }
+        chat.ended = { [weak self] in self?.ended($0) }
         chat.bell = effects.bell
         chat.devServer = { [weak self] in self?.devServer($0, $1, $2) ?? false }
         if chats.isEmpty { makeRoom() }
@@ -163,6 +171,33 @@ final class OpenChats {
         }
         // A bell has made its own sound, and one is enough.
         if notifies { effects.notify(ChatNotice(id: chat.id, project: chat.name, call: call, sound: first && !call.plain)) }
+    }
+    /// A chat's program ended by itself. One that quit with an error or was killed needs the person, as a chat that
+    /// waits does: the same mark, Dock number, sound and notification.
+    private func ended(_ chat: OpenChat) {
+        if !leaving, let call = chat.stop { signalled(chat, call) }
+        report()
+    }
+    /// A turn ended, well or in an error. Claude Code says only that it has finished, also when oMLX refused the
+    /// prompt or the connection went, so its transcript is asked whether the newest record is an error.
+    private func finished(_ chat: OpenChat, failed: Bool) {
+        let count = chat.reports
+        guard chat.tool == Harness.standard else {
+            chat.conclude(failed ? .failed : .done, after: count)
+            return
+        }
+        let read = turnEnd, wait = settling, leader = chat.process, folder = chat.folder, session = chat.session
+        Task { [weak chat] in
+            var end = TurnEnd.unknown
+            // A record that is not there yet is looked for once more.
+            for delay in [wait, wait * 4] where end == .unknown {
+                try? await Task.sleep(for: delay)
+                guard let chat, chat.reports == count else { return }
+                end = await Task.detached { read(leader, folder, session) }.value
+            }
+            let reason = if case .failed(let reason) = end { reason } else { nil as String? }
+            chat?.conclude(ChatCall.turn(failed: failed, reason: reason), after: count)
+        }
     }
     /// The Dock badge counts the chats that need attention, and the Mac stays awake while a chat that
     /// asked for it runs. Each is touched only when it changes.

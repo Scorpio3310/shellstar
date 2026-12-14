@@ -182,7 +182,9 @@ struct Tests {
         pace: { nil }, session: { _ in nil }, identify: { _, _, _ in nil }, figures: { _, _ in nil }, present: { _ in true }, version: { _, _ in nil },
         newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil },
         // A Mac that says nothing of its load. The checks that need some hand it in.
-        sample: { LoadSample() })
+        sample: { LoadSample() },
+        // No transcript of Claude Code's is read unless a check hands in its own.
+        turnEnd: { _, _, _ in .replied })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -211,6 +213,9 @@ struct Tests {
         setenv("SHELLSTAR_OMLX_SETTINGS", nowhere.path, 1)
         // "Start oMLX" runs this. A check puts a stand-in there.
         setenv("SHELLSTAR_OMLX_CLI", temp.appendingPathComponent("omlx-cli").path, 1)
+        // Claude Code's folder, with its transcripts: a check that falls through to the real readers finds an empty
+        // folder of its own, never this Mac's, which can hold tokens.
+        setenv("CLAUDE_CONFIG_DIR", temp.appendingPathComponent("claude-config").path, 1)
         // As in an app started from a shell that has git's variables set.
         setenv("GIT_AUTHOR_NAME", "Leftover", 1)
         if CommandLine.arguments.contains("--render") {
@@ -1258,6 +1263,7 @@ struct Tests {
         try await additions(temp, catalog: result)
         try await histories(temp, catalog: result)
         try await application(temp, catalog: result)
+        try await stops(temp)
         try await terminal(temp)
         try await settingsWindow(temp)
         try await browser(temp)
@@ -3879,11 +3885,13 @@ extension Tests {
         s-idle) printf '\033]7501;state=idle:app=claude-code\007' ;;
         s-work) printf '\033]7501;state=working:app=claude-code\007' ;;
         s-done) printf '\033]7501;state=done:app=claude-code\007' ;;
+        s-error) printf '\033]7501;state=error:app=claude-code\007' ;;
         s-ask) printf '\033]7501;state=blocked:app=claude-code:kind=question:msg=YW5zd2VyOiBXaGljaCBjb2xvdXI/\007' ;;
         s-permit) printf '\033]7501;state=blocked:app=claude-code:kind=permission:msg=YXBwcm92ZSBCYXNoOiBlY2hvIGhp\007' ;;
         title) printf '\033]2;evil\342\200\256exe.txt\302\205next   line\007' ;;
         long) printf '\033]2;'; printf 'A%.0s' $(seq 1 10000); printf '\007' ;;
         quit) exit 0 ;;
+        x-*) exit "${cmd#x-}" ;;
       esac
       echo "did:$cmd"
     done
@@ -4393,8 +4401,9 @@ extension Tests {
         view.send(txt: "hello š @[]{}\n")
         check(await until { screen(chat).contains("GOT:hello š @[]{}") }, "What is typed reaches the program, accents and brackets included")
         check(await until { chat.over } && chat.phase == .ended(7) && chat.outcome == "Claude Code quit with an error (code 7)"
-              && chat.status == "Ended" && screen(chat).contains("GOT:hello") && terminals.chats.count == 1 && terminals.quitQuestion == nil,
-              "When the program ends the chat stays with its text, and says with which status it ended")
+              && chat.status == "Stopped" && !chat.attention && screen(chat).contains("GOT:hello") && terminals.chats.count == 1
+              && terminals.quitQuestion == nil,
+              "When the program ends the chat stays with its text, and says with which status it ended. Shown, it needs no mark")
         check(holds == [true, false] && !terminals.awake && chat.keepsAwake && !chat.wakeful && !picker.enabled(.keepAwake) && !picker.checked(.keepAwake),
               "When its program ends the Mac may sleep again, and the chat remembers what it was told")
 
@@ -4728,6 +4737,102 @@ extension Tests {
         shownChat.view.send(txt: "s-idle\n")
         other.view.send(txt: "s-idle\n")
         check(await until { shownChat.activity == .idle && other.activity == .idle }, "Both chats are idle again")
+
+        // MARK: A chat that stops by itself
+
+        bounces = 0; notices = []; withdrawn = []
+        let turn = Shared<TurnEnd>(.failed("The prompt is too long for this Mac's memory")), turnReads = Shared(0)
+        let mine = other.folder
+        terminals.turnEnd = { _, folder, _ in turnReads.update { $0 += 1 }; return folder == mine ? turn.get() : .unknown }
+        // One report at a time: SwiftTerm may pass on only the last of several that arrive together.
+        func report(_ chat: OpenChat, _ word: String, _ state: ChatActivity) async -> Bool {
+            chat.view.send(txt: word + "\n")
+            return await until { chat.activity == state }
+        }
+        check(await report(other, "s-work", .working), "It works")
+        other.view.send(txt: "s-done\n")
+        let refused = ChatCall.stopped("The prompt is too long for this Mac's memory")
+        check(await until { other.attention } && other.call == refused && other.stopped && other.status == "Stopped"
+              && other.subtitle == "The prompt is too long for this Mac's memory" && bounces == 1 && badges.last == 1,
+              "A turn that oMLX refused is not done: the chat is marked as stopped, counted on the badge, and its row says why")
+        check(notices == [ChatNotice(id: other.id, project: other.name, call: refused, sound: true)]
+              && notices[0].subtitle == "Claude Code stopped" && notices[0].body == "The prompt is too long for this Mac's memory",
+              "Its notification says that it stopped and why, with a sound, as a chat that waits gets")
+        check(MenuBarItem.symbol(other) == "exclamationmark.circle.fill" && MenuBarItem.detail(other) == "Stopped · The prompt is too long for this Mac's memory",
+              "The menu bar marks it as the row does")
+        picker.show(other)
+        check(!other.attention && !other.stopped && other.status == "Running" && withdrawn == [other.id], "Looking at it clears the stop, as it clears a wait")
+        picker.show(shownChat)
+        turn.set(.unknown)
+        let reads = turnReads.get()
+        check(await report(other, "s-work", .working), "It works again")
+        other.view.send(txt: "s-error\n")
+        check(await until { other.attention } && other.call == .failed && other.subtitle == "Claude Code stopped with an error"
+              && turnReads.get() == reads + 2 && notices.last?.body == "Claude Code stopped with an error" && notices.last?.sound == true,
+              "Claude Code's own word that a turn failed is a stop as well. With nothing in the transcript yet it is looked for once more")
+        other.view.send(txt: "s-work\n")
+        check(await until { !other.attention }, "Back at work, it is clear again")
+        turn.set(.failed("Internal server error (500)"))
+        let heard = notices.count
+        let finished = await report(other, "s-done", .done), working = await report(other, "s-work", .working)
+        check(finished && working, "Done, and at once at work again")
+        try await Task.sleep(for: .milliseconds(900))
+        check(!other.attention && notices.count == heard && other.activity == .working,
+              "A turn's end followed at once by more work is not told: the program has said something since")
+        turn.set(.replied)
+        other.view.send(txt: "s-done\n")
+        check(await until { other.attention } && other.call == .done && !other.stopped && other.status == "Needs attention",
+              "A turn whose newest record is a reply is done, as before")
+        picker.show(other)
+        picker.show(shownChat)
+        other.view.send(txt: "s-idle\n")
+        check(await until { other.activity == .idle } && !other.attention, "It is idle and clear again")
+        terminals.turnEnd = watching.turnEnd
+
+        // A program that quits with an error, or that something kills, while nobody looks.
+        let failing = try project("Failing", console), struck = try project("Struck", console)
+        let stopping = try open(failing), striking = try open(struck)
+        check(await until { screen(stopping).contains("READY") && screen(striking).contains("READY") }, "Two chats that will stop")
+        picker.show(shownChat)
+        bounces = 0; notices = []; withdrawn = []
+        let quit3 = ChatCall(headline: "Claude Code stopped (exit code 3)", stopped: true)
+        stopping.view.send(txt: "x-3\n")
+        check(await until { stopping.over } && stopping.phase == .ended(3) && stopping.attention && stopping.stopped && stopping.status == "Stopped"
+              && stopping.subtitle == "Claude Code stopped (exit code 3)" && bounces == 1 && badges.last == 1
+              && notices == [ChatNotice(id: stopping.id, project: stopping.name, call: quit3, sound: true)]
+              && notices[0].subtitle.isEmpty && notices[0].body == "Claude Code stopped (exit code 3)",
+              "A program that quits with an error is told as a waiting chat is: mark, badge, Dock, sound and notification")
+        check(MenuBarItem.symbol(stopping) == "exclamationmark.circle.fill" && stopping.outcome == "Claude Code quit with an error (code 3)",
+              "The menu bar marks it, and the bar under it says what happened")
+        picker.show(stopping)
+        check(!stopping.attention && stopping.status == "Stopped" && MenuBarItem.symbol(stopping) == "exclamationmark.circle" && badges.last == 0,
+              "Once looked at it is no longer counted, and its row still says that it stopped")
+        picker.show(shownChat)
+        if let pid = number(struck, "pid"), pid > 1 { kill(pid, SIGKILL) }
+        check(await until { striking.over } && striking.phase == .ended(nil) && striking.attention && striking.subtitle == "Claude Code stopped (ended by a signal)"
+              && notices.last?.body == "Claude Code stopped (ended by a signal)" && badges.last == 1,
+              "A program that something else killed is told about too")
+        picker.show(striking)
+
+        // The person's own ends tell nobody: Ctrl+C in the chat, Close, and the app on its way out.
+        let typing = try project("Typing", console), shutting = try project("Shutting", console), going = try project("Going", console)
+        let interrupted = try open(typing), shut = try open(shutting), departing = try open(going)
+        check(await until { [interrupted, shut, departing].allSatisfy { screen($0).contains("READY") } }, "Three chats that the person ends")
+        picker.show(shownChat)
+        let quietly = notices.count, counted = badges.count
+        interrupted.view.send(txt: "x-130\n")
+        check(await until { interrupted.over } && interrupted.phase == .ended(130) && !interrupted.attention && interrupted.status == "Ended",
+              "Ctrl+C that ends the harness is the person's, and nothing is told")
+        picker.requestClose(shut)
+        picker.confirmClose()
+        check(!terminals.chats.contains { $0 === shut } && !shut.attention, "Closing a running chat ends it without a word")
+        terminals.leaving = true
+        if let pid = number(going, "pid"), pid > 1 { kill(pid, SIGTERM) }
+        check(await until { departing.over } && !departing.attention, "A chat that ends while the app quits is not told about")
+        terminals.leaving = false
+        check(notices.count == quietly && badges.count == counted && terminals.attention == 0, "None of them notified, bounced or counted")
+        for chat in [stopping, striking, interrupted, departing] { picker.requestClose(chat) }
+        picker.show(shownChat)
 
         // MARK: Keeping the Mac awake
 
@@ -5883,10 +5988,13 @@ extension Tests {
         running.keepsAwake = true
         let waiting = OpenChat.still(folder: folders[1], model: medium, mode: .continue, phase: .running, attention: true,
                                      call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm test"))
+        // A turn that oMLX refused, while nobody looked.
+        let stopped = OpenChat.still(folder: folders[1], model: medium, phase: .running, title: "Summarise the logs", attention: true,
+                                     call: .stopped("The prompt is too long for this Mac's memory"))
         let failed = OpenChat.still(folder: folders[2], model: large, mode: .resume, phase: .ended(1))
         let done = OpenChat.still(folder: folders[0], model: large, phase: .ended(0), title: "Explain the build script")
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
-        for chat in [running, waiting, failed, done] { terminals.add(chat) }
+        for chat in [running, waiting, stopped, failed, done] { terminals.add(chat) }
         // One that was open when the app last quit, and has not been started again.
         terminals.restore([KeptChat(folder: folders[3], harness: "claude", model: medium, session: sample[3].id)])
         guard let kept = terminals.chats.last, kept.dormant else { fatalError("FAILED: A chat from the last run is listed") }
@@ -5905,9 +6013,11 @@ extension Tests {
               "The line under a chat: all of it for the running one, less for one without a session, none for one that ended · " + suffix)
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
         state.show(running)
-        check(terminals.chats.map(\.status) == ["Running", "Needs attention", "Ended", "Ended", "Not running"] && terminals.chats.map(\.subtitle)
-              == ["Fix the login redirect loop", "approve Bash: npm test", "Resumed chat", "Explain the build script", sample[3].title] && terminals.attention == 1,
-              "The sidebar's chats: one running, one that needs attention, two that ended, one from the last run · " + suffix)
+        check(terminals.chats.map(\.status) == ["Running", "Needs attention", "Stopped", "Stopped", "Ended", "Not running"] && terminals.chats.map(\.subtitle)
+              == ["Fix the login redirect loop", "approve Bash: npm test", "The prompt is too long for this Mac's memory", "Resumed chat",
+                  "Explain the build script", sample[3].title] && terminals.attention == 2,
+              "The sidebar's chats: one running, one that needs attention, one whose turn stopped, one that quit with an error, one that ended, "
+              + "one from the last run · " + suffix)
         try render(window, "OpenChats-" + suffix)
         state.show(failed)
         check(failed.outcome == "Claude Code quit with an error (code 1)" && done.outcome == "Chat ended", "What the bar under an ended chat says · " + suffix)
@@ -5923,5 +6033,128 @@ extension Tests {
         (state.chatFacts, state.recent) = ([:], [:])
         state.select(state.projects[0])
         check(terminals.chats.isEmpty && !terminals.busy, "The pictures leave no chat behind · " + suffix)
+    }
+}
+
+// MARK: - Chats that stop by themselves
+//
+// How a run's end and a turn's end are told, from exit codes and from fixture transcripts written here. No real
+// transcript is read: every file is in the check's own folder.
+
+extension Tests {
+    static func stops(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("stops")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // MARK: A run that ends by itself
+
+        func headline(_ code: Int32?, _ harness: String = "Codex", update: Bool = false) -> String? {
+            ChatStop.call(code: code, harness: harness, update: update)?.headline
+        }
+        check(headline(1) == "Codex stopped (exit code 1)" && headline(1, "Claude Code") == "Claude Code stopped (exit code 1)"
+              && ChatStop.call(code: 1, harness: "Codex")?.stopped == true && ChatStop.call(code: 1, harness: "Codex")?.text == "",
+              "A program that quits with an error is a stop, said with its exit code")
+        check(headline(0) == nil && headline(130) == nil && headline(131) == nil,
+              "Ending well, and Ctrl+C or Ctrl+\\ typed in the chat, are the person's own ends and nobody is told")
+        check(headline(128 + SIGKILL) == "Codex stopped (SIGKILL)" && headline(128 + SIGTERM) == "Codex stopped (SIGTERM)"
+              && headline(128 + SIGSEGV) == "Codex crashed (SIGSEGV)" && headline(128 + SIGABRT) == "Codex crashed (SIGABRT)"
+              && headline(nil) == "Codex stopped (ended by a signal)",
+              "A program that a signal ended says which, and a crash is called one")
+        check(headline(OpenChat.unstarted) == "Codex could not be started" && headline(127) == "Codex could not be started (code 127)"
+              && headline(1, update: true) == "The Codex update stopped (exit code 1)" && headline(0, update: true) == nil
+              && ChatStop.call(code: nil, failure: "The shell could not be started", harness: "Codex")?.headline == "The shell could not be started",
+              "Nothing to start, an update that failed and a shell that never started are stops as well")
+        let ended = OpenChat.still(folder: root.path, model: large, tool: "codex", phase: .ended(1))
+        let fine = OpenChat.still(folder: root.path, model: large, phase: .ended(0))
+        let typed = OpenChat.still(folder: root.path, model: large, phase: .ended(130))
+        let live = OpenChat.still(folder: root.path, model: large, phase: .running)
+        check(ended.stop?.headline == "Codex stopped (exit code 1)" && ended.stopped && ended.status == "Stopped"
+              && fine.stop == nil && fine.status == "Ended" && typed.stop == nil && !typed.stopped && live.stop == nil && live.status == "Running",
+              "An ended chat knows whether it stopped by itself, and says so in its status")
+        let marked = OpenChat.still(folder: root.path, model: large, phase: .running, attention: true, call: .stopped("The prompt is too long for this Mac's memory"))
+        check(marked.stopped && marked.status == "Stopped" && marked.subtitle == "The prompt is too long for this Mac's memory"
+              && MenuBarItem.symbol(marked) == "exclamationmark.circle.fill" && MenuBarItem.symbol(ended) == "exclamationmark.circle"
+              && MenuBarItem.detail(marked) == "Stopped · The prompt is too long for this Mac's memory",
+              "A running chat whose turn stopped is marked, and the row and the menu bar say why")
+        let reasoned = ChatNotice(id: UUID(), project: "site", call: ChatCall.stopped("The model server had an error (500)").said(of: "Codex"), sound: true)
+        let bare = ChatNotice(id: UUID(), project: "site", call: ChatCall(headline: "Codex stopped (exit code 1)", stopped: true), sound: true)
+        check(reasoned.subtitle == "Codex stopped" && reasoned.body == "The model server had an error (500)" && reasoned.call.stopped
+              && bare.subtitle.isEmpty && bare.body == "Codex stopped (exit code 1)",
+              "A stop's notification says that the chat stopped, and why under it, without saying it twice")
+        check(ChatCall.turn(failed: false, reason: nil) == .done && ChatCall.turn(failed: true, reason: nil) == .failed
+              && ChatCall.turn(failed: false, reason: "Why") == .stopped("Why") && ChatCall.failed.line == "Claude Code stopped with an error"
+              && ChatCall.done.line == "Claude Code is done" && !ChatCall.done.stopped,
+              "A turn is done, stopped with an error, or stopped with the error's own words")
+
+        // MARK: Why a turn stopped, from Claude Code's transcript
+
+        /// A record as Claude Code writes it in place of a reply when the request failed.
+        func failure(_ text: String, status: Int? = nil, sidechain: Bool = false) -> String {
+            var record: [String: Any] = ["type": "assistant", "uuid": UUID().uuidString, "isSidechain": sidechain, "isApiErrorMessage": true,
+                                         "message": ["model": "<synthetic>", "role": "assistant", "content": [["type": "text", "text": text]]]]
+            if let status { record["apiErrorStatus"] = status }
+            return String(decoding: try! JSONSerialization.data(withJSONObject: record), as: UTF8.self)
+        }
+        let prompt = #"{"type":"user","isSidechain":false,"message":{"role":"user","content":"Use the key sk-ant-api03-PROMPTSECRET to call it"}}"#
+        let reply = #"{"type":"assistant","isSidechain":false,"message":{"model":"Qwen","role":"assistant","content":[{"type":"text","text":"The token is sk-ant-api03-REPLYSECRET"}]}}"#
+        let tail = [#"{"type":"system","subtype":"turn_duration","durationMs":12}"#, #"{"type":"last-prompt","lastPrompt":"sk-ant-api03-PROMPTSECRET"}"#,
+                    #"{"type":"file-history-snapshot","snapshot":{}}"#]
+        func transcript(_ name: String, _ lines: [String], end: String = "\n") throws -> URL {
+            let url = root.appendingPathComponent(name + ".jsonl")
+            try (lines.joined(separator: "\n") + end).write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
+        // oMLX's memory guard, as its server answers on the Anthropic route, inside Claude Code's record of it.
+        let guardBody = #"{"type":"error","error":{"message":"oMLX prefill memory guard rejected this prompt: estimated 61.2 GB exceeds the 48.0 GB ceiling. To continue, set Memory Guard to aggressive, raise the custom memory guard ceiling, free system memory, or compact/reduce context.","type":"invalid_request_error","param":null,"code":"prefill_memory_exceeded","omlx_code":"prefill_memory_exceeded","estimated_bytes":65712999219,"limit_bytes":51539607552}}"#
+        let memory = "The prompt is too long for this Mac's memory"
+        let guarded = try transcript("guard", [prompt, reply, prompt, failure("API Error: 400 " + guardBody, status: 400)] + tail)
+        check(TurnError.end(in: guarded) == .failed(memory),
+              "A turn that oMLX's memory guard refused is told in plain words, past the records Claude Code adds after it")
+        let aborted = #"{"type":"error","error":{"message":"oMLX memory guard aborted this request mid-prefill: 50.1 GB in use.","type":"invalid_request_error","code":"prefill_memory_aborted"}}"#
+        check(try TurnError.end(in: transcript("aborted", [prompt, failure("API Error: 400 " + aborted)])) == .failed("The Mac ran short of memory while the model read the prompt")
+              && TurnError.describe("API Error: 400 " + String(guardBody.prefix(90))) == memory,
+              "One that the guard stopped half way is told apart, and the guard is known by its words even when the body was cut short")
+        let server = #"API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}"#
+        check(try TurnError.end(in: transcript("server", [prompt, failure(server, status: 500)])) == .failed("Internal server error (500)")
+              && TurnError.describe(#"API Error: 503 {"type":"error","error":{"type":"api_error","message":"Metal compiler crashed\nTraceback (most recent call last):"}}"#)
+                  == "Metal compiler crashed (503)"
+              && TurnError.describe("API Error: 502 ") == "The model server had an error (502)",
+              "A server error is the server's own first line with its status, or the status alone when it said nothing")
+        check(TurnError.describe(#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Prompt is too long: 140000 tokens > 131072 maximum context length"}}"#)
+                  == "Prompt is too long: 140000 tokens > 131072 maximum context length"
+              && TurnError.describe("API Error: Connection error.") == "The connection to the model server failed"
+              && TurnError.describe("API Error: Request timed out.") == "The model server did not answer in time",
+              "A refusal keeps its own words, and a request that got no answer at all, as when the Mac slept, says so")
+        let noisy = TurnError.describe("API Error: 400 \u{1B}]2;evil\u{7}\u{1B}[31m" + String(repeating: "Long words ", count: 40) + "\u{202E}txt")
+        check(noisy.map { !$0.contains("\u{1B}") && !$0.contains("\u{202E}") && $0.count <= TurnError.limit } == true,
+              "What a server says is cleaned of escapes and cut short before it reaches a notification")
+        check(try TurnError.end(in: transcript("replied", [prompt, failure(server), prompt, reply] + tail)) == .replied
+              && TurnError.end(in: transcript("again", [prompt, failure(server), prompt])) == .unknown
+              && TurnError.end(in: transcript("helper", [prompt, reply, failure(server, sidechain: true)])) == .replied,
+              "Only the conversation's newest record counts: an earlier error, a prompt sent since, and a helper's error are not this turn's")
+        let olderRecord = #"{"type":"assistant","isSidechain":false,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Request timed out."}]}}"#
+        check(try TurnError.end(in: transcript("older", [prompt, olderRecord])) == .failed("The model server did not answer in time"),
+              "A record from before Claude Code marked them is known by its model and its words")
+        check(try TurnError.end(in: transcript("partial", [prompt, failure(server), #"{"type":"assistant","message":{"con"#], end: "")) == .failed("Internal server error (500)")
+              && TurnError.end(in: transcript("empty", [], end: "")) == .unknown
+              && TurnError.end(in: root.appendingPathComponent("missing.jsonl")) == .unknown,
+              "A line still being written is passed over, and an empty or missing transcript says nothing")
+        let fifo = root.appendingPathComponent("fifo.jsonl")
+        check(mkfifo(fifo.path, 0o600) == 0 && TurnError.end(in: fifo) == .unknown, "A pipe in a transcript's place is not read, so nothing waits on it")
+        // The transcript of a chat that has ended is found by its conversation, in Claude Code's folder for the project.
+        let records = root.appendingPathComponent("claude/projects"), folder = root.appendingPathComponent("My project")
+        let session = "0f9e8d7c-6b5a-4f3e-8d2c-1b0a9f8e7d6c"
+        try fm.createDirectory(at: records.appendingPathComponent(Sessions.folderName(folder.path)), withIntermediateDirectories: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fm.copyItem(at: guarded, to: records.appendingPathComponent(Sessions.folderName(folder.path)).appendingPathComponent(session + ".jsonl"))
+        let registry = root.appendingPathComponent("claude/sessions")
+        check(TurnError.end(of: nil, folder: folder.path, session: session, registry: registry, root: records) == .failed(memory)
+              && TurnError.end(of: nil, folder: folder.path, session: "not-a-session", registry: registry, root: records) == .unknown
+              && TurnError.end(of: nil, folder: folder.path, session: nil, registry: registry, root: records) == .unknown,
+              "A chat's conversation is found by its name in the project's folder of transcripts, and only a real name is looked up")
+        // Whatever the transcripts held, the words that come out are the app's or the server's error, never the conversation.
+        let said = ["guard", "aborted", "server", "replied", "again", "helper", "older", "partial"]
+            .map { String(describing: TurnError.end(in: root.appendingPathComponent($0 + ".jsonl"))) }
+        check(!said.joined().contains("SECRET"), "Nothing that was said in the conversation comes out of a transcript")
     }
 }

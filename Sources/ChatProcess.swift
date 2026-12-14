@@ -215,25 +215,39 @@ struct ChatCall: Equatable, Sendable {
     var headline = ChatCall.waiting
     /// What the program said about it, cleaned up. Empty when it only rang the bell.
     var text = ""
+    /// The chat stopped by itself: a turn that ended in an error, or a program that quit with one or was
+    /// killed. It needs the person as a waiting chat does, and says why rather than what it waits for.
+    var stopped = false
     /// Whose words the headlines are in, until a chat says which program runs in it.
     static let program = "Claude Code"
     private static let waits = " is waiting for you"
     static let waiting = program + waits
     static let done = ChatCall(headline: program + " is done")
-    /// One line that says the most: the program's own words when it gave any.
+    /// A turn that ended in an error, when nothing says which.
+    static let failed = ChatCall(headline: program + " stopped with an error", stopped: true)
+    /// A turn that ended in an error, with the error's own first line.
+    static func stopped(_ reason: String) -> ChatCall { ChatCall(headline: program + " stopped", text: reason, stopped: true) }
+    /// How a turn ended, once the newest record has been read: the error it ended in, if any.
+    static func turn(failed: Bool, reason: String?) -> ChatCall {
+        if let reason, !reason.isEmpty { return stopped(reason) }
+        return failed ? .failed : .done
+    }
+    /// One line that says the most: the program's own words when it gave any, and for a stop, why. The mark beside
+    /// it says that it is a stop.
     var line: String { text.isEmpty ? headline : text }
     /// A bell says nothing more than that something happened.
     var plain: Bool { text.isEmpty && headline.hasSuffix(ChatCall.waits) }
     /// The same call, said of the program that runs in the chat.
     func said(of name: String) -> ChatCall {
         guard name != ChatCall.program, headline.hasPrefix(ChatCall.program) else { return self }
-        return ChatCall(headline: name + headline.dropFirst(ChatCall.program.count), text: text)
+        return ChatCall(headline: name + headline.dropFirst(ChatCall.program.count), text: text, stopped: stopped)
     }
 }
 
 /// What a program reports about itself through the terminal (OSC 7501, the program status protocol).
 /// Claude Code says when it works, when it has finished, and when it waits for an answer.
 enum ChatActivity: Equatable, Sendable {
+    /// `failed` is the protocol's `error`: the program says that what it did ended in one.
     case idle, working, done, failed
     /// It cannot go on without the person: a permission, a question, a sign-in.
     case waiting(ChatCall)

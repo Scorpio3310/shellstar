@@ -21,6 +21,8 @@ The first release under this name. Versions 0.1 to 0.6.1 came before it, under t
 - A choice that cannot be saved is undone and says why in a banner at the foot of the Settings window.
 - A change to `notifications` in the settings folder made outside the window is now taken up, as a change to the other settings is.
 - Shellstar runs on macOS 26 as well as 27, as oMLX does. Nothing in it needed 27.
+- **A chat that stops by itself tells you.** When a Claude Code turn ends in an error of the model's server, the chat no longer says "Claude Code is done": it gets an orange exclamation mark, the Dock's bounce and number, a sound and a notification, "Claude Code stopped", with the reason. oMLX's memory guard refusing a long prompt reads "The prompt is too long for this Mac's memory", a connection that went while the Mac slept "The connection to the model server failed", and any other error the server's own first line. The reason comes from the newest record of the conversation in Claude Code's transcript, and nothing else of it is read.
+- The same goes for a harness that quits with an error or is killed while you look elsewhere, Codex and OpenCode included: "Codex stopped (exit code 1)", "Claude Code stopped (SIGKILL)". A chat that you end yourself, with Close, End Chat, Quit or Ctrl+C, tells nobody. The row and the menu bar say "Stopped".
 
 ## 0.6.1
 

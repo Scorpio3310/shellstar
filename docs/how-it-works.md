@@ -401,12 +401,32 @@ Claude Code (2.1.295 and later) asks its terminal whether it understands the pro
 | `state=blocked`, `kind=permission` | A tool needs your approval | The chat waits: "Claude Code asks for permission", with the request as text, for example `approve Bash: npm test` |
 | `state=blocked`, `kind=question` | Claude Code asks you something | The chat waits: "Claude Code has a question", with the question |
 | `state=blocked` without a kind | Another dialog is open | The chat waits: "Claude Code is waiting for you" |
-| `state=done` after working | The turn is finished | The chat waits: "Claude Code is done" |
+| `state=done` after working | The turn is finished | The chat waits: "Claude Code is done", or it stopped when the turn ended in an error (below) |
+| `state=error` | The turn ended in an error | The chat stopped: "Claude Code stopped", with the reason when the transcript has one |
 | `state=clear` | Claude Code quits | Nothing is known any more |
 
 A chat that waits is marked only when you are not looking at it: it is not the chat that is shown, or the app is not in front. Then its row gets the bell and the text, the Dock icon bounces once and its badge counts the waiting chats, and the app posts a notification (`UNUserNotificationCenter`) titled with the project. One notification per chat: a newer one takes the place of the older, and it is withdrawn when you show the chat or when Claude Code goes back to work. Clicking it brings the window forward with that chat.
 
 Programs that do not speak the protocol are covered by what terminals have always had: a bell, and the notification escapes `OSC 9`, `OSC 99` and `OSC 777`. In a terminal it does not know, Claude Code sends none of these by default, so the status reports are what counts. `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` turns the reports off.
+
+### When a chat stops by itself
+
+A chat that stopped needs you as much as one that waits, and gets the same: the mark (an orange exclamation mark instead of the bell), the Dock's bounce and number, the sound and the notification, under the same rule about the chat you are looking at and the same **Notify When a Chat Is Waiting** switch. Its status reads "Stopped". Two things make a chat stop.
+
+**A turn that ended in an error.** When oMLX refuses a request (its prefill memory guard, a context that is too long, a 5xx) or the connection goes, for instance while the Mac sleeps, Claude Code writes a record in place of the reply and reports that the turn is done, as after any turn. So on `state=done` after working, and on `state=error`, the app waits 0.3 seconds for the record to be written and reads the newest record of the conversation in the chat's transcript (found as in [Claude Code's side](#claude-codes-side), or by the conversation's id once the chat has ended). Only records of type `assistant` and `user` that are not a helper's (`isSidechain`) or a note of Claude Code's (`isMeta`) count, among the last 64 lines and the last 4 MB. When that record is an assistant record with `isApiErrorMessage`, or with the model `<synthetic>` and text that starts with `API Error`, the turn stopped, and its text says why: `API Error: <status> <the server's body>`. Of that body only the error's `message`, `code` and `omlx_code` are read:
+
+| What the server said | What the chat says |
+| --- | --- |
+| `prefill_memory_exceeded`, or "prefill memory guard" in the words | The prompt is too long for this Mac's memory |
+| `prefill_memory_aborted`, or "memory guard aborted" | The Mac ran short of memory while the model read the prompt |
+| `Connection error.` | The connection to the model server failed |
+| `Request timed out.` | The model server did not answer in time |
+| Anything else | The message's first line, without control characters and at most 120 characters, with the status when it is 500 or more |
+| Nothing | The model server had an error (status), or refused the request (status) |
+
+The notification's title is the project, its subtitle "Claude Code stopped" and its body the reason. The row and the menu bar show the reason. When the newest record is a prompt, the reply is not written yet and the record is looked for once more, a second later. A report that comes after the turn's end, such as Claude Code going back to work, cancels the word about it. Nothing else of the transcript is read, nothing of it is kept, and the reason goes to no log. Codex and OpenCode keep records the app reads, but none of them says that a turn failed, so their chats are told about only when the program ends.
+
+**A program that ends with an error.** In the window, `Shellstar.command` exits with the harness's status, or 128 and the number of the signal that ended it. A status other than 0 is a stop: "Codex stopped (exit code 1)", "Claude Code stopped (SIGKILL)", "Codex crashed (SIGSEGV)" for the signals a program gets when it fails, or "Codex stopped (ended by a signal)" when the script itself was killed. What you end yourself is not told: 130 and 131 come from Ctrl+C and Ctrl+\ typed in the chat, and **Close**, **End Chat** and quitting take the chat's terminal down before they end its processes, so their end never reaches the chat; while the app quits, nothing is told either.
 
 ## What the launcher asks oMLX
 

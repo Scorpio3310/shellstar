@@ -135,8 +135,8 @@ enum SettingsCatalog {
                     keywords: ["restore", "resume", "relaunch", "session"]),
         SettingText(id: "notifications", pane: .chats, section: "Waiting Chats", title: "Notify When a Chat Is Waiting",
                     detail: "A notification when a chat you aren't looking at needs you.",
-                    help: "Shows a notification when the harness asks for permission, has a question or has finished in a chat that you are not looking at. The mark in the sidebar and the number on the Dock icon show either way.",
-                    keywords: ["alert", "banner", "bell", "badge", "Dock", "permission"]),
+                    help: "Shows a notification when the harness asks for permission, has a question, has finished or has stopped with an error in a chat that you are not looking at. The mark in the sidebar and the number on the Dock icon show either way.",
+                    keywords: ["alert", "banner", "bell", "badge", "Dock", "permission", "error", "stopped"]),
 
         SettingText(id: "font-family", pane: .terminal, section: "Text", title: "Font",
                     detail: "Used by every chat's terminal. Fixed-width fonts only.",

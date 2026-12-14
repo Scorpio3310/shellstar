@@ -18,7 +18,7 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 - Remembers extra launch arguments for each project: the harness's own, such as a permission mode, and oMLX's.
 - Runs the chats in its own window, several at a time, each in a built-in terminal. Terminal.app is still there if you prefer it.
 - Gives a chat's agent a browser beside its terminal, for the project's dev server: it reads the page, clicks, types and reads the console and the page's requests while you watch, and you can take over at any time, point at what you mean, or lay the page out at a phone's size. A dev server that the chat starts opens there too.
-- Tells you when Claude Code asks for permission, has a question or has finished in a chat you are not looking at: a mark in the sidebar, a number on the Dock icon and a notification.
+- Tells you when Claude Code asks for permission, has a question or has finished in a chat you are not looking at: a mark in the sidebar, a number on the Dock icon and a notification. A chat that stops by itself, because oMLX refused the prompt or a harness quit with an error, is told the same way, with the reason.
 - Keeps the Mac awake while a chat runs, for the chats you choose.
 - Shows the git branch of the folder and how many uncommitted changes it has.
 - Offers the same launcher as a keyboard-driven Terminal menu, if you prefer that.
@@ -100,10 +100,16 @@ While the project list is empty, the window shows what a chat needs and where ea
 
 A chat opens in the window, beside the project list, and is listed under **Open Chats** until you close it. You can run several at once and switch between them, or go back to a project and start another.
 
-- The mark before a chat says how it is doing: a green dot while Claude Code runs (it pulses while Claude Code works), a bell when the chat waits for you, a tick when it has ended and an exclamation mark when it ended with an error.
+- The mark before a chat says how it is doing: a green dot while Claude Code runs (it pulses while Claude Code works), a bell when the chat waits for you, an orange exclamation mark when it stopped by itself, a tick when it has ended and a grey exclamation mark when it ended with an error.
 - When Claude Code asks for permission, has a question or finishes while you are looking at something else, the chat gets the bell and says what it waits for. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. macOS asks once whether the app may notify. **Settings › Chats › Notify When a Chat Is Waiting** turns the notifications off. The bell and the number stay.
 
   ![A notification about a chat that asks for permission, with its bell in the sidebar and the number on the Dock icon](docs/images/chat-waiting.png)
+
+- A chat that stops by itself is told the same way, with the orange exclamation mark. Its row, the menu bar and the notification say why:
+  - a Claude Code turn that ended in an error of the model's server. Claude Code reports such a turn as finished, so the app reads the newest record of the conversation: oMLX's memory guard refusing a long prompt reads "The prompt is too long for this Mac's memory", a lost connection (as when the Mac slept) "The connection to the model server failed", and any other error the server's own first line;
+  - a harness that quits with an error or is killed: "Codex stopped (exit code 1)", "Claude Code stopped (SIGKILL)".
+
+  Ending a chat yourself tells nobody: **Close**, **End Chat**, quitting the app, or Ctrl+C in the chat.
 
 - **Keep Mac Awake** keeps the Mac from going to sleep for as long as a chat runs, so that a long task is not cut off when you walk away. Turn it on for the chat that is shown with the cup in the toolbar or **File › Keep Mac Awake**, or right-click a chat in the list. The chat shows a cup while it holds the Mac awake. The display may still turn off, and a notebook still sleeps when its lid is closed. When the chat ends or is closed, the Mac sleeps again as it always did.
 
@@ -284,6 +290,7 @@ Under the folder path the window shows the current branch and the number of unco
 - A chat in the window is a program of this app as far as macOS is concerned. When Claude Code or a tool it runs first reaches for your Documents, Desktop or Downloads folder, the camera, your contacts and the like, macOS asks on behalf of **Shellstar**. What you allowed Terminal does not carry over.
 - What is printed in a chat cannot read or replace the clipboard. Only you copy and paste.
 - The app learns that a chat waits from what Claude Code tells its terminal (the program status protocol, and a bell or a notification escape from other tools). The notification shows those words, such as the command that needs approval. It is made on your Mac and sent nowhere.
+- When a Claude Code turn ends, the app reads the newest record of that conversation in Claude Code's transcript, and of it only whether it is an error and the error's type and first line. Nothing else of the conversation is read, and the reason is shown, not logged.
 - The browser for agents keeps each project's cookies, storage and caches in a website data store of its own, which WebKit keeps for the app. It reads nothing of Safari's or another browser's, and they see nothing of it.
 - A chat's agent reaches its browser through `shellstar-browser` in the app, over a socket that only your user can open, `browser.sock` in `~/.config/shellstar`. The app tells which chat is asking from the process at the other end, so a program outside the window's chats gets no browser, and one chat cannot drive another's.
 - The browser's settings and the sites each project always allows are in `browser.json`. A picture the agent takes of a page goes to `~/.config/shellstar/browser/shots`. The MCP server removes it once it has passed it on; one taken with the `shellstar-browser` command stays until you delete it.
@@ -303,7 +310,7 @@ The build signs the app for local use, under the hardened runtime and with the e
 ./Tests/run.sh
 ```
 
-builds the app, checks the signature, and tests model limits, storage, chat discovery, keyboard handling and the Terminal flow against a stub for oMLX. Add `--render` to draw the views off screen as images in `build/`. The tests use throwaway data. They do not run a model and do not read your conversations.
+builds the app, checks the signature, and tests model limits, storage, chat discovery, keyboard handling and the Terminal flow against a stub for oMLX. Add `--render` to draw the views off screen as images in `build/`. The tests use throwaway data. They do not run a model and do not read your conversations. They point `CLAUDE_CONFIG_DIR` at an empty folder of their own, so not even a reader they reach by accident sees your `~/.claude`.
 
 ```bash
 ./Tests/browser.sh

@@ -57,6 +57,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var signalled: (OpenChat, ChatCall) -> Void = { _, _ in }
     /// The program went back to work by itself, so it no longer waits for anyone.
     @ObservationIgnored var calmed: (OpenChat) -> Void = { _ in }
+    /// The program says that it has finished what it was asked, or that it stopped in an error. What to tell the
+    /// person depends on how the turn ended, which only the conversation's own record says. True: an error.
+    @ObservationIgnored var finished: (OpenChat, Bool) -> Void = { _, _ in }
+    /// Counts what the program has reported about itself. A word about a turn that comes late is dropped when the
+    /// program has said something since.
+    @ObservationIgnored private(set) var reports = 0
     @ObservationIgnored var ended: (OpenChat) -> Void = { _ in }
     @ObservationIgnored var bell: (LocalProcessTerminalView) -> Void = { $0.playDefaultBell() }
     /// A page on this Mac that the chat's program printed, or that the person clicked in the terminal.
@@ -120,7 +126,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     static let unstarted: Int32 = 78
     var running: Bool { phase == .running }
     var over: Bool { if case .ended = phase { true } else { false } }
-    /// The second line of the chat's row. A chat that waits says what it waits for.
+    /// What to tell the person about how the run ended by itself. Nil while it runs, when it ended well or by a key
+    /// the person pressed, and for a row from the last run. A run that the app ended never gets this far: closing a
+    /// chat or quitting takes its terminal down first.
+    var stop: ChatCall? {
+        guard case .ended(let code) = phase, !dormant else { return nil }
+        return ChatStop.call(code: code, failure: failure, harness: harness.name, update: mode == .update)
+    }
+    /// The second line of the chat's row. A chat that waits says what it waits for, and one that stopped says why.
     var subtitle: String {
         if attention { return (call ?? ChatCall().said(of: harness.name)).line }
         if !title.isEmpty { return title }
@@ -154,9 +167,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// What runs in it, for a tooltip: the model, or for an update run the harness.
     var about: String { model.isEmpty ? harness.name : model }
     var status: String {
-        attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended" : phase == .starting ? "Starting"
+        stopped ? "Stopped" : attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended" : phase == .starting ? "Starting"
             : activity == .working ? "Working" : "Running"
     }
+    /// It stopped by itself: its turn ended in an error and nobody has looked since, or its program is gone after
+    /// it quit with an error or was killed.
+    var stopped: Bool { (attention && call?.stopped == true) || stop != nil }
     /// Whether this chat is what keeps the Mac awake right now.
     var wakeful: Bool { keepsAwake && !over }
 
@@ -300,6 +316,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     /// The words are Claude Code's until here, where the chat knows which program it runs.
     private func signal(_ call: ChatCall = ChatCall()) { signalled(self, call.said(of: harness.name)) }
+    /// How a turn ended, once `finished` has found out: said as the chat's own program, unless the program has
+    /// reported something since, or the run is over.
+    func conclude(_ call: ChatCall, after count: Int) {
+        guard running, count == reports else { return }
+        signal(call)
+    }
 
     // MARK: LocalProcessTerminalViewDelegate. SwiftTerm calls these on the main actor.
 
@@ -334,8 +356,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard source === view else { return }
         signal(ChatCall(text: TerminalNote.text(title: title, body: body)))
     }
-    /// Claude Code reports what it is doing. Waiting for an answer and finishing are worth telling
-    /// the person. Going back to work takes the mark away again: nothing is waiting any more.
+    /// Claude Code reports what it is doing. Waiting for an answer, finishing and stopping in an error are worth
+    /// telling the person. Going back to work takes the mark away again: nothing is waiting any more.
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         guard source === view, running else { return }
         let next = ChatActivity.of(records.map {
@@ -344,9 +366,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard next != activity else { return }
         let before = activity
         activity = next
+        reports &+= 1
         switch next {
         case .waiting(let call): signal(call)
-        case .done where before == .working: signal(.done)
+        // A turn that the model's server refused ends as any other does. Whether it did is in the transcript.
+        case .done where before == .working: finished(self, false)
+        case .failed: finished(self, true)
         case .working: calmed(self)
         default: break
         }

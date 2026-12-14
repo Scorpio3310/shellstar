@@ -88,6 +88,10 @@ struct Services: Sendable {
     }
     /// One reading of the Mac's processors, graphics processor and memory, for the status bar.
     var sample: @Sendable () -> LoadSample = { LoadReader.sample() }
+    /// How Claude Code's newest turn in a chat ended, from its transcript. See `OpenChats.turnEnd`.
+    var turnEnd: @Sendable (_ leader: ProcessEntry?, _ folder: String, _ session: String?) -> TurnEnd = {
+        TurnError.end(of: $0, folder: $1, session: $2)
+    }
 }
 
 /// A change to a model that this window asked for and has not seen the end of.
@@ -142,6 +146,7 @@ final class PickerState {
         load = LoadMonitor(sample: services.sample)
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
+        terminals.turnEnd = services.turnEnd
     }
     var projects: [Project] = []
     var saved: [String:String] = [:]
@@ -1064,6 +1069,7 @@ final class PickerState {
     func freeze() {
         guard !frozen else { return }
         frozen = true
+        terminals.leaving = true
         guard restoresChats, keptChats != nil else { return }
         for chat in terminals.chats where !chat.over && chat.mode != .update && chat.harness.reportsSession {
             if let leader = chat.process, let found = services.identify(leader, chat.tool, sole(chat)) { chat.note(session: found) }
@@ -1074,6 +1080,7 @@ final class PickerState {
     func thaw() {
         guard frozen else { return }
         frozen = false
+        terminals.leaving = false
         guard restoresChats, let kept = keptChats, terminals.chats.isEmpty else { return }
         terminals.restore(kept)
     }

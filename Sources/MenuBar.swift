@@ -27,15 +27,18 @@ extension ChatTally {
     }
 }
 
-/// Draws the item in the menu bar: the app's mark, three dots beside it while a chat works, and the
-/// number of chats that wait in a badge. One colour with holes in it, so macOS tints it as it tints
-/// every other item, light or dark.
+/// Draws the item in the menu bar: the app's mark, a prompt and its cursor, and the number of chats
+/// that wait in a badge. While a chat works the cursor blinks, as it does in a terminal. One colour
+/// with holes in it, so macOS tints it as it tints every other item, light or dark.
 enum MenuBarMark {
     static let height: CGFloat = 16
-    /// The mark is the app icon's, drawn on half points: on a Retina display every edge lands on a pixel.
-    private static let mark = CGSize(width: 20, height: 12.5)
+    /// The mark is the app icon's, at the size where its cursor is three points by six and stands on
+    /// whole points: every edge of it lands on a pixel.
+    private static let mark = CGSize(width: 12, height: 12)
+    private static let chevron = [CGPoint(x: 0.05, y: 3.345), CGPoint(x: 4.7, y: 8), CGPoint(x: 0.05, y: 12.655),
+                                  CGPoint(x: 1.45, y: 14.06), CGPoint(x: 7.5, y: 8), CGPoint(x: 1.45, y: 1.94)]
+    private static let cursor = NSRect(x: 9, y: 5, width: 3, height: 6)
     private static let gap: CGFloat = 3.5
-    private static let dot: CGFloat = 2.5, dotGap: CGFloat = 1.5
     private static let badge: CGFloat = 13
     private static var digits: [NSAttributedString.Key: Any] {
         [.font: NSFont.systemFont(ofSize: 9.5, weight: .bold), .foregroundColor: NSColor.black]
@@ -49,45 +52,33 @@ enum MenuBarMark {
     }
     static func size(_ tally: ChatTally) -> CGSize {
         var width = mark.width
-        if tally.working > 0 { width += gap + 3 * dot + 2 * dotGap }
         if tally.waiting > 0 { width += gap + badgeWidth(label(tally.waiting)) }
         return CGSize(width: width, height: height)
     }
 
-    /// `frame` counts the steps of the animation while a chat works: the dots light up in turn and the
-    /// mark walks. `still` draws it without either, for whoever has asked macOS for less motion.
+    /// `frame` counts the steps of the animation while a chat works: the cursor is there on the even
+    /// steps and gone on the odd ones. `still` is for whoever has asked macOS for less motion: the
+    /// cursor stays where it is, hollow, which says the same without moving.
     static func image(_ tally: ChatTally, frame: Int = 0, still: Bool = false) -> NSImage {
         let working = tally.working > 0, text = label(tally.waiting)
         let image = NSImage(size: size(tally), flipped: true) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            let top = (height - mark.height) / 2 + 0.25
             NSColor.black.setFill()
-            // The body, an arm on each side, and four legs. While it walks, two legs at a time are lifted.
-            NSRect(x: 2.5, y: top, width: 15, height: 10).fill()
-            NSRect(x: 0, y: top + 5, width: 2.5, height: 2.5).fill()
-            NSRect(x: 17.5, y: top + 5, width: 2.5, height: 2.5).fill()
-            for (index, x) in [4, 6.5, 12.5, 15].enumerated() {
-                let lifted = working && !still && (index + frame) % 2 == 0
-                NSRect(x: x, y: top + 10, width: 1, height: lifted ? 1.5 : 2.5).fill()
-            }
-            // The eyes are holes.
-            context.setBlendMode(.destinationOut)
-            NSRect(x: 5, y: top + 2.5, width: 1, height: 2.5).fill()
-            NSRect(x: 14, y: top + 2.5, width: 1, height: 2.5).fill()
-            context.setBlendMode(.normal)
-            var x = mark.width
-            if working {
-                x += gap
-                for index in 0 ..< 3 {
-                    NSColor.black.withAlphaComponent(still || index == frame % 3 ? 1 : 0.35).setFill()
-                    NSBezierPath(ovalIn: NSRect(x: x, y: top + 4, width: dot, height: dot)).fill()
-                    x += dot + dotGap
+            let prompt = NSBezierPath()
+            prompt.move(to: chevron[0])
+            chevron.dropFirst().forEach { prompt.line(to: $0) }
+            prompt.close()
+            prompt.fill()
+            if !working || still || frame % 2 == 0 {
+                cursor.fill()
+                if working && still {
+                    context.setBlendMode(.destinationOut)
+                    cursor.insetBy(dx: 1, dy: 1).fill()
+                    context.setBlendMode(.normal)
                 }
-                x -= dotGap
             }
             if !text.isEmpty {
-                x += gap
-                let pill = NSRect(x: x, y: (height - badge) / 2, width: badgeWidth(text), height: badge)
+                let pill = NSRect(x: mark.width + gap, y: (height - badge) / 2, width: badgeWidth(text), height: badge)
                 NSColor.black.setFill()
                 NSBezierPath(roundedRect: pill, xRadius: badge / 2, yRadius: badge / 2).fill()
                 // The number is a hole too, so it shows in whatever is behind the menu bar.
@@ -132,7 +123,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     static func system() -> NSStatusItem? {
         guard Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" else { return nil }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.autosaveName = "ClaudeOMLXMenuBarItem"
+        item.autosaveName = "oStarMenuBarItem"
         return item
     }
     init(state: PickerState, place: @escaping @MainActor () -> NSStatusItem? = { MenuBarItem.system() }) {
@@ -181,8 +172,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         button.setAccessibilityLabel(appName)
         button.setAccessibilityValue(tally.summary)
         if moving, timer == nil {
-            // Slow enough to cost nothing, and only while a chat works.
-            let timer = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in
+            // A cursor's pace: slow enough to cost nothing, and only while a chat works.
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.step() }
             }
             timer.tolerance = 0.1
@@ -224,7 +215,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
                 item.attributedTitle = Self.title(chat)
                 item.subtitle = Self.detail(chat)
                 item.representedObject = chat.id
-                item.toolTip = "\(shortened(chat.folder)) · \(chat.model)"
+                item.toolTip = "\(shortened(chat.folder)) · \(chat.about)"
                 items.append(item)
             }
         }

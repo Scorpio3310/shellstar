@@ -29,23 +29,28 @@ func draw(scale: Double) -> CGImage {
     context.setFillColor(white)
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
-    // The arrow, in squares like the icon's: five dots and a head, from the app to Applications.
-    let unit = 7.0
-    let columns = 14.0
-    let left = (app.x + applications.x) / 2 - columns * unit / 2
+    // The arrow, from the app to Applications, in the shapes of the icon: a row of five squares, and
+    // the prompt's chevron as its head.
+    let unit = 7.0, head = 49.0
+    // The chevron as the icon has it, measured from the corner of its own box, 278.4 by 452.4.
+    let chevron = [(0.0, 52.4), (173.9, 226.2), (0.0, 400.0), (52.4, 452.4), (278.4, 226.2), (52.4, 0.0)]
+    let size = head / 452.4
+    let length = 10 * unit + 278.4 * size
     // On whole points, so that the squares have sharp edges on a standard screen too.
+    let left = ((app.x + applications.x) / 2 - length / 2).rounded()
     let top = (app.y - unit / 2).rounded(.down)
-    func square(_ column: Int, _ row: Int) {
-        context.fill(CGRect(x: left + Double(column) * unit, y: top + Double(row) * unit, width: unit, height: unit))
-    }
     context.setFillColor(black)
-    for column in stride(from: 0, to: 10, by: 2) { square(column, 0) }
-    for (step, column) in (10...13).enumerated() {
-        for row in -(3 - step)...(3 - step) { square(column, row) }
+    for column in stride(from: 0, to: 10, by: 2) {
+        context.fill(CGRect(x: left + Double(column) * unit, y: top, width: unit, height: unit))
     }
+    let corner = CGPoint(x: left + 10 * unit, y: top + unit / 2 - head / 2)
+    context.beginPath()
+    context.addLines(between: chevron.map { CGPoint(x: corner.x + $0.0 * size, y: corner.y + $0.1 * size) })
+    context.closePath()
+    context.fillPath()
 
     // The words below.
-    let words = NSAttributedString(string: "Drag Claude oMLX into Applications", attributes: [
+    let words = NSAttributedString(string: "Drag oStar into Applications", attributes: [
         .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .medium),
         .foregroundColor: NSColor.black,
         .kern: 0.2,

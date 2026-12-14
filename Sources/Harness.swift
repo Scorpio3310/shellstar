@@ -1,0 +1,177 @@
+import Foundation
+
+/// A program that oMLX starts in a folder, set up to talk to one of its models: Claude Code, Codex,
+/// OpenCode and the like. oMLX calls them integrations, and it alone knows how each is configured.
+/// What the launcher has to know on top of that is here: how one is asked to go on with an earlier
+/// conversation, what it needs of a model, and how it is installed.
+struct Harness: Identifiable, Equatable, Sendable {
+    /// What `omlx-cli launch` takes.
+    let id: String
+    /// What oMLX calls it.
+    var name: String
+    /// Arguments for the program itself that go on with the newest conversation in the folder.
+    /// Empty when it has no such way.
+    var continues: [String] = []
+    /// Arguments that open the program's own list of earlier conversations. Empty when it has none.
+    var resumes: [String] = []
+    /// The smallest context window it takes, in tokens.
+    var minimum: Int? = nil
+    /// How oMLX says it is installed.
+    var install = ""
+    /// Whether oMLX found it. True until oMLX has been asked.
+    var installed = true
+    /// The program's own command that brings it up to date, as it is typed: the program first.
+    /// Empty when it has none. The same program says which version it is, asked with `--version`.
+    var update: [String] = []
+    /// Its package in the npm registry, which says what the newest version is. Empty when it is not there.
+    var package = ""
+
+    /// The one the launcher began with, and what a project uses until another is chosen for it.
+    static let standard = "claude"
+    /// Programs with a window of their own. oMLX sets them up too, but they are not a chat in a folder.
+    static let apps: Set<String> = ["claude_desktop", "codex_app", "dsh"]
+    /// The ones oMLX starts in a terminal, in its own order.
+    static let known: [Harness] = [
+        Harness(id: "claude", name: "Claude Code", continues: ["--continue"], resumes: ["--resume"],
+                minimum: Catalog.minimum, install: "npm install -g @anthropic-ai/claude-code",
+                update: ["claude", "update"], package: "@anthropic-ai/claude-code"),
+        Harness(id: "codex", name: "Codex", continues: ["resume", "--last"], resumes: ["resume"],
+                install: "npm install -g @openai/codex", update: ["codex", "update"], package: "@openai/codex"),
+        Harness(id: "opencode", name: "OpenCode", continues: ["--continue"],
+                install: "curl -fsSL https://opencode.ai/install | bash", update: ["opencode", "upgrade"], package: "opencode-ai"),
+        Harness(id: "openclaw", name: "OpenClaw", install: "npm install -g openclaw",
+                update: ["openclaw", "update"], package: "openclaw"),
+        // Its --resume takes a session's id or title and shows no list. The list is `hermes sessions`,
+        // another command than the `hermes chat` that oMLX starts.
+        Harness(id: "hermes", name: "Hermes Agent", continues: ["--continue"], minimum: 64 * 1024,
+                install: "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash",
+                update: ["hermes", "update"]),
+        // Without a target, `pi update` updates Pi itself and none of its extensions.
+        Harness(id: "pi", name: "Pi", continues: ["--continue"], resumes: ["--resume"],
+                install: "npm install -g @earendil-works/pi-coding-agent", update: ["pi", "update"],
+                package: "@earendil-works/pi-coding-agent"),
+        Harness(id: "vibe", name: "Mistral Vibe", continues: ["--continue"], resumes: ["--resume"],
+                install: "uv tool install mistral-vibe", update: ["vibe", "update"]),
+        Harness(id: "copilot", name: "Copilot CLI", continues: ["--continue"], resumes: ["--resume"],
+                install: "npm install -g @github/copilot", update: ["copilot", "update"], package: "@github/copilot"),
+    ]
+
+    /// A name oMLX could take: lower-case letters, digits and underscores, and not one of the apps.
+    static func valid(_ id: String) -> Bool {
+        guard let first = id.unicodeScalars.first, id.count <= 40, ("a" ... "z").contains(first) else { return false }
+        return !apps.contains(id) && id.unicodeScalars.allSatisfy {
+            ("a" ... "z").contains($0) || ("0" ... "9").contains($0) || $0 == "_"
+        }
+    }
+    /// What is known about one. A name the launcher has not heard of is started as oMLX starts it,
+    /// and can only begin a new conversation.
+    static func named(_ id: String) -> Harness {
+        known.first { $0.id == id } ?? Harness(id: id, name: id)
+    }
+    /// Claude Code keeps every conversation as a file the launcher can list, and names the model
+    /// tiers that every model has to fit beside.
+    var keepsTranscripts: Bool { id == Harness.standard }
+    var tiered: Bool { id == Harness.standard }
+
+    /// What follows `--` when oMLX starts it: nothing for a new conversation, nil when it has no such way.
+    /// Only a program that keeps transcripts is handed one conversation by its id.
+    func arguments(_ mode: ChatMode, session: String? = nil) -> [String]? {
+        switch mode {
+        case .new: return session == nil ? [] : nil
+        // An update is the program's own command, not a way to start a conversation through oMLX.
+        case .update: return nil
+        case .continue: return session == nil && !continues.isEmpty ? continues : nil
+        case .resume:
+            guard !resumes.isEmpty else { return nil }
+            guard let session else { return resumes }
+            return keepsTranscripts && UUID(uuidString: session) != nil ? resumes + [session] : nil
+        }
+    }
+
+    /// Reads what `omlx-cli launch list` prints: a name, what oMLX calls it, and whether it found it.
+    /// Whatever else is in the text, such as what a shell says when it starts, is passed over.
+    static func parse(_ text: String) -> [Harness] {
+        var result: [Harness] = [], seen = Set<String>()
+        for line in text.split(whereSeparator: \.isNewline) {
+            let state: Bool, rest: Substring
+            if line.hasSuffix(" (installed)") { state = true; rest = line.dropLast(12) }
+            else if line.hasSuffix(" (not installed)") { state = false; rest = line.dropLast(16) }
+            else { continue }
+            guard line.first == " " else { continue }
+            let words = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard words.count == 2 else { continue }
+            let id = String(words[0]), title = words[1].trimmingCharacters(in: .whitespaces)
+            guard valid(id), printable(title), !title.isEmpty, title.count <= 60, seen.insert(id).inserted else { continue }
+            // What it is called is oMLX's to say. What it can be asked for is the launcher's own knowledge.
+            var harness = named(id)
+            harness.name = title
+            harness.installed = state
+            result.append(harness)
+        }
+        return result
+    }
+
+    /// Asks oMLX which ones it finds. `command` is the whole command line, shell included: what is
+    /// installed depends on the `PATH`, and a chat gets its `PATH` from the account's shell.
+    /// Nil when oMLX's tool cannot be run or says nothing that can be read.
+    ///
+    /// What is printed goes to a file and not through a pipe: a shell's own files may leave a program
+    /// behind that keeps a pipe open, and then the end of the output would never come.
+    @concurrent static func list(_ command: [String], environment: [String: String],
+                                 patience: Duration = .seconds(10)) async -> [Harness]? {
+        guard let data = await output(of: command, environment: environment, patience: patience) else { return nil }
+        // The list is a few hundred bytes. Whatever a shell's own files print before it is not read past this.
+        let found = parse(String(decoding: data.prefix(256 * 1024), as: UTF8.self))
+        return found.isEmpty ? nil : found
+    }
+    /// Asks a harness's own program which version it is. `command` is the whole command line, shell
+    /// included, for the same reason: the program is found on the `PATH` of the account's shell.
+    @concurrent static func version(_ command: [String], environment: [String: String],
+                                    patience: Duration = .seconds(10)) async -> String? {
+        // Only what the program prints as its answer is read, not what it or the shell complains about:
+        // a warning can carry a version number of something else.
+        guard let data = await output(of: command, environment: environment, patience: patience) else { return nil }
+        // A shell may print a line or two of its own first. The version is looked for in each line.
+        let text = String(decoding: data.prefix(16 * 1024), as: UTF8.self)
+        for line in text.split(whereSeparator: \.isNewline).prefix(40) {
+            if let version = HarnessVersion.read(String(line)) { return version }
+        }
+        return nil
+    }
+    /// What a command prints, once it has ended. Nil when it cannot be run.
+    @concurrent private static func output(of command: [String], environment: [String: String], patience: Duration) async -> Data? {
+        guard let executable = command.first, executable.hasPrefix("/"), fm.isExecutableFile(atPath: executable) else { return nil }
+        let file = fm.temporaryDirectory.appendingPathComponent("oStar-harnesses-\(UUID().uuidString)")
+        guard fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]),
+              let output = FileHandle(forWritingAtPath: file.path) else { return nil }
+        defer {
+            try? output.close()
+            try? fm.removeItem(at: file)
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = Array(command.dropFirst())
+        process.environment = environment
+        process.currentDirectoryURL = URL(fileURLWithPath: environment["HOME"].flatMap { folder($0) ? $0 : nil } ?? "/")
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let started: Bool = await withCheckedContinuation { done in
+            process.terminationHandler = { _ in done.resume(returning: true) }
+            do { try process.run() } catch {
+                process.terminationHandler = nil
+                done.resume(returning: false)
+                return
+            }
+            // A shell that waits for something it will never get is not waited for. An interactive
+            // shell does not listen to a polite request to end, so this is not one.
+            let pid = process.processIdentifier
+            Task.detached {
+                try? await Task.sleep(for: patience)
+                if process.isRunning { kill(pid, SIGKILL) }
+            }
+        }
+        guard started, let data = try? Data(contentsOf: file) else { return nil }
+        return data
+    }
+}

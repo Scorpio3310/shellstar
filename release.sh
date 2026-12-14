@@ -27,7 +27,7 @@ case "${1:-}" in
     --no-notarize) notarize=0 ;;
     *) die "usage: ./release.sh [--no-notarize]" ;;
 esac
-name="Claude oMLX"
+name="oStar"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
 
 # A release is what a commit says it is.
@@ -69,7 +69,7 @@ submit() {
 echo "==> Building $name $version"
 OCL_SIGN_IDENTITY="$identity" OCL_SIGN_TIMESTAMP=1 ./build-app.sh > "$work/build.log" 2>&1 \
     || { tail -30 "$work/build.log" >&2; die "the build failed"; }
-built="build/Claude-oMLX-$version.app"
+built="build/oStar-$version.app"
 
 # What notarization asks of a signature, checked here so that a refusal is not the first to say it.
 codesign --verify --deep --strict "$built" || die "the app's signature is not valid"
@@ -117,7 +117,7 @@ hdiutil detach "$volume" -quiet || hdiutil detach "$volume" -force -quiet
 volume=""
 
 mkdir -p build/release
-dmg="build/release/Claude-oMLX-$version.dmg"
+dmg="build/release/oStar-$version.dmg"
 rm -f "$dmg"
 hdiutil convert -quiet "$work/rw.dmg" -format ULFO -o "$dmg"
 hdiutil verify -quiet "$dmg"
@@ -139,7 +139,7 @@ echo "Disk image: $dmg ($(du -h "$dmg" | cut -f1 | tr -d ' '))"
 echo "SHA-256:    $(shasum -a 256 "$dmg" | cut -d' ' -f1)"
 if (( notarize )); then
     echo "Signed with a Developer ID and notarized. To publish it on GitHub:"
-    echo "    gh release create v$version \"$dmg\" --title \"Claude × oMLX $version\" --notes-file build/release/notes.md"
+    echo "    gh release create v$version \"$dmg\" --title \"oStar $version\" --notes-file build/release/notes.md"
 else
     echo "Signed with a Developer ID, NOT notarized: on another Mac, Gatekeeper warns about it."
 fi

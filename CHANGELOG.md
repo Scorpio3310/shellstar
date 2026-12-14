@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0
+
+- The app is now **oStar**, with a new icon: a prompt and its cursor. Until this version it was Claude oMLX.
+- **Live speeds.** While the model is at work, the status bar's tokens a second and prefill speed are what oMLX reports for this second, as its Live Activity shows them. They used to be the average of the hour, which stood still. Between replies the average is shown again.
+- **Harness updates.** oMLX starts a harness with its own updater off, so Claude Code never said that a newer version was out. The project now says so (**Claude Code 2.1.346 is available**), and **Update…** runs the harness's own update command in the window, after asking. Once a day the app asks the npm registry for the newest version, by the package's name and nothing else; **Settings › Check for Harness Updates** switches that off.
+- **A first start that says what is missing.** With no projects yet, the window lists oMLX, the harness and the models with the state of each, and offers the next step: **Start oMLX**, the link to oMLX, or the command that installs a harness.
+- **Default Harness** in Settings, and on the first-start screen, is the harness a new project starts with. The Terminal menu follows it.
+- A project whose harness is not installed says so under **Harness**, with **How to Install…**.
+- **Other harnesses.** A project can start Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe or Copilot CLI in place of Claude Code: whatever oMLX can set up for a chat in a terminal. Choose it with **Harness**, above the model, or with T in the Terminal menu. Each folder keeps its own, in `project-harnesses.json`.
+- oMLX says which harnesses are installed. One that is missing is listed under **Not Installed**, and choosing it shows the command that installs it. The launcher installs nothing.
+- **Continue** and **Resume…** are passed on in each harness's own words, and are offered only for a harness that has them. The model list follows the harness too: Hermes needs a context window of 64K, and only Claude Code is held to the tier models.
+- T in the Terminal menu used to change the tool for every folder, in the config. It now changes the selected folder's harness. `TOOL` in the config remains the harness of a folder that has none of its own, until **Default Harness** is chosen in the app.
+- A chat in the window says `TERM_PROGRAM=oStar`. It used to say `Claude_oMLX`.
+- In the **menu bar** the cursor of that mark blinks while a chat works. The three dots are gone, so the item keeps its width.
+- Your settings come along. The first start copies `~/.config/omlx-claude-launcher` to `~/.config/ostar` and takes over the window's size and the appearance you chose. The old folder is left as it is: delete it, and the old app, once you no longer use them.
+- To macOS this is a new app, `io.github.scorpio3310.ostar`. It asks once more whether oStar may send notifications, and again when a chat first reaches for your folders, the camera and the like.
+- The Terminal menu is now `oStar.command`, and its banner says so.
+
 ## 0.4.1
 
 - The app has an item in the **menu bar**. Three dots beside its mark move while a chat works, a badge counts the chats that wait for you, and its menu lists the open chats and brings the window back with the one you choose. With the item there, closing the window no longer ends the chats: they run on, the window comes back from the menu bar or the Dock, and **Quit** ends them. **Settings › Show in Menu Bar** turns the item off, and closing the window ends the app as before.

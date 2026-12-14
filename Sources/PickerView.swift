@@ -42,7 +42,8 @@ struct PickerView: View {
                         if let chat = state.terminals.shown {
                             KeepAwakeToggle(state: state, chat: chat).help(KeepAwakeToggle.help)
                         }
-                        if !waiting && state.catalog.state == .offline {
+                        // There is nothing to start while oMLX is not installed. Reload looks again.
+                        if !waiting && state.catalog.state == .offline && !state.absent {
                             Button("Start oMLX", systemImage: "play.fill") { state.startServer() }
                                 .help("Start oMLX")
                         } else if !waiting && state.catalog.state != .ready {
@@ -60,6 +61,8 @@ struct PickerView: View {
         .modifier(UnloadConfirmation(state: state, screen: .projects))
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
         .modifier(CloseConfirmation(state: state))
+        .modifier(InstallNote(state: state))
+        .modifier(UpdateConfirmation(state: state))
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
     }
 

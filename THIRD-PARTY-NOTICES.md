@@ -1,6 +1,6 @@
 # Third-party notices
 
-Claude × oMLX includes the software below. Each built app carries the same text in
+oStar includes the software below. Each built app carries the same text in
 `Contents/Resources/Licenses/`.
 
 ## SwiftTerm

@@ -13,6 +13,15 @@ struct Speed: Equatable {
     }
 }
 
+/// How fast a model works at this very moment, as oMLX measures it over the last seconds.
+struct Pace: Equatable, Sendable {
+    /// Tokens written a second, over every reply under way.
+    var generation = 0.0
+    /// Prompt tokens read a second, over every prompt being read.
+    var prompt = 0.0
+    var working: Bool { generation > 0 || prompt > 0 }
+}
+
 /// Reads the hourly totals oMLX keeps for each model. The file belongs to oMLX: it is opened
 /// read-only and nothing is ever written to it.
 enum Usage {

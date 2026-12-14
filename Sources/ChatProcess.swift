@@ -9,12 +9,16 @@ enum ChatPlace: String, CaseIterable {
 /// How a chat was started. The raw value is what the launcher script takes after `--native`.
 enum ChatMode: String {
     case new, `continue`, resume
-    /// What an open chat is called until Claude Code gives its terminal a title.
+    /// Not a conversation: the harness's own update command, run where a chat runs so that it can be
+    /// read and answered. Nothing starts a chat in this mode.
+    case update
+    /// What an open chat is called until the program in it gives its terminal a title.
     var label: String {
         switch self {
         case .new: "New chat"
         case .continue: "Continued chat"
         case .resume: "Resumed chat"
+        case .update: "Update"
         }
     }
 }
@@ -65,7 +69,7 @@ enum ChatEnvironment {
         }
         result["TERM"] = "xterm-256color"
         result["COLORTERM"] = "truecolor"
-        result["TERM_PROGRAM"] = "Claude_oMLX"
+        result["TERM_PROGRAM"] = "oStar"
         result["TERM_PROGRAM_VERSION"] = version
         // Tells the launcher script that the app shows the end of the chat itself.
         result["OCL_EMBEDDED"] = "1"
@@ -91,7 +95,7 @@ enum ChatEnvironment {
 /// shell and its own environment. The checks hand in a stand-in script, a shell that reads no
 /// one's files, and a throwaway home.
 struct ChatSetup: Sendable {
-    var script: @Sendable () -> String? = { Bundle.main.path(forResource: "Claude-oMLX", ofType: "command") }
+    var script: @Sendable () -> String? = { Bundle.main.path(forResource: "oStar", ofType: "command") }
     var shell = ChatShell.account
     var environment = env
     /// What the chat is told the terminal's version is: the app's.
@@ -110,17 +114,34 @@ struct ChatLaunch: Equatable, Sendable {
     let start: String
 
     /// The checks are the ones the hand-off to Terminal makes, and the ones the script makes itself.
-    static func make(mode: ChatMode, path: String, model: String, session: String? = nil,
+    /// `tool` is the harness. One that cannot be asked for `mode`, or for one conversation by its id, starts nothing.
+    static func make(mode: ChatMode, path: String, model: String, tool: String = Harness.standard, session: String? = nil,
                      setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
         guard let script = setup.script(), script.hasPrefix("/"), printable(script), !folder(script),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
-        guard path.hasPrefix("/"), printable(path), printable(model), !model.hasPrefix("-"),
-              session.map({ mode == .resume && UUID(uuidString: $0) != nil }) ?? true else { throw LauncherError.invalid }
+        guard path.hasPrefix("/"), printable(path), printable(model), !model.hasPrefix("-"), Harness.valid(tool),
+              Harness.named(tool).arguments(mode, session: session) != nil else { throw LauncherError.invalid }
         guard folder(path) else { throw LauncherError.missing }
-        let command = [script, "--native", mode.rawValue, path, model] + (session.map { [$0] } ?? [])
+        let command = [script, "--native", mode.rawValue, path, model, tool] + (session.map { [$0] } ?? [])
         let values = ChatEnvironment.make(setup.environment, version: setup.release)
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
+                          environment: ChatEnvironment.list(values), directory: path, start: home)
+    }
+    /// A harness's own update command, in the shell a chat starts in: that shell's `PATH` is where the
+    /// program is. It runs in the home folder, since an update is about the program and not about a
+    /// project. `path` only says which project's row the run is listed under.
+    static func update(_ harness: Harness, path: String, setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+        guard Harness.valid(harness.id), !harness.update.isEmpty,
+              harness.update.allSatisfy({ !$0.isEmpty && printable($0) && !$0.hasPrefix("/") }),
+              harness.update[0].unicodeScalars.allSatisfy({ ("a" ... "z").contains($0) || ("0" ... "9").contains($0) || $0 == "-" || $0 == "_" }),
+              path.hasPrefix("/"), printable(path) else { throw LauncherError.invalid }
+        guard folder(path) else { throw LauncherError.missing }
+        var values = ChatEnvironment.make(setup.environment, version: setup.release)
+        // The app's word to its launcher script, which has no part in this.
+        values["OCL_EMBEDDED"] = nil
+        let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
+        return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(harness.update),
                           environment: ChatEnvironment.list(values), directory: path, start: home)
     }
 }
@@ -187,12 +208,20 @@ struct ChatCall: Equatable, Sendable {
     var headline = ChatCall.waiting
     /// What the program said about it, cleaned up. Empty when it only rang the bell.
     var text = ""
-    static let waiting = "Claude Code is waiting for you"
-    static let done = ChatCall(headline: "Claude Code is done")
+    /// Whose words the headlines are in, until a chat says which program runs in it.
+    static let program = "Claude Code"
+    private static let waits = " is waiting for you"
+    static let waiting = program + waits
+    static let done = ChatCall(headline: program + " is done")
     /// One line that says the most: the program's own words when it gave any.
     var line: String { text.isEmpty ? headline : text }
     /// A bell says nothing more than that something happened.
-    var plain: Bool { self == ChatCall() }
+    var plain: Bool { text.isEmpty && headline.hasSuffix(ChatCall.waits) }
+    /// The same call, said of the program that runs in the chat.
+    func said(of name: String) -> ChatCall {
+        guard name != ChatCall.program, headline.hasPrefix(ChatCall.program) else { return self }
+        return ChatCall(headline: name + headline.dropFirst(ChatCall.program.count), text: text)
+    }
 }
 
 /// What a program reports about itself through the terminal (OSC 7501, the program status protocol).
@@ -228,9 +257,9 @@ enum ChatActivity: Equatable, Sendable {
     static func call(kind: String?, message: String?) -> ChatCall {
         let text = TerminalText.plain(message ?? "", limit: TerminalNote.limit)
         switch kind {
-        case "permission": return ChatCall(headline: "Claude Code asks for permission", text: text)
-        case "question": return ChatCall(headline: "Claude Code has a question", text: text)
-        case "auth": return ChatCall(headline: "Claude Code needs you to sign in", text: text)
+        case "permission": return ChatCall(headline: ChatCall.program + " asks for permission", text: text)
+        case "question": return ChatCall(headline: ChatCall.program + " has a question", text: text)
+        case "auth": return ChatCall(headline: ChatCall.program + " needs you to sign in", text: text)
         default: return ChatCall(text: text)
         }
     }

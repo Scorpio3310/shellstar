@@ -7,7 +7,7 @@ let home = env["HOME"] ?? NSHomeDirectory()
 let homeURL = URL(fileURLWithPath: home, isDirectory: true)
 /// Info.plist is the one place the version is written. Test binaries run outside a bundle.
 let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
-let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "Claude oMLX"
+let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "oStar"
 
 func printable(_ text: String) -> Bool {
     !text.isEmpty && text.rangeOfCharacter(from: .controlCharacters) == nil
@@ -57,17 +57,58 @@ struct Project: Identifiable, Equatable {
     var name: String { path == home ? "~" : URL(fileURLWithPath: path).lastPathComponent }
 }
 
+/// Before 0.5 the app was Claude oMLX. What that app kept is taken over once, as a copy: the old app,
+/// where it is still installed, goes on with what it had.
+enum Formerly {
+    static let folder = ".config/omlx-claude-launcher"
+    static let domain = "io.github.scorpio3310.claude-omlx"
+    /// The preferences that mean the same now, under their old and their new name.
+    static let renamed = [("launcherAppearance", "launcherAppearance"), ("ClaudeOMLXMadeRoomForChats", "madeRoomForChats"),
+                          ("NSWindow Frame ClaudeOMLXWindow4", "NSWindow Frame oStarWindow"),
+                          ("NSStatusItem Preferred Position ClaudeOMLXMenuBarItem", "NSStatusItem Preferred Position oStarMenuBarItem")]
+
+    /// The preferences to take over, under their new names: those the old app had and this one has
+    /// not set. What the owner has chosen since stays.
+    static func preferences(from old: [String: Any]?, unset: (String) -> Bool) -> [String: Any] {
+        var taken: [String: Any] = [:]
+        for (before, now) in renamed where unset(now) { taken[now] = old?[before] }
+        return taken
+    }
+
+    /// Copies the old settings folder when there is no new one yet. The copy is made beside the new
+    /// name and moved into place whole, so that nobody reads half of it.
+    static func adopt(folder old: URL, as new: URL) {
+        guard !fm.fileExists(atPath: new.path), fm.fileExists(atPath: old.path) else { return }
+        let draft = new.deletingLastPathComponent().appendingPathComponent(".\(new.lastPathComponent).\(getpid())")
+        try? fm.removeItem(at: draft)
+        do {
+            try fm.copyItem(at: old, to: draft)
+            try fm.moveItem(at: draft, to: new)
+        } catch {
+            try? fm.removeItem(at: draft)
+        }
+    }
+}
+
 /// Keep v2's plain-text history. New data never goes into a project or oMLX.
 struct Store {
     static let models = "project-models.json"
+    /// The harness per folder, kept the same way as the models.
+    static let harnesses = "project-harnesses.json"
+    /// What the registry last said of each harness: its newest version and the time of the answer.
+    static let versions = "harness-versions.json"
     /// Said once when the models file cannot be read: by the window, and by `--snapshot` for the Terminal menu.
     static let unreadable = "Could not read the saved models. Choose a model again. The old file will be kept."
     let dir: URL
     /// How long a change waits for the lock that the Terminal menu's helper also takes.
     let patience: Duration
     init(_ url: URL? = nil, patience: Duration = .seconds(2)) {
-        dir = url ?? env["OCL_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
-            ?? homeURL.appendingPathComponent(".config/omlx-claude-launcher")
+        if let named = url ?? env["OCL_CONFIG_DIR"].map({ URL(fileURLWithPath: $0) }) {
+            dir = named
+        } else {
+            dir = homeURL.appendingPathComponent(".config/ostar")
+            Formerly.adopt(folder: homeURL.appendingPathComponent(Formerly.folder), as: dir)
+        }
         self.patience = patience
     }
     func file(_ name: String) -> URL { dir.appendingPathComponent(name) }
@@ -94,7 +135,8 @@ struct Store {
     }
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
-        ["recent-folders", "pinned-folders", Store.models, "config", "interface", "chats", "font-size", "font-family", "status-bar", "menu-bar"].map {
+        ["recent-folders", "pinned-folders", Store.models, Store.harnesses, "config", "interface", "chats", "font-size", "font-family", "status-bar", "menu-bar",
+         "harness", "harness-updates"].map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -113,7 +155,16 @@ struct Store {
         }
         return result
     }
-    var tool: String { config["TOOL"] ?? "claude" }
+    /// The harness a project uses until one is chosen for it: the one chosen in the window, else `TOOL`
+    /// from the config. A name oMLX could not take counts as none.
+    var tool: String {
+        let chosen = ((try? read("harness")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return Harness.valid(chosen) ? chosen : config["TOOL"].flatMap { Harness.valid($0) ? $0 : nil } ?? Harness.standard
+    }
+    func setTool(_ id: String) throws {
+        guard Harness.valid(id) else { throw LauncherError.invalid }
+        try locked { try write(id + "\n", "harness") }
+    }
     var terminal: Bool { (try? read("interface").trimmingCharacters(in: .whitespacesAndNewlines)) == "terminal" }
     func setTerminal(_ enabled: Bool) throws {
         try locked { try write(enabled ? "terminal\n" : "window\n", "interface") }
@@ -165,33 +216,68 @@ struct Store {
     func setMenuBar(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "menu-bar") }
     }
-    /// The model per folder, or nil when the file is there but cannot be read or parsed.
-    func savedModels() -> [String: String]? {
-        guard let data = try? Data(contentsOf: file(Store.models)) else {
-            return (try? fm.attributesOfItem(atPath: file(Store.models).path)) == nil ? [:] : nil
+    /// Whether the registry is asked now and then which version of a harness is the newest. It is,
+    /// unless the file says off.
+    var harnessUpdates: Bool {
+        ((try? read("harness-updates")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+    }
+    func setHarnessUpdates(_ on: Bool) throws {
+        try locked { try write(on ? "on\n" : "off\n", "harness-updates") }
+    }
+    /// The newest version of each harness as the registry last said, and when it was asked.
+    func newestVersions() -> [String: (version: String, asked: Int)] {
+        var result: [String: (version: String, asked: Int)] = [:]
+        for (id, value) in choices(Store.versions) ?? [:] {
+            let words = value.split(separator: " ")
+            guard Harness.valid(id), words.count == 2, HarnessVersion.plain(String(words[0])),
+                  let asked = Int(words[1]), asked > 0 else { continue }
+            result[id] = (String(words[0]), asked)
+        }
+        return result
+    }
+    func note(newest version: String, of harness: String, at time: Int) throws {
+        guard Harness.valid(harness), HarnessVersion.plain(version), time > 0 else { throw LauncherError.invalid }
+        try choose(harness, "\(version) \(time)", in: Store.versions)
+    }
+    /// One choice per folder, or nil when the file is there but cannot be read or parsed.
+    private func choices(_ name: String) -> [String: String]? {
+        guard let data = try? Data(contentsOf: file(name)) else {
+            return (try? fm.attributesOfItem(atPath: file(name).path)) == nil ? [:] : nil
         }
         if data.isEmpty { return [:] }
         return try? JSONDecoder().decode([String:String].self, from: data)
     }
+    private func choose(_ path: String, _ value: String?, in name: String) throws {
+        try locked {
+            var values: [String: String] = [:]
+            if let known = choices(name) { values = known } else {
+                // Whatever is in there may be the only copy. Set it aside before a new file takes its place.
+                let stamp = Int(Date().timeIntervalSince1970), stem = String(name.dropLast(5))
+                var copy = file("\(stem).damaged-\(stamp).json"), n = 1
+                while fm.fileExists(atPath: copy.path) { n += 1; copy = file("\(stem).damaged-\(stamp)-\(n).json") }
+                try fm.moveItem(at: file(name), to: copy)
+            }
+            values[path] = value
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            try encoder.encode(values).write(to: file(name), options: .atomic)
+        }
+    }
+    /// The model per folder, or nil when the file is there but cannot be read or parsed.
+    func savedModels() -> [String: String]? { choices(Store.models) }
     /// A damaged file counts as empty, so that it costs the saved choices and not the whole launcher.
     func assignments() -> [String: String] { savedModels() ?? [:] }
     func assign(_ path: String, model: String?) throws {
         guard path.hasPrefix("/"), printable(path),
               model.map({ printable($0) && !$0.hasPrefix("-") }) ?? true else { throw LauncherError.invalid }
-        try locked {
-            var values: [String: String] = [:]
-            if let known = savedModels() { values = known } else {
-                // Whatever is in there may be the only copy. Set it aside before a new file takes its place.
-                let stamp = Int(Date().timeIntervalSince1970)
-                var copy = file("project-models.damaged-\(stamp).json"), n = 1
-                while fm.fileExists(atPath: copy.path) { n += 1; copy = file("project-models.damaged-\(stamp)-\(n).json") }
-                try fm.moveItem(at: file(Store.models), to: copy)
-            }
-            values[path] = model
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            try encoder.encode(values).write(to: file(Store.models), options: .atomic)
-        }
+        try choose(path, model, in: Store.models)
+    }
+    /// The harness per folder. A file that cannot be read, and a name in it that oMLX could not take,
+    /// count as no choice: the project then uses the one from the config.
+    func harnesses() -> [String: String] { (choices(Store.harnesses) ?? [:]).filter { Harness.valid($0.value) } }
+    func assign(_ path: String, harness: String?) throws {
+        guard path.hasPrefix("/"), printable(path), harness.map(Harness.valid) ?? true else { throw LauncherError.invalid }
+        try choose(path, harness, in: Store.harnesses)
     }
     private func history() throws -> [Project] {
         var seen = Set<String>()

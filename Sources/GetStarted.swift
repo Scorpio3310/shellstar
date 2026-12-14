@@ -1,0 +1,193 @@
+import SwiftUI
+
+/// One thing a chat needs before it can start, and what there is of it. The window lists them
+/// where a project would be, until a folder is chosen: that is all a first start has to show.
+struct Requirement: Identifiable, Equatable {
+    enum Kind: String, CaseIterable { case server, harness, models }
+    /// What the window can offer when it is missing.
+    enum Remedy: Equatable { case none, start, download, install }
+    let kind: Kind
+    var id: Kind { kind }
+    /// What there is of it, in a few words.
+    let text: String
+    let met: Bool
+    var remedy = Remedy.none
+
+    var title: String {
+        switch kind {
+        case .server: "oMLX"
+        case .harness: "Harness"
+        case .models: "Models"
+        }
+    }
+    var symbol: String {
+        switch kind {
+        case .server: "server.rack"
+        case .harness: "terminal"
+        case .models: "cpu"
+        }
+    }
+    /// Where oMLX is to be had.
+    static let source = URL(string: "https://github.com/jundot/omlx")!
+
+    /// `listed` is what oMLX found of the harnesses, nil until it has said. `standard` is the one a
+    /// project starts with. `absent` says that oMLX's own tool is not where it is looked for.
+    static func list(catalog: Catalog, starting: Bool = false, absent: Bool = false, listed: [Harness]?,
+                     standard: Harness) -> [Requirement] {
+        let server: Requirement
+        switch catalog.state {
+        case .ready, .empty, .loading:
+            server = Requirement(kind: .server, text: "Running", met: true)
+        case .offline where starting, .checking where starting:
+            server = Requirement(kind: .server, text: "Starting…", met: false)
+        case .checking:
+            server = Requirement(kind: .server, text: "Checking…", met: false)
+        case .offline:
+            server = absent ? Requirement(kind: .server, text: "Not installed", met: false, remedy: .download)
+                : Requirement(kind: .server, text: "Not running", met: false, remedy: .start)
+        case .timeout, .auth, .invalid, .localOnly:
+            server = Requirement(kind: .server, text: catalog.message, met: false)
+        }
+
+        let harness: Requirement
+        if let listed {
+            let installed = listed.filter(\.installed)
+            if installed.isEmpty {
+                harness = Requirement(kind: .harness, text: "None installed", met: false, remedy: .install)
+            } else if installed.contains(where: { $0.id == standard.id }) {
+                harness = Requirement(kind: .harness, text: installed.count == 1 ? standard.name
+                                      : "\(standard.name) and \(installed.count - 1) more", met: true)
+            } else {
+                harness = Requirement(kind: .harness, text: "\(standard.name) is not installed", met: false, remedy: .install)
+            }
+        } else {
+            // oMLX has not said, and it is oMLX that finds them.
+            harness = absent ? Requirement(kind: .harness, text: "Needs oMLX", met: false)
+                : Requirement(kind: .harness, text: standard.name, met: true)
+        }
+
+        let models: Requirement
+        switch catalog.state {
+        case .ready:
+            let usable = catalog.models.filter { !$0.blocked }, loaded = usable.filter(\.loaded).count
+            models = Requirement(kind: .models, text: usable.isEmpty ? "None that fit"
+                                 : "\(usable.count) available" + (loaded > 0 ? " · \(loaded) loaded" : ""), met: !usable.isEmpty)
+        case .empty:
+            models = Requirement(kind: .models, text: "None yet", met: false)
+        default:
+            models = Requirement(kind: .models, text: "Waiting for oMLX", met: false)
+        }
+        return [server, harness, models]
+    }
+}
+
+/// The detail area while no project is chosen. On a first start it says what a chat needs and what
+/// of it is there, so that whatever is missing is seen before a chat fails to start.
+struct GetStarted: View {
+    let state: PickerState
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(state.requirements) { item in
+                    // With a harness to choose from, the row is the choice of the one a project starts with.
+                    if item.kind == .harness, item.met || item.remedy == .install && state.harnesses.contains(where: \.installed) {
+                        harnessChoice
+                    } else {
+                        row(item)
+                    }
+                }
+            } header: {
+                identity
+            } footer: {
+                VStack(spacing: 8) {
+                    Text("Each project keeps its own harness and model. You can change both at any time.")
+                        .frame(maxWidth: .infinity, alignment: .center)
+                    Feedback(state: state)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .safeAreaBar(edge: .bottom) {
+            HStack {
+                Text("Or drop a folder on this window.").foregroundStyle(.secondary)
+                Spacer()
+                Button("Open Folder…") { state.chooseFolder() }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .help("Choose the folder of your first project (N)")
+            }
+            .controlSize(.large).padding(.horizontal, 20).padding(.bottom, 20).padding(.top, 8)
+        }
+    }
+
+    private var identity: some View {
+        VStack(spacing: 5) {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable().interpolation(.high).scaledToFit()
+                .frame(width: 92, height: 92).accessibilityHidden(true)
+            Text(state.projects.isEmpty ? "Welcome to \(appName)" : "Open a Project")
+                .font(.title.bold()).foregroundStyle(.primary)
+            Text("Start a coding harness in a folder, on a model that oMLX runs on this Mac.")
+                .font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity).padding(.bottom, 14)
+        .textCase(nil)
+    }
+
+    private func row(_ item: Requirement) -> some View {
+        LabeledContent {
+            HStack(spacing: 8) {
+                Image(systemName: item.met ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .foregroundStyle(item.met ? .green : .orange).accessibilityHidden(true)
+                Text(item.text)
+                switch item.remedy {
+                case .none: EmptyView()
+                case .start:
+                    Button("Start oMLX") { state.startServer() }
+                        .help("Starts the oMLX server, as its own app does")
+                case .download:
+                    Link("Get oMLX", destination: Requirement.source)
+                        .help("Opens oMLX's page in your browser. It serves the models and sets up each harness.")
+                case .install: installMenu
+                }
+            }
+        } label: {
+            Label(item.title, systemImage: item.symbol)
+        }
+        .accessibilityValue(item.text + (item.met ? "" : ", needs attention"))
+    }
+
+    /// The harness a project starts with, among those that are installed.
+    private var harnessChoice: some View {
+        let all = state.harnesses, standard = state.harness(state.fallbackTool)
+        return Picker(selection: Binding(get: { state.fallbackTool }, set: state.setDefaultHarness)) {
+            ForEach(all.filter(\.installed)) { Text($0.name).tag($0.id) }
+            if !standard.installed { Text(standard.name + " (not installed)").tag(standard.id) }
+            let missing = all.filter { !$0.installed && $0.id != standard.id }
+            if !missing.isEmpty {
+                Divider()
+                Section("Not Installed") {
+                    ForEach(missing) { harness in
+                        Button(harness.name + "…") { state.showInstall(harness) }
+                    }
+                }
+            }
+        } label: {
+            Label("Harness", systemImage: "terminal")
+        }
+        .pickerStyle(.menu)
+        .lineLimit(1).truncationMode(.middle)
+        .help("What a new project starts with. Each project can use another.")
+    }
+
+    /// With no harness at all, how each one is installed.
+    private var installMenu: some View {
+        Menu("How to Install") {
+            ForEach(state.harnesses) { harness in
+                Button(harness.name + "…") { state.showInstall(harness) }
+            }
+        }
+        .fixedSize()
+        .help("Shows the command that installs a harness. oMLX finds it once it is on your PATH.")
+    }
+}

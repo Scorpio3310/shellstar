@@ -177,10 +177,14 @@ struct Tests {
         load: { _ in fatalError("Unexpected load") }, unload: { _ in fatalError("Unexpected unload") },
         activity: { fatalError("Unexpected status request") }, repository: { _ in nil }, changes: { _ in nil },
         editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { [:] }, recent: { [:] },
-        session: { _ in nil })
+        pace: { nil }, session: { _ in nil }, present: { _ in true }, version: { _, _ in nil },
+        newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
+    /// What the window asked its stand-in for oMLX's list of harnesses, and what that stand-in answers.
+    nonisolated static let surveys = Mutex<[(command: [String], environment: [String: String])]>([])
+    nonisolated static let found = Mutex<[Harness]?>(nil)
     nonisolated static let sample = [
         Chat(id: "11111111-1111-4111-8111-111111111111", title: "Fix the login redirect loop",
              time: now.addingTimeInterval(-900), model: large, branch: "main", tokens: 300100),
@@ -231,15 +235,20 @@ struct Tests {
         _ = NSApplication.shared
         var services = inert
         // The first project is in a repository with three changes. The others are plain folders.
-        services.repository = { $0.hasSuffix("/claude-omlx-launcher") ? Repository(branch: "main") : nil }
+        services.repository = { $0.hasSuffix("/ostar") ? Repository(branch: "main") : nil }
         services.changes = { _ in 3 }
+        services.harnesses = { _, _ in found.withLock { $0 } }
+        // The harness says its version only for the picture of a project that could be updated.
+        let installed = Shared<String?>(nil)
+        services.version = { _, _ in installed.get() }
+        services.newest = { _ in "2.1.346" }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _ in fatalError("Unexpected request during render") },
                                 services: services)
         state.catalog = result
         state.speeds = [large: Speed(generation: 42.4, prompt: 510), medium: Speed(generation: 61)]
         let stamp = Int(Date().timeIntervalSince1970)
-        state.projects = ["claude-omlx-launcher", "design-system", "coffee-store", "studio-site"].enumerated().map {
+        state.projects = ["ostar", "design-system", "coffee-store", "studio-site"].enumerated().map {
             Project(path: home + "/Sites/" + $0.element, time: stamp - [120,2040,7200,172800][$0.offset], pinned: $0.offset < 1)
         }
         state.path = state.projects[0].path
@@ -264,7 +273,7 @@ struct Tests {
         }
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
-            if name.hasPrefix("Projects") || name.hasPrefix("Open") {
+            if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Welcome") {
                 window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             } else {
                 window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
@@ -288,7 +297,7 @@ struct Tests {
                     check(list.selectedRow == 1 && list.numberOfRows == 6, "Pinned and recent sections · " + name)
                 }
                 // The title is the selected project, not the app's name.
-                check(toolbar.count >= 5 && window.title == "claude-omlx-launcher", "Window titled with its project, and a native toolbar · " + name)
+                check(toolbar.count >= 5 && window.title == "ostar", "Window titled with its project, and a native toolbar · " + name)
                 check(controls.contains { $0 is NSSplitView } && controls.contains { $0 is NSOutlineView },
                       "Split view and sidebar list · " + name)
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 100 },
@@ -400,9 +409,43 @@ struct Tests {
             state.show(.chats)
             try render(ChatBrowser(state: state), "Chats-" + suffix, CGSize(width: 560, height: 420), appearance)
             state.show(.projects)
+            // A project whose harness has a newer version, in the small window, where the line is the tightest.
+            func read(_ version: String?) {
+                installed.set(version)
+                Task { await state.checkVersion(fresh: true) }
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+            }
+            read("2.1.332")
+            check(state.upgrade == Upgrade(harness: state.harness, installed: "2.1.332", newest: "2.1.346"), "A project with a newer harness · " + suffix)
+            try render(PickerView(state: state), "Projects-" + suffix + "-Update-Small", LauncherLayout.minimum, appearance)
+            read(nil)
+            check(state.upgrade == nil, "And without one · " + suffix)
             // Settings is a window of its own now, drawn here at the size that window takes.
             try render(SettingsView(state: state), "Settings-" + suffix, LauncherLayout.settings, appearance)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
+
+            // A first start: no project yet. Once with all a chat needs, and once with none of it.
+            let kept = (state.projects, state.path, state.catalog)
+            /// What oMLX lists is the window's to ask for, so the pictures ask through the stand-in.
+            func list(_ harnesses: [Harness]?) {
+                found.withLock { $0 = harnesses }
+                Task { await state.survey() }
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+            }
+            state.projects = []
+            state.path = ""
+            list(Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"))
+            check(state.selected == nil && state.requirements.allSatisfy(\.met) && state.requirements[1].text == "Claude Code and 2 more",
+                  "A first start with all a chat needs · " + suffix)
+            try render(PickerView(state: state), "Welcome-" + suffix, LauncherLayout.standard, appearance)
+            state.catalog = Catalog(state: .offline)
+            list(Harness.known.map { item -> Harness in var item = item; item.installed = false; return item })
+            check(state.requirements.map(\.remedy) == [.start, .install, .none] && !state.requirements.contains(where: \.met),
+                  "A first start with oMLX stopped and no harness · " + suffix)
+            try render(PickerView(state: state), "Welcome-" + suffix + "-Missing", LauncherLayout.minimum, appearance)
+            list(nil)
+            (state.projects, state.catalog) = (kept.0, kept.2)
+            state.path = kept.1
         }
         try renderMenuBar()
     }
@@ -546,8 +589,15 @@ struct Tests {
         var told = TerminalApp.snapshot(result, store)
         check(told.first == "status\tready\tOnline" && told.contains("model\t\(large)\t1M · Loaded · default\t1\t")
               && told.contains("model\tmini\t16K · On disk · Requires 48K\t0\t") && told.contains("saved\t\(one)\t\(large)")
-              && told.count == 7 && !told.contains { $0.hasPrefix("notice") || $0.hasPrefix("issue") },
+              && told.filter { !$0.hasPrefix("tool\t") }.count == 7 && !told.contains { $0.hasPrefix("notice") || $0.hasPrefix("issue") },
               "The snapshot lists the status, the models and the saved choices, one tab-separated line each")
+        // The menu reads a line with a shell that takes two tabs in a row for one, so no field is empty.
+        check(told.contains("tool\tclaude\tClaude Code\t--continue\t--resume\tnpm install -g @anthropic-ai/claude-code")
+              && told.contains("tool\tcodex\tCodex\tresume --last\tresume\tnpm install -g @openai/codex")
+              && told.contains("tool\topenclaw\tOpenClaw\t-\t-\tnpm install -g openclaw")
+              && told.filter { $0.hasPrefix("tool\t") }.count == Harness.known.count
+              && told.allSatisfy { !$0.contains("\t\t") || $0.hasPrefix("model\t") } && !told.contains { $0.hasPrefix("uses") },
+              "The snapshot says of each harness what it is called, how it goes on and lists, and how it is installed")
 
         // A model file that cannot be parsed, and one that cannot be read at all.
         let broken = Store(temp.appendingPathComponent("broken"))
@@ -680,14 +730,14 @@ struct Tests {
         await send("\r",36)
         check(picker.pendingLaunch && picker.screen == .models && commands.isEmpty && quits == 0, "First launch waits for model choice")
         await send("\r",36)
-        check(commands.last == ["--native","new",project.path,large] && quits == 1,
+        check(commands.last == ["--native","new",project.path,large, "claude"] && quits == 1,
               "Quick window Enter launches new chat, and the app is done once Terminal has it")
         await send("m")
         await send("",125)
         await send("\r",36)
         check(commands.count == 1 && picker.chosen?.context == "256K", "M changes only the model")
         await send("c")
-        check(commands.last == ["--native","continue",project.path,medium], "Quick window C continues the last chat")
+        check(commands.last == ["--native","continue",project.path,medium, "claude"], "Quick window C continues the last chat")
         picker.chats = sample
         await send("r")
         check(picker.screen == .chats && picker.highlightedChat == sample[0].id && commands.count == 2,
@@ -707,7 +757,7 @@ struct Tests {
         await send("", 125)
         await send("", 125)
         await send("\r", 36)
-        check(commands.last == ["--native","resume",project.path,medium,sample[1].id]
+        check(commands.last == ["--native","resume",project.path,medium, "claude",sample[1].id]
               && picker.screen == .projects, "Return resumes the highlighted chat by its session id")
         await send("r")
         await send("", 53)
@@ -763,7 +813,7 @@ struct Tests {
         check(picker.screen == .models && picker.pendingLaunch && commands.count == 3, "Resume waits for a model when the saved one is gone")
         picker.pickModel(large)
         await picker.settled()
-        check(commands.last == ["--native","resume",project.path,large,sample[2].id], "The chosen chat resumes after the model is picked")
+        check(commands.last == ["--native","resume",project.path,large, "claude",sample[2].id], "The chosen chat resumes after the model is picked")
         picker.resume(Chat(id: sample[0].id, title: "Stale", time: now))
         await picker.settled()
         check(commands.count == 4, "A chat that is no longer listed cannot be resumed")
@@ -806,7 +856,7 @@ struct Tests {
         await send("", 53)
         check(quits == 1, "Escape with nothing left to close quits")
         await send("\r", 36, voiceOver: true)
-        check(commands.last == ["--native","new",project.path,large] && commands.count == 5, "Return still starts a chat with VoiceOver on")
+        check(commands.last == ["--native","new",project.path,large, "claude"] && commands.count == 5, "Return still starts a chat with VoiceOver on")
         picker.launch("new")
         picker.launch("new")
         await picker.settled()
@@ -873,7 +923,7 @@ struct Tests {
         await send("4")
         check(picker.highlightedModel == medium, "A digit skips a blocked model")
         await send("\r", 36)
-        check(commands.last == ["--native","new",other.path,medium] && commands.count == 7, "Return picks the model and launches")
+        check(commands.last == ["--native","new",other.path,medium, "claude"] && commands.count == 7, "Return picks the model and launches")
 
         // A folder that goes away while the window is open: an unplugged drive, or a folder moved to the Trash.
         var started = 0, left = 0
@@ -1003,17 +1053,17 @@ struct Tests {
                     + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "") + item.keyEquivalent.uppercased()
             }
         }
-        check(menus.bar.items.map(\.title) == ["Claude oMLX", "File", "Edit", "View", "Project", "Window", "Help"],
+        check(menus.bar.items.map(\.title) == ["oStar", "File", "Edit", "View", "Project", "Window", "Help"],
               "Menus in the standard order")
         check(ours.map(\.tag).sorted() == Command.allCases.map(\.rawValue).sorted() && ours.allSatisfy { $0.target === target },
               "Every command is in the menu bar exactly once")
         let keyed = items.filter { !$0.keyEquivalent.isEmpty }.map { "\($0.keyEquivalentModifierMask.rawValue) \($0.keyEquivalent)" }
         check(Set(keyed).count == keyed.count, "No two menu items share a shortcut")
         check(shortcut("Settings…") == "⌘," && shortcut("New Chat") == "⌘N" && shortcut("Open Folder…") == "⌘O"
-              && shortcut("Close Window") == "⌘W" && shortcut("Find") == "⌘F" && shortcut("Quit Claude oMLX") == "⌘Q"
+              && shortcut("Close Window") == "⌘W" && shortcut("Find") == "⌘F" && shortcut("Quit oStar") == "⌘Q"
               && shortcut("Minimize") == "⌘M" && shortcut("Hide Sidebar") == "⌃⌘S" && shortcut("Undo") == "⌘Z",
               "Standard commands have their standard shortcuts")
-        check(["About Claude oMLX", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Change Model…", "Load Model", "Pin",
+        check(["About oStar", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Change Model…", "Load Model", "Pin",
                "Show in Finder", "Open in Editor", "Remove from History", "Reload", "Hide Others", "Zoom", "Bring All to Front",
                "Enter Full Screen"]
             .allSatisfy { title in items.contains { $0.title == title } }, "Window commands have menu items")
@@ -1041,10 +1091,12 @@ struct Tests {
         check(offline == [true, true] && picker.screen == .projects && commands.count == 7 && picker.catalog.state == .offline
               && picker.notice.isEmpty, "R and C do nothing without oMLX, like the menu commands they stand for")
         picker.apply(result)
-        picker.tool = "codex"
+        picker.fallbackTool = "openclaw"
         check(picker.enabled(.newChat) && !picker.enabled(.continueChat) && !picker.enabled(.resume)
-              && picker.title(.newChat) == "Launch codex", "Continue and Resume belong to Claude Code")
-        picker.tool = "claude"
+              && picker.title(.newChat) == "New Chat", "Continue and Resume are for a harness that has them")
+        picker.fallbackTool = "codex"
+        check(picker.enabled(.newChat) && picker.enabled(.continueChat) && picker.enabled(.resume), "Codex has both")
+        picker.fallbackTool = "claude"
         picker.search = "no such project"
         check(picker.selected == nil
               && !([.newChat, .changeModel, .load, .pin, .showInFinder, .editor, .remove] as [Command]).contains(where: picker.enabled)
@@ -1073,7 +1125,7 @@ struct Tests {
         picker.perform(.newChat)
         picker.perform(.continueChat)
         await picker.settled()
-        check(commands.last == ["--native","new",project.path,large] && commands.count == 8, "New Chat from the menu launches once")
+        check(commands.last == ["--native","new",project.path,large, "claude"] && commands.count == 8, "New Chat from the menu launches once")
         picker.perform(.resume)
         check(picker.screen == .chats, "Resume from the menu lists the chats")
         picker.show(.projects)
@@ -1145,14 +1197,635 @@ struct Tests {
         try await repositories(temp)
         try await usage(temp, catalog: result)
         try await late(temp, catalog: result)
+        try await harnesses(temp)
+        try await updates(temp, catalog: result)
         try await application(temp, catalog: result)
         try await terminal(temp)
+    }
+
+    // MARK: Which version a harness is, and its update
+
+    static func updates(_ temp: URL, catalog result: Catalog) async throws {
+        check(HarnessVersion.read("2.1.346 (Claude Code)") == "2.1.346" && HarnessVersion.read("codex-cli 0.177.4") == "0.177.4"
+              && HarnessVersion.read("OpenClaw 2026.12.10 (0f68edc)") == "2026.12.10"
+              && HarnessVersion.read("Hermes Agent v1.0.3 (2026.9.24) · stable · local 0d1146454c1f") == "1.0.3"
+              && HarnessVersion.read("GitHub Copilot CLI 1.0.125.") == "1.0.125" && HarnessVersion.read("vibe 3.2.3") == "3.2.3"
+              && HarnessVersion.read("1.19.6") == "1.19.6" && HarnessVersion.read("2.1.347-beta.1") == "2.1.347",
+              "The version is read from what each harness prints for --version")
+        check(HarnessVersion.read("") == nil && HarnessVersion.read("command not found: claude") == nil && HarnessVersion.read("node18 abc1.2.3") == nil
+              && HarnessVersion.read("1.2.3rc1") == nil && HarnessVersion.read("1.2.3.4.5") == nil && HarnessVersion.read("7") == nil
+              && HarnessVersion.read(String(repeating: "x", count: 500) + " 1.2.3") == nil,
+              "Text without a version, a number inside a word, and a number that is not a plain version are not one")
+        check(HarnessVersion.newer("2.1.346", than: "2.1.332") && HarnessVersion.newer("2.2", than: "2.1.999") && HarnessVersion.newer("2026.12.10", than: "2026.9.24")
+              && HarnessVersion.newer("1.0.0.1", than: "1.0") && !HarnessVersion.newer("2.1.346", than: "2.1.346") && !HarnessVersion.newer("2.1", than: "2.1.0")
+              && !HarnessVersion.newer("2.1.9", than: "2.1.10") && !HarnessVersion.newer("latest", than: "1.0") && !HarnessVersion.newer("1.0.1", than: "beta")
+              && !HarnessVersion.newer("1.0.1-rc", than: "1.0.0"),
+              "Versions are compared number by number, and what is not a plain version is never the newer one")
+        check(HarnessVersion.latest(in: Data(#"{"stable":"2.1.332","latest":"2.1.346","next":"2.1.346"}"#.utf8)) == "2.1.346"
+              && HarnessVersion.latest(in: Data(#"{"latest":"1.0.126-4"}"#.utf8)) == nil && HarnessVersion.latest(in: Data(#"{"stable":"1.0.0"}"#.utf8)) == nil
+              && HarnessVersion.latest(in: Data(#"{"latest":7}"#.utf8)) == nil && HarnessVersion.latest(in: Data("<html>".utf8)) == nil
+              && HarnessVersion.latest(in: Data(#"["2.0.0"]"#.utf8)) == nil,
+              "The registry's newest version is the one tagged latest, when that is a plain version")
+        check(Harness.known.filter { !$0.package.isEmpty }.allSatisfy { HarnessVersion.package($0.package) } && HarnessVersion.package("opencode-ai")
+              && !["", "@scope", "@/x", "a/b", "../x", "@a/b/c", "A", "a b", "@a/b?c", "a%2Fb", "-/x", ".hidden"].contains(where: HarnessVersion.package),
+              "A package is asked for by a name npm could take, and by nothing that could lead elsewhere")
+        let table = Harness.known.map {
+            [$0.id, $0.continues.joined(separator: " "), $0.resumes.joined(separator: " "), $0.update.joined(separator: " "), $0.package].joined(separator: "|")
+        }
+        check(table == ["claude|--continue|--resume|claude update|@anthropic-ai/claude-code",
+                        "codex|resume --last|resume|codex update|@openai/codex",
+                        "opencode|--continue||opencode upgrade|opencode-ai",
+                        "openclaw|||openclaw update|openclaw",
+                        "hermes|--continue||hermes update|",
+                        "pi|--continue|--resume|pi update|@earendil-works/pi-coding-agent",
+                        "vibe|--continue|--resume|vibe update|",
+                        "copilot|--continue|--resume|copilot update|@github/copilot"]
+              && Harness.known.allSatisfy { $0.update.first == $0.id } && Harness.named("newcomer").update.isEmpty,
+              "What each harness is asked for is what its own help says: how it goes on, lists, and updates itself")
+
+        check(HarnessRegistry.source([:]) == "https://registry.npmjs.org" && HarnessRegistry.source(["OCL_HARNESS_REGISTRY": "http://127.0.0.1:8123"]) == "http://127.0.0.1:8123"
+              && HarnessRegistry.source(["OCL_HARNESS_REGISTRY": "http://localhost:9/"]) == "http://localhost:9"
+              && ["off", "", "https://127.0.0.1:1", "http://example.com:80", "http://127.0.0.1", "http://127.0.0.1:80/x", "http://u@127.0.0.1:80",
+                  "http://127.0.0.1:80?x=1", "http://127.0.0.1.example.com:80"].allSatisfy { HarnessRegistry.source(["OCL_HARNESS_REGISTRY": $0]) == nil },
+              "The registry is npm's. Only a stand-in on this Mac can be named in its place, and any other word there asks nowhere")
+        check(HarnessRegistry.address(of: "@anthropic-ai/claude-code", at: "https://registry.npmjs.org")?.absoluteString
+                == "https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags"
+              && HarnessRegistry.address(of: "../etc", at: "https://registry.npmjs.org") == nil, "It is asked for a package's tags and for nothing else")
+        let registry = try StubServer()
+        let at = "http://127.0.0.1:\(registry.port)"
+        registry.answers.withLock {
+            $0 = ["GET /-/package/@anthropic-ai/claude-code/dist-tags": (200, #"{"stable":"2.1.332","latest":"2.1.346"}"#),
+                  "GET /-/package/preview/dist-tags": (200, #"{"latest":"3.0.0-rc.1"}"#),
+                  "GET /-/package/moved/dist-tags": (307, "{}"),
+                  "GET /-/package/refused/dist-tags": (403, #"{"latest":"9.9.9"}"#),
+                  "GET /-/package/large/dist-tags": (200, #"{"latest":"1.0.0","pad":""# + String(repeating: "x", count: HarnessRegistry.most) + "\"}")]
+        }
+        let said = [await HarnessRegistry.newest(of: "@anthropic-ai/claude-code", at: at), await HarnessRegistry.newest(of: "preview", at: at),
+                    await HarnessRegistry.newest(of: "moved", at: at), await HarnessRegistry.newest(of: "refused", at: at),
+                    await HarnessRegistry.newest(of: "large", at: at), await HarnessRegistry.newest(of: "absent", at: at),
+                    await HarnessRegistry.newest(of: "../x", at: at), await HarnessRegistry.newest(of: "preview", at: nil)]
+        check(said == ["2.1.346", nil, nil, nil, nil, nil, nil, nil], "Over HTTP: the latest version, and none from a preview, a redirect, a refusal, an answer too long or no answer")
+        check(registry.asked.withLock { $0 } == ["@anthropic-ai/claude-code", "preview", "moved", "refused", "large", "absent"].map { "GET /-/package/\($0)/dist-tags" },
+              "Each question names one package, carries no key, follows no redirect, and a name that is none is not sent")
+        registry.stop()
+
+        // A stand-in for a harness's own program. It knows which version it is and how to update, and keeps both in a file.
+        let root = temp.appendingPathComponent("updates"), bin = root.appendingPathComponent("bin"), home = root.appendingPathComponent("home")
+        let folder = root.appendingPathComponent("Project")
+        for url in [bin, home, folder] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
+        try #"""
+            #!/bin/sh
+            state="$HOME/claude-version"
+            [ -f "$state" ] || echo 2.1.332 > "$state"
+            case "$1" in
+              --version) echo "$(cat "$state") (Claude Code)" ;;
+              update) echo "Checking for updates"; echo 2.1.346 > "$state"; echo "${OCL_EMBEDDED:-unset}|$TERM_PROGRAM|$PWD" > "$HOME/update-ran"; echo "UPDATED to 2.1.346" ;;
+              *) exit 64 ;;
+            esac
+
+            """#.write(to: bin.appendingPathComponent("claude"), atomically: true, encoding: .utf8)
+        try "#!/bin/sh\necho 'warning: something 9.9.9 is old' >&2\necho 'codex-cli 0.177.4'\n".write(to: bin.appendingPathComponent("codex"), atomically: true, encoding: .utf8)
+        try "#!/bin/sh\necho ready\nexit 3\n".write(to: bin.appendingPathComponent("hermes"), atomically: true, encoding: .utf8)
+        for name in ["claude", "codex", "hermes"] { try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path) }
+        var setup = ChatSetup()
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "0.5.0"
+        setup.environment = ["HOME": home.path, "PATH": bin.path + ":/usr/bin:/bin", "OCL_EMBEDDED": "1", "TERM": "dumb", "TERM_PROGRAM": "Apple_Terminal"]
+        let surroundings = ChatEnvironment.make(setup.environment, version: "0.5.0")
+        func asking(_ program: String) -> [String] { [setup.shell.path] + setup.shell.arguments([program, "--version"]) }
+        let read = [await Harness.version(asking("claude"), environment: surroundings), await Harness.version(asking("codex"), environment: surroundings),
+                    await Harness.version(asking("hermes"), environment: surroundings), await Harness.version(asking("nosuchprogram"), environment: surroundings),
+                    await Harness.version(["relative", "--version"], environment: surroundings)]
+        check(read == ["2.1.332", "0.177.4", nil, nil, nil],
+              "The program itself says its version, through the shell a chat starts in. What it complains about is not read, and a program that is not there says nothing")
+
+        let launch = try ChatLaunch.update(Harness.named("claude"), path: folder.path, setup: setup)
+        check(launch.executable == "/bin/sh" && launch.arguments == ["-c", "exec \"$@\"", "sh", "claude", "update"] && launch.directory == folder.path
+              && launch.start == home.path && !launch.environment.contains { $0.hasPrefix("OCL_EMBEDDED=") } && launch.environment.contains("TERM_PROGRAM=oStar"),
+              "An update is the harness's own command in the shell a chat starts in, run in the home folder and listed under the project")
+        func refused(_ harness: Harness, _ path: String = folder.path) -> LauncherError? {
+            do { _ = try ChatLaunch.update(harness, path: path, setup: setup); return nil } catch { return error as? LauncherError }
+        }
+        var odd = Harness.named("claude")
+        odd.update = ["/bin/rm", "-rf"]
+        var blank = Harness.named("claude")
+        blank.update = ["claude", ""]
+        check(refused(Harness.named("newcomer")) == .invalid && refused(odd) == .invalid && refused(blank) == .invalid
+              && refused(Harness.named("claude"), "relative") == .invalid && refused(Harness.named("claude"), root.appendingPathComponent("gone").path) == .missing,
+              "A harness without an update command, a command that is a path or has an empty word, and a folder that is not there start nothing")
+        let asChat: LauncherError?
+        do { _ = try ChatLaunch.make(mode: .update, path: folder.path, model: large, setup: setup); asChat = nil } catch { asChat = error as? LauncherError }
+        check(asChat != nil && Harness.known.allSatisfy { $0.arguments(.update) == nil } && ChatMode.update.label == "Update", "No chat starts in the mode of an update")
+
+        let store = Store(root.appendingPathComponent("settings"))
+        try store.record(folder.path, time: 100, limit: 10)
+        try store.assign(folder.path, model: large)
+        check(store.harnessUpdates && store.newestVersions().isEmpty, "Until it is switched off, the registry may be asked, and nothing is known yet")
+        try store.note(newest: "2.1.340", of: "claude", at: 1_700_000_000)
+        try store.note(newest: "0.177.4", of: "codex", at: 1_700_000_500)
+        let kept = store.newestVersions()
+        check(kept.count == 2 && kept["claude"]?.version == "2.1.340" && kept["claude"]?.asked == 1_700_000_000 && kept["codex"]?.version == "0.177.4"
+              && (try? store.note(newest: "latest", of: "claude", at: 5)) == nil && (try? store.note(newest: "1.0.0", of: "Not A Name", at: 5)) == nil
+              && (try? store.note(newest: "1.0.0", of: "claude", at: 0)) == nil && store.newestVersions().count == 2,
+              "What the registry said is kept with its time, and nothing that is not a version of a harness is")
+        try #"{"claude":"2.1.340 1700000000","codex":"junk","pi":"1.0.0 soon","Bad Name":"1.0.0 5","vibe":"1.0 -4"}"#
+            .write(to: store.file(Store.versions), atomically: true, encoding: .utf8)
+        check(store.newestVersions().keys.sorted() == ["claude"], "A kept line that is no version and time is passed over")
+
+        // The window. It reads the version through its stand-in for the shell, and asks its stand-in for the registry.
+        let versions = Shared<[String: String]>(["claude": "2.1.332", "codex": "0.177.4"]), latest = Shared<[String: String]>(["@anthropic-ai/claude-code": "2.1.346"])
+        let questions = Shared<[String]>([]), readings = Shared<[[String]]>([])
+        var services = inert
+        services.version = { command, environment in
+            readings.update { $0.append(Array(command.suffix(2)) + [environment["OCL_EMBEDDED"] ?? "unset", environment["TERM_PROGRAM"] ?? ""]) }
+            return versions.get()[command.dropLast().last ?? ""]
+        }
+        services.newest = { package in
+            questions.update { $0.append(package) }
+            return latest.get()[package]
+        }
+        let window = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] }, fetch: { _ in result },
+                                 services: services, setup: setup)
+        window.catalog = result
+        window.reload()
+        let day = Date(timeIntervalSince1970: 1_700_000_000 + 25 * 3600)
+        check(window.selected?.path == folder.path && window.updateChecks && window.upgrade == nil && window.newestVersions == ["claude": "2.1.340"]
+              && readings.get().isEmpty && questions.get().isEmpty && window.can(.updateHarness) && window.title(.updateHarness) == "Update Claude Code…",
+              "A window that has not begun asks nothing by itself, and knows what the registry said the last time")
+        await window.checkVersion(now: day)
+        check(readings.get() == [["claude", "--version", "unset", "oStar"]] && questions.get() == ["@anthropic-ai/claude-code"]
+              && window.installedVersions == ["claude": "2.1.332"] && window.newestVersions["claude"] == "2.1.346"
+              && window.upgrade == Upgrade(harness: window.harness, installed: "2.1.332", newest: "2.1.346")
+              && store.newestVersions()["claude"]?.version == "2.1.346" && store.newestVersions()["claude"]?.asked == Int(day.timeIntervalSince1970),
+              "After a day the harness is asked for its version and the registry for the newest, and a newer one is offered and remembered")
+        await window.checkVersion(now: day.addingTimeInterval(3 * 3600))
+        check(readings.get().count == 1 && questions.get().count == 1, "Neither is asked again within hours")
+        await window.checkVersion(now: day.addingTimeInterval(7 * 3600))
+        check(readings.get().count == 2 && questions.get().count == 1, "The version is read again after six hours, the registry only after a day")
+        latest.set([:])
+        await window.checkVersion(now: day.addingTimeInterval(25 * 3600))
+        await window.checkVersion(now: day.addingTimeInterval(25 * 3600 + 600))
+        check(questions.get().count == 2 && readings.get().count == 3 && window.upgrade?.newest == "2.1.346", "A registry that does not answer is not asked again at once, and what it said before stands")
+        await window.checkVersion(now: day.addingTimeInterval(25 * 3600 + 1900))
+        check(questions.get().count == 3, "It is asked again half an hour later")
+
+        window.setUpdateChecks(false)
+        await window.settled()
+        await window.checkVersion(now: day.addingTimeInterval(80 * 3600))
+        check(!window.updateChecks && !store.harnessUpdates && window.upgrade == nil && questions.get().count == 3 && readings.get().count == 4
+              && window.installedVersions["claude"] == "2.1.332",
+              "With the checks switched off the registry is not asked and nothing is offered. The version is still read: it is shown in the menu")
+        window.setUpdateChecks(true)
+        await window.settled()
+        check(window.updateChecks && store.harnessUpdates && window.upgrade?.newest == "2.1.346", "Switched on again, what is known is offered again")
+
+        window.pickHarness("codex")
+        await window.settled()
+        latest.set(["@openai/codex": "0.177.4"])
+        await window.checkVersion(now: day.addingTimeInterval(81 * 3600))
+        check(window.tool == "codex" && window.installedVersions["codex"] == "0.177.4" && questions.get().last == "@openai/codex" && window.upgrade == nil
+              && window.title(.updateHarness) == "Update Codex…", "A harness that is the newest is not offered an update, and can still be asked to look for one")
+        window.pickHarness("hermes")
+        await window.settled()
+        let before = questions.get().count
+        versions.update { $0["hermes"] = "1.0.3" }
+        await window.checkVersion(now: day.addingTimeInterval(82 * 3600))
+        check(window.installedVersions["hermes"] == "1.0.3" && questions.get().count == before && window.upgrade == nil && window.can(.updateHarness),
+              "A harness that is not in the registry is asked for its version only, and keeps its update command")
+        window.pickHarness("claude")
+        await window.settled()
+
+        // The run itself, in the window.
+        let terminals = window.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        window.requestUpdate()
+        check(window.updateRequest?.id == "claude" && terminals.chats.isEmpty, "Asked to update, the window asks first and runs nothing")
+        window.cancelUpdate()
+        window.confirmUpdate()
+        check(window.updateRequest == nil && terminals.chats.isEmpty, "Cancel runs nothing, and there is nothing to confirm afterwards")
+        window.perform(.updateHarness)
+        window.confirmUpdate()
+        guard let run = terminals.chats.first else { fatalError("FAILED: An update runs in the window") }
+        check(terminals.chats.count == 1 && terminals.shown === run && run.mode == .update && run.tool == "claude" && run.folder == folder.path
+              && run.subtitle == "Updating Claude Code" && window.status(of: run).isEmpty && !window.can(.updateHarness),
+              "Confirmed, the update is listed under its project, says what it is, and shows no line of chat facts")
+        let ended = await until { run.over }
+        let wrote = (try? String(contentsOf: home.appendingPathComponent("update-ran"), encoding: .utf8)) ?? ""
+        check(ended && run.phase == .ended(0) && screen(run).contains("UPDATED to 2.1.346") && run.outcome == "Claude Code update finished"
+              && run.subtitle == "Claude Code update" && wrote == "unset|oStar|\(String(cString: realpath(home.path, nil)))\n",
+              "The harness's own command ran in the home folder, in a chat's environment without the launcher's own word, and its end is said in plain words")
+        versions.update { $0["claude"] = "2.1.346" }
+        let surveyed = readings.get().count
+        await window.settleUpdates()
+        await window.settleUpdates()
+        check(readings.get().count == surveyed + 1 && window.installedVersions["claude"] == "2.1.346" && window.upgrade == nil,
+              "When the run has ended the version is read again, once, and the offer goes")
+        window.requestClose(run)
+        window.confirmClose()
+        _ = await until { !terminals.busy }
+
+        versions.update { $0["hermes"] = "1.0.3" }
+        window.pickHarness("hermes")
+        await window.settled()
+        window.requestUpdate()
+        window.confirmUpdate()
+        guard let failing = terminals.chats.last, failing.mode == .update else { fatalError("FAILED: Another update runs") }
+        let failed = await until { failing.over }
+        check(failed && failing.phase == .ended(3) && failing.outcome == "The update ended with an error (code 3)", "An update that fails says so, with its code")
+        window.requestClose(failing)
+        window.confirmClose()
+        var gone = Harness.named("vibe")
+        gone.installed = true
+        let missing = try ChatLaunch.update(gone, path: folder.path, setup: setup)
+        let absent = terminals.open(missing, mode: .update, model: "", tool: "vibe")
+        let unfound = await until { absent.over }
+        check(unfound && absent.outcome == "The update could not be started (code 127)", "A program that is not there could not be started, and that is said")
+        window.requestClose(absent)
+        window.confirmClose()
+        _ = await until { !terminals.busy }
+        check(terminals.chats.isEmpty, "The update runs leave nothing behind")
     }
 
     // MARK: Saves that land late
 
     /// A save lands a moment after it was asked for: within a millisecond as a rule, up to two seconds while
     /// the Terminal menu's helper holds the lock. Whatever was pressed in between has to stand.
+    /// Harnesses: what is known of each, which ones oMLX finds, and the one a project uses.
+    static func harnesses(_ temp: URL) async throws {
+        // MARK: What is known of each
+
+        let session = sample[0].id
+        let claude = Harness.named("claude"), codex = Harness.named("codex"), claw = Harness.named("openclaw")
+        check(claude.arguments(.new) == [] && claude.arguments(.continue) == ["--continue"] && claude.arguments(.resume) == ["--resume"]
+              && claude.arguments(.resume, session: session) == ["--resume", session],
+              "Claude Code: a new chat, the last one, its list, and one chat by its id")
+        check(codex.arguments(.continue) == ["resume", "--last"] && codex.arguments(.resume) == ["resume"]
+              && codex.arguments(.resume, session: session) == nil && codex.arguments(.new, session: session) == nil
+              && claude.arguments(.resume, session: "not-a-session") == nil && claude.arguments(.continue, session: session) == nil,
+              "Codex goes on in its own words, and only Claude Code is handed one chat by its id")
+        check(claw.arguments(.new) == [] && claw.arguments(.continue) == nil && claw.arguments(.resume) == nil
+              && Harness.named("opencode").arguments(.resume) == nil && Harness.named("opencode").arguments(.continue) == ["--continue"],
+              "A harness without a way to go on, or without a list, has none")
+        let unknown = Harness.named("newcomer")
+        check(unknown.name == "newcomer" && unknown.arguments(.new) == [] && unknown.arguments(.continue) == nil && unknown.minimum == nil
+              && !unknown.tiered && !unknown.keepsTranscripts && unknown.installed,
+              "One the launcher has not heard of can begin a new chat and nothing else")
+        check(["claude", "codex", "a", "x_1", String(repeating: "a", count: 40)].allSatisfy(Harness.valid)
+              && !["", "Codex", "1x", "_x", "co dex", "co-dex", "../claude", "--help", "claude\n", "codex;id", "čaj",
+                   String(repeating: "a", count: 41), "claude_desktop", "codex_app", "dsh"].contains(where: Harness.valid),
+              "A harness name is lower-case letters, digits and underscores, and not a desktop app")
+        check(Harness.known.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "pi", "vibe", "copilot"]
+              && Harness.known.allSatisfy { Harness.valid($0.id) && !$0.install.isEmpty && $0.installed }
+              && Harness.known.filter(\.tiered).map(\.id) == ["claude"] && Harness.known.filter(\.keepsTranscripts).map(\.id) == ["claude"]
+              && Harness.named("hermes").minimum == 65536 && claude.minimum == 49152 && codex.minimum == nil,
+              "The known harnesses, each with how it is installed and what it needs of a model")
+
+        // MARK: What oMLX lists
+
+        let printed = [
+            "Last login: Mon Dec 14 10:00:00 on ttys001",
+            "Available integrations:",
+            "  claude       Claude Code (installed)",
+            "  claude_desktop Claude Desktop (installed)",
+            "  codex        Codex CLI (not installed)",
+            "  codex_app    Codex App (installed)",
+            "  dsh          DeepSeek Harness (not installed)",
+            "  newcomer     Brand New (v2) (installed)",
+            "  codex        Codex Again (installed)",
+            "  Bad-Name     Nope (installed)",
+            "  lonely (installed)",
+            "claude       No indent (installed)",
+            "  hermes       Hermes Agent (installed) and more",
+            "  pi           \u{1B}[31mPi (installed)",
+            "  opencode     " + String(repeating: "x", count: 61) + " (installed)",
+            "  vibe         Mistral Vibe (not installed)",
+        ].joined(separator: "\r\n")
+        let read = Harness.parse(printed)
+        check(read.map(\.id) == ["claude", "codex", "newcomer", "vibe"] && read.map(\.installed) == [true, false, true, false]
+              && read.map(\.name) == ["Claude Code", "Codex CLI", "Brand New (v2)", "Mistral Vibe"],
+              "oMLX's list is read line by line: the desktop apps, a repeated name and a line that is not of the list are passed over")
+        check(read[1].continues == ["resume", "--last"] && read[2].continues.isEmpty && read[3].install == "uv tool install mistral-vibe"
+              && Harness.parse("").isEmpty && Harness.parse("zsh: command not found: omlx-cli\n").isEmpty,
+              "What a listed harness can be asked for is the launcher's own knowledge, and its name is oMLX's")
+
+        let tools = temp.appendingPathComponent("harness-tools")
+        try fm.createDirectory(at: tools, withIntermediateDirectories: false)
+        func tool(_ name: String, _ body: String) throws -> String {
+            let url = tools.appendingPathComponent(name)
+            try ("#!/bin/sh\n" + body + "\n").write(to: url, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            return url.path
+        }
+        let lister = try tool("lister", #"""
+        [ "$1 $2" = "launch list" ] || exit 9
+        echo "  pi           Pi (installed)" >&2
+        printf 'Available integrations:\n  claude       Claude Code (installed)\n  codex        Codex CLI (%s)\n' "${CODEX:-not installed}"
+        [ -t 0 ] && echo "  vibe         Mistral Vibe (installed)"
+        pwd
+        exit 3
+        """#)
+        func leftovers() -> Set<String> {
+            Set(((try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("oStar-harnesses-") })
+        }
+        let before = leftovers()
+        let plain = ["PATH": "/usr/bin:/bin", "HOME": tools.path]
+        let first = await Harness.list([lister, "launch", "list"], environment: plain)
+        check(first?.map(\.id) == ["claude", "codex"] && first?[1].installed == false && first?[1].name == "Codex CLI",
+              "Asking oMLX: what it prints is the list, whatever it says beside it and however it ends")
+        var told = plain
+        told["CODEX"] = "installed"
+        let second = await Harness.list(["/bin/sh", "-c", "exec \"$@\"", "sh", lister, "launch", "list"], environment: told)
+        check(second?.map(\.installed) == [true, true], "It is asked through a shell, with the environment a chat would get")
+        let none = [await Harness.list([lister, "launch"], environment: plain), await Harness.list(["lister", "launch", "list"], environment: plain),
+                    await Harness.list([], environment: plain), await Harness.list([tools.path + "/absent", "launch", "list"], environment: plain),
+                    await Harness.list([tools.path, "launch", "list"], environment: plain)]
+        check(none.allSatisfy { $0 == nil }, "No list, a relative or a missing program, or a folder in its place: nothing is known")
+        let slow = try tool("slow", "printf '  claude       Claude Code (installed)\\n'\nexec sleep 30")
+        let behind = try tool("behind", "printf '  claude       Claude Code (installed)\\n'\nsleep 3 &\nexit 0")
+        let clock = ContinuousClock()
+        var began = clock.now
+        let late = await Harness.list([slow], environment: plain, patience: .milliseconds(400))
+        let waited = clock.now - began
+        began = clock.now
+        let left = await Harness.list([behind], environment: plain)
+        check(late?.map(\.id) == ["claude"] && waited >= .milliseconds(300) && waited < .seconds(8),
+              "A program that does not end is ended, and what it had printed counts")
+        check(left?.map(\.id) == ["claude"] && clock.now - began < .seconds(2), "A program it leaves behind does not hold up the answer")
+        check(leftovers() == before, "Nothing of the question is left in the temporary folder")
+
+        // MARK: A project's own
+
+        let store = Store(temp.appendingPathComponent("harness-settings"))
+        try store.setChatPlace(.terminal)
+        var paths: [String] = []
+        for (index, name) in ["One", "Two", "Three"].enumerated() {
+            let url = temp.appendingPathComponent("Harnesses/" + name)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            try store.record(url.path, time: 300 - index, limit: 10)
+            try store.assign(url.path, model: large)
+            paths.append(url.path)
+        }
+        let one = paths[0], two = paths[1], three = paths[2]
+        check(store.harnesses().isEmpty && store.tool == "claude", "Until one is chosen, a project's harness is Claude Code")
+        try store.assign(one, harness: "codex")
+        try store.assign(two, harness: "hermes")
+        check(store.harnesses() == [one: "codex", two: "hermes"] && store.assignments() == [one: large, two: large, three: large]
+              && fm.fileExists(atPath: store.file(Store.harnesses).path), "The harness is saved per project, in a file of its own")
+        try store.assign(one, harness: nil)
+        check(store.harnesses() == [two: "hermes"], "Without a name the project's choice is taken out")
+        var turned = 0
+        for wrong in ["Codex", "codex_app", "claude_desktop", "dsh", "../x", "--help", "", "a b"] {
+            do { try store.assign(one, harness: wrong) } catch LauncherError.invalid { turned += 1 }
+        }
+        do { try store.assign("relative", harness: "codex") } catch LauncherError.invalid { turned += 1 }
+        check(turned == 9 && store.harnesses() == [two: "hermes"], "A name oMLX could not take, a desktop app and a relative folder are not saved")
+        try Data(#"{"/a":"codex","/b":"Codex","/c":"claude_desktop","/d":"--help"}"#.utf8).write(to: store.file(Store.harnesses))
+        check(store.harnesses() == ["/a": "codex"], "A name in the file that oMLX could not take counts as no choice")
+        try Data("{oops".utf8).write(to: store.file(Store.harnesses))
+        check(store.harnesses().isEmpty, "A damaged harness file counts as empty")
+        try store.assign(two, harness: "hermes")
+        let aside = try fm.contentsOfDirectory(atPath: store.dir.path).filter { $0.hasPrefix("project-harnesses.damaged-") }
+        check(aside.count == 1 && (try? Data(contentsOf: store.dir.appendingPathComponent(aside.first ?? "-"))) == Data("{oops".utf8)
+              && store.harnesses() == [two: "hermes"], "It is set aside before a new one takes its place")
+        try store.assign(two, harness: nil)
+        for (written, read) in [("codex", "codex"), ("Codex App", "claude"), ("codex_app", "claude"), ("--help", "claude"), ("pi", "pi")] {
+            try "TOOL=\"\(written)\"\n".write(to: store.file("config"), atomically: true, encoding: .utf8)
+            check(store.tool == read, "TOOL in the config: \(written) is \(read)")
+        }
+        try fm.removeItem(at: store.file("config"))
+
+        // MARK: The models each one takes
+
+        let sizes = Data(#"""
+        {"final_ceiling":0,"models":[
+          {"id":"wide","model_type":"llm","loaded":true,"max_context_window":65536},
+          {"id":"middle","model_type":"llm","max_context_window":57344},
+          {"id":"narrow","model_type":"llm","max_context_window":32768}
+        ]}
+        """#.utf8)
+        var tiers = LocalSettings()
+        tiers.roles = [("Haiku", "middle")]
+        func notes(_ catalog: Catalog) -> [String] {
+            ["wide", "middle", "narrow"].map { id in
+                catalog.model(id).map { "\($0.limit ?? 0)" + ($0.blocked ? " " + $0.reason : "") } ?? "-"
+            }
+        }
+        let forClaude = try Catalog.parse(sizes, tool: "claude", settings: tiers, defaultID: "wide")
+        let forHermes = try Catalog.parse(sizes, tool: "hermes", settings: tiers, defaultID: "wide")
+        let forCodex = try Catalog.parse(sizes, tool: "codex", settings: tiers, defaultID: "wide")
+        check(notes(forClaude) == ["57344", "57344", "32768 Requires 48K"] && forClaude.model("wide")?.reason == "Haiku limit" && forClaude.tool == "claude",
+              "Claude Code: every model fits beside the tier models, and needs 48K")
+        check(notes(forHermes) == ["65536", "57344 Requires 64K", "32768 Requires 64K"] && forHermes.tool == "hermes" && forHermes.issue.isEmpty,
+              "Hermes takes no model under 64K, and knows no tier models")
+        check(notes(forCodex) == ["65536", "57344", "32768"] && forCodex.tool == "codex", "A harness without a minimum takes them all")
+        var changed = forClaude
+        if let index = changed.models.firstIndex(where: { $0.id == "middle" }) { changed.models[index].loaded = true }
+        let turnedOver = changed.adapted(to: "hermes")
+        check(notes(turnedOver) == notes(forHermes) && turnedOver.tool == "hermes" && turnedOver.model("middle")?.loaded == true
+              && notes(turnedOver.adapted(to: "claude")) == notes(forClaude) && turnedOver.adapted(to: "claude").model("middle")?.loaded == true,
+              "The same answer is read again for another harness, with what was loaded since")
+        check(Catalog(state: .offline).adapted(to: "hermes").tool == "claude" && notes(forClaude.adapted(to: "claude")) == notes(forClaude),
+              "Without an answer to read again, or for the same harness, the list stays as it is")
+
+        // MARK: In the window
+
+        try store.assign(one, harness: nil)
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        var services = inert
+        let there = Shared(true)
+        services.present = { _ in there.get() }
+        services.harnesses = { command, environment in
+            surveys.withLock { $0.append((command, environment)) }
+            return found.withLock { $0 }
+        }
+        var setup = ChatSetup()
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "0.5.0"
+        setup.environment = ["HOME": temp.path, "PATH": "/usr/bin:/bin", "OCL_EMBEDDED": "1", "TERM_PROGRAM": "Apple_Terminal", "OCL_KEEP": "kept"]
+        var commands: [[String]] = []
+        let window = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+                                 services: services, setup: setup)
+        window.catalog = result
+        window.reload()
+        func project(_ path: String) -> Project { window.projects.first { $0.path == path } ?? Project(path: path) }
+        window.select(project(one))
+        check(window.tool == "claude" && window.harness.name == "Claude Code" && window.harnesses.map(\.id) == Harness.known.map(\.id)
+              && window.harnesses.allSatisfy(\.installed), "Until oMLX has been asked, every known harness can be chosen")
+        await window.survey()
+        let question = surveys.withLock { $0.last }
+        check(question?.command == ["/bin/sh", "-c", "exec \"$@\"", "sh", temp.appendingPathComponent("omlx-cli").path, "launch", "list"]
+              && question?.environment["OCL_EMBEDDED"] == nil && question?.environment["TERM_PROGRAM"] == "oStar"
+              && question?.environment["OCL_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin",
+              "oMLX is asked through the shell a chat starts in, with a chat's environment")
+        check(window.harnesses.map(\.id) == Harness.known.map(\.id), "When oMLX cannot be asked, the known ones stay")
+        let listing = ["  claude  Claude Code (installed)", "  codex  Codex CLI (installed)", "  opencode  OpenCode (not installed)",
+                       "  openclaw  OpenClaw (installed)", "  hermes  Hermes Agent (installed)", "  vibe  Mistral Vibe (not installed)"]
+        found.withLock { $0 = Harness.parse(listing.joined(separator: "\n")) }
+        await window.survey()
+        check(window.harnesses.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "vibe"]
+              && window.harness("codex").name == "Codex CLI" && !window.harness("opencode").installed && window.harness("hermes").installed,
+              "Then the choice is what oMLX lists, with what it found")
+
+        window.pickHarness("opencode")
+        await window.settled()
+        check(window.installRequest?.id == "opencode" && window.installRequest?.install == "curl -fsSL https://opencode.ai/install | bash"
+              && store.harnesses().isEmpty && window.tool == "claude", "One that is not installed is not chosen: the window says how to install it")
+        let asked = surveys.withLock { $0.count }
+        window.dismissInstall()
+        let again = await until { surveys.withLock { $0.count } == asked + 1 }
+        check(again && window.installRequest == nil, "Putting that away asks oMLX again, in case it was installed meanwhile")
+
+        window.pickHarness("codex")
+        await window.settled()
+        check(store.harnesses() == [one: "codex"] && window.tool == "codex" && window.catalog.tool == "codex"
+              && window.enabled(.newChat) && window.enabled(.continueChat) && window.enabled(.resume), "A choice is saved for the selected project")
+        for command in [Command.continueChat, .resume, .newChat] {
+            window.perform(command)
+            await window.settled()
+        }
+        check(commands == [["--native", "continue", one, large, "codex"], ["--native", "resume", one, large, "codex"],
+                           ["--native", "new", one, large, "codex"]] && window.screen == .projects,
+              "Its chats start with that harness, and Resume opens the harness's own list")
+
+        window.select(project(two))
+        check(window.tool == "claude" && window.catalog.tool == "claude" && window.harness(in: one).id == "codex"
+              && window.catalog.model("mini")?.reason == "Requires 48K", "Another project keeps its own")
+        window.perform(.resume)
+        await window.settled()
+        check(window.screen == .chats && commands.count == 3, "For Claude Code, Resume lists the chats in the window")
+        window.show(.projects)
+        window.pickHarness("hermes")
+        await window.settled()
+        check(window.catalog.tool == "hermes" && window.catalog.model("mini")?.reason == "Requires 64K" && window.catalog.model(large)?.blocked == false
+              && store.harnesses() == [one: "codex", two: "hermes"], "The model list says what the chosen harness takes")
+        window.select(project(one))
+        check(window.catalog.tool == "codex" && window.catalog.model("mini")?.blocked == false,
+              "and follows the selection from one project's harness to another's")
+
+        window.select(project(three))
+        window.pickHarness("openclaw")
+        await window.settled()
+        check(window.enabled(.newChat) && !window.enabled(.continueChat) && !window.enabled(.resume),
+              "A harness without a way to go on offers only a new chat")
+        window.launch("continue")
+        await window.settled()
+        check(window.notice == "OpenClaw cannot continue a chat from the launcher." && commands.count == 3, "Asked for it anyway, it says so and starts nothing")
+        window.pickHarness("claude")
+        await window.settled()
+        check(window.notice.isEmpty && store.harnesses()[three] == "claude" && window.enabled(.continueChat), "Another harness takes that note away")
+
+        try store.assign(three, harness: "vibe")
+        window.reload()
+        window.select(project(three))
+        window.launch("new")
+        await window.settled()
+        check(window.tool == "vibe" && window.installRequest?.id == "vibe" && commands.count == 3,
+              "A project whose harness is not installed starts nothing, and says how to install it")
+        found.withLock { $0 = Harness.parse(listing.joined(separator: "\n").replacingOccurrences(of: "Vibe (not installed)", with: "Vibe (installed)")) }
+        await window.survey()
+        check(window.installRequest == nil && window.harness.installed, "Once oMLX finds it, the note goes by itself")
+
+        try store.assign(three, harness: "newcomer")
+        window.reload()
+        window.select(project(three))
+        check(window.harnesses.first?.id == "newcomer" && window.harnesses.count == 7 && window.enabled(.newChat) && !window.enabled(.continueChat),
+              "A project's harness that oMLX does not list is still its choice")
+        window.perform(.newChat)
+        await window.settled()
+        check(commands.last == ["--native", "new", three, large, "newcomer"], "and is started as oMLX starts it")
+
+        try store.assign(three, harness: nil)
+        try "TOOL=\"codex\"\n".write(to: store.file("config"), atomically: true, encoding: .utf8)
+        window.reload()
+        window.select(project(three))
+        check(window.tool == "codex" && window.harness(in: two).id == "hermes" && window.catalog.tool == "codex",
+              "A project without a choice uses the harness named in the config")
+        let lines = TerminalApp.snapshot(result, store)
+        check(lines.contains("uses\t\(one)\tcodex") && lines.contains("uses\t\(two)\thermes") && lines.filter { $0.hasPrefix("uses\t") }.count == 2,
+              "The snapshot tells the Terminal menu each project's harness")
+
+        // MARK: The harness for new projects, and what a first start shows
+
+        /// Asks oMLX until the window has what `done` looks for. A question that is already on its way is waited for.
+        func surveyed(_ list: [Harness]?, _ done: () -> Bool) async -> Bool {
+            found.withLock { $0 = list }
+            return await until {
+                if done() { return true }
+                Task { await window.survey() }
+                return false
+            }
+        }
+        let some = Harness.parse(listing.joined(separator: "\n"))
+        check(await surveyed(some) { window.harness("hermes").installed && !window.harness("vibe").installed }, "oMLX lists them again")
+        window.setDefaultHarness("hermes")
+        await window.settled()
+        check(window.fallbackTool == "hermes" && store.tool == "hermes" && window.tool == "hermes" && window.catalog.tool == "hermes"
+              && window.harness(in: one).id == "codex" && (try? String(contentsOf: store.file("config"), encoding: .utf8)) == "TOOL=\"codex\"\n"
+              && (try? String(contentsOf: store.file("harness"), encoding: .utf8)) == "hermes\n",
+              "A harness chosen for new projects is saved in a file of its own, goes before the config's, and leaves a project's own choice alone")
+        window.setDefaultHarness("vibe")
+        await window.settled()
+        check(window.fallbackTool == "hermes" && store.tool == "hermes" && window.installRequest?.id == "vibe",
+              "One that is not installed is not taken for new projects either: the window says how to install it")
+        window.dismissInstall()
+        window.showInstall(window.harness("hermes"))
+        check(window.installRequest == nil, "There is nothing to say about installing one that is installed")
+        window.showInstall(window.harness("opencode"))
+        check(window.installRequest?.id == "opencode", "Any harness that is missing can be asked about")
+        window.dismissInstall()
+        for bad in ["claude_desktop\n", "Not A Name\n", "../x\n", ""] {
+            try bad.write(to: store.file("harness"), atomically: true, encoding: .utf8)
+            check(store.tool == "codex", "A saved name that oMLX could not take is passed over for the config's · \(bad.debugDescription)")
+        }
+        check((try? store.setTool("Not A Name")) == nil && (try? store.setTool("codex_app")) == nil && store.tool == "codex",
+              "And no such name is saved")
+        try fm.removeItem(at: store.file("harness"))
+        window.reload()
+
+        func needs(_ catalog: Catalog, starting: Bool = false, absent: Bool = false, _ listed: [Harness]?, standard: String = "claude") -> [String] {
+            Requirement.list(catalog: catalog, starting: starting, absent: absent, listed: listed, standard: Harness.named(standard))
+                .map { "\($0.text)|\($0.met)|\($0.remedy)" }
+        }
+        let usable = result.models.filter { !$0.blocked }, inMemory = usable.filter(\.loaded).count
+        let missing = Harness.known.map { item -> Harness in var item = item; item.installed = false; return item }
+        precondition(!usable.isEmpty && inMemory > 0)
+        check(needs(result, some) == ["Running|true|none", "Claude Code and 3 more|true|none", "\(usable.count) available · \(inMemory) loaded|true|none"]
+              && Requirement.list(catalog: result, listed: some, standard: Harness.named("claude")).map(\.title) == ["oMLX", "Harness", "Models"],
+              "With oMLX running, a harness and a model, a first start has nothing to ask for")
+        check(needs(Catalog(state: .offline), missing) == ["Not running|false|start", "None installed|false|install", "Waiting for oMLX|false|none"],
+              "Without a harness the window says so and offers how to install one, and oMLX that does not run can be started")
+        check(needs(Catalog(state: .offline), absent: true, nil) == ["Not installed|false|download", "Needs oMLX|false|none", "Waiting for oMLX|false|none"],
+              "Without oMLX itself the window says where to get it, and claims no harness")
+        check(needs(Catalog(state: .offline), starting: true, missing)[0] == "Starting…|false|none"
+              && needs(Catalog(state: .checking), nil)[0] == "Checking…|false|none"
+              && needs(Catalog(state: .auth), nil)[0] == "Check the oMLX API key|false|none"
+              && needs(Catalog(state: .empty), nil) == ["Running|true|none", "Claude Code|true|none", "None yet|false|none"],
+              "What oMLX is doing is said in the window's own words, and a server without models needs one")
+        check(needs(result, some, standard: "vibe")[1] == "Mistral Vibe is not installed|false|install"
+              && needs(result, Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (not installed)"))[1] == "Claude Code|true|none",
+              "The harness that new projects start with has to be one of those installed")
+
+        check(window.fallbackTool == "codex" && window.requirements[1] == Requirement(kind: .harness, text: "Codex CLI and 3 more", met: true),
+              "The window's list is read from what it knows, with the harness that new projects start with")
+        there.set(false)
+        check(await surveyed(nil) { window.absent } && window.requirements[1] == Requirement(kind: .harness, text: "Needs oMLX", met: false)
+              && window.requirements[0].met, "When oMLX's tool is not where it is looked for, the window knows that it cannot ask")
+        let listings = surveys.withLock { $0.count }
+        await window.noticeInstall()
+        check(window.absent && surveys.withLock { $0.count } == listings, "While the tool is not there, the window does not keep asking for the list")
+        there.set(true)
+        found.withLock { $0 = missing }
+        await window.noticeInstall()
+        await window.noticeInstall()
+        check(!window.absent && surveys.withLock { $0.count } == listings + 1 && window.requirements[1].text == "None installed",
+              "Once oMLX is installed, the window asks it by itself, once")
+        check(await surveyed(missing) { !window.absent && window.requirements[1].remedy == .install }
+              && window.requirements[1].text == "None installed" && !window.harness.installed,
+              "And when oMLX finds no harness at all, the window says that none is installed")
+        surveys.withLock { $0 = [] }
+        found.withLock { $0 = nil }
+    }
+
     static func late(_ temp: URL, catalog: Catalog) async throws {
         let store = Store(temp.appendingPathComponent("late-settings"))
         // These checks follow a launch to the hand-off, so chats go to Terminal here. See `run`.
@@ -1212,7 +1885,7 @@ struct Tests {
               "Nor does it close the model sheet of another project, or drop the launch that sheet is for")
         press("\r", 36)
         await window.settled()
-        check(commands == [["--native", "new", c, large]] && window.screen == .projects && store.assignments()[c] == large,
+        check(commands == [["--native", "new", c, large, "claude"]] && window.screen == .projects && store.assignments()[c] == large,
               "That launch then goes on with the model picked in the sheet")
         window.saved[c] = "removed-model"
         press("\r", 36)
@@ -1476,6 +2149,27 @@ struct Tests {
               && Catalog.activity(Data(#"{"active_requests":0,"waiting_requests":0}"#.utf8)) == 0
               && Catalog.activity(Data(#"{"status":"ok"}"#.utf8)) == nil && Catalog.activity(Data("nope".utf8)) == nil,
               "Requests being answered and requests in the queue both count, and no answer is not zero")
+        // What oMLX keeps for its live displays: a row for each request a model reads or writes.
+        let busyNow = Data(#"""
+            {"active_models":{"total_active_requests":3,"models":[
+              {"id":"big","active_requests":3,"is_loading":false,
+               "prefilling":[{"request_id":"a","processed":900,"total":24000,"speed":3154.4,"phase":"prefill"}],
+               "generating":[{"request_id":"b","generated_tokens":50,"tokens_per_second":436.5},
+                             {"request_id":"c","generated_tokens":9,"tokens_per_second":435.1},
+                             {"request_id":"d","tokens_per_second":null},{"request_id":"e","tokens_per_second":-4},"junk"]},
+              {"id":"idle","active_requests":0,"prefilling":[],"generating":[]},
+              {"id":"reading","prefilling":[{"speed":12}],"generating":[]},
+              {"id":"","generating":[{"tokens_per_second":9}]},
+              {"generating":[{"tokens_per_second":9}]}, 7]}}
+            """#.utf8)
+        let paces = Catalog.pace(busyNow) ?? [:]
+        check(paces.count == 2 && abs((paces["big"]?.generation ?? 0) - 871.6) < 0.001 && paces["big"]?.prompt == 3154.4
+              && paces["reading"] == Pace(generation: 0, prompt: 12),
+              "The speed of this moment is each model's replies added up and its prompts added up, and a model at rest is left out")
+        check(Catalog.pace(Data(#"{"active_models":{"models":[]}}"#.utf8)) == [:] && Catalog.pace(Data(#"{"active_models":{}}"#.utf8)) == nil
+              && Catalog.pace(Data(#"{"detail":"Not Found"}"#.utf8)) == nil && Catalog.pace(Data("nope".utf8)) == nil
+              && Catalog.pace(Data(#"{"active_models":{"models":[{"id":"x","generating":[{"tokens_per_second":1e400}]}]}}"#.utf8)) != ["x": Pace(generation: .infinity)],
+              "Nothing at work is an empty answer, and an answer that is not the list is none at all")
 
         // The same over HTTP, against a stand-in on a loopback port of its own.
         let stub = try StubServer()
@@ -1516,12 +2210,22 @@ struct Tests {
         if case .failed(let text) = await Catalog.change(.load, "moved", settings: local) {
             check(text.contains("307") && !stub.asked.withLock { $0.contains { $0.contains("/elsewhere") } }, "A redirect is not followed")
         } else { fatalError("FAILED: A redirect is not followed") }
+        stub.answers.withLock { $0["GET /admin/api/activity"] = (200, String(decoding: busyNow, as: UTF8.self)) }
+        let paced = await Catalog.pace(settings: local)
+        check(paced?["big"]?.prompt == 3154.4 && stub.asked.withLock { $0.last } == "GET /admin/api/activity | Authorization: Bearer test-key",
+              "The speeds of this moment are read from /admin/api/activity, with the key")
+        stub.answers.withLock { $0["GET /admin/api/activity"] = (401, String(decoding: busyNow, as: UTF8.self)) }
+        let refused = await Catalog.pace(settings: local)
+        stub.answers.withLock { $0["GET /admin/api/activity"] = nil }
+        let absent = await Catalog.pace(settings: local)
+        check(refused == nil && absent == nil, "An oMLX that refuses, or has no such list yet, says nothing about speed")
         asked = stub.asked.withLock { $0 }
         var remote = local
         remote.host = "192.168.1.20"
         answers = [await Catalog.change(.load, "idle", settings: remote), await Catalog.change(.unload, "idle", settings: remote)]
         var active = await Catalog.activity(settings: remote)
-        check(answers == [.failed("Use a local oMLX server"), .failed("Use a local oMLX server")] && active == nil
+        let afar = await Catalog.pace(settings: remote)
+        check(answers == [.failed("Use a local oMLX server"), .failed("Use a local oMLX server")] && active == nil && afar == nil
               && stub.asked.withLock { $0 } == asked, "Nothing is sent to a server that is not on this Mac")
         var gone = local
         gone.port = 1
@@ -2299,7 +3003,7 @@ struct Tests {
 // never put on screen. A terminal that is not on screen draws nothing, so everything is checked as text.
 
 extension Tests {
-    /// The stand-in for Claude-oMLX.command. It notes what it was started with, then does what the folder's plan says.
+    /// The stand-in for oStar.command. It notes what it was started with, then does what the folder's plan says.
     nonisolated static let stub = #"""
     #!/bin/sh
     printf '%s\0' "$@" > "$3/args"
@@ -2400,7 +3104,7 @@ extension Tests {
         // MARK: What is decided without a process
 
         let zsh = ChatShell.named("/bin/zsh"), bash = ChatShell.named("/bin/bash")
-        let command = ["/a b/Claude-oMLX.command", "--native", "new", "/p", "m"]
+        let command = ["/a b/oStar.command", "--native", "new", "/p", "m", "claude"]
         check(zsh.arguments(command) == ["-l", "-i", "-c", "exec \"$@\"", "zsh"] + command
               && bash.path == "/bin/bash" && bash.arguments(command) == ["-l", "-i", "-c", "exec \"$@\"", "bash"] + command,
               "zsh and bash run the script as an interactive login shell, with the command as positional parameters")
@@ -2411,7 +3115,7 @@ extension Tests {
               "Any other shell, and one that is not there, gives way to /bin/zsh")
 
         let made = ChatEnvironment.make(setup.environment, version: "0.4.0", language: "sl_SI.UTF-8")
-        check(made["TERM"] == "xterm-256color" && made["COLORTERM"] == "truecolor" && made["TERM_PROGRAM"] == "Claude_oMLX"
+        check(made["TERM"] == "xterm-256color" && made["COLORTERM"] == "truecolor" && made["TERM_PROGRAM"] == "oStar"
               && made["TERM_PROGRAM_VERSION"] == "0.4.0" && made["OCL_EMBEDDED"] == "1" && made["LANG"] == "sl_SI.UTF-8",
               "A chat is told which terminal it runs in, and that the app shows the end itself")
         let foreign = ["TERMINFO", "TERMINFO_DIRS", "TERMCAP", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION", "WINDOWID",
@@ -2458,9 +3162,32 @@ extension Tests {
         let resumed = try ChatLaunch.make(mode: .resume, path: plain.path, model: large, session: session, setup: setup)
         check(resumed.executable == "/bin/sh" && resumed.directory == plain.path && resumed.start == throwaway.path
               && (try? ChatLaunch.make(mode: .new, path: plain.path, model: large, setup: { var bare = setup; bare.environment["HOME"] = "relative"; return bare }()))?.start == "/"
-              && resumed.arguments == ["-c", "exec \"$@\"", "sh", script.path, "--native", "resume", plain.path, large, session]
+              && resumed.arguments == ["-c", "exec \"$@\"", "sh", script.path, "--native", "resume", plain.path, large, "claude", session]
               && resumed.environment.contains("OCL_EMBEDDED=1") && resumed.environment == resumed.environment.sorted(),
               "A launch is the shell, the script and its arguments one by one, the folder and the environment")
+        func unfit(_ mode: ChatMode, _ tool: String, _ session: String? = nil) -> LauncherError? {
+            do { _ = try ChatLaunch.make(mode: mode, path: plain.path, model: large, tool: tool, session: session, setup: setup); return nil }
+            catch { return error as? LauncherError }
+        }
+        let goingOn = try ChatLaunch.make(mode: .continue, path: plain.path, model: large, tool: "codex", setup: setup)
+        check(Array(goingOn.arguments.suffix(5)) == ["--native", "continue", plain.path, large, "codex"]
+              && unfit(.new, "codex") == nil && unfit(.resume, "codex") == nil && unfit(.new, "newcomer") == nil,
+              "Another harness is handed over by its name, after the model")
+        check(unfit(.resume, "codex", session) == .invalid && unfit(.continue, "openclaw") == .invalid
+              && unfit(.resume, "opencode") == .invalid && unfit(.continue, "newcomer") == .invalid
+              && ["Codex", "codex_app", "claude_desktop", "dsh", "", "--help", "../claude", "co dex", "claude\n"].allSatisfy { unfit(.new, $0) == .invalid },
+              "A harness without such a way to start, a desktop app and a name oMLX could not take start nothing")
+        check(ChatCall().said(of: "Codex") == ChatCall(headline: "Codex is waiting for you") && ChatCall().said(of: "Codex").plain
+              && ChatCall.done.said(of: "Pi").headline == "Pi is done" && ChatCall().said(of: "Claude Code") == ChatCall()
+              && ChatActivity.call(kind: "permission", message: "approve Bash: ls").said(of: "Hermes Agent")
+                  == ChatCall(headline: "Hermes Agent asks for permission", text: "approve Bash: ls")
+              && ChatCall(headline: "Something else", text: "x").said(of: "Codex").headline == "Something else",
+              "What a waiting chat says names the harness that runs in it")
+        let ringing = OpenChat.still(folder: plain.path, model: large, tool: "codex", phase: .running, attention: true)
+        check(ringing.subtitle == "Codex is waiting for you" && ringing.harness.id == "codex"
+              && OpenChat.still(folder: plain.path, model: large, tool: "hermes", phase: .ended(1)).outcome == "Hermes Agent quit with an error (code 1)"
+              && OpenChat.still(folder: plain.path, model: large, phase: .ended(1)).outcome == "Claude Code quit with an error (code 1)",
+              "A chat knows its harness: the sidebar and the bar under an ended chat call it by its name")
         check(ChatMode(rawValue: "continue") == .continue && ChatMode(rawValue: "new")?.label == "New chat"
               && ChatMode.continue.label == "Continued chat" && ChatMode.resume.label == "Resumed chat" && ChatMode(rawValue: "menu") == nil,
               "The three ways to start a chat, and what each is called until it has a title")
@@ -2662,7 +3389,9 @@ extension Tests {
         let records = root.appendingPathComponent("claude"), registry = records.appendingPathComponent("sessions")
         let transcripts = records.appendingPathComponent("projects")
         let pace = Shared<[String: Speed]>([:]), looks = Shared(0)
+        let live = Shared<[String: Pace]?>(nil), inquiries = Shared(0)
         var watching = inert
+        watching.pace = { inquiries.update { $0 += 1 }; return live.get() }
         watching.session = { looks.update { $0 += 1 }; return LiveSession.facts(of: $0, registry: registry, root: transcripts) }
         watching.recent = { pace.get() }
         let picker = PickerState(store: config, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
@@ -2717,10 +3446,10 @@ extension Tests {
         let started = number(first, "pid")
         check(started != nil && started == view.process.shellPid, "The shell gives its place to the script, so the script is the terminal's own process")
         let given = (try? Data(contentsOf: first.appendingPathComponent("args"))).map { String(decoding: $0, as: UTF8.self) }
-        check(given == ["--native", "new", first.path, large].map { $0 + "\0" }.joined(),
+        check(given == ["--native", "new", first.path, large, "claude"].map { $0 + "\0" }.joined(),
               "The script gets its arguments byte for byte: spaces, quotes, a dollar, backticks and accents in the folder name")
         let received = Set(((try? String(contentsOf: first.appendingPathComponent("env"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
-        check(received.isSuperset(of: ["TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Claude_oMLX", "TERM_PROGRAM_VERSION=0.4.0",
+        check(received.isSuperset(of: ["TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=oStar", "TERM_PROGRAM_VERSION=0.4.0",
                                         "OCL_EMBEDDED=1", "OCL_KEEP=kept", "HOME=" + throwaway.path])
               && !received.contains { $0.hasPrefix("TERM_SESSION_ID=") || $0.hasPrefix("ITERM_SESSION_ID=") || $0.hasPrefix("KITTY_") || $0.hasPrefix("COLUMNS=") }
               && received.contains { $0.hasPrefix("LANG=") && $0.hasSuffix(".UTF-8") },
@@ -3269,6 +3998,35 @@ extension Tests {
         try enlist(shell, sessionID, in: loud)
         check(await observed { picker.chatFacts[other.id] == ChatFacts(model: large) }, "And the chat's own listing is")
 
+        // The speeds of this moment, which oMLX is asked for while a running chat shows the line.
+        check(inquiries.get() == 0 && picker.followEvery == .seconds(2), "Nothing asks oMLX for its speed before the window follows a chat")
+        live.set([large: Pace(generation: 871.6), "another": Pace(generation: 5, prompt: 5)])
+        await picker.follow()
+        check(texts(other) == [large, "872 tok/s", "24 of 48 GB"] && picker.status(of: other).map(\.live) == [false, true, false]
+              && picker.status(of: other)[1].help.contains("right now") && picker.followEvery == .seconds(1) && inquiries.get() == 1,
+              "While the model writes, the line shows the speed oMLX measures at this moment, and oMLX is asked again a second later")
+        live.set([large: Pace(prompt: 3154.4)])
+        await picker.follow()
+        check(texts(other) == [large, "prefill 3154 tok/s", "24 of 48 GB"] && picker.status(of: other)[1].live
+              && picker.status(of: other)[1].kind == .prefill, "While it reads a prompt, the line shows how fast it reads")
+        live.set([:])
+        await picker.follow()
+        check(texts(other) == [large, "24 of 48 GB"] && picker.followEvery == .seconds(2) && picker.pace.isEmpty,
+              "Once the model rests, the line is back to what it usually shows, and oMLX is asked less often")
+        live.set(nil)
+        for _ in 0 ..< 5 { await picker.follow() }
+        check(inquiries.get() == 8 && picker.followEvery == .seconds(10), "An oMLX that keeps saying nothing is asked rarely")
+        live.set([large: Pace(generation: 40)])
+        await picker.follow()
+        check(texts(other).contains("40 tok/s") && picker.followEvery == .seconds(1), "And it is believed as soon as it answers again")
+        picker.attended = false
+        await picker.follow()
+        check(inquiries.get() == 9 && picker.pace.isEmpty && !texts(other).contains("40 tok/s"),
+              "With the window away oMLX is not asked, and the speed of a moment ago is not kept")
+        picker.attended = true
+        await picker.follow()
+        check(inquiries.get() == 10 && texts(other).contains("40 tok/s"), "Back on screen, the line follows again")
+
         // The listing itself, with processes that never ran.
         let listing = root.appendingPathComponent("listing"), moment = 1_800_000_000.0
         try fm.createDirectory(at: listing, withIntermediateDirectories: true)
@@ -3301,8 +4059,12 @@ extension Tests {
         picker.perform(.statusBar)
         await picker.settled()
         await picker.observe()
-        check(!picker.statusBar && !config.statusBar && texts(other).isEmpty && picker.title(.statusBar) == "Show Status Bar" && looks.get() == lookedAt,
-              "Hide Status Bar takes the line away and is saved, and nothing is read for a line that does not show")
+        let askedFor = inquiries.get()
+        await picker.follow()
+        check(!picker.statusBar && !config.statusBar && texts(other).isEmpty && picker.title(.statusBar) == "Show Status Bar" && looks.get() == lookedAt
+              && inquiries.get() == askedFor && picker.pace.isEmpty,
+              "Hide Status Bar takes the line away and is saved, and nothing is read or asked for a line that does not show")
+        live.set([:])
         picker.perform(.statusBar)
         await picker.settled()
         check(picker.statusBar && config.statusBar && texts(other) == [large, "24 of 48 GB"] && picker.title(.statusBar) == "Hide Status Bar",
@@ -3322,6 +4084,16 @@ extension Tests {
               && StatusItem.line(launched: "", facts: nil, catalog: Catalog(state: .offline)).isEmpty
               && Set(StatusItem.Kind.allCases.map { StatusItem(kind: $0, text: "", help: "").symbol }).count == StatusItem.Kind.allCases.count,
               "Without a speed from the last hours the line falls back on the week's, and says which it is")
+        let usual = [large: Speed(generation: 166.2, prompt: 3000)]
+        func now(_ pace: [String: Pace]) -> [StatusItem] { StatusItem.line(launched: large, facts: nil, catalog: result, live: pace, recent: usual) }
+        check(now([large: Pace(generation: 8.26)]).map(\.text) == [large, "8.3 tok/s", "prefill 3000 tok/s", "24 of 48 GB"]
+              && now([large: Pace(generation: 8.26)]).map(\.live) == [false, true, false, false]
+              && now([large: Pace(prompt: 512)]).map(\.text) == [large, "166 tok/s", "prefill 512 tok/s", "24 of 48 GB"]
+              && now([large: Pace(prompt: 512)]).map(\.live) == [false, false, true, false]
+              && now([large: Pace(prompt: 512)])[1].help.contains("last hours")
+              && now(["other": Pace(generation: 9, prompt: 9)]).map(\.text) == [large, "166 tok/s", "prefill 3000 tok/s", "24 of 48 GB"]
+              && now([:]).allSatisfy { !$0.live },
+              "A speed that is not being measured this moment keeps its usual figure, so the line holds its shape, and another model's work is not this chat's")
         let brief = try open(try project("Brief", console))
         check(await until { screen(brief).contains("READY") } && terminals.shown === brief, "One more chat runs and is shown")
         guard let briefShell = brief.process else { fatalError("FAILED: a running chat has a shell") }
@@ -3506,7 +4278,7 @@ extension Tests {
                   "\(real.shell.name) -l -i runs the script and passes its exit status on")
             let passed = (try? Data(contentsOf: odd.appendingPathComponent("args"))).map { String(decoding: $0, as: UTF8.self) }
             let handed = ((try? String(contentsOf: odd.appendingPathComponent("env"), encoding: .utf8)) ?? "").split(separator: "\n")
-            check(passed == ["--native", "new", odd.path, model].map { $0 + "\0" }.joined() && handed.contains("HOME=\(throwaway.path)")
+            check(passed == ["--native", "new", odd.path, model, "claude"].map { $0 + "\0" }.joined() && handed.contains("HOME=\(throwaway.path)")
                   && handed.contains("OCL_EMBEDDED=1") && handed.contains("TERM=xterm-256color"),
                   "\(real.shell.name) hands a folder that starts with a dash, quotes, a dollar, backticks and a backslash over byte for byte")
             picker.requestClose(chat)
@@ -3580,7 +4352,7 @@ extension Tests {
 
         // MARK: The launcher script itself, with a pretend chat
         //
-        // Up to here a stand-in played the script. This is the real Claude-oMLX.command, as the app starts it. It is
+        // Up to here a stand-in played the script. This is the real oStar.command, as the app starts it. It is
         // copied into a bundle of its own, whose helper knows one model and asks no server. Its omlx-cli is the demo
         // program, which opens a pretend chat. `open` and `osascript` are stand-ins that only write down that they ran.
         let demo = fm.currentDirectoryPath + "/build/Demo"
@@ -3590,8 +4362,8 @@ extension Tests {
         for folder in [bundle.appendingPathComponent("Resources"), bundle.appendingPathComponent("MacOS"), tools, settings] {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        let genuineScript = bundle.appendingPathComponent("Resources/Claude-oMLX.command")
-        try fm.copyItem(atPath: "Claude-oMLX.command", toPath: genuineScript.path)
+        let genuineScript = bundle.appendingPathComponent("Resources/oStar.command")
+        try fm.copyItem(atPath: "oStar.command", toPath: genuineScript.path)
         func tool(_ url: URL, _ text: String) throws {
             try ("#!/bin/sh\n" + text + "\n").write(to: url, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
@@ -3663,7 +4435,7 @@ extension Tests {
         picker.select(Project(path: first.path))
         picker.launch("new")
         await picker.settled()
-        check(commands == [["--native", "new", first.path, large]] && terminals.chats.count == inWindow && quits == 0,
+        check(commands == [["--native", "new", first.path, large, "claude"]] && terminals.chats.count == inWindow && quits == 0,
               "With Terminal as the setting a chat goes to Terminal, and the app stays while chats are open in the window")
         picker.openTerminal()
         await picker.settled()
@@ -3672,7 +4444,7 @@ extension Tests {
         check(terminals.chats.isEmpty && !terminals.busy, "Every chat of these checks is closed")
         picker.launch("continue")
         await picker.settled()
-        check(commands.last == ["--native", "continue", first.path, large] && quits == 1 && terminals.chats.isEmpty,
+        check(commands.last == ["--native", "continue", first.path, large, "claude"] && quits == 1 && terminals.chats.isEmpty,
               "With no chat open, handing a chat to Terminal quits the app as before")
         picker.openTerminal()
         await picker.settled()
@@ -3767,12 +4539,12 @@ extension Tests {
               && ChatTally(running: 0, waiting: 1).summary == "0 chats running, 1 waiting for you",
               "What the item says about the chats, for the tooltip and VoiceOver")
         check(MenuBarMark.label(0) == "" && MenuBarMark.label(3) == "3" && MenuBarMark.label(12) == "9+"
-              && MenuBarMark.size(ChatTally()) == CGSize(width: 20, height: 16)
-              && MenuBarMark.size(ChatTally(running: 1, working: 1)) == CGSize(width: 34, height: 16)
-              && MenuBarMark.size(ChatTally(running: 1, waiting: 1)) == CGSize(width: 36.5, height: 16)
-              && MenuBarMark.size(ChatTally(running: 2, working: 1, waiting: 1)) == CGSize(width: 50.5, height: 16)
+              && MenuBarMark.size(ChatTally()) == CGSize(width: 12, height: 16)
+              && MenuBarMark.size(ChatTally(running: 1, working: 1)) == CGSize(width: 12, height: 16)
+              && MenuBarMark.size(ChatTally(running: 1, waiting: 1)) == CGSize(width: 28.5, height: 16)
+              && MenuBarMark.size(ChatTally(running: 2, working: 1, waiting: 1)) == CGSize(width: 28.5, height: 16)
               && MenuBarMark.size(ChatTally(waiting: 12)).width > MenuBarMark.size(ChatTally(waiting: 1)).width,
-              "The item is the mark alone, and grows by three dots while a chat works and by a badge for the chats that wait")
+              "The item is the mark alone, as wide whether or not a chat works, and grows by a badge for the chats that wait")
         /// The item as a Retina display draws it, two pixels to a point. Row 0 is the top.
         func barPixels(_ tally: ChatTally, frame: Int = 0, still: Bool = false) -> (Int, Int) -> Int {
             let image = MenuBarMark.image(tally, frame: frame, still: still)
@@ -3787,20 +4559,53 @@ extension Tests {
             return { x, y in Int(((rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) * 255).rounded()) }
         }
         let barPlain = barPixels(ChatTally())
-        check(MenuBarMark.image(ChatTally()).isTemplate && barPlain(20, 14) == 255 && barPlain(0, 0) == 0 && barPlain(20, 2) == 0
-              && barPlain(10, 10) == 0 && barPlain(29, 10) == 0 && barPlain(9, 10) == 255 && barPlain(2, 16) == 255 && barPlain(2, 8) == 0
-              && barPlain(8, 27) == 255 && barPlain(31, 27) == 255 && barPlain(11, 27) == 0 && barPlain(8, 30) == 0,
-              "The mark is one colour for macOS to tint: a body with holes for eyes, an arm on each side and four legs under it")
-        let barWalk = barPixels(ChatTally(running: 1, working: 1)), barStep = barPixels(ChatTally(running: 1, working: 1), frame: 1)
+        check(MenuBarMark.image(ChatTally()).isTemplate && barPlain(0, 0) == 0 && barPlain(0, 2) == 0 && barPlain(2, 16) == 0
+              && barPlain(7, 10) == 255 && barPlain(7, 21) == 255 && barPlain(12, 16) == 255 && barPlain(16, 16) == 0 && barPlain(17, 16) == 0
+              && barPlain(18, 10) == 255 && barPlain(20, 14) == 255 && barPlain(23, 21) == 255 && barPlain(20, 6) == 0 && barPlain(20, 24) == 0,
+              "The mark is one colour for macOS to tint: a prompt's chevron, a gap, and a block cursor beside its point")
+        let barWork = barPixels(ChatTally(running: 1, working: 1)), barBlink = barPixels(ChatTally(running: 1, working: 1), frame: 1)
         let barCalm = barPixels(ChatTally(running: 1, working: 1), frame: 1, still: true)
-        check(barWalk(8, 27) == 0 && barWalk(13, 27) == 255 && barStep(8, 27) == 255 && barStep(13, 27) == 0
-              && barWalk(49, 14) == 255 && barWalk(57, 14) < 128 && barStep(49, 14) < 128 && barStep(57, 14) == 255
-              && barCalm(8, 27) == 255 && barCalm(13, 27) == 255 && barCalm(49, 14) == 255 && barCalm(57, 14) == 255 && barCalm(65, 14) == 255,
-              "While a chat works the mark walks and the dots light up in turn. For whoever wants less motion it stands still")
+        check(barWork(20, 14) == 255 && barWork(12, 16) == 255 && barBlink(20, 14) == 0 && barBlink(18, 10) == 0 && barBlink(12, 16) == 255
+              && barPixels(ChatTally(running: 1, working: 1), frame: 2)(20, 14) == 255 && barPixels(ChatTally(running: 1), frame: 1)(20, 14) == 255
+              && barCalm(18, 16) == 255 && barCalm(23, 16) == 255 && barCalm(20, 10) == 255 && barCalm(20, 16) == 0 && barCalm(21, 14) == 0
+              && barCalm(12, 16) == 255,
+              "While a chat works the cursor blinks, as in a terminal. For whoever wants less motion it stays, hollow")
         let barBadge = barPixels(ChatTally(running: 1, waiting: 1))
-        let barNumber = (52 ..< 68).flatMap { x in (8 ..< 24).map { barBadge(x, $0) } }
-        check(barBadge(49, 16) == 255 && barBadge(71, 16) == 255 && barNumber.contains(0) && barNumber.contains(255) && barBadge(60, 1) == 0,
+        let barNumber = (36 ..< 52).flatMap { x in (8 ..< 24).map { barBadge(x, $0) } }
+        check(barBadge(33, 16) == 255 && barBadge(55, 16) == 255 && barNumber.contains(0) && barNumber.contains(255) && barBadge(44, 1) == 0
+              && barBadge(20, 14) == 255 && barBadge(27, 16) == 0,
               "The badge is a filled pill, and the number in it is a hole")
+
+        // What Claude oMLX kept is taken over once, as a copy.
+        let formerHome = root.appendingPathComponent("former")
+        let formerOld = formerHome.appendingPathComponent(Formerly.folder), formerNew = formerHome.appendingPathComponent(".config/ostar")
+        func formerText(_ folder: URL, _ name: String) -> String? { try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) }
+        try fm.createDirectory(at: formerOld, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("TOOL=\"claude\"\n".utf8).write(to: formerOld.appendingPathComponent("config"))
+        try Data("/a\t1\n".utf8).write(to: formerOld.appendingPathComponent("recent-folders"))
+        Formerly.adopt(folder: formerOld, as: formerNew)
+        let formerTaken = (try? fm.contentsOfDirectory(atPath: formerNew.path).sorted()) ?? []
+        try Data("changed".utf8).write(to: formerNew.appendingPathComponent("config"))
+        try Data("later".utf8).write(to: formerOld.appendingPathComponent("recent-folders"))
+        Formerly.adopt(folder: formerOld, as: formerNew)
+        check(formerTaken == ["config", "recent-folders"] && formerText(formerNew, "config") == "changed"
+              && formerText(formerNew, "recent-folders") == "/a\t1\n" && formerText(formerOld, "config") == "TOOL=\"claude\"\n"
+              && (try? fm.contentsOfDirectory(atPath: formerNew.deletingLastPathComponent().path).sorted()) == ["omlx-claude-launcher", "ostar"]
+              && (try? fm.attributesOfItem(atPath: formerNew.path)[.posixPermissions] as? Int) == 0o700,
+              "The settings of Claude oMLX are copied once into oStar's folder. The old folder stays, and later changes stay where they were made")
+        let formerNone = formerHome.appendingPathComponent("none/.config/ostar")
+        Formerly.adopt(folder: formerHome.appendingPathComponent("none/" + Formerly.folder), as: formerNone)
+        check(!fm.fileExists(atPath: formerNone.path), "With nothing to take over, no folder is made")
+        let formerPrefs: [String: Any] = ["launcherAppearance": "dark", "ClaudeOMLXMadeRoomForChats": true,
+                                          "NSWindow Frame ClaudeOMLXWindow4": "10 20 900 600 0 0 1512 944 ", "other": 1]
+        let formerAll = Formerly.preferences(from: formerPrefs) { _ in true }
+        let formerSome = Formerly.preferences(from: formerPrefs) { $0 != "launcherAppearance" }
+        check(formerAll.keys.sorted() == ["NSWindow Frame oStarWindow", "launcherAppearance", "madeRoomForChats"]
+              && formerAll["launcherAppearance"] as? String == "dark" && formerAll["madeRoomForChats"] as? Bool == true
+              && formerAll["NSWindow Frame oStarWindow"] as? String == "10 20 900 600 0 0 1512 944 "
+              && formerSome.keys.sorted() == ["NSWindow Frame oStarWindow", "madeRoomForChats"]
+              && Formerly.preferences(from: nil) { _ in true }.isEmpty,
+              "The appearance and the window's place come along under their new names, and what is already chosen here stays")
 
         let barStore = Store(root.appendingPathComponent("tray"))
         let barState = PickerState(store: barStore, handoff: { commands.append($0) }, chats: { _ in sample },
@@ -3825,7 +4630,7 @@ extension Tests {
             _ = (entry.target as? NSObject)?.perform(action, with: entry)
         }
         check(barState.menuBar && barItem.shown && barItem.tally == ChatTally() && barForward == [true]
-              && barTitles() == ["No Open Chats", "-", "Show Claude oMLX", "Open Folder…", "-", "Settings…", "Quit Claude oMLX"]
+              && barTitles() == ["No Open Chats", "-", "Show oStar", "Open Folder…", "-", "Settings…", "Quit oStar"]
               && barItem.entries().first?.isEnabled == false,
               "The app has an item in the menu bar from the start. With no chat open its menu says so and offers the window, a folder, Settings and Quit")
         let barChat = barState.terminals.open(try ChatLaunch.make(mode: .new, path: quiet.path, model: large, setup: setup), mode: .new, model: large)
@@ -3846,7 +4651,7 @@ extension Tests {
         check(await until { barItem.tally == ChatTally(running: 3, working: 1, waiting: 1) },
               "A chat that works and one that waits are counted while the window is closed")
         let barRows = barItem.entries()
-        check(barTitles() == ["Open Chats", barChat.name, barWorking.name, barWaiting.name, "-", "Show Claude oMLX", "Open Folder…", "-", "Settings…", "Quit Claude oMLX"]
+        check(barTitles() == ["Open Chats", barChat.name, barWorking.name, barWaiting.name, "-", "Show oStar", "Open Folder…", "-", "Settings…", "Quit oStar"]
               && barRows[1].subtitle?.hasPrefix("Running · ") == true && barRows[2].subtitle == "Working · Refactor the parser"
               && barRows[3].subtitle == "Needs attention · approve Bash: npm test"
               && barRows[1 ... 3].allSatisfy { $0.attributedTitle?.containsAttachments == true && $0.title == "\u{FFFC}\t" + barName($0) && $0.image == nil }
@@ -3867,7 +4672,7 @@ extension Tests {
               "Choosing a chat in the menu brings the window back, whatever app is in front, and shows that chat")
         check(barDelegate.applicationShouldTerminate(app) == .terminateCancel && barQuestions == ["Quit and end 3 running chats?"] && barChat.running,
               "Quit still asks about the chats that run")
-        barChoose("Quit Claude oMLX")
+        barChoose("Quit oStar")
         check(app.quits == barQuits + 1, "Quit in the menu is the app's Quit")
         for chat in [barWorking, barWaiting, barChat] { barState.terminals.close(chat) }
         check(await until { !barState.terminals.busy && barItem.tally == ChatTally() } && barTitles().first == "No Open Chats",
@@ -3878,7 +4683,7 @@ extension Tests {
         try await Task.sleep(for: .milliseconds(200))
         check(app.quits == barQuits + 1 && !barState.attended, "Escape closes the window and leaves the app in the menu bar")
         let barCalls = barForward.count
-        barChoose("Show Claude oMLX")
+        barChoose("Show oStar")
         check(barForward.count == barCalls + 1 && barState.attended, "Show brings the window back")
         barDelegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: barWindow))
         let barReturns = barForward.count
@@ -3905,9 +4710,12 @@ extension Tests {
                       "NSRemovableVolumes", "NSNetworkVolumes", "NSLocalNetwork", "NSContacts", "NSCalendarsFullAccess",
                       "NSRemindersFullAccess", "NSPhotoLibrary", "NSBluetoothAlways", "NSLocation"]
         check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
-              && reasons.values.allSatisfy { $0.hasPrefix("A program running in Claude oMLX wants to ") && $0.hasSuffix(".") },
+              && reasons.values.allSatisfy { $0.hasPrefix("A program running in oStar wants to ") && $0.hasSuffix(".") },
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
-        check(plist["CFBundleShortVersionString"] as? String == "0.4.1" && plist["CFBundleVersion"] as? String == "2", "This is version 0.4.1, build 2")
+        check(plist["CFBundleShortVersionString"] as? String == "0.5.0" && plist["CFBundleVersion"] as? String == "3", "This is version 0.5.0, build 3")
+        check(plist["CFBundleName"] as? String == "oStar" && plist["CFBundleDisplayName"] as? String == "oStar"
+              && plist["CFBundleIdentifier"] as? String == "io.github.scorpio3310.ostar" && plist["CFBundleIdentifier"] as? String != Formerly.domain,
+              "The app is oStar, and to macOS another app than Claude oMLX was")
 
         // MARK: Menus
 

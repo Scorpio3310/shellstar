@@ -106,6 +106,25 @@ struct ProjectDetail: View {
         if let project = state.selected {
             Form {
                 Section {
+                    harnessChoice
+                    if !state.harness.installed {
+                        LabeledContent {
+                            Button("How to Install…") { state.showInstall(state.harness) }
+                                .help("Shows the command that installs \(state.harness.name)")
+                        } label: {
+                            Label("\(state.harness.name) is not installed", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        }
+                        .help("oMLX does not find it. Install it, or choose another harness for this project.")
+                    } else if let upgrade = state.upgrade {
+                        LabeledContent {
+                            Button("Update…") { state.requestUpdate() }
+                                .help("Runs “\(upgrade.harness.update.joined(separator: " "))” in this window")
+                        } label: {
+                            Label("\(upgrade.harness.name) \(upgrade.newest) is available", systemImage: "arrow.down.circle")
+                        }
+                        .help("You have \(upgrade.installed). A harness that oMLX starts does not update itself.")
+                    }
                     modelChoice
                     LabeledContent {
                         if let model = state.chosen {
@@ -131,9 +150,9 @@ struct ProjectDetail: View {
                 } header: {
                     projectIdentity(project)
                 } footer: {
-                    if state.screen == .projects && state.tool != "claude" { Feedback(state: state) }
+                    if state.screen == .projects && !state.harness.keepsTranscripts { Feedback(state: state) }
                 }
-                if state.tool == "claude" { recentChats }
+                if state.harness.keepsTranscripts { recentChats }
             }
             .formStyle(.grouped)
             // In a short window the chats scroll under the buttons, so the bar fades them out.
@@ -141,21 +160,17 @@ struct ProjectDetail: View {
                 commands.padding(.horizontal, 20).padding(.bottom, 20).padding(.top, 8)
             }
         } else {
-            ContentUnavailableView {
-                if state.filter.isEmpty {
-                    Label("Open a Project", systemImage: "folder.badge.plus")
-                } else {
+            if state.filter.isEmpty {
+                GetStarted(state: state)
+            } else {
+                ContentUnavailableView {
                     Label("No Matching Projects", systemImage: "magnifyingglass")
-                }
-            } description: {
-                Text(state.filter.isEmpty ? "Choose a folder or drop it here to get started." : "Try another name or folder path.")
-            } actions: {
-                if state.filter.isEmpty {
-                    Button("Open Folder…") { state.chooseFolder() }.buttonStyle(.borderedProminent)
-                } else {
+                } description: {
+                    Text("Try another name or folder path.")
+                } actions: {
                     Button("Clear Search") { state.search = ""; state.searching = false }
+                    Feedback(state: state)
                 }
-                Feedback(state: state)
             }
         }
     }
@@ -202,6 +217,39 @@ struct ProjectDetail: View {
         // The git line takes half of its height from the space under the header, so the rows move little.
         .padding(.top, 6).padding(.bottom, available && state.repository != nil ? 10 : 20)
         .textCase(nil)
+    }
+
+    /// What runs in the chat. Those oMLX did not find are listed after the others, and choosing one
+    /// says how it is installed.
+    private var harnessChoice: some View {
+        let all = state.harnesses
+        return Picker(selection: Binding(get: { state.tool }, set: state.pickHarness)) {
+            ForEach(all.filter(\.installed)) { Text($0.name).tag($0.id) }
+            // The project's own stays the selection while it is not installed, so that the row says what would start.
+            if !state.harness.installed { Text(state.harness.name + " (not installed)").tag(state.tool) }
+            let missing = all.filter { !$0.installed && $0.id != state.tool }
+            if !missing.isEmpty {
+                Divider()
+                Section("Not Installed") {
+                    ForEach(missing) { harness in
+                        Button(harness.name + "…") { state.pickHarness(harness.id) }
+                    }
+                }
+            }
+            // The project's harness as it is installed: which version, and its own way to a newer one.
+            if state.harness.installed && !state.harness.update.isEmpty {
+                Divider()
+                // The version heads the section, as a line that cannot be chosen.
+                Section(state.installedVersions[state.tool].map { "Version \($0)" } ?? "") {
+                    Button("Update \(state.harness.name)…") { state.requestUpdate() }
+                }
+            }
+        } label: {
+            Label("Harness", systemImage: "terminal")
+        }
+        .pickerStyle(.menu)
+        .lineLimit(1).truncationMode(.middle)
+        .help("\(state.harness.name) runs in the chat, set up by oMLX to use the model below")
     }
 
     private var modelChoice: some View {
@@ -253,8 +301,12 @@ struct ProjectDetail: View {
 
     private var commands: some View {
         HStack {
-            if state.tool == "claude" {
-                Button("Resume…") { state.show(.chats) }.help("Choose an earlier chat (R)")
+            let harness = state.harness
+            if !harness.resumes.isEmpty {
+                Button("Resume…") { state.perform(.resume) }
+                    .help(harness.keepsTranscripts ? "Choose an earlier chat (R)" : "Choose an earlier chat in \(harness.name)'s own list (R)")
+            }
+            if !harness.continues.isEmpty {
                 Button("Continue") { state.launch("continue") }
                     .help(state.chats.first.map { "Continue “\($0.title)” (C)" } ?? "Continue last chat (C)")
             }
@@ -280,9 +332,9 @@ struct SettingsView: View {
                             Text(place.name).tag(place)
                         }
                     }
-                    .help("This Window runs Claude Code beside the project list. Terminal hands the chat to Terminal and quits.")
+                    .help("This Window runs the chat beside the project list. Terminal hands the chat to Terminal and quits.")
                     Toggle("Notify When a Chat Is Waiting", isOn: Binding(get: { state.notifications }, set: state.setNotifications))
-                        .help("Shows a notification when Claude Code asks for permission, has a question or has finished in a chat that you are not looking at. The mark in the sidebar and the number on the Dock icon show either way.")
+                        .help("Shows a notification when the harness asks for permission, has a question or has finished in a chat that you are not looking at. The mark in the sidebar and the number on the Dock icon show either way.")
                     Toggle("Show in Menu Bar", isOn: Binding(get: { state.menuBar }, set: state.setMenuBar))
                         .help("Keeps \(appName) in the menu bar, where it shows whether a chat is working and how many wait for you. Closing the window then leaves the chats running, and Quit ends them.")
                     Picker("Launcher", selection: Binding(get: { state.terminal }, set: state.setMode)) {
@@ -308,6 +360,14 @@ struct SettingsView: View {
                         }
                     }
                     .help("The font of the built-in terminal, for every chat. Only fonts whose letters are all one width are listed. View › Bigger and Smaller change its size.")
+                    Picker("Default Harness", selection: Binding(get: { state.fallbackTool }, set: state.setDefaultHarness)) {
+                        let all = state.harnesses, standard = state.harness(state.fallbackTool)
+                        ForEach(all.filter(\.installed)) { Text($0.name).tag($0.id) }
+                        if !standard.installed { Text(standard.name + " (not installed)").tag(standard.id) }
+                    }
+                    .help("What a project starts with until you choose a harness for it. A project's own choice is in its Harness row.")
+                    Toggle("Check for Harness Updates", isOn: Binding(get: { state.updateChecks }, set: state.setUpdateChecks))
+                        .help("Once a day, asks the npm registry which version of your project's harness is the newest, and says so in the project when yours is older. The request names the package and nothing else. Nothing is installed until you choose Update.")
                     Toggle("Show Status Bar Under a Chat", isOn: Binding(get: { state.statusBar }, set: state.setStatusBar))
                         .help("One line under a running chat: the model that answers, its reasoning effort, the context in use, how fast oMLX generates and reads, and the model's memory.")
                 } footer: {
@@ -319,7 +379,7 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
-            Text(state.settingsNotice.isEmpty ? "Claude × oMLX \(version)" : state.settingsNotice)
+            Text(state.settingsNotice.isEmpty ? "oStar \(version)" : state.settingsNotice)
                 .font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.bottom, 18)
         }
         .frame(width: LauncherLayout.settings.width, height: LauncherLayout.settings.height)

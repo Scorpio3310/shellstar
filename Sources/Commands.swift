@@ -7,6 +7,7 @@ enum Command: Int, CaseIterable {
     case changeModel, load, pin, showInFinder, editor, remove
     case find, sidebar, reload, settings
     case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
+    case updateHarness
 
     var title: String {
         switch self {
@@ -33,6 +34,7 @@ enum Command: Int, CaseIterable {
         case .previousChat: "Show Previous Chat"
         case .keepAwake: "Keep Mac Awake"
         case .statusBar: "Hide Status Bar"
+        case .updateHarness: "Update Harness…"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -59,7 +61,7 @@ enum Command: Int, CaseIterable {
         case .previousChat: (String(UnicodeScalar(NSUpArrowFunctionKey)!), [.command, .option])
         // As in Finder and Safari.
         case .statusBar: ("/", .command)
-        case .terminal, .showInFinder, .editor, .remove, .keepAwake: nil
+        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness: nil
         }
     }
 }
@@ -133,6 +135,9 @@ enum MainMenu {
 
         let project = menu("Project")
         add(.changeModel, .load, to: project)
+        project.addItem(.separator())
+        // Named after the shown project's harness.
+        add(.updateHarness, to: project)
         project.addItem(.separator())
         add(.pin, .showInFinder, .editor, to: project)
         project.addItem(.separator())

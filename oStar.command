@@ -1,42 +1,62 @@
 #!/bin/bash
 #
-#  Claude × oMLX — project launcher
+#  oStar — project launcher
 #
-#  Double-click to pick a project folder and start Claude Code (on oMLX's
-#  local models) inside it. Remembers recent and pinned folders, and drops
-#  you into a shell in that folder whenever you want one.
+#  Double-click to pick a project folder and start a coding harness in it
+#  on oMLX's local models: Claude Code, Codex, OpenCode… Remembers recent and
+#  pinned folders, and drops you into a shell there whenever you want one.
 #
 #  Usage
-#    Claude-oMLX.command              open the launcher
-#    Claude-oMLX.command <folder>     launch straight into <folder>
-#    Claude-oMLX.command --last       reopen the most recent folder
-#    Claude-oMLX.command --help       show this help
+#    oStar.command              open the launcher
+#    oStar.command <folder>     launch straight into <folder>
+#    oStar.command --last       reopen the most recent folder
+#    oStar.command --help       show this help
 #
-#  Settings: ~/.config/omlx-claude-launcher/config   (press ? in the launcher)
+#  Settings: ~/.config/ostar/config   (press ? in the launcher)
 #  Uses macOS bash 3.2 and the shared Launcher executable from build-app.sh.
 
 shopt -s extglob
 
-VERSION="0.4.1"
-APP_TITLE="Claude × oMLX"
+VERSION="0.5.0"
+APP_TITLE="oStar"
 
 # ── paths ───────────────────────────────────────────────────────────────────
-CONFIG_DIR="${OCL_CONFIG_DIR:-$HOME/.config/omlx-claude-launcher}"
+CONFIG_DIR="${OCL_CONFIG_DIR:-$HOME/.config/ostar}"
 CONFIG_FILE="$CONFIG_DIR/config"
 RECENTS_FILE="$CONFIG_DIR/recent-folders"
 PINS_FILE="$CONFIG_DIR/pinned-folders"
 MODELS_FILE="$CONFIG_DIR/project-models.json"
 STATE_LOCK="$CONFIG_DIR/state.lock"
+# Before 0.5 this was Claude oMLX, with its settings in another folder. They are copied once, whole,
+# and the old folder stays as it is. The app does the same when it is the first to start.
+LEGACY_DIR="$HOME/.config/omlx-claude-launcher"
+if [ -z "${OCL_CONFIG_DIR:-}" ] && [ ! -e "$CONFIG_DIR" ] && [ -d "$LEGACY_DIR" ]; then
+  if cp -Rp "$LEGACY_DIR" "$CONFIG_DIR.$$" 2>/dev/null && [ ! -e "$CONFIG_DIR" ]; then
+    mv "$CONFIG_DIR.$$" "$CONFIG_DIR" 2>/dev/null
+  fi
+  rm -rf "$CONFIG_DIR.$$"
+fi
 START_DIR=$PWD   # a relative folder argument means "from where I ran this", not from home
 SELF=$0
-# Started through a symlink (say ~/bin/claude-omlx): the helper sits next to the real file.
+# Started through a symlink (say ~/bin/ostar): the helper sits next to the real file.
 if [ -L "$SELF" ]; then SELF=$(realpath "$SELF" 2>/dev/null) || SELF=$0; fi
 HERE="$(cd "$(dirname "$SELF")" && pwd)"
 APP_DIR="$(cd "$HERE/../.." && pwd)"
-if [ ! -x "$APP_DIR/Contents/MacOS/Launcher" ]; then APP_DIR="$HERE/build/Claude-oMLX-$VERSION.app"; fi
+if [ ! -x "$APP_DIR/Contents/MacOS/Launcher" ]; then APP_DIR="$HERE/build/oStar-$VERSION.app"; fi
 HELPER="$APP_DIR/Contents/MacOS/Launcher"
 LEGACY_MODEL=""
 SAVED_PATHS=(); SAVED_IDS=()
+# The harness is what oMLX starts in a folder: claude, codex, opencode… TOOL is the one the model
+# list was last read for and the next chat starts with. A folder uses the one saved for it
+# (USES_*), else DEFAULT_TOOL from the config. NATIVE_TOOL is the app's word, which overrides both.
+DEFAULT_TOOL="claude"; NATIVE_TOOL=""; WANT="claude"; USES_SIG=""
+USES_PATHS=(); USES_IDS=()
+# What each harness is called and can be asked for comes with the model list. Until it has come,
+# and from a helper that says nothing of it, Claude Code is the one that is known.
+TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-)
+TI_NAME="claude"; TI_CONT=""; TI_RES=""; TI_HINT=""
+SEL_NAME="claude"; SEL_CONT=""; SEL_RES=""
+RUN_NAME="Claude Code"; RUN_CONT=""; RUN_RES=""
 SERVER_STATE="checking"; STATUS_TEXT="Checking oMLX"
 CLAUDE_PROJECTS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 
@@ -68,12 +88,12 @@ LAST_RM_P=""; LAST_RM_T=0; LAST_RM_I=0
 FIRST_DRAW=1
 
 BANNER=(
-" ██████╗██╗      █████╗ ██╗   ██╗██████╗ ███████╗"
-"██╔════╝██║     ██╔══██╗██║   ██║██╔══██╗██╔════╝"
-"██║     ██║     ███████║██║   ██║██║  ██║█████╗  "
-"██║     ██║     ██╔══██║██║   ██║██║  ██║██╔══╝  "
-"╚██████╗███████╗██║  ██║╚██████╔╝██████╔╝███████╗"
-" ╚═════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚══════╝"
+"         ███████╗████████╗ █████╗ ██████╗ "
+"         ██╔════╝╚══██╔══╝██╔══██╗██╔══██╗"
+" ██████╗ ███████╗   ██║   ███████║██████╔╝"
+"██╔═══██╗╚════██║   ██║   ██╔══██║██╔══██╗"
+"╚██████╔╝███████║   ██║   ██║  ██║██║  ██║"
+" ╚═════╝ ╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝"
 )
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -95,7 +115,8 @@ write_default_config() {
 # oMLX's command-line tool
 OMLX_CLI="/Applications/oMLX.app/Contents/MacOS/omlx-cli"
 
-# What to start: claude, codex, opencode, …  (see: omlx-cli launch list)
+# The harness for folders with no saved choice: claude, codex, opencode, …  (see: omlx-cli launch list)
+# T saves a separate choice for each folder in project-harnesses.json.
 TOOL="claude"
 
 # Fallback model for folders with no saved choice. Empty = ask on first use.
@@ -167,6 +188,16 @@ init_config() {
     . "$CONFIG_FILE"
   fi
   LEGACY_MODEL=$MODEL
+  # The app keeps the harness chosen there for new projects in a file of its own, which goes before TOOL.
+  local chosen=""
+  if [ -r "$CONFIG_DIR/harness" ]; then IFS= read -r chosen < "$CONFIG_DIR/harness" || :; fi
+  if [[ $chosen =~ ^[a-z][a-z0-9_]*$ ]]; then
+    case $chosen in claude_desktop|codex_app|dsh) ;; *) TOOL=$chosen ;; esac
+  fi
+  # A name oMLX could take, and none of the desktop apps: those are not a chat in a folder.
+  [[ $TOOL =~ ^[a-z][a-z0-9_]*$ ]] || TOOL=claude
+  case $TOOL in claude_desktop|codex_app|dsh) TOOL=claude ;; esac
+  DEFAULT_TOOL=$TOOL; SEL_NAME=$TOOL
   if [ -z "${OMLX_BASE_PATH:-}" ] && [ -r "$HOME/Library/Application Support/oMLX/base-path" ]; then
     IFS= read -r OMLX_BASE_PATH < "$HOME/Library/Application Support/oMLX/base-path" || :
     if [ -n "$OMLX_BASE_PATH" ]; then export OMLX_BASE_PATH; fi
@@ -451,7 +482,7 @@ open_editor() {
 # ════════════════════════════════════════════════════════════════════════════
 
 check_server() {
-  local data kind a b c d was=""
+  local data kind a b c d e was="" sig=""
   SAVED_PATHS=(); SAVED_IDS=()
   MODEL_IDS=(); MODEL_INFOS=(); MODEL_OK=(); MODEL_ALIASES=()
   SERVER_STATE="invalid"; STATUS_TEXT="Check launcher settings"; SERVER_UP=0; MODEL_ISSUE=""
@@ -467,17 +498,25 @@ check_server() {
       MODELS_NOTE="Saved models unreadable, kept as ${MODELS_KEPT##*/}"; TOAST="${WARN}${MODELS_NOTE}${RST}"
     fi
   fi
-  while IFS=$'\t' read -r kind a b c d; do
+  # What the helper says of the harnesses replaces what was known. When it says nothing, that stays.
+  case $data in *$'\ntool\t'*) USES_PATHS=(); USES_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=() ;; esac
+  while IFS=$'\t' read -r kind a b c d e; do
     case $kind in
       status) SERVER_STATE=$a; STATUS_TEXT=$b ;;
       model) MODEL_IDS+=("$a"); MODEL_INFOS+=("$b"); MODEL_OK+=("$c"); MODEL_ALIASES+=("$d") ;;
       saved) SAVED_PATHS+=("$a"); SAVED_IDS+=("$b") ;;
+      # A harness: its name, then what follows "--" to go on with the newest conversation and to
+      # list the earlier ones, then how it is installed. A dash is "it has none".
+      tool) TOOL_IDS+=("$a"); TOOL_NAMES+=("$b"); TOOL_CONTS+=("$c"); TOOL_RESS+=("$d"); TOOL_HINTS+=("$e") ;;
+      uses) USES_PATHS+=("$a"); USES_IDS+=("$b"); sig+="$a=$b;" ;;
       issue) MODEL_ISSUE=$a ;;   # why models are unavailable, e.g. a tier model in oMLX that is too small
       # Something the app wants said, such as saved models it could not read. Once, not on every refresh.
       notice) if [ -n "$a" ] && [ "$a" != "$LAST_NOTICE" ]; then LAST_NOTICE=$a; TOAST="${WARN}${a}${RST}"; fi ;;
     esac
   done <<< "$data"
   if [ "$SERVER_STATE" = ready ]; then SERVER_UP=1; fi
+  # The window chose another harness for some folder: what the menu says of each folder is stale.
+  if [ "$sig" != "$USES_SIG" ]; then USES_SIG=$sig; DCACHE=(); DCACHE_P=(); fi
   return 0
 }
 
@@ -520,6 +559,31 @@ resolve_model() {
     if [ "${SAVED_PATHS[i]}" = "$p" ]; then MODEL=${SAVED_IDS[i]}; break; fi
   done
   model_info
+}
+
+# The harness of a folder: the one saved for it, else the one from the config.
+resolve_tool() {  # PATH → WANT
+  local p=$1 i
+  WANT=$DEFAULT_TOOL
+  for ((i=0; i<${#USES_PATHS[@]}; i++)); do
+    if [ "${USES_PATHS[i]}" = "$p" ]; then WANT=${USES_IDS[i]}; break; fi
+  done
+}
+
+# What the launcher knows of a harness: its name, what follows "--" when oMLX starts it to go on with
+# the newest conversation (TI_CONT) and to show its own list of earlier ones (TI_RES), and how it is
+# installed. Empty means it has none. One the launcher has not heard of can only begin a new chat.
+tool_info() {  # NAME → TI_NAME TI_CONT TI_RES TI_HINT
+  local i
+  TI_NAME=$1; TI_CONT=""; TI_RES=""; TI_HINT=""
+  for ((i=0; i<${#TOOL_IDS[@]}; i++)); do
+    [ "${TOOL_IDS[i]}" = "$1" ] || continue
+    TI_NAME=${TOOL_NAMES[i]}
+    [ "${TOOL_CONTS[i]}" = - ] || TI_CONT=${TOOL_CONTS[i]}
+    [ "${TOOL_RESS[i]}" = - ] || TI_RES=${TOOL_RESS[i]}
+    [ "${TOOL_HINTS[i]}" = - ] || TI_HINT=${TOOL_HINTS[i]}
+    break
+  done
 }
 
 model_info() {
@@ -666,7 +730,7 @@ build_keys() {  # "key|label" … → KEYLINES, wrapped to the window width
 subtitle_line() {
   local left=$1 right width gap
   strip_ansi "$left"; width=${#STRIPPED}
-  if ((SERVER_UP)); then right="${GOOD}●${RST} ${TXT}oMLX${RST}  ${MUT}·  ${TOOL}${RST}"
+  if ((SERVER_UP)); then right="${GOOD}●${RST} ${TXT}oMLX${RST}  ${MUT}·  ${SEL_NAME}${RST}"
   else right="${WARN}○ ${STATUS_TEXT}${RST}"; fi
   strip_ansi "$right"; gap=$(( COLS - 4 - width - ${#STRIPPED} ))
   if ((gap < 2)); then emit "  $left"; emit "  $right"; return; fi
@@ -680,7 +744,7 @@ header_full() {
     side=""
     if ((COLS >= BW + 2 + 6 + 18)); then
       case $i in
-        2) side="      ${ACC2}${BOLD}× oMLX${RST}" ;;
+        2) side="      ${ACC2}${BOLD}for oMLX${RST}" ;;
         3) side="      ${MUT}project launcher${RST}" ;;
         4) side="      ${FAINT}v${VERSION}${RST}" ;;
       esac
@@ -688,14 +752,14 @@ header_full() {
     emit "  ${BANNER_C[i]}${side}"
   done
   emit ""
-  subtitle_line "${ACC}✻${RST} ${TXT}${GREET}${RST}"
+  subtitle_line "${ACC}❯${RST} ${TXT}${GREET}${RST}"
   emit ""
 }
 
 header_compact() {
   ((ROWS >= 12)) || return 0   # a window this low keeps its rows for the list
   emit ""
-  subtitle_line "${ACC}${BOLD}✻ CLAUDE${RST} ${ACC2}× oMLX${RST}"
+  subtitle_line "${ACC}❯${RST}${BOLD}▮ oStar${RST} ${ACC2}for oMLX${RST}"
   emit ""
 }
 
@@ -712,8 +776,16 @@ heading() {
 
 main_keys() {
   local -a keys=("↵|new")
-  if [ "$TOOL" = claude ]; then keys+=("c|continue" "r|resume"); fi
-  keys+=("m|model" "n|folder" "b|browse" ",|settings" "?|more" "q|quit")
+  # What the selected folder's harness can be asked for. With no folder, the config's harness.
+  resolve_tool "${IT_P[SEL]:-}"
+  # The model line under the list is about that folder too, and which models can be used depends
+  # on the harness. So the models are read again when the selection moves to a folder with another.
+  if [ "$WANT" != "$TOOL" ]; then TOOL=$WANT; check_server; resolve_tool "${IT_P[SEL]:-}"; fi
+  tool_info "$WANT"
+  SEL_NAME=$TI_NAME; SEL_CONT=$TI_CONT; SEL_RES=$TI_RES
+  [ -n "$SEL_CONT" ] && keys+=("c|continue")
+  [ -n "$SEL_RES" ] && keys+=("r|resume")
+  keys+=("m|model" "t|harness" "n|folder" "b|browse" ",|settings" "?|more" "q|quit")
   build_keys "${keys[@]}"
 }
 
@@ -766,14 +838,18 @@ detail_for() {  # INDEX → DETAILSTR (cached; git and chat counts cost a few ms
       s+="   ${FAINT}git${RST} ${ACC2}${br:-?}${RST}"
       if [ "${n:-0}" -gt 0 ] 2>/dev/null; then s+=" ${WARN}±${n}${RST}"; else s+=" ${GOOD}✓${RST}"; fi
     fi
-    if [ -f "$p/CLAUDE.md" ] || [ -f "$p/.claude/CLAUDE.md" ]; then s+="   ${FAINT}◆${RST} ${MUT}CLAUDE.md${RST}"; fi
-    chat_info "$p"
-    if ((CHATS)); then
-      ago "$CHAT_T"
-      if ((CHATS == 1)); then s+="   ${FAINT}↺${RST} ${MUT}1 chat · $AGO${RST}"
-      else s+="   ${FAINT}↺${RST} ${MUT}$CHATS chats · last $AGO${RST}"; fi
-    else
-      s+="   ${FAINT}↺ no chats yet${RST}"
+    # The instructions file and the saved conversations are Claude Code's. Another harness keeps its own.
+    resolve_tool "$p"
+    if [ "$WANT" = claude ]; then
+      if [ -f "$p/CLAUDE.md" ] || [ -f "$p/.claude/CLAUDE.md" ]; then s+="   ${FAINT}◆${RST} ${MUT}CLAUDE.md${RST}"; fi
+      chat_info "$p"
+      if ((CHATS)); then
+        ago "$CHAT_T"
+        if ((CHATS == 1)); then s+="   ${FAINT}↺${RST} ${MUT}1 chat · $AGO${RST}"
+        else s+="   ${FAINT}↺${RST} ${MUT}$CHATS chats · last $AGO${RST}"; fi
+      else
+        s+="   ${FAINT}↺ no chats yet${RST}"
+      fi
     fi
   fi
   strip_ansi "$s"
@@ -894,7 +970,7 @@ cleanup() {
 
 quit() {
   ui_leave
-  printf '\n  %s✻%s See you, %s.\n\n' "$ACC" "$RST" "$FIRSTNAME"
+  printf '\n  %s❯%s See you, %s.\n\n' "$ACC" "$RST" "$FIRSTNAME"
   exit 0
 }
 
@@ -1126,10 +1202,10 @@ pick_finder() {  # → PICKED
 on run argv
   try
     set startDir to (POSIX file (item 1 of argv)) as alias
-    set chosen to choose folder with prompt "Pick a project folder for Claude" default location startDir
+    set chosen to choose folder with prompt "Pick a project folder" default location startDir
   on error number n
     if n is -128 then return ""
-    set chosen to choose folder with prompt "Pick a project folder for Claude"
+    set chosen to choose folder with prompt "Pick a project folder"
   end try
   return POSIX path of chosen
 end run
@@ -1175,7 +1251,7 @@ new_project() {  # → PICKED
     root=${ROOTS[PL_PICK]}
   fi
   pretty "$root"
-  prompt_screen "New project" "Creates a folder in $PRETTY and opens Claude in it. Empty line = back."
+  prompt_screen "New project" "Creates a folder in $PRETTY and starts a chat in it. Empty line = back."
   read -e -r -p "  name $RL_ARROW " name
   name=${name#"${name%%[! ]*}"}; name=${name%"${name##*[! ]}"}
   if [ -z "$name" ]; then ui_enter; return 1; fi
@@ -1194,7 +1270,8 @@ new_project() {  # → PICKED
 pick_model() {
   local path=$1 i cur=0 id info
   if [ -z "$path" ]; then TOAST="Choose a project first"; return 1; fi
-  if [ "${2:-}" != cached ]; then check_server; fi
+  # Which models can be used depends on the folder's harness, so the list is read for that one.
+  if [ "${2:-}" != cached ]; then resolve_tool "$path"; TOOL=$WANT; check_server; fi
   if ((SERVER_UP == 0)); then TOAST="${WARN}$STATUS_TEXT${RST}"; return 1; fi
   resolve_model "$path"
   PL_LABEL=(); PL_INFO=()
@@ -1213,25 +1290,42 @@ pick_model() {
   TOAST="${GOOD}✓${RST} Saved for $DNAME"
 }
 
-pick_tool() {
-  local name disp i=0 cur=0
-  TOAST="${MUT}Asking oMLX which tools are installed…${RST}"; draw_menu; TOAST=""
+# The harness for one folder. oMLX says which ones it finds. One that is not installed is listed
+# with how it is installed, and cannot be chosen.
+pick_tool() {  # PATH
+  local path=$1 name disp state i=0 cur=0
+  local -a ok=()
+  if [ -z "$path" ]; then TOAST="Choose a project first"; return 1; fi
+  TOAST="${MUT}Asking oMLX which harnesses are installed…${RST}"; draw_menu; TOAST=""
+  resolve_tool "$path"
   PL_LABEL=(); PL_INFO=(); PL_VAL=()
-  while IFS='|' read -r name disp; do
+  while IFS='|' read -r name disp state; do
     [ -n "$name" ] || continue
-    case $name in claude_desktop|codex_app) continue ;; esac   # desktop apps, not per-folder tools
+    case $name in claude_desktop|codex_app|dsh) continue ;; esac   # desktop apps, not a chat in a folder
+    tool_info "$name"
     PL_LABEL+=("$disp"); PL_VAL+=("$name")
-    if [ "$name" = "$TOOL" ]; then PL_INFO+=("$name  ✓ current"); cur=$i; else PL_INFO+=("$name"); fi
+    if [ "$state" = installed ]; then
+      ok+=(1)
+      if [ "$name" = "$WANT" ]; then PL_INFO+=("$name  ✓ current"); cur=$i; else PL_INFO+=("$name"); fi
+    else
+      ok+=(0); PL_INFO+=("not installed${TI_HINT:+ · $TI_HINT}")
+    fi
     i=$((i+1))
-  done < <("$OMLX_CLI" launch list 2>/dev/null | sed -n -E 's/^ *([a-z_]+) +(.*) \(installed\)$/\1|\2/p')
-  if ((i == 0)); then TOAST="${WARN}oMLX reported no installed tools${RST}"; return 1; fi
-  PL_START=$cur
-  pick_list "Tool" "what oMLX starts in the folder · install codex or opencode and they show up here" "use" 0 || return 1
-  TOOL=${PL_VAL[PL_PICK]}
-  check_server
-  TOAST="${GOOD}✓${RST} ${MUT}Tool: ${TXT}${PL_LABEL[PL_PICK]}${RST}"
-  # The choice holds for this window either way. Say so when it will not be there next time.
-  set_config TOOL "$TOOL" || TOAST="${WARN}Tool: ${PL_LABEL[PL_PICK]}, for now. Could not save it in the config.${RST}"
+  done < <("$OMLX_CLI" launch list 2>/dev/null |
+           sed -n -E 's/^ +([a-z][a-z0-9_]*) +(.*) \((installed|not installed)\)$/\1|\2|\3/p')
+  if ((i == 0)); then TOAST="${WARN}oMLX listed no harnesses${RST}"; return 1; fi
+  dname "$path"; PL_START=$cur
+  pick_list "Harness" "for $DNAME · what oMLX starts in the folder" "use" 0 || return 1
+  name=${PL_VAL[PL_PICK]}
+  if [ "${ok[PL_PICK]}" != 1 ]; then
+    tool_info "$name"
+    TOAST="${WARN}${PL_LABEL[PL_PICK]} is not installed.${RST}${TI_HINT:+ ${MUT}Install: ${TXT}${TI_HINT}${RST}}"
+    return 1
+  fi
+  if ! "$HELPER" --harness "$path" "$name" 2>/dev/null; then TOAST="Cannot save the project's harness"; return 1; fi
+  USES_PATHS=("$path" "${USES_PATHS[@]}"); USES_IDS=("$name" "${USES_IDS[@]}")
+  DCACHE=(); DCACHE_P=()
+  TOAST="${GOOD}✓${RST} ${MUT}${PL_LABEL[PL_PICK]} for ${TXT}${DNAME}${RST}"
 }
 
 show_help() {
@@ -1251,7 +1345,7 @@ show_help() {
   hk "b"        "browse your project folders (type to filter)"
   hk "+"        "new project folder, optionally with git init"
   hk "f  x  u"  "pin to the top · remove from the list · undo"
-  hk "m  t"     "model for this project · tool for all projects"
+  hk "m  t"     "model · harness for this project"
   hk ",  g"      "default interface · open the quick window now"
   hk "q"        "quit"
   emit ""
@@ -1262,8 +1356,8 @@ show_help() {
   pretty "$RECENTS_FILE"; hk "history"  "$PRETTY"
   emit ""
   emit "  ${BOLD}${WHITE}From a shell${RST}"
-  hk "<folder>" "Claude-oMLX.command ~/Sites/my-app   starts right away"
-  hk "--last"   "Claude-oMLX.command --last          reopens the newest folder"
+  hk "<folder>" "oStar.command ~/Sites/my-app   starts right away"
+  hk "--last"   "oStar.command --last          reopens the newest folder"
   if ((roomy)); then
     emit ""
     emit "  ${FAINT}Tip: to close the window when you quit, set “When the shell exits” in${RST}"
@@ -1295,15 +1389,15 @@ launch_card() {  # DIR MODE NOTE [SESSION]
     emit ""
     trunc_end "$name" $(( COLS - 5 )); name=$TRUNC
     trunc_mid "$path" $(( COLS - 8 - ${#name} )); path=$TRUNC
-    (( ${#TOOL} + ${#m} + ${#modeword} + 15 <= COLS )) || fits=0
+    (( ${#RUN_NAME} + ${#m} + ${#modeword} + 15 <= COLS )) || fits=0
   else
-    emit "  ${ACC}✻${RST} ${BOLD}Claude × oMLX${RST}"
+    emit "  ${ACC}❯${RST}${BOLD}▮ oStar${RST}"
     emit ""
   fi
-  emit "  ${ACC}✻${RST} ${BOLD}${WHITE}${name}${RST}${path:+   ${DIM2}${path}${RST}}"
-  if ((fits)); then emit "    ${MUT}${TOOL}  ${FAINT}·${MUT}  ${m}  ${FAINT}·${MUT}  ${modeword}${RST}"
+  emit "  ${ACC}❯${RST} ${BOLD}${WHITE}${name}${RST}${path:+   ${DIM2}${path}${RST}}"
+  if ((fits)); then emit "    ${MUT}${RUN_NAME}  ${FAINT}·${MUT}  ${m}  ${FAINT}·${MUT}  ${modeword}${RST}"
   else
-    trunc_end "${TOOL}  ·  ${modeword}" $(( COLS - 5 )); emit "    ${MUT}${TRUNC}${RST}"
+    trunc_end "${RUN_NAME}  ·  ${modeword}" $(( COLS - 5 )); emit "    ${MUT}${TRUNC}${RST}"
     trunc_end "$m" $(( COLS - 5 )); emit "    ${MUT}${TRUNC}${RST}"
   fi
   [ -n "$3" ] && emit "    ${WARN}$3${RST}"
@@ -1328,13 +1422,21 @@ record_run() {  # EXITCODE, for the launch noted in RUN_DIR
 
 start_session() {  # DIR [new|continue|resume] [validated window selection] [session id to resume]
   local dir=$1 mode=${2:-new} note="" rc t0 preferred=${3:-} session=${4:-}
-  local -a args
+  local -a args words
   if [ ! -d "$dir" ] || [[ $dir != /* || $dir == *[[:cntrl:]]* ]]; then TOAST="Can't open that folder"; return 1; fi
+  # The model list is read for the harness that will run: the app's word, else the folder's own.
+  if [ -n "$NATIVE_TOOL" ]; then TOOL=$NATIVE_TOOL; else resolve_tool "$dir"; TOOL=$WANT; fi
   ui_leave
   if ! ensure_server; then
     any_key "to go back"
     return 1
   fi
+  # The window may have chosen another harness for the folder since the menu last looked.
+  if [ -z "$NATIVE_TOOL" ]; then
+    resolve_tool "$dir"
+    if [ "$WANT" != "$TOOL" ]; then TOOL=$WANT; check_server; fi
+  fi
+  tool_info "$TOOL"; RUN_NAME=$TI_NAME; RUN_CONT=$TI_CONT; RUN_RES=$TI_RES
   resolve_model "$dir"
   if [ -n "$preferred" ]; then MODEL=$preferred; model_info; fi
   if ((CAN_USE == 0)); then
@@ -1352,17 +1454,20 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   fi
   while :; do
     note=""
-    if [ "$mode" != new ] && [ "$TOOL" != claude ]; then note="Continue and resume require Claude Code"; mode=new; fi
-    dname "$dir"; ((EMBEDDED)) || set_title "✻ $DNAME"   # the chat's row in the app names the folder already
+    # A harness that has no such way begins a new chat, and says so.
+    if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
+    if [ "$mode" = resume ] && [ -z "$RUN_RES" ]; then note="$RUN_NAME has no list of earlier chats to open from here. This is a new chat."; mode=new; fi
+    dname "$dir"; ((EMBEDDED)) || set_title "❯ $DNAME"   # the chat's row in the app names the folder already
     [ "$mode" = resume ] || session=""
     launch_card "$dir" "$mode" "${note:-$MODELS_NOTE}" "$session"
     MODELS_NOTE=""
     args=(launch "$TOOL" --model "$MODEL")
+    # What follows "--" goes to the harness as it is. Its words come from the launcher's own list.
     case $mode in
-      continue) args+=(-- --continue) ;;
-      resume)   args+=(-- --resume); [ -n "$session" ] && args+=("$session") ;;
+      continue) read -r -a words <<< "$RUN_CONT"; args+=(-- "${words[@]}") ;;
+      resume)   read -r -a words <<< "$RUN_RES"; args+=(-- "${words[@]}"); [ -n "$session" ] && args+=("$session") ;;
     esac
-    session=""  # Resuming again from the end-of-session menu opens Claude Code's own list.
+    session=""  # Resuming again from the end-of-session menu opens the harness's own list.
     RUN_STAMP=$(date +%s); RUN_T0=$SECONDS; t0=$RUN_T0; RUN_DIR=$dir
     ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
@@ -1424,17 +1529,20 @@ after_session() {  # DIR EXITCODE SECONDS
   fmt_dur "$3"; dname "$dir"; term_size
   head="session ended · $DUR · $DNAME"
   n=$(( COLS - 10 - ${#head} )); ((n < 3)) && n=3; rule "$n"
-  printf '\n  %s──%s %s✻%s %s%s%s %s%s%s\n' "$FAINT" "$RST" "$ACC" "$RST" "$MUT" "$head" "$RST" "$FAINT" "$RULE" "$RST"
-  ((rc != 0)) && printf '  %s%s exited with code %s%s\n' "$WARN" "$TOOL" "$rc" "$RST"
-  build_keys "⏎|back to launcher" "a|again" "c|continue chat" "r|resume" "s|shell here" "o|finder" "e|editor" "q|quit"
+  printf '\n  %s──%s %s❯%s %s%s%s %s%s%s\n' "$FAINT" "$RST" "$ACC" "$RST" "$MUT" "$head" "$RST" "$FAINT" "$RULE" "$RST"
+  ((rc != 0)) && printf '  %s%s exited with code %s%s\n' "$WARN" "$RUN_NAME" "$rc" "$RST"
+  local -a keys=("⏎|back to launcher" "a|again")
+  [ -n "$RUN_CONT" ] && keys+=("c|continue chat")
+  [ -n "$RUN_RES" ] && keys+=("r|resume")
+  build_keys "${keys[@]}" "s|shell here" "o|finder" "e|editor" "q|quit"
   for ((n=0; n<${#KEYLINES[@]}; n++)); do printf '  %s\n' "${KEYLINES[n]}"; done
   while :; do
     read_key
     case $KEY in
       ENTER|ESC|LEFT|b|B) return 0 ;;
       a|A) AGAIN=new; return ;;
-      c|C) AGAIN=continue; return ;;
-      r|R) AGAIN=resume; return ;;
+      c|C) if [ -n "$RUN_CONT" ]; then AGAIN=continue; return; fi ;;
+      r|R) if [ -n "$RUN_RES" ]; then AGAIN=resume; return; fi ;;
       s|S) open_shell "$dir"; return 0 ;;
       o|O) open "$dir" ;;
       e|E) open_editor "$dir"; strip_ansi "$TOAST"; printf '  %s\n' "$STRIPPED"; TOAST="" ;;
@@ -1448,7 +1556,7 @@ open_shell() {  # DIR
   ui_leave
   dname "$dir"; pretty "$dir"
   set_title "$DNAME — shell"
-  printf '\n  %s✻%s Shell in %s%s%s — type %sexit%s to go back to the launcher.\n\n' \
+  printf '\n  %s❯%s Shell in %s%s%s — type %sexit%s to go back to the launcher.\n\n' \
     "$ACC" "$RST" "$BOLD" "$PRETTY" "$RST" "$KEYC" "$RST"
   trap ':' INT QUIT
   ( cd "$dir" && exec "${SHELL:-/bin/zsh}" -l )
@@ -1520,8 +1628,14 @@ menu_loop() {  # [PATH to select first]
         else TOAST="${MUT}Nothing here yet — ${KEYC}n${MUT} picks a folder in Finder, ${KEYC}b${MUT} browses your projects${RST}"; fi ;;
       [1-9])
         if ((KEY <= IT_N)); then SEL=$((KEY-1)); p=${IT_P[SEL]}; start_session "$p" new; back_to_menu "$p"; fi ;;
-      c|C) ((IT_N)) && { start_session "$p" continue; back_to_menu "$p"; } ;;
-      r|R) ((IT_N)) && { start_session "$p" resume; back_to_menu "$p"; } ;;
+      c|C) if ((IT_N)); then
+             if [ -n "$SEL_CONT" ]; then start_session "$p" continue; back_to_menu "$p"
+             else TOAST="${MUT}${SEL_NAME} cannot continue a chat from here${RST}"; fi
+           fi ;;
+      r|R) if ((IT_N)); then
+             if [ -n "$SEL_RES" ]; then start_session "$p" resume; back_to_menu "$p"
+             else TOAST="${MUT}${SEL_NAME} has no list of earlier chats to open from here${RST}"; fi
+           fi ;;
       s|S) ((IT_N)) && [ -d "$p" ] && { open_shell "$p"; back_to_menu "$p"; } ;;
       o|O) if ((IT_N)) && [ -d "$p" ]; then open "$p"; dname "$p"; TOAST="${MUT}Showing ${TXT}${DNAME}${MUT} in Finder${RST}"; fi ;;
       e|E) ((IT_N)) && [ -d "$p" ] && open_editor "$p" ;;
@@ -1540,7 +1654,7 @@ menu_loop() {  # [PATH to select first]
       m|M) pick_model "$p" ;;
       ,) set_interface ;;
       g|G) if open_app; then quit; else TOAST="Could not open window"; fi ;;
-      t|T) pick_tool ;;
+      t|T) pick_tool "$p" ;;
       '?'|h|H) show_help ;;
       q|Q|ESC) quit ;;
       *) dirty=0 ;;
@@ -1573,20 +1687,23 @@ resize_window() {
   fi
 }
 
-# The app's hand-off: --native <new|continue|resume> <folder> <model> [session]. It is checked whole,
+# The app's hand-off: --native <new|continue|resume> <folder> <model> <harness> [session]. It is checked whole,
 # before anything else happens, and what does not fit is refused rather than guessed at.
 # With OCL_EMBEDDED=1 in the environment the chat runs in the app's own window instead of Terminal:
 # nothing is resized or reopened, the script ends with the tool and with the tool's exit status, and
 # when nothing can be started it says why and ends with status 78 (a tool's own failure is never
 # mistaken for that), without waiting for a key.
 check_native() {
-  (( $# == 4 || $# == 5 )) || return 1
+  (( $# == 5 || $# == 6 )) || return 1
   case $2 in new|resume|continue) ;; *) return 1 ;; esac
   # An absolute folder. A model name that cannot be read as an option. Nothing unprintable.
   [[ $3 == /* && $3 != *[[:cntrl:]]* && $4 != -* && $4 != *[[:cntrl:]]* ]] || return 1
-  # The quick window may name one chat. Only a session id is passed on to Claude Code.
-  if (( $# == 5 )); then
-    [ "$2" = resume ] && [[ $5 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1
+  # The harness by oMLX's name for it, which is letters, digits and underscores. Not a desktop app.
+  [[ $5 =~ ^[a-z][a-z0-9_]*$ ]] || return 1
+  case $5 in claude_desktop|codex_app|dsh) return 1 ;; esac
+  # The quick window may name one chat. Only a session id is passed on, and only to Claude Code.
+  if (( $# == 6 )); then
+    [ "$2" = resume ] && [ "$5" = claude ] && [[ $6 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1
   fi
 }
 
@@ -1595,7 +1712,7 @@ main() {
     -h|--help) usage; exit 0 ;;
     -v|--version) echo "$APP_TITLE launcher $VERSION"; exit 0 ;;
     --native)
-      check_native "$@" || { echo "Claude-oMLX.command: --native arguments refused" >&2; exit 2; }
+      check_native "$@" || { echo "oStar.command: --native arguments refused" >&2; exit 2; }
       # The app's word to this script. The tool, and what the tool starts, has no use for it.
       if [ "${OCL_EMBEDDED:-}" = 1 ]; then EMBEDDED=1; unset OCL_EMBEDDED; fi ;;
   esac
@@ -1627,7 +1744,8 @@ main() {
     "Install oMLX in /Applications, or point OMLX_CLI in $CONFIG_FILE at it."
   local target=""
   if [ "${1:-}" = --native ]; then
-    if ! start_session "$3" "$2" "$4" "${5:-}" && [ -n "$TOAST" ]; then
+    NATIVE_TOOL=$5
+    if ! start_session "$3" "$2" "$4" "${6:-}" && [ -n "$TOAST" ]; then
       # Nothing was started and nothing said why yet. Say it before the window goes back to the app.
       printf '\n  %s%s%s\n' "$WARN" "$TOAST" "$RST"; any_key "to go back"
       TOAST=""

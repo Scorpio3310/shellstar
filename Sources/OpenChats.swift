@@ -75,8 +75,8 @@ final class OpenChats {
     /// Opens a chat and shows it. Its process starts when the window has placed the terminal, or after
     /// a moment when the window never does.
     @discardableResult
-    func open(_ launch: ChatLaunch, mode: ChatMode, model: String) -> OpenChat {
-        let chat = OpenChat(launch, mode: mode, model: model, font: font, theme: theme)
+    func open(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard) -> OpenChat {
+        let chat = OpenChat(launch, mode: mode, model: model, tool: tool, font: font, theme: theme)
         add(chat)
         show(chat, focus: true)
         startSoon(chat)
@@ -104,9 +104,9 @@ final class OpenChats {
         }
     }
     /// Runs an ended chat again in the same row and the same place in the window.
-    func restart(_ chat: OpenChat, _ launch: ChatLaunch, mode: ChatMode, model: String) {
+    func restart(_ chat: OpenChat, _ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard) {
         settle(chat)
-        end(chat.restart(launch, mode: mode, model: model, font: font, theme: theme))
+        end(chat.restart(launch, mode: mode, model: model, tool: tool, font: font, theme: theme))
         show(chat, focus: true)
         startSoon(chat)
     }

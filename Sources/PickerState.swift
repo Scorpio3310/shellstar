@@ -41,8 +41,22 @@ struct Services: Sendable {
     var speeds: @Sendable () -> [String: Speed] = { Usage.speeds() }
     /// Each model's speed in the hours that just passed.
     var recent: @Sendable () -> [String: Speed] = { Usage.recent() }
+    /// How fast each model works at this moment, from oMLX itself. Nil when it does not say.
+    var pace: @Sendable () async -> [String: Pace]? = { await Catalog.pace() }
     /// What Claude Code's records say about the chat whose shell this is. Nil when it does not run there.
     var session: @Sendable (ProcessEntry) -> ChatFacts? = { LiveSession.facts(of: $0) }
+    /// The harnesses oMLX lists and whether it finds each, asked with this command line. Nil when it cannot say.
+    /// Whether oMLX's own tool is where it is looked for.
+    var present: @Sendable (_ cli: String) -> Bool = { fm.isExecutableFile(atPath: $0) }
+    /// Which version a harness's own program says it is. The command line is whole, shell included.
+    var version: @Sendable (_ command: [String], _ environment: [String: String]) async -> String? = {
+        await Harness.version($0, environment: $1)
+    }
+    /// The newest version of a package, as the registry says. Nil when it does not say.
+    var newest: @Sendable (_ package: String) async -> String? = { await HarnessRegistry.newest(of: $0) }
+    var harnesses: @Sendable (_ command: [String], _ environment: [String: String]) async -> [Harness]? = {
+        await Harness.list($0, environment: $1)
+    }
 }
 
 /// A change to a model that this window asked for and has not seen the end of.
@@ -96,8 +110,10 @@ final class PickerState {
     var projects: [Project] = []
     var saved: [String:String] = [:]
     var catalog = Catalog(state: .checking)
+    /// The harness per folder, as saved. A project without one uses the config's.
+    var uses: [String: String] = [:]
     var path = "" {
-        didSet { if path != oldValue { loadChats(); inspect() } }
+        didSet { if path != oldValue { fit(); loadChats(); inspect(); versionSoon() } }
     }
     var chats: [Chat] = []
     var highlightedChat = ""
@@ -145,7 +161,32 @@ final class PickerState {
         didSet { if modelSearch != oldValue && screen == .models { filterChanged() } }
     }
     var modelSearching = false
-    var tool = "claude"
+    /// The harness of a project that has none of its own: `TOOL` in the config.
+    var fallbackTool = Harness.standard
+    /// What oMLX lists, and whether it finds each. Nil until it has been asked, and when it cannot say.
+    private(set) var listed: [Harness]?
+    private var surveying = false
+    /// A harness that was asked for and is not installed. The window says how it is installed.
+    private(set) var installRequest: Harness?
+    /// oMLX's own tool is not where it is looked for, so oMLX is most likely not installed.
+    private(set) var absent = false
+    /// Whether the registry is asked which version of a harness is the newest.
+    private(set) var updateChecks = true
+    private var checkSaves = 0
+    /// The version each harness's own program says it is, read when a project that uses it is shown.
+    private(set) var installedVersions: [String: String] = [:]
+    /// The newest version of each, as the registry last said.
+    private(set) var newestVersions: [String: String] = [:]
+    /// When each was last read and asked, so that neither happens more often than it is worth.
+    @ObservationIgnored private var versionRead: [String: Date] = [:]
+    @ObservationIgnored private var newestAsked: [String: Int] = [:]
+    @ObservationIgnored private var checking: Set<String> = []
+    /// The harness that an update was asked for, until the person has said yes or no.
+    private(set) var updateRequest: Harness?
+    /// Update runs that have ended and whose result has been looked at.
+    @ObservationIgnored private var settledUpdates: Set<OpenChat.ID> = []
+    /// The window is in use: only then does it ask anything of a harness or a registry by itself.
+    private var began = false
     var fallback = ""
     var starting = false
     /// Health checks in a row that timed out while the last known state was kept.
@@ -189,10 +230,26 @@ final class PickerState {
     var recent: [String: Speed] = [:]
     /// What Claude Code's records say about each open chat that was looked at.
     var chatFacts: [OpenChat.ID: ChatFacts] = [:]
+    /// How fast each model works at this moment. Empty while none does, and while nobody looks.
+    private(set) var pace: [String: Pace] = [:]
+    private var following = false
+    /// Answers in a row in which oMLX did not say.
+    private var silent = 0
     private var observing = false
     private var observed = 0
 
     var selected: Project? { projects.first { $0.path == path } }
+    /// The selected project's harness, by oMLX's name for it.
+    var tool: String { uses[path] ?? fallbackTool }
+    var harness: Harness { harness(tool) }
+    /// What is known about a harness: what the launcher knows of it, and whether oMLX found it.
+    func harness(_ id: String) -> Harness { listed?.first { $0.id == id } ?? Harness.named(id) }
+    func harness(in folder: String) -> Harness { harness(uses[folder] ?? fallbackTool) }
+    /// The harnesses to choose from. The project's own is among them even when oMLX does not list it.
+    var harnesses: [Harness] {
+        let all = listed ?? Harness.known
+        return all.contains { $0.id == tool } ? all : [harness] + all
+    }
     var modelID: String { saved[path] ?? fallback }
     var chosen: Model? { catalog.model(modelID) }
     var filter: String { search.trimmingCharacters(in: .whitespaces) }
@@ -223,7 +280,19 @@ final class PickerState {
     }
 
     func begin() {
+        began = true
         reload()
+        Task {
+            await survey()
+            await checkVersion()
+        }
+        // A window that stays open for days still learns of a newer harness.
+        Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+                if attended { await checkVersion() }
+            }
+        }
         Task {
             while !Task.isCancelled {
                 // A window that is closed while the app waits in the menu bar asks oMLX nothing.
@@ -238,7 +307,16 @@ final class PickerState {
         Task {
             while !Task.isCancelled {
                 await observe()
+                await settleUpdates()
+                await noticeInstall()
                 try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        // Its speeds are of this moment while a model works, so oMLX is asked for them every second then.
+        Task {
+            while !Task.isCancelled {
+                await follow()
+                try? await Task.sleep(for: followEvery)
             }
         }
     }
@@ -274,7 +352,15 @@ final class PickerState {
         }
         if barSaves == 0 { statusBar = store.statusBar }
         if menuSaves == 0 { menuBar = store.menuBar }
-        tool = config["TOOL"] ?? "claude"
+        uses = store.harnesses()
+        fallbackTool = store.tool
+        fit()
+        if checkSaves == 0 { updateChecks = store.harnessUpdates }
+        // What the registry said before the app was last quit still holds for the rest of its day.
+        for (id, seen) in store.newestVersions() where (newestAsked[id] ?? 0) < seen.asked {
+            newestVersions[id] = seen.version
+            newestAsked[id] = seen.asked
+        }
         fallback = config["MODEL"] ?? ""
         editor = services.editor(config["EDITOR_APP"])
         if selected == nil {
@@ -302,7 +388,7 @@ final class PickerState {
         loading?.cancel()
         let target = path, source = chatSource
         if chatsPath != target { chats = []; chatsPath = target }
-        guard tool == "claude", !target.isEmpty else { chats = []; return }
+        guard harness.keepsTranscripts, !target.isEmpty else { chats = []; return }
         loading = Task { [weak self] in
             let found = await Task.detached(priority: .userInitiated) { source(target) }.value
             guard let self, !Task.isCancelled, self.path == target else { return }
@@ -351,11 +437,13 @@ final class PickerState {
     /// Looks up what the shown chat's newest reply says, and how fast oMLX has been in the last hours.
     /// Nothing is read while no running chat shows the line. The reading happens away from the main thread.
     func observe() async {
-        guard statusBar, attended, !observing, let chat = terminals.shown, !chat.over, let leader = chat.process else { return }
+        guard statusBar, attended, !observing, let chat = terminals.shown, !chat.over, chat.mode != .update,
+              let leader = chat.process else { return }
         observing = true
         defer { observing = false }
-        let services = services, id = chat.id
-        let found = await Task.detached { services.session(leader) }.value
+        let services = services, id = chat.id, kept = chat.harness.keepsTranscripts
+        // Only Claude Code leaves records to read. The other harnesses show what oMLX measures.
+        let found = kept ? await Task.detached { services.session(leader) }.value : nil
         // The chat may have been closed or started again while the files were read.
         guard terminals.chats.contains(where: { $0.id == id }), chat.process == leader else { return }
         let changed = chatFacts[id] != found
@@ -366,10 +454,29 @@ final class PickerState {
         let speeds = await Task.detached { services.recent() }.value
         if recent != speeds { recent = speeds }
     }
+    /// Asks oMLX how fast its models are right now, for the line under the shown chat. Nothing is
+    /// asked while no running chat shows the line, and what was known then is dropped: it is old at once.
+    func follow() async {
+        guard statusBar, attended, catalog.state == .ready, let chat = terminals.shown, !chat.over, chat.mode != .update else {
+            if !pace.isEmpty { pace = [:] }
+            return
+        }
+        guard !following else { return }
+        following = true
+        defer { following = false }
+        let found = await services.pace()
+        silent = found == nil ? silent + 1 : 0
+        if pace != found ?? [:] { pace = found ?? [:] }
+    }
+    /// The wait before oMLX is asked again: a second while a model works, since its speed changes
+    /// that fast. An oMLX that keeps saying nothing, as one from before it had this answer, is asked less often.
+    var followEvery: Duration { !pace.isEmpty ? .seconds(1) : silent >= 5 ? .seconds(10) : .seconds(2) }
     /// The facts under a chat's terminal. Empty when the line is turned off or the chat has ended.
     func status(of chat: OpenChat) -> [StatusItem] {
-        guard statusBar, !chat.over else { return [] }
-        return StatusItem.line(launched: chat.model, facts: chatFacts[chat.id], catalog: catalog, recent: recent, typical: speeds)
+        // An update run is no conversation: no model answers in it.
+        guard statusBar, !chat.over, chat.mode != .update else { return [] }
+        return StatusItem.line(launched: chat.model, facts: chatFacts[chat.id], catalog: catalog, live: pace,
+                               recent: recent, typical: speeds)
     }
     /// One request at a time. A second caller waits for the answer that is already on its way.
     func refresh() async {
@@ -395,7 +502,8 @@ final class PickerState {
             starting = false
             if notice == catalog.message { notice = "" }
         }
-        catalog = result
+        // The answer may be for the harness of a project that was selected when it was asked for.
+        catalog = result.adapted(to: tool)
         for model in result.models where model.loading {
             loadStarts[model.id] = model.since ?? loadStarts[model.id] ?? Date()
         }
@@ -562,6 +670,180 @@ final class PickerState {
             }
         }
     }
+    /// The model list says which models the selected project's harness takes. Another project, or
+    /// another harness for this one, reads the same answer from oMLX again.
+    private func fit() {
+        guard catalog.tool != tool else { return }
+        catalog = catalog.adapted(to: tool)
+    }
+    /// Asks oMLX which harnesses it finds. What is installed depends on the `PATH`, and a chat gets
+    /// its `PATH` from the account's shell, so that shell is what asks.
+    /// Where oMLX's own command-line tool is looked for.
+    private var omlxTool: String {
+        env["OCL_OMLX_CLI"] ?? store.config["OMLX_CLI"] ?? "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
+    }
+    /// oMLX may be installed while the window is open, as the first start suggests. Once its tool is
+    /// there it is asked what it finds, without a reload.
+    func noticeInstall() async {
+        guard absent, attended, services.present(omlxTool) else { return }
+        await survey()
+    }
+    func survey() async {
+        guard !surveying else { return }
+        surveying = true
+        defer { surveying = false }
+        let cli = omlxTool
+        let command = [setup.shell.path] + setup.shell.arguments([cli, "launch", "list"])
+        var values = ChatEnvironment.make(setup.environment, version: setup.release)
+        values["OCL_EMBEDDED"] = nil
+        let found = await services.harnesses(command, values)
+        if listed != found { listed = found }
+        let gone = found == nil && !services.present(cli)
+        if absent != gone { absent = gone }
+        if let asked = installRequest, harness(asked.id).installed { installRequest = nil }
+    }
+    func pickHarness(_ id: String) {
+        guard selected != nil, Harness.valid(id), id != tool else { return }
+        let choice = harness(id)
+        guard choice.installed else { installRequest = choice; return }
+        let target = path
+        enqueue { [self] in
+            do {
+                try await save { try $0.assign(target, harness: id) }
+                uses[target] = id
+                guard path == target else { return }
+                fit()
+                loadChats()
+                versionSoon()
+                if notice.hasSuffix(Self.unfit) { notice = "" }
+            } catch { notice = explain(error, "Could not save this harness.") }
+        }
+    }
+    /// The harness for every project that has none of its own. One that is not installed is not
+    /// taken: the window says how it is installed instead.
+    func setDefaultHarness(_ id: String) {
+        guard Harness.valid(id), id != fallbackTool else { return }
+        let choice = harness(id)
+        guard choice.installed else { installRequest = choice; return }
+        let previous = fallbackTool
+        fallbackTool = id
+        enqueue { [self] in
+            do {
+                try await save { try $0.setTool(id) }
+                settingsNotice = ""
+                // The shown project may be one that follows it.
+                fit()
+                loadChats()
+                if notice.hasSuffix(Self.unfit) { notice = "" }
+            } catch {
+                fallbackTool = previous
+                notice = explain(error, "Could not save this harness.")
+                settingsNotice = notice
+            }
+        }
+    }
+    // MARK: Versions and updates
+
+    /// What the shown project's harness could be updated to. Nil while it is the newest, or while
+    /// either version is not known.
+    var upgrade: Upgrade? {
+        let harness = harness
+        guard updateChecks, selected != nil, harness.installed, !harness.update.isEmpty,
+              let installed = installedVersions[harness.id], let newest = newestVersions[harness.id],
+              HarnessVersion.newer(newest, than: installed) else { return nil }
+        return Upgrade(harness: harness, installed: installed, newest: newest)
+    }
+    private func versionSoon() {
+        if began { Task { await checkVersion() } }
+    }
+    /// Reads which version a harness is and asks the registry which is the newest: the first at most
+    /// every six hours, the second once a day. Without `asked` it is the shown project's harness.
+    /// `fresh` reads the version again now, as after an update.
+    func checkVersion(of asked: Harness? = nil, fresh: Bool = false, now: Date = Date()) async {
+        guard asked != nil || selected != nil else { return }
+        let harness = asked ?? harness, id = harness.id
+        guard harness.installed, let program = harness.update.first, !checking.contains(id) else { return }
+        checking.insert(id)
+        defer { checking.remove(id) }
+        if fresh || versionRead[id].map({ now.timeIntervalSince($0) >= 6 * 3600 }) ?? true {
+            versionRead[id] = now
+            let command = [setup.shell.path] + setup.shell.arguments([program, "--version"])
+            var values = ChatEnvironment.make(setup.environment, version: setup.release)
+            values["OCL_EMBEDDED"] = nil
+            let found = await services.version(command, values)
+            if installedVersions[id] != found { installedVersions[id] = found }
+        }
+        let stamp = Int(now.timeIntervalSince1970)
+        guard updateChecks, !harness.package.isEmpty, installedVersions[id] != nil,
+              stamp - (newestAsked[id] ?? 0) >= 24 * 3600 else { return }
+        newestAsked[id] = stamp
+        guard let newest = await services.newest(harness.package) else {
+            // No answer, as without a network. Ask again in half an hour, not in a day.
+            newestAsked[id] = stamp - 24 * 3600 + 1800
+            return
+        }
+        if newestVersions[id] != newest { newestVersions[id] = newest }
+        try? await save { try $0.note(newest: newest, of: id, at: stamp) }
+    }
+    func setUpdateChecks(_ on: Bool) {
+        let previous = updateChecks
+        guard on != previous else { return }
+        updateChecks = on
+        checkSaves += 1
+        enqueue { [self] in
+            defer { checkSaves -= 1 }
+            do { try await save { try $0.setHarnessUpdates(on) }; settingsNotice = "" }
+            catch {
+                updateChecks = previous
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+        if on { versionSoon() }
+    }
+    /// Asks whether the shown project's harness is to be updated. Nothing runs before the answer.
+    func requestUpdate() {
+        let harness = harness
+        guard selected != nil, terminals.shown == nil, harness.installed, !harness.update.isEmpty, !launching else { return }
+        updateRequest = harness
+    }
+    func cancelUpdate() { updateRequest = nil }
+    /// Runs the harness's own update command in the window, listed under the shown project.
+    func confirmUpdate() {
+        guard let harness = updateRequest else { return }
+        updateRequest = nil
+        guard let project = selected, available(project.path) else { notice = LauncherError.missing.rawValue; return }
+        do {
+            let launch = try ChatLaunch.update(harness, path: project.path, setup: setup)
+            notice = ""
+            terminals.open(launch, mode: .update, model: "", tool: harness.id)
+        } catch { notice = error.localizedDescription }
+    }
+    /// An update run that has ended may have changed what is installed and which version it is, so
+    /// both are asked again.
+    func settleUpdates() async {
+        let ended = terminals.chats.filter { $0.mode == .update && $0.over && !settledUpdates.contains($0.id) }
+        settledUpdates.formIntersection(Set(terminals.chats.map(\.id)))
+        guard !ended.isEmpty else { return }
+        for chat in ended { settledUpdates.insert(chat.id) }
+        await survey()
+        for id in Set(ended.map(\.harness.id)) { await checkVersion(of: harness(id), fresh: true) }
+    }
+    /// Says how a harness is installed.
+    func showInstall(_ harness: Harness) {
+        guard !harness.installed else { return }
+        installRequest = harness
+    }
+    /// What a chat needs before a folder is chosen: oMLX, a harness, a model.
+    var requirements: [Requirement] {
+        Requirement.list(catalog: catalog, starting: starting, absent: absent, listed: listed, standard: harness(fallbackTool))
+    }
+    /// The end of what a notice says when the harness has no such way to start.
+    private static let unfit = "from the launcher."
+    /// The install sheet is put away. Whoever read it may have installed the harness meanwhile.
+    func dismissInstall() {
+        installRequest = nil
+        Task { await survey() }
+    }
     func pickModel(_ id: String) {
         guard let model = catalog.models.first(where: { $0.id == id }), !model.blocked else { return }
         assign(model)
@@ -599,6 +881,12 @@ final class PickerState {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
+        let harness = harness
+        guard harness.installed else { installRequest = harness; return }
+        guard let kind = ChatMode(rawValue: mode), harness.arguments(kind, session: chat) != nil else {
+            notice = "\(harness.name) cannot \(mode) a chat \(Self.unfit)"
+            return
+        }
         guard catalog.state == .ready else { notice = catalog.message; Task { await refresh() }; return }
         guard let model = chosen, !model.blocked else {
             let gone = !modelID.isEmpty
@@ -611,7 +899,7 @@ final class PickerState {
             return
         }
         guard chat.map({ UUID(uuidString: $0) != nil }) ?? true else { notice = LauncherError.invalid.rawValue; return }
-        let args = ["--native", mode, project.path, model.id] + (chat.map { [$0] } ?? [])
+        let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
         launching = true
         enqueue { [self] in
             defer { launching = false }
@@ -621,8 +909,8 @@ final class PickerState {
                 return
             }
             do {
-                if chatPlace == .window, let mode = ChatMode(rawValue: mode) {
-                    try open(mode, in: project.path, model: model.id, session: chat, replacing: replacing)
+                if chatPlace == .window {
+                    try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, replacing: replacing)
                 } else {
                     try await handoff(args)
                     leave()
@@ -661,7 +949,7 @@ final class PickerState {
         guard !starting else { return }
         starting = true
         let process = Process()
-        let cli = env["OCL_OMLX_CLI"] ?? store.config["OMLX_CLI"] ?? "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
+        let cli = omlxTool
         process.executableURL = URL(fileURLWithPath: cli)
         process.arguments = ["start"]
         process.standardInput = FileHandle.nullDevice
@@ -846,14 +1134,14 @@ final class PickerState {
     // MARK: Open chats
 
     /// Starts a chat in the window, in the place of `replacing` when that chat has ended and is still open.
-    private func open(_ mode: ChatMode, in path: String, model: String, session: String?, replacing: OpenChat?) throws {
-        let launch = try ChatLaunch.make(mode: mode, path: path, model: model, session: session, setup: setup)
+    private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, replacing: OpenChat?) throws {
+        let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, setup: setup)
         notice = ""
         if let replacing, replacing.over, terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
-            terminals.restart(replacing, launch, mode: mode, model: model)
+            terminals.restart(replacing, launch, mode: mode, model: model, tool: tool)
         } else {
-            terminals.open(launch, mode: mode, model: model)
+            terminals.open(launch, mode: mode, model: model, tool: tool)
         }
     }
     /// Shows an open chat in the detail area. Its project becomes the selected one, as far as it is still listed.
@@ -974,8 +1262,11 @@ final class PickerState {
         let usable = present && available(target) && catalog.state == .ready && !launching
         switch command {
         case .newChat: return usable
-        case .continueChat, .resume: return usable && tool == "claude"
+        // What the project's harness can be asked for. A chat's project is the one that would start.
+        case .continueChat: return usable && !harness(in: target).continues.isEmpty
+        case .resume: return usable && !harness(in: target).resumes.isEmpty
         case .changeModel, .pin, .remove: return selected != nil && chat == nil
+        case .updateHarness: return selected != nil && chat == nil && harness.installed && !harness.update.isEmpty && !launching
         case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
         case .showInFinder: return present && available(target)
         case .editor: return present && available(target) && editor != nil
@@ -998,13 +1289,13 @@ final class PickerState {
     }
     func title(_ command: Command) -> String {
         switch command {
-        case .newChat where tool != "claude": "Launch \(tool)"
         case .pin where selected?.pinned == true: "Unpin"
         case .load where chosen?.loaded == true: "Unload Model"
         case .editor: editor.map { "Open in " + Editor.name($0) } ?? command.title
         case .sidebar where columns == .detailOnly: "Show Sidebar"
         case .statusBar where !statusBar: "Show Status Bar"
         case .close where terminals.shown != nil: "Close Chat"
+        case .updateHarness where selected != nil: "Update \(harness.name)…"
         default: command.title
         }
     }
@@ -1016,10 +1307,12 @@ final class PickerState {
         switch command {
         case .newChat: launch("new")
         case .continueChat: launch("continue")
-        case .resume: show(.chats)
+        // Claude Code's chats are listed here. Another harness shows its own list, in a chat.
+        case .resume: if harness.keepsTranscripts { show(.chats) } else { launch("resume") }
         case .openFolder: chooseFolder()
         case .terminal: openTerminal()
         case .changeModel: show(.models)
+        case .updateHarness: requestUpdate()
         case .load: if let chosen { toggleLoaded(chosen.id) }
         case .pin: if let selected { edit(selected, remove: false) }
         case .showInFinder: if let selected { reveal(selected) }
@@ -1028,7 +1321,7 @@ final class PickerState {
         case .find: if chat != nil { terminals.find() } else { find() }
         case .sidebar: withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
         case .statusBar: setStatusBar(!statusBar)
-        case .reload: reload(); Task { await refresh() }
+        case .reload: reload(); Task { await refresh() }; Task { await survey() }
         case .settings: openSettings()
         case .close: if let chat { requestClose(chat) } else { closeWindow() }
         case .biggerText: setFontSize(terminals.fontSize + 1)

@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 mkdir -p build
 # Info.plist holds the version. The Terminal menu repeats it so that it also runs outside the app.
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
-grep -q "^VERSION=\"$version\"$" Claude-oMLX.command || { echo "Claude-oMLX.command is not version $version" >&2; exit 1; }
+grep -q "^VERSION=\"$version\"$" oStar.command || { echo "oStar.command is not version $version" >&2; exit 1; }
 # The icon is compiled from AppIcon.icon, the Icon Composer document. Only Xcode has the compiler.
 actool=$(xcrun --find actool 2>/dev/null) || {
     echo "actool not found, so the app icon cannot be compiled." >&2
@@ -15,12 +15,12 @@ actool=$(xcrun --find actool 2>/dev/null) || {
 }
 work=$(mktemp -d "$PWD/build/compile.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-app="$work/Claude-oMLX-$version.app"
+app="$work/oStar-$version.app"
 resources="$app/Contents/Resources"
 mkdir -p "$resources" "$app/Contents/MacOS"
 export CLANG_MODULE_CACHE_PATH="$PWD/build/ModuleCache"
 export SWIFT_MODULECACHE_PATH="$CLANG_MODULE_CACHE_PATH"
-/bin/bash -n Claude-oMLX.command
+/bin/bash -n oStar.command
 # The built-in terminal is SwiftTerm, built once into build/TerminalKit and linked statically.
 source TerminalKit/build.sh
 terminal_kit
@@ -43,8 +43,8 @@ for key in CFBundleIconFile CFBundleIconName; do
     [[ "$(/usr/libexec/PlistBuddy -c "Print :$key" "$work/icon.plist")" == "$(/usr/libexec/PlistBuddy -c "Print :$key" Info.plist)" ]] \
         || { echo "Info.plist: $key is not what the compiled icon needs" >&2; exit 1; }
 done
-cp Claude-oMLX.command "$resources/"
-chmod +x "$resources/Claude-oMLX.command"
+cp oStar.command "$resources/"
+chmod +x "$resources/oStar.command"
 # The MIT licence asks that its notice travels with every copy. The app carries the text of the
 # SwiftTerm that was built, and THIRD-PARTY-NOTICES.md has to say the same.
 if grep -vxFf THIRD-PARTY-NOTICES.md "$TERMINAL_KIT_LICENSE" | grep -q .; then
@@ -63,7 +63,7 @@ if [[ "${OCL_SIGN_TIMESTAMP:-}" == 1 ]]; then stamp=(--timestamp); fi
 plutil -lint Launcher.entitlements > /dev/null
 codesign --force --sign "${OCL_SIGN_IDENTITY:--}" --options runtime "${stamp[@]}" --entitlements Launcher.entitlements "$app"
 codesign --verify --strict "$app"
-dest="$PWD/build/Claude-oMLX-$version.app"
+dest="$PWD/build/oStar-$version.app"
 if [[ -e "$dest" ]]; then mv "$dest" "$work/previous.app"; fi
 mv "$app" "$dest" || { mv "$work/previous.app" "$dest"; exit 1; }
 echo "Built $dest"

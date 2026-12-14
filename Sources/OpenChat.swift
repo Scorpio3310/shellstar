@@ -17,6 +17,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     let folder: String
     let name: String
     private(set) var model: String
+    /// The harness that runs in it, by oMLX's name for it.
+    private(set) var tool: String
+    var harness: Harness { Harness.named(tool) }
     private(set) var mode: ChatMode
     private(set) var phase = Phase.starting
     /// What the program called its terminal (OSC 0 and 2), cleaned up. Empty until it does.
@@ -28,7 +31,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
     /// with the chat when the chat ends, for the next run in the same row.
     var keepsAwake = false
-    /// What the program says it is doing, when it says so. Claude Code does.
+    /// What the program says it is doing, when it says so. Claude Code does. The others ring the
+    /// bell or post a notification when they want the person, and say nothing in between.
     private(set) var activity: ChatActivity?
     /// Why nothing could be started, when nothing could.
     private(set) var failure = ""
@@ -51,23 +55,24 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var ended: (OpenChat) -> Void = { _ in }
     @ObservationIgnored var bell: (LocalProcessTerminalView) -> Void = { $0.playDefaultBell() }
 
-    private init(folder: String, launch: ChatLaunch?, mode: ChatMode, model: String, font: NSFont, theme: TerminalTheme) {
+    private init(folder: String, launch: ChatLaunch?, mode: ChatMode, model: String, tool: String, font: NSFont, theme: TerminalTheme) {
         self.folder = folder
         name = Project(path: folder).name
         self.model = model
+        self.tool = tool
         self.mode = mode
         self.launch = launch
         view = OpenChat.makeView(font: font)
         adopt(view, theme: theme)
     }
-    convenience init(_ launch: ChatLaunch, mode: ChatMode, model: String, font: NSFont, theme: TerminalTheme) {
-        self.init(folder: launch.directory, launch: launch, mode: mode, model: model, font: font, theme: theme)
+    convenience init(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, font: NSFont, theme: TerminalTheme) {
+        self.init(folder: launch.directory, launch: launch, mode: mode, model: model, tool: tool, font: font, theme: theme)
     }
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
-    static func still(folder: String, model: String, mode: ChatMode = .new, phase: Phase, title: String = "",
+    static func still(folder: String, model: String, tool: String = Harness.standard, mode: ChatMode = .new, phase: Phase, title: String = "",
                       attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil) -> OpenChat {
-        let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, font: TerminalFont.font(TerminalFont.standard), theme: .light)
+        let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, tool: tool, font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
         chat.title = TerminalText.plain(title)
         chat.attention = attention
@@ -81,21 +86,36 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var running: Bool { phase == .running }
     var over: Bool { if case .ended = phase { true } else { false } }
     /// The second line of the chat's row. A chat that waits says what it waits for.
-    var subtitle: String { attention ? (call ?? ChatCall()).line : title.isEmpty ? mode.label : title }
+    var subtitle: String {
+        if attention { return (call ?? ChatCall().said(of: harness.name)).line }
+        if !title.isEmpty { return title }
+        return mode == .update ? (over ? "\(harness.name) update" : "Updating \(harness.name)") : mode.label
+    }
     /// What the bar under an ended chat says.
     var outcome: String {
         guard case .ended(let code) = phase else { return "" }
         if !failure.isEmpty { return failure }
+        if mode == .update {
+            switch code {
+            case 0: return "\(harness.name) update finished"
+            // The shell found no such program, or was not allowed to run it.
+            case let code? where [126, 127].contains(code): return "The update could not be started (code \(code))"
+            case let code?: return "The update ended with an error (code \(code))"
+            case nil: return "The update was stopped"
+            }
+        }
         switch code {
         case 0: return "Chat ended"
         // The launcher script started nothing, and has said why in the terminal.
         case OpenChat.unstarted: return "The chat could not be started"
         // The shell found nothing to run, or was not allowed to run it.
         case let code? where [126, 127].contains(code): return "The chat could not be started (code \(code))"
-        case let code?: return "Claude Code quit with an error (code \(code))"
+        case let code?: return "\(harness.name) quit with an error (code \(code))"
         case nil: return "Chat ended by a signal"
         }
     }
+    /// What runs in it, for a tooltip: the model, or for an update run the harness.
+    var about: String { model.isEmpty ? harness.name : model }
     var status: String {
         attention ? "Needs attention" : over ? "Ended" : phase == .starting ? "Starting"
             : activity == .working ? "Working" : "Running"
@@ -162,11 +182,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
 
     /// Starts the chat again in the same place, with a new terminal. Returns what the run before
     /// left behind, for the caller to end.
-    func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, font: NSFont, theme: TerminalTheme) -> Retired {
+    func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, font: NSFont, theme: TerminalTheme) -> Retired {
         let old = discard()
         self.launch = launch
         self.mode = mode
         self.model = model
+        self.tool = tool
         title = ""
         failure = ""
         attention = false
@@ -218,7 +239,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         view.send([0x0A])
         return true
     }
-    private func signal(_ call: ChatCall = ChatCall()) { signalled(self, call) }
+    /// The words are Claude Code's until here, where the chat knows which program it runs.
+    private func signal(_ call: ChatCall = ChatCall()) { signalled(self, call.said(of: harness.name)) }
 
     // MARK: LocalProcessTerminalViewDelegate. SwiftTerm calls these on the main actor.
 

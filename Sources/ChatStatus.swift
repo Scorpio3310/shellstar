@@ -106,6 +106,8 @@ struct StatusItem: Identifiable, Equatable {
     let text: String
     /// What the number is, for whoever rests the pointer on it or has it read out.
     let help: String
+    /// The number is of this moment and changes from one second to the next.
+    var live = false
     var id: Kind { kind }
     var symbol: String {
         switch kind {
@@ -120,9 +122,10 @@ struct StatusItem: Identifiable, Equatable {
 
     /// The line for a chat, most telling fact first, so that a narrow window drops from the end.
     /// `launched` is the model the chat was started with. A reply names the model that answered,
-    /// which is another one after `/model`. `recent` holds the speeds of the last hours, `typical` those of a week.
-    static func line(launched: String, facts: ChatFacts?, catalog: Catalog, recent: [String: Speed] = [:],
-                     typical: [String: Speed] = [:]) -> [StatusItem] {
+    /// which is another one after `/model`. `live` holds what oMLX does at this moment, `recent` the
+    /// speeds of the last hours, `typical` those of a week.
+    static func line(launched: String, facts: ChatFacts?, catalog: Catalog, live: [String: Pace] = [:],
+                     recent: [String: Speed] = [:], typical: [String: Speed] = [:]) -> [StatusItem] {
         let said = facts?.model ?? ""
         // Claude Code can write the name in another case than oMLX lists it.
         let known = catalog.model(said) ?? catalog.models.first {
@@ -147,14 +150,23 @@ struct StatusItem: Identifiable, Equatable {
             guard let known else { return speeds[name] }
             return speeds[known.id] ?? (known.alias.isEmpty ? nil : speeds[known.alias])
         }
-        let fresh = speed(recent)
-        if let speed = fresh ?? speed(typical) {
-            let span = fresh != nil ? "in the last hours" : "over the last 7 days"
-            items.append(StatusItem(kind: .speed, text: speed.text, help: "Tokens generated a second, as oMLX measured \(span)"))
-            if let prompt = speed.prompt {
-                items.append(StatusItem(kind: .prefill, text: "prefill " + Speed.rounded(prompt) + " tok/s",
-                                        help: "Prompt tokens read a second, not counting what the cache held"))
-            }
+        // While the model works, each number is what oMLX measures right now. One that is not being
+        // measured keeps what it usually is, so the line holds its shape between a prompt and its reply.
+        let now = known.flatMap { live[$0.id] ?? ($0.alias.isEmpty ? nil : live[$0.alias]) } ?? live[name]
+        let fresh = speed(recent), measured = fresh ?? speed(typical)
+        let span = fresh != nil ? "in the last hours" : "over the last 7 days"
+        if let now, now.generation > 0 {
+            items.append(StatusItem(kind: .speed, text: Speed.rounded(now.generation) + " tok/s",
+                                    help: "Tokens generated a second right now, over every reply the model is writing", live: true))
+        } else if let measured {
+            items.append(StatusItem(kind: .speed, text: measured.text, help: "Tokens generated a second, as oMLX measured \(span)"))
+        }
+        if let now, now.prompt > 0 {
+            items.append(StatusItem(kind: .prefill, text: "prefill " + Speed.rounded(now.prompt) + " tok/s",
+                                    help: "Prompt tokens read a second right now", live: true))
+        } else if let prompt = measured?.prompt {
+            items.append(StatusItem(kind: .prefill, text: "prefill " + Speed.rounded(prompt) + " tok/s",
+                                    help: "Prompt tokens read a second, not counting what the cache held"))
         }
         if let known, known.loaded {
             let memory = catalog.memory(known)

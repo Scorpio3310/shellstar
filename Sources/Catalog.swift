@@ -88,7 +88,7 @@ private struct Status: Decodable {
     let final_ceiling, current_model_memory, load_seconds_per_gb_estimate: Loose?
 }
 private struct Health: Decodable { let status: String; let default_model: String? }
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
@@ -154,6 +154,32 @@ struct Catalog {
     var loadRate: Double? = nil
     /// Loaded models that are not in the list: embeddings, helpers and hidden ones. They answer requests too.
     var unlisted = 0
+    /// The harness whose needs the models were measured against.
+    var tool = Harness.standard
+    /// What oMLX answered, kept so that the same answer can be read again for another harness.
+    /// Of oMLX's settings only the tier models are in it, and never its key.
+    struct Source {
+        var status: Data
+        var roles: [(String, String)]
+        var defaultID: String
+    }
+    var source: Source? = nil
+    /// The same answer as another harness sees it: each has its own smallest context window, and
+    /// only Claude Code has tier models. Nothing is asked of oMLX. Without an answer to read again,
+    /// or when it no longer reads, this one stays.
+    func adapted(to tool: String) -> Catalog {
+        guard tool != self.tool, let source,
+              var next = try? Catalog.read(source, tool: tool) else { return self }
+        // What this window changed since the answer came: a load or unload that oMLX confirmed.
+        for model in models {
+            guard let index = next.models.firstIndex(where: { $0.id == model.id }) else { continue }
+            next.models[index].loaded = model.loaded
+            next.models[index].loading = model.loading
+            next.models[index].footprint = model.footprint
+            next.models[index].since = model.since
+        }
+        return next
+    }
     var message: String {
         switch state {
         case .ready: return "Online"
@@ -232,9 +258,16 @@ struct Catalog {
         return Catalog(state: .ready, defaultID: health.default_model ?? "")
     }
 
-    // Mirror oMLX's process-wide minimum. The CLI remains responsible for setting Claude's environment.
     static func parse(_ data: Data, tool: String, settings: LocalSettings, defaultID: String,
                       uptime: Double = Catalog.uptime, now: Date = Date()) throws -> Catalog {
+        try read(Source(status: data, roles: settings.roles, defaultID: defaultID), tool: tool, uptime: uptime, now: now)
+    }
+    // Mirror what oMLX asks of a model for each harness. The CLI remains responsible for setting the harness up.
+    static func read(_ source: Source, tool: String, uptime: Double = Catalog.uptime, now: Date = Date()) throws -> Catalog {
+        let data = source.status, defaultID = source.defaultID
+        let harness = Harness.named(tool)
+        // Tier models are Claude Code's. No other harness is held to them.
+        let roles = harness.tiered ? source.roles : []
         let status = try JSONDecoder().decode(Status.self, from: data)
         let entries = status.models
         var byID: [String:Entry] = [:]
@@ -249,22 +282,20 @@ struct Catalog {
             guard printable(entry.id), !entry.id.hasPrefix("-"), ids.insert(entry.id).inserted else { continue }
             var window = entry.max_context_window.flatMap { $0 > 0 ? $0 : nil }
             var reason = "", blocked = false, estimated = entry.loaded != true
-            if tool == "claude" {
-                for (role, id) in settings.roles {
-                    guard let tier = byID[id], let limit = tier.max_context_window, limit > 0 else {
-                        estimated = true
-                        continue
-                    }
-                    if tier.loaded != true { estimated = true }
-                    if limit < (window ?? Int.max) {
-                        window = limit
-                        reason = "\(role) limit"
-                    }
+            for (role, id) in roles {
+                guard let tier = byID[id], let limit = tier.max_context_window, limit > 0 else {
+                    estimated = true
+                    continue
                 }
-                if let limit = window, limit < minimum {
-                    blocked = true
-                    reason = (reason.isEmpty ? "" : reason + " · ") + "Requires 48K"
+                if tier.loaded != true { estimated = true }
+                if limit < (window ?? Int.max) {
+                    window = limit
+                    reason = "\(role) limit"
                 }
+            }
+            if let floor = harness.minimum, let limit = window, limit < floor {
+                blocked = true
+                reason = (reason.isEmpty ? "" : reason + " · ") + "Requires " + size(floor)
             }
             items.append(Model(id: entry.id, alias: entry.model_alias.flatMap { printable($0) ? $0 : nil } ?? "",
                 loaded: entry.loaded == true, loading: entry.is_loading == true, favorite: entry.is_favorite == true,
@@ -285,14 +316,16 @@ struct Catalog {
         catalog.loadRate = status.load_seconds_per_gb_estimate?.value.flatMap { $0 > 0 && $0 < 3600 ? $0 : nil }
         catalog.unlisted = entries.count { $0.loaded == true && !ids.contains($0.id) }
         // A tier model below the minimum blocks every model at once, so name it and say where to change it.
-        if tool == "claude" {
-            for (role, id) in settings.roles {
-                guard let limit = byID[id]?.max_context_window, (1 ..< minimum).contains(limit) else { continue }
-                catalog.issue = "The \(role) model set in oMLX, \(id), has a \(size(limit)) context window, and Claude Code needs "
-                    + "\(size(minimum)). In oMLX settings, choose another \(role) model or raise that model's context window."
+        if let floor = harness.minimum {
+            for (role, id) in roles {
+                guard let limit = byID[id]?.max_context_window, (1 ..< floor).contains(limit) else { continue }
+                catalog.issue = "The \(role) model set in oMLX, \(id), has a \(size(limit)) context window, and \(harness.name) needs "
+                    + "\(size(floor)). In oMLX settings, choose another \(role) model or raise that model's context window."
                 break
             }
         }
+        catalog.tool = tool
+        catalog.source = source
         return catalog
     }
 
@@ -369,5 +402,32 @@ struct Catalog {
         defer { link.close() }
         guard let (code, body) = try? await link.send("/api/status"), code == 200 else { return nil }
         return activity(body)
+    }
+    /// How fast each model works at this moment, from `/admin/api/activity`: the list oMLX keeps for
+    /// its own live displays. A model that neither reads nor writes is left out. Nil when the answer
+    /// is not that list, as from an oMLX that does not have it yet.
+    static func pace(_ data: Data) -> [String: Pace]? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = (json["active_models"] as? [String: Any])?["models"] as? [Any] else { return nil }
+        var found: [String: Pace] = [:]
+        for case let model as [String: Any] in models {
+            guard let id = model["id"] as? String, !id.isEmpty else { continue }
+            // One row for each request. A model that answers several at once is as fast as all of them together.
+            func total(_ rows: String, _ rate: String) -> Double {
+                ((model[rows] as? [Any]) ?? []).reduce(0) { sum, row in
+                    let value = ((row as? [String: Any])?[rate] as? NSNumber)?.doubleValue ?? 0
+                    return sum + (value.isFinite && value > 0 ? min(value, 1_000_000) : 0)
+                }
+            }
+            let pace = Pace(generation: total("generating", "tokens_per_second"), prompt: total("prefilling", "speed"))
+            if pace.working { found[id] = pace }
+        }
+        return found
+    }
+    static func pace(settings: LocalSettings? = try? LocalSettings.load()) async -> [String: Pace]? {
+        guard let settings, let link = Link(settings, wait: 1, total: 2) else { return nil }
+        defer { link.close() }
+        guard let (code, body) = try? await link.send("/admin/api/activity"), code == 200 else { return nil }
+        return pace(body)
     }
 }

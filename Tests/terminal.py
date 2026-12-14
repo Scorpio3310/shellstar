@@ -25,7 +25,7 @@ signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = plistlib.loads((ROOT / "Info.plist").read_bytes())["CFBundleShortVersionString"]
-APP = ROOT / f"build/Claude-oMLX-{VERSION}.app/Contents"
+APP = ROOT / f"build/oStar-{VERSION}.app/Contents"
 HELPER = APP / "MacOS/Launcher"
 assert HELPER.is_file(), "Build the app first"
 ANSI = re.compile(rb"\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\a]*\a)")
@@ -51,25 +51,31 @@ with tempfile.TemporaryDirectory() as temp:
                CLAUDE_CONFIG_DIR=str(root / "claude"), PATH=str(root / "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin",
                LC_ALL="en_US.UTF-8", NO_COLOR="1")
     env.pop("TERM_PROGRAM", None)
-    script = root / "Contents/Resources/Claude-oMLX.command"
-    source = (APP / "Resources/Claude-oMLX.command").read_bytes()
-    assert source == (ROOT / "Claude-oMLX.command").read_bytes(), "Stale build"
+    script = root / "Contents/Resources/oStar.command"
+    source = (APP / "Resources/oStar.command").read_bytes()
+    assert source == (ROOT / "oStar.command").read_bytes(), "Stale build"
     script.write_bytes(source)
     script.chmod(0o700)
     # Like the real helper, the stand-in gives no snapshot when the saved models cannot be read.
     executable(root / "Contents/MacOS/Launcher", r'''
 if [ "$1" != --snapshot ]; then exec "$OCL_TEST_HELPER" "$@"; fi
-if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; exit; fi
-if [ -e "$HOME/offline" ]; then printf 'status\toffline\toMLX offline\n'; exit; fi
+printf '%s\n' "$2" >> "$HOME/asked"
+# What the real helper says of the harnesses and of each folder's own, whatever the server's state.
+harnesses() { "$OCL_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|uses)' || true; }
+if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; harnesses "$2"; exit; fi
+if [ -e "$HOME/offline" ]; then printf 'status\toffline\toMLX offline\n'; harnesses "$2"; exit; fi
 if [ -e "$HOME/refuse" ]; then exit 1; fi
 if [ -e "$HOME/small" ]; then
   printf 'status\tready\tOnline\nissue\tHaiku is set to Tiny (32K) in oMLX settings. Claude Code needs 48K.\n'
-  printf 'notice\tSaved models could not be read\nmodel\tQwen4\t1M · Haiku limit\t0\n'; exit
+  printf 'notice\tSaved models could not be read\nmodel\tQwen4\t1M · Haiku limit\t0\n'; harnesses "$2"; exit
 fi
 if [ -e "$HOME/swap" ]; then mv "$HOME/swap" "$OCL_CONFIG_DIR/project-models.json"; exit 1; fi
 saved=$("$OCL_TEST_HELPER" --snapshot "$2") || exit 1
-printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\nmodel\tQwen3.8\t256K · On disk · estimated\t1\n'
-printf '%s\n' "$saved" | grep '^saved' || true
+printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'
+# Hermes Agent takes no model under 64K, and the stand-in's second model is one of those for it.
+if [ "$2" = hermes ]; then printf 'model\tQwen3.8\t32K · On disk · Requires 64K\t0\n'
+else printf 'model\tQwen3.8\t256K · On disk · estimated\t1\n'; fi
+printf '%s\n' "$saved" | grep -E '^(saved|tool|uses)' || true
 ''')
     env["OCL_OMLX_SETTINGS"] = str(root / "fixture")
     (root / "fixture").write_text('{"server":{"port":99999}}')
@@ -78,7 +84,12 @@ printf '%s\n' "$saved" | grep '^saved' || true
     # the signals a terminal sends, "raw" leaves the terminal in raw mode, and "signal" names the
     # signal the tool ends itself with. `start` brings the stand-in server up.
     executable(root / "fake-omlx", r'''
-if [ "$*" = "launch list" ]; then printf '  %s (installed)\n' "claude    Claude Code" "codex     Codex CLI"; exit; fi
+if [ "$*" = "launch list" ]; then
+  printf 'Available integrations:\n'
+  printf '  %s (installed)\n' "claude       Claude Code" "claude_desktop Claude Desktop" "codex        Codex CLI" "hermes       Hermes Agent" "openclaw     OpenClaw"
+  printf '  %s (not installed)\n' "opencode     OpenCode" "dsh          DeepSeek Harness"
+  exit
+fi
 if [ "$*" = start ]; then rm -f "$HOME/offline"; exit; fi
 printf '%s\t%s\n' "$PWD" "$*" >> "$HOME/launches"
 if [ -e "$HOME/deaf" ]; then trap '' HUP TERM; fi
@@ -221,18 +232,72 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     press("1","Next launch")
     assert (config/"interface").read_text().strip() == "window"
     print("PASS  Comma switches the default in both directions")
-    press("t","Tool")
-    press("2","Tool: Codex CLI")
-    assert 'TOOL="codex"' in (config/"config").read_text()
-    subprocess.run(["/usr/bin/chflags","uchg",str(config/"config")], check=True)   # "Locked" in Finder
-    press("t","Tool")
-    assert "Could not save" in press("1","Tool: Claude Code")
-    subprocess.run(["/usr/bin/chflags","nouchg",str(config/"config")], check=True)
-    assert 'TOOL="codex"' in (config/"config").read_text() and not list(config.glob("config.*"))
-    press("t","Tool")
-    press("1","Tool: Claude Code")
-    assert (config/"config").read_text() == settings + 'TOOL="claude"\n'
-    print("PASS  T saves the tool, and says so when it cannot")
+    # T is the harness of the selected folder. oMLX lists them: the desktop apps are left out, and
+    # one that is not installed is shown with how to install it and cannot be chosen.
+    harnesses = config / "project-harnesses.json"
+    def asked():   # the harnesses the model list was read for, oldest first
+        return (root/"asked").read_text().split()
+    # A needle is looked for in what the script wrote, colours included, so it is one word of one
+    # colour, and one that only the awaited screen has: a key on its last line. What is asserted is
+    # read from the text without the colours.
+    def frame(text):   # the menu as it was drawn last
+        return text.rsplit("for oMLX", 1)[-1]
+    listed = frame(press("t","back"))
+    assert "Claude Desktop" not in listed and "DeepSeek" not in listed and "Hermes Agent" in listed, listed
+    assert "not installed · curl -fsSL https://opencode.ai/install" in listed, listed
+    assert "OpenCode is not installed" in press("5","settings") and not harnesses.exists()
+    press("t","back")
+    assert "Codex CLI for" in press("2","settings")
+    assert json.loads(harnesses.read_text()) == {str(two): "codex"}
+    assert (config/"config").read_text() == settings
+    print("PASS  T saves a harness for the selected folder, leaves out the desktop apps and does not take one that is not installed")
+    # Each harness is asked in its own words. Codex goes on with "resume --last" and lists with "resume".
+    press("\r","session ended")
+    assert args() == [str(two),"launch codex --model Qwen3.8"]
+    press("c","session ended")
+    assert args()[1] == "launch codex --model Qwen3.8 -- resume --last"
+    press("r","session ended")
+    assert args()[1] == "launch codex --model Qwen3.8 -- resume"
+    shown = frame(press("\r","settings"))
+    assert "c continue" in shown and "r resume" in shown and "·  Codex" in shown, shown
+    # OpenClaw has neither way. The keys are not offered, and pressing one starts nothing.
+    press("t","back")
+    shown = frame(press("4","settings"))
+    count = launches()
+    assert "OpenClaw for" in shown and "c continue" not in shown and "r resume" not in shown, shown
+    press("c","cannot continue")
+    press("r","no list of earlier chats")
+    assert launches() == count
+    ended = press("\r","editor")
+    assert args() == [str(two),"launch openclaw --model Qwen3.8"]
+    assert "a again" in ended and "continue chat" not in ended and "r resume" not in ended, ended
+    press("c"); press("r")
+    press("\r","settings")
+    assert launches() == count + 1
+    print("PASS  C and R say what the folder's harness understands, and are not offered for one that has no such way")
+    # Which models can be used depends on the harness, so the list is read for the selected folder's own.
+    press("t","back")
+    shown = frame(press("3","settings"))
+    assert "Hermes Agent for" in shown and "Requires 64K" in shown and asked()[-1] == "hermes", shown
+    # The folder that just ran is first in the list, and the one below it has no harness of its own.
+    shown = frame(press("j","settings"))
+    assert "Requires 64K" not in shown and "·  Claude Code" in shown and asked()[-1] == "claude", shown
+    press("\r","session ended")
+    assert args() == [str(one),"launch claude --model Qwen4"]
+    press("\r","settings")
+    press("j","Requires 64K")
+    assert "Requires 64K" in press("\r","Requires 64K") and launches() == count + 2
+    press("\x1b","settings")
+    print("PASS  The model list is read for the selected folder's harness, and one that takes no such model starts nothing")
+    subprocess.run(["/usr/bin/chflags","uchg",str(harnesses)], check=True)   # "Locked" in Finder
+    press("t","back")
+    press("1","Cannot save the project's harness")
+    subprocess.run(["/usr/bin/chflags","nouchg",str(harnesses)], check=True)
+    assert json.loads(harnesses.read_text()) == {str(two): "hermes"}
+    press("t","back")
+    press("1","Claude Code for")
+    assert json.loads(harnesses.read_text()) == {str(two): "claude"}
+    print("PASS  T says so when the harness cannot be saved")
     press("p","Open a folder")
     press("file://" + quote(str(two)) + "\r","session ended")
     assert args()[0] == str(two)
@@ -243,6 +308,26 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     print("PASS  A typed path may be a file URL or a dragged, escaped name")
     press("q")
     stop()
+    # The app keeps the harness for new projects in a file of its own. It goes before the config's
+    # TOOL for every folder without a harness of its own, and a name oMLX could not take is passed over.
+    (config/"harness").write_text("hermes\n")
+    start()
+    wait_for("settings")
+    shown = frame(press("j","settings"))
+    assert "·  Hermes Agent" in shown and asked()[-1] == "hermes", shown
+    press("q")
+    stop()
+    for bad in ["claude_desktop\n", "Not A Name\n", "../x\n", ""]:
+        (config/"harness").write_text(bad)
+        start()
+        wait_for("settings")
+        shown = frame(press("j","settings"))
+        assert "·  Claude Code" in shown and asked()[-1] == "claude", (bad, shown)
+        press("q")
+        stop()
+    (config/"harness").unlink()
+    assert (config/"config").read_text() == settings
+    print("PASS  The harness chosen in the app for new projects is the menu's too, and a name that is none is passed over")
 
     # History follows what really ran. Changed on purpose: exit status 0 used to be the only way in.
     before = recents.read_bytes()
@@ -325,7 +410,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     stop()
     (config/"pinned-folders").unlink()
     print("PASS  After a direct launch the menu opens on that folder, pinned ones or not")
-    link = root/"bin/claude-omlx"
+    link = root/"bin/ostar"
     link.symlink_to(script)
     start(run=link)
     wait_for("settings")
@@ -407,7 +492,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     (config/"config").rename(config/"mine")
     if os.stat("/etc/hosts").st_uid != os.getuid():
         (config/"config").symlink_to("/etc/hosts")
-        start("--native","new",str(one),"Qwen4")
+        start("--native","new",str(one),"Qwen4", "claude")
         assert "belongs to root" in wait_for("press any key to close")
         press("x")
         stop(1)
@@ -429,7 +514,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     (config/"config").write_text(settings)
     print("PASS  A config that others could have written is not run")
 
-    start("--native","continue",str(one),"Qwen4")
+    start("--native","continue",str(one),"Qwen4", "claude")
     wait_for("session ended")
     assert args() == [str(one),"launch claude --model Qwen4 -- --continue"]
     press("\r")
@@ -441,28 +526,36 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     wait_for("settings")
     press("g")
     stop()
-    start("--native","new",str(root/"gone"),"Qwen4")
+    start("--native","new",str(root/"gone"),"Qwen4", "claude")
     wait_for("Can't open that folder")
     press("\r")
     stop()
     assert (root/"opened").read_text().splitlines() == [f"{root} --args --window"] * 3
     print("PASS  Going back to the app never asks for a second copy, and says why nothing started")
     session = "0f8fad5b-d9cb-469f-a165-70867728950e"
-    start("--native","resume",str(one),"Qwen4",session)
+    start("--native","resume",str(one),"Qwen4", "claude",session)
     assert "resuming the selected chat" in wait_for("session ended")
     assert args() == [str(one),"launch claude --model Qwen4 -- --resume " + session]
     press("r","session ended")
     assert args()[1] == "launch claude --model Qwen4 -- --resume"
     press("\r")
     stop()
-    for bad in (["--native","resume",str(one),"Qwen4","--dangerously-skip-permissions"],
-                ["--native","continue",str(one),"Qwen4",session],
-                ["--native","resume",str(one),"Qwen4",session + "\n"],
+    for bad in (["--native","new",str(one),"Qwen4"],
+                ["--native","new",str(one),"Qwen4","Codex"],
+                ["--native","new",str(one),"Qwen4","codex_app"],
+                ["--native","new",str(one),"Qwen4","dsh"],
+                ["--native","new",str(one),"Qwen4","--help"],
+                ["--native","new",str(one),"Qwen4","../claude"],
+                ["--native","new",str(one),"Qwen4","claude\n"],
+                ["--native","resume",str(one),"Qwen4","codex",session],
+                ["--native","resume",str(one),"Qwen4", "claude","--dangerously-skip-permissions"],
+                ["--native","continue",str(one),"Qwen4", "claude",session],
+                ["--native","resume",str(one),"Qwen4", "claude",session + "\n"],
                 ["--native","new",str(one)],
-                ["--native","new",str(one),"Qwen4",session,"more"],
-                ["--native","shell",str(one),"Qwen4"],
-                ["--native","new","work","Qwen4"],
-                ["--native","new",str(one),"--dangerously-skip-permissions"]):
+                ["--native","new",str(one),"Qwen4", "claude",session,"more"],
+                ["--native","shell",str(one),"Qwen4", "claude"],
+                ["--native","new","work","Qwen4", "claude"],
+                ["--native","new",str(one),"--dangerously-skip-permissions", "claude"]):
         count = launches()
         start(*bad)
         stop(2)
@@ -476,9 +569,9 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     print("PASS  --last reuses the saved model")
 
     # In the app's window (--native with OCL_EMBEDDED=1) the chat is the tool and nothing else.
-    def chat(*args, **more):
+    def chat(*args, tool="claude", **more):
         (root/"pid").unlink(missing_ok=True)
-        start("--native", *args, embedded=True, **more)
+        start("--native", *args[:3], tool, *args[3:], embedded=True, **more)
     def printed():
         return ANSI.sub(b"", raw).decode(errors="replace")
     def opened():
@@ -696,7 +789,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     # The tool finds what it finds in Terminal: arguments, folder, environment, signals and terminal.
     found = []
     for inside in (False, True):
-        start("--native", "continue", str(two), "Qwen3.8", embedded=inside, OCL_OMLX_CLI=str(root/"probe"))
+        start("--native", "continue", str(two), "Qwen3.8", "claude", embedded=inside, OCL_OMLX_CLI=str(root/"probe"))
         if not inside:
             wait_for("session ended")
             press("\r")
@@ -723,7 +816,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     (root/"hang").touch()
     (root/"deaf").touch()
     for shell in ("/bin/zsh", "/bin/bash"):
-        through = ("-l", "-i", "-c", 'exec "$@"', Path(shell).name, str(script), "--native", "new", str(one), "Qwen4")
+        through = ("-l", "-i", "-c", 'exec "$@"', Path(shell).name, str(script), "--native", "new", str(one), "Qwen4", "claude")
         start(*through, run=shell, embedded=True, OCL_OMLX_CLI=str(root/"probe"))
         stop()
         probed = json.loads((root/"probed").read_text())
@@ -743,15 +836,15 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
 
     # The card is the top of the chat: it clears nothing, fits the window, and nothing resizes the window.
     (config/"config").write_text(settings.replace('WINDOW_SIZE=""','WINDOW_SIZE="120x34"'))
-    start("--native", "new", str(one), "Qwen4", TERM_PROGRAM="Apple_Terminal")
+    start("--native", "new", str(one), "Qwen4", "claude", TERM_PROGRAM="Apple_Terminal")
     wait_for("session ended")
     press("\r")
     stop()
-    assert b"\x1b[8;34;120t" in raw and b"\x1b[H\x1b[2J" in raw and "Claude × oMLX" in printed()
+    assert b"\x1b[8;34;120t" in raw and b"\x1b[H\x1b[2J" in raw and "oStar" in printed()
     chat("new", str(one), "Qwen4", TERM_PROGRAM="Apple_Terminal")
     stop()
-    assert b"\x1b[8;" not in raw and b"\x1b[2J" not in raw and b"\x1b[H" not in raw and "Claude × oMLX" not in printed()
-    assert "claude  ·  Qwen4 · 1M · Loaded  ·  new chat" in printed()
+    assert b"\x1b[8;" not in raw and b"\x1b[2J" not in raw and b"\x1b[H" not in raw and "oStar" not in printed()
+    assert "Claude Code  ·  Qwen4 · 1M · Loaded  ·  new chat" in printed()
     long = work/"a folder with a rather long name, for a narrow window"
     long.mkdir()
     for columns in (100, 60, 44, 20):
@@ -760,7 +853,9 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
         lines = quiet().replace("\r", "").split("\n")
         assert max(map(len, lines)) < columns and ("…" in printed()) == (columns != 60), (columns, lines)
         assert args() == [str(long),"launch claude --model Qwen3.8 -- --continue"]
-        assert any(line.strip() == "claude  ·  continuing the last chat" for line in lines) == (columns in (60, 44))
+        # The harness and what it was asked for get a line of their own when the model does not fit beside them.
+        assert any(line.strip() == "Claude Code  ·  continuing the last chat" for line in lines) == (columns == 60)
+        assert any(line.strip().startswith("Claude Code  ·  continuing") and line.strip().endswith("…") for line in lines) == (columns == 44)
     (config/"config").write_text(settings)
     reopened = opened()
     print("PASS  There the card clears nothing and fits a narrow window, and the window is not resized")
@@ -769,7 +864,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     start(str(one), OCL_EMBEDDED="1", OCL_OMLX_CLI=str(root/"probe"))
     wait_for("session ended")
     assert json.loads((root/"probed").read_text())["environment"]["OCL_EMBEDDED"] == "1"
-    assert b"\x1b[H\x1b[2J" in raw and title + "✻ Project".encode() in raw
+    assert b"\x1b[H\x1b[2J" in raw and title + "❯ Project".encode() in raw
     press("\r","settings")
     press("g")
     stop()
@@ -903,11 +998,44 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     def answered(*asked):  # the demo program as omlx-cli, without a terminal
         return subprocess.run([demo, *asked], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10)
     listed = answered("launch", "list")
-    assert listed.returncode == 0 and re.findall(r"(?m)^ *([a-z_]+) +(.*) \(installed\)$", listed.stdout) == [("claude","Claude Code")]
+    found = re.findall(r"(?m)^ +([a-z_]+) +(.*) \((installed|not installed)\)$", listed.stdout)
+    assert listed.returncode == 0 and found[0] == ("claude","Claude Code","installed"), listed.stdout
+    assert ("claude_desktop","Claude Desktop","installed") in found and ("codex","Codex","installed") in found, found
+    assert ("vibe","Mistral Vibe","not installed") in found and len(found) == 11, found
     assert answered("start").returncode == 0
     for wrong in (["launch","claude"], ["launch","claude","--model","Qwen4"]):  # no model, and no terminal
         assert answered(*wrong).returncode == 2, wrong
-    print("PASS  The demo's stand-in for omlx-cli lists Claude Code, has nothing to start, and opens a chat only in a terminal")
+    missing = answered("launch","vibe","--model","Qwen4")   # as oMLX: it starts nothing it does not find
+    assert missing.returncode == 1 and missing.stdout.startswith("Mistral Vibe is not installed."), missing
+    print("PASS  The demo's stand-in for omlx-cli lists harnesses as oMLX does, has nothing to start, and opens a chat only in a terminal")
+    # Asked to, it lists what the PATH really has, for trying the real harnesses with Tests/harness.sh.
+    there = root / "there"
+    there.mkdir()
+    executable(there / "codex", "exit 0\n")
+    def really(*asked):
+        return subprocess.run([demo, *asked], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10,
+                              env={**os.environ, "OCL_DEMO_REAL": "1", "PATH": f"{there}:/usr/bin:/bin"})
+    found = re.findall(r"(?m)^ +([a-z_]+) +(.*) \((installed|not installed)\)$", really("launch", "list").stdout)
+    assert ("codex","Codex","installed") in found and ("pi","Pi","not installed") in found and len(found) == 11, found
+    assert ("claude","Claude Code","not installed") in found and ("claude_desktop","Claude Desktop","not installed") in found, found
+    absent = really("launch","pi","--model","Qwen4")
+    assert absent.returncode == 1 and absent.stdout.startswith("Pi is not installed."), absent
+    starter = Path(__file__).with_name("harness.sh")
+    def started(*asked):   # what Tests/harness.sh starts, with a stand-in for every harness that writes its arguments down
+        for name in ("claude","codex","opencode","openclaw","hermes","pi","vibe","copilot"):
+            executable(there / name, f"printf '%s\\n' {name} \"$@\" > '{there}/ran'\n")
+        ran = subprocess.run([starter, *asked], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10,
+                             env={**os.environ, "PATH": f"{there}:/usr/bin:/bin"})
+        return ran.returncode, (there / "ran").read_text().split()
+    assert started("launch","codex","--model","Qwen4","--","resume","--last") == (0, ["codex","-m","Qwen4","resume","--last"])
+    assert started("launch","pi","--model","Qwen4") == (0, ["pi","--model","omlx/Qwen4"])
+    assert started("launch","hermes","--model","Qwen4","--","--continue") == (0, ["hermes","chat","--tui","-m","Qwen4","--continue"])
+    assert started("launch","openclaw","--model","Qwen4") == (0, ["openclaw","tui"])
+    assert started("launch","opencode","--model","Qwen4","--","--continue") == (0, ["opencode","--continue"])
+    assert started("launch","copilot","--model","Qwen4","--","--resume") == (0, ["copilot","--model","omlx/Qwen4","--resume"])
+    assert started("launch","vibe","--model","Qwen4") == (0, ["vibe"]) and started("launch","claude","--model","Qwen4","--","--resume","abc") == (0, ["claude","--resume","abc"])
+    assert subprocess.run([starter, "launch", "newcomer", "--model", "Qwen4"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 1
+    print("PASS  Asked to, the demo lists the harnesses the PATH really has, and Tests/harness.sh starts each with the arguments oMLX gives it")
     # The demo gives its window this program as omlx-cli, wherever the two were copied to, and nothing
     # to read. Here a stand-in for the app's own program writes down what it was given: no window opens.
     away = root / "away"
@@ -920,7 +1048,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     subprocess.run(["./Demo", "./Stand-in.app"], cwd=away, env=env, stdin=subprocess.PIPE, capture_output=True, timeout=20, check=True)
     given = (away / "given").read_text().splitlines()
     assert os.path.isabs(given[0]) and os.path.samefile(given[0], away / "Demo") and given[1:3] == ["--window","unread"], given
-    assert given[3].endswith("Claude Code (installed)"), given
+    assert given[3] == "Available integrations:" and given[4].endswith("Claude Code (installed)"), given
     print("PASS  The demo's window gets the demo program as its omlx-cli, by the place it was copied to, and no input")
 
     pretend()
@@ -1082,9 +1210,29 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
             raise AssertionError("A process of the chat is left")
         except ProcessLookupError:
             pass
-    start("--native", "new", str(one), "Qwen4", OCL_OMLX_CLI=str(demo))
+    start("--native", "new", str(one), "Qwen4", "claude", OCL_OMLX_CLI=str(demo))
     wait_for("╰")
     press("/exit\r", "session ended")
     press("q")
     stop()
     print("PASS  Started by the launcher, the pretend chat's status is the chat's status, and one that hangs is ended")
+
+    # What Claude oMLX kept is copied once, whole. The old folder stays, and a folder named in
+    # OCL_CONFIG_DIR is nobody's to fill.
+    former = root / ".config/omlx-claude-launcher"
+    former.mkdir(parents=True, mode=0o700)
+    (former / "recent-folders").write_text("x")
+    plain = {key: value for key, value in env.items() if key != "OCL_CONFIG_DIR"}
+    subprocess.run([str(script), "--version"], env=env, check=True, capture_output=True)
+    assert not (root / ".config/ostar").exists()
+    said = subprocess.run([str(script), "--version"], env=plain, check=True, capture_output=True, text=True).stdout
+    assert said == f"oStar launcher {VERSION}\n", said
+    taken = root / ".config/ostar"
+    assert (taken / "recent-folders").read_text() == "x" and taken.stat().st_mode & 0o777 == 0o700
+    (taken / "recent-folders").write_text("y")
+    (former / "pinned-folders").write_text("z")
+    subprocess.run([str(script), "--version"], env=plain, check=True, capture_output=True)
+    assert (taken / "recent-folders").read_text() == "y" and not (taken / "pinned-folders").exists()
+    assert (former / "recent-folders").read_text() == "x"
+    assert sorted(item.name for item in (root / ".config").iterdir()) == ["omlx-claude-launcher", "ostar"]
+    print("PASS  The Terminal menu takes over the settings of Claude oMLX once, as a copy")

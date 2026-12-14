@@ -10,7 +10,7 @@
 data=/private/tmp/ocl-bench-data
 out=/private/tmp/ocl-bench-results.txt
 case "${TERM_PROGRAM:-}" in
-  Claude_oMLX) label=built-in; pid=$(pgrep -a -x Launcher | head -1) ;;
+  oStar) label=built-in; pid=$(pgrep -a -x Launcher | head -1) ;;
   Apple_Terminal) label=terminal-app; pid=$(pgrep -a -x Terminal | head -1) ;;
   *) label=${TERM_PROGRAM:-unknown}; pid=$PPID ;;
 esac

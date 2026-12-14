@@ -1,6 +1,7 @@
 # Build output and local copies of other apps
 /build/
 /oMLX.app/
+/oStar.app/
 /Claude oMLX.app/
 *.zip
 *.dmg

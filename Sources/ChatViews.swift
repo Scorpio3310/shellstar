@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// An open chat in the sidebar: how it is doing, whose project it is, and what Claude Code calls it.
+/// An open chat in the sidebar: how it is doing, whose project it is, and what its harness calls it.
 struct OpenChatRow: View {
     let chat: OpenChat
     let close: () -> Void
@@ -36,7 +36,7 @@ struct OpenChatRow: View {
         }
         .onHover { hovering = $0 }
         .accessibilityAction(named: "Close Chat", close)
-        .help("\(shortened(chat.folder)) · \(chat.model) · \(chat.status)")
+        .help("\(shortened(chat.folder)) · \(chat.about) · \(chat.status)")
     }
 
     // Plain colours, not the system's green and orange: in a sidebar those are drawn with vibrancy,
@@ -85,10 +85,18 @@ struct ChatEndBar: View {
                 .accessibilityLabel(chat.outcome)
             Spacer(minLength: 12)
             Button("Close") { state.requestClose(chat) }
-                .help("Close this chat. It stays saved and can be resumed later.")
-            Button(state.title(.newChat)) { state.restart(chat) }
-                .help("Start a new chat in \(chat.name), here")
-            if state.tool == "claude" {
+                .help(chat.mode == .update ? "Close this update" : "Close this chat. It stays saved and can be resumed later.")
+            if chat.mode == .update {
+                // After an update the next thing is a chat with what was updated.
+                Button(state.title(.newChat)) { state.restart(chat) }
+                    .buttonStyle(.borderedProminent)
+                    .help("Start a new chat in \(chat.name), here")
+            } else {
+                Button(state.title(.newChat)) { state.restart(chat) }
+                    .help("Start a new chat in \(chat.name), here")
+            }
+            // What starts is the project's harness as it is set now, which may be another than the one that ended.
+            if chat.mode != .update, !state.harness(in: chat.folder).continues.isEmpty {
                 Button("Resume") { state.resume(in: chat) }
                     .buttonStyle(.borderedProminent)
                     .help("Continue the last chat of \(chat.name), here")
@@ -146,6 +154,8 @@ struct ChatStatusBar: View {
                     ForEach(items.prefix(count)) { item in
                         Label(item.text, systemImage: item.symbol)
                             .labelStyle(StatusLabel())
+                            // A number of this moment stands out from those that are looked up now and then.
+                            .foregroundStyle(item.live ? HierarchicalShapeStyle.primary : .secondary)
                             .help(item.help)
                             .accessibilityLabel(item.help + ": " + item.text)
                     }
@@ -174,14 +184,64 @@ struct CloseConfirmation: ViewModifier {
     let state: PickerState
 
     func body(content: Content) -> some View {
-        content.alert("End this chat?", isPresented: Binding(
+        // An update that is still running is asked about in its own words.
+        let updating = state.closeRequest.flatMap { id in state.terminals.chats.first { $0.id == id } }?.mode == .update
+        return content.alert(updating ? "Stop this update?" : "End this chat?", isPresented: Binding(
             get: { state.closeRequest != nil && state.screen == .projects },
             set: { if !$0 { state.cancelClose() } }), presenting: state.closeRequest) { id in
             // The button names the chat it was shown for, as the question before an unload does.
-            Button("End Chat", role: .destructive) { state.confirmClose(id) }
+            Button(updating ? "Stop Update" : "End Chat", role: .destructive) { state.confirmClose(id) }
             Button("Cancel", role: .cancel) { state.cancelClose() }
-        } message: { _ in
-            Text("Claude Code stops now. The conversation is saved, and you can resume it later from the project's recent chats.")
+        } message: { id in
+            let harness = state.terminals.chats.first { $0.id == id }?.harness ?? Harness.named(Harness.standard)
+            Text(updating ? "\(harness.name)'s update stops now. What it has changed so far stays as it is."
+                 : harness.keepsTranscripts
+                 ? "\(harness.name) stops now. The conversation is saved, and you can resume it later from the project's recent chats."
+                 : "\(harness.name) stops now. What it has saved of the conversation stays with it.")
+        }
+    }
+}
+
+/// Asks before a harness's own update command is run. The command is shown as it will be typed.
+struct UpdateConfirmation: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert(state.updateRequest.map { "Update \($0.name)?" } ?? "Update?", isPresented: Binding(
+            get: { state.updateRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.cancelUpdate() } }), presenting: state.updateRequest) { _ in
+            Button("Update") { state.confirmUpdate() }.keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) { state.cancelUpdate() }
+        } message: { harness in
+            let command = harness.update.joined(separator: " ")
+            let versions = state.upgrade.flatMap { $0.harness.id == harness.id ? "You have \($0.installed), and \($0.newest) is the newest. " : nil } ?? ""
+            Text(versions + "This runs “\(command)” in this window, where you can follow it. "
+                 + "It updates \(harness.name) for your whole account, and chats that are running keep the version they started with.")
+        }
+    }
+}
+
+/// Says how a harness that is not installed is installed. The command is oMLX's own hint, shown to
+/// be read and copied: the launcher runs none of it.
+struct InstallNote: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert(state.installRequest.map { "\($0.name) is not installed" } ?? "Not installed", isPresented: Binding(
+            get: { state.installRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.dismissInstall() } }), presenting: state.installRequest) { harness in
+            if !harness.install.isEmpty {
+                Button("Copy Command") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(harness.install, forType: .string)
+                    state.dismissInstall()
+                }
+            }
+            Button("OK", role: .cancel) { state.dismissInstall() }
+        } message: { harness in
+            Text(harness.install.isEmpty
+                 ? "oMLX does not find it. Install it, then choose it here again."
+                 : "oMLX does not find it. To install it, run this in Terminal, then choose it here again:\n\n\(harness.install)")
         }
     }
 }

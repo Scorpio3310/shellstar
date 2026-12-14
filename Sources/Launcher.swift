@@ -25,18 +25,26 @@ enum TerminalApp {
             lines.append(["model",model.id,info,model.blocked ? "0":"1",model.alias].joined(separator: "\t"))
         }
         for (path, id) in saved ?? [:] where printable(path) && printable(id) { lines.append("saved\t\(path)\t\(id)") }
+        // What the menu has to know of each harness: its name, and what follows `--` to go on with the
+        // newest conversation and to list the earlier ones. A dash stands for "it has no such way",
+        // because the menu's shell reads two tabs in a row as one.
+        for harness in Harness.known {
+            let words = [harness.continues, harness.resumes].map { $0.isEmpty ? "-" : $0.joined(separator: " ") }
+            lines.append((["tool", harness.id, harness.name] + words + [harness.install.isEmpty ? "-" : harness.install]).joined(separator: "\t"))
+        }
+        for (path, id) in store.harnesses() where printable(path) { lines.append("uses\t\(path)\t\(id)") }
         return lines
     }
     /// Waits for `open` to hand the request to Terminal, so it never runs on the main thread.
     @concurrent static func open(_ args: [String] = []) async throws {
-        guard let script = Bundle.main.path(forResource: "Claude-oMLX", ofType: "command"),
+        guard let script = Bundle.main.path(forResource: "oStar", ofType: "command"),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         let url: URL
         if args.isEmpty {
             url = URL(fileURLWithPath: script)
         } else {
             guard args.allSatisfy(printable) else { throw LauncherError.invalid }
-            let temp = fm.temporaryDirectory.appendingPathComponent("Claude-oMLX-\(UUID().uuidString).command")
+            let temp = fm.temporaryDirectory.appendingPathComponent("oStar-\(UUID().uuidString).command")
             let bytes = Data(command(script: script, args: args).utf8)
             try bytes.write(to: temp, options: .withoutOverwriting)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: temp.path)
@@ -65,6 +73,12 @@ struct Launcher {
         let args = Array(CommandLine.arguments.dropFirst())
         let store = Store()
         guard let first = args.first, first.hasPrefix("--"), first != "--window" else {
+            // Before anything reads a preference: the window's place and the appearance come from there.
+            let defaults = UserDefaults.standard
+            for (key, value) in Formerly.preferences(from: defaults.persistentDomain(forName: Formerly.domain),
+                                                     unset: { defaults.object(forKey: $0) == nil }) {
+                defaults.set(value, forKey: key)
+            }
             let app = NSApplication.shared
             let delegate = AppDelegate(forceWindow: args.first == "--window")
             app.delegate = delegate
@@ -81,6 +95,8 @@ struct Launcher {
                 dispatchMain()
             case "--assign" where args.count == 3:
                 try store.assign(args[1], model: args[2].isEmpty ? nil : args[2])
+            case "--harness" where args.count == 3:
+                try store.assign(args[1], harness: args[2].isEmpty ? nil : args[2])
             case "--record" where args.count == 4:
                 guard let time = Int(args[2]), let limit = Int(args[3]) else { throw LauncherError.invalid }
                 try store.record(args[1], time: time, limit: limit)
@@ -91,7 +107,7 @@ struct Launcher {
                 try store.edit(args[1], operation: "restore", restore: (time,index))
             case "--interface" where args.count == 2 && ["window","terminal"].contains(args[1]):
                 try store.setTerminal(args[1] == "terminal")
-            case "--version": print("Claude × oMLX \(version)")
+            case "--version": print("oStar \(version)")
             default: throw LauncherError.invalid
             }
         } catch {
@@ -128,7 +144,7 @@ enum LauncherWindow {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-    static let show = Notification.Name("local.omlx-claude-launcher.show-window")
+    static let show = Notification.Name("local.ostar.show-window")
     private let forceWindow: Bool
     private var opened = false
     private var window: NSWindow?
@@ -169,7 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var confirm: (_ question: String) -> Bool = { question in
         let alert = NSAlert()
         alert.messageText = question
-        alert.informativeText = "Claude Code stops now. Every conversation is saved and can be resumed later."
+        alert.informativeText = "The chats stop now. What each has saved of its conversation can be resumed later."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
@@ -250,7 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.center()
         // A new name lets the taller default apply once: the real toolbar is higher than the one the
         // pictures are drawn with, and the third recent chat sat against the bottom bar.
-        window.setFrameAutosaveName("ClaudeOMLXWindow4")
+        window.setFrameAutosaveName("oStarWindow")
         self.window = window
         // Open chats follow the app between light and dark, also the ones that are not shown.
         state.terminals.setTheme(.of(dark: TerminalTheme.isDark(NSApp.effectiveAppearance)))
@@ -372,7 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     /// The first chat needs more room than the list of projects. After that the size is the owner's.
     private func makeRoom() {
-        let key = "ClaudeOMLXMadeRoomForChats"
+        let key = "madeRoomForChats"
         guard let window, !window.styleMask.contains(.fullScreen), !UserDefaults.standard.bool(forKey: key),
               let screen = window.screen ?? NSScreen.main else { return }
         UserDefaults.standard.set(true, forKey: key)

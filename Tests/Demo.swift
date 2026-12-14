@@ -5,9 +5,19 @@
 // window to clean up.
 //
 // This program is also the demo's omlx-cli: the window and the launcher script run it with
-// `start`, `launch list` and `launch claude --model <id> [-- --continue | -- --resume [session]]`.
+// `start`, `launch list` and `launch <harness> --model <id> [-- <the harness's own arguments>]`.
 // A launch opens a pretend chat, written at the end of this file. It asks of the terminal what a
-// chat in Claude Code asks, and every answer in it is the same canned text.
+// chat in Claude Code asks, and every answer in it is the same canned text. In the place of
+// another harness it keeps none of Claude Code's records and does not say what it is doing: when
+// it wants the person it rings the bell, as those harnesses do.
+//
+// OCL_DEMO_CHAT names a program to run in the pretend chat's place (Tests/bench.sh measures the
+// terminal that way), and Tests/harness.sh with OCL_DEMO_REAL starts the real harnesses there.
+//
+// The harnesses' own programs are pretended too: each says which version it is, and its update
+// command waits a little and is then the newest. The stub also stands in for the npm registry, so
+// the demo shows a newer Claude Code without running the real one or asking anything outside this
+// Mac. With OCL_DEMO_REAL the real programs and the real registry are used.
 //
 // The stub loads and unloads its models after a short wait and counts their memory against a
 // limit of 48 GB. While the largest model is loaded it reports one request in progress, so
@@ -21,7 +31,7 @@ let fm = FileManager.default
 let arguments = Array(CommandLine.arguments.dropFirst())
 if let first = arguments.first, ["start", "launch"].contains(first) { standIn(arguments) }
 guard arguments.count == 1 else {
-    fputs("usage: Demo <Claude-oMLX app bundle>\n", stderr)
+    fputs("usage: Demo <oStar app bundle>\n", stderr)
     exit(2)
 }
 let launcher = URL(fileURLWithPath: arguments[0]).appendingPathComponent("Contents/MacOS/Launcher")
@@ -46,7 +56,7 @@ let models = [
     Demo(id: "Qwen4-110B-A8B-oQ4e", type: "llm", context: 1048576, size: 61 * gigabyte),
     Demo(id: "Phi-5-mini-oQ4e", type: "llm", context: 32768, size: 3 * gigabyte),
 ]
-let projects = [("claude-omlx-launcher", 120), ("design-system", 2040), ("coffee-store", 7200), ("studio-site", 172800)]
+let projects = [("ostar", 120), ("design-system", 2040), ("coffee-store", 7200), ("studio-site", 172800)]
 // Title, minutes since the last turn, model, branch, tokens in the conversation.
 let chats = [
     ("Fix the login redirect loop", 15, large, "main", 148000),
@@ -60,12 +70,12 @@ let chats = [
 @Sendable func json(_ value: Any) -> Data { try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) }
 func write(_ text: String, _ url: URL) { try! Data(text.utf8).write(to: url) }
 
-let scratch = fm.temporaryDirectory.appendingPathComponent("claude-omlx-demo-\(getpid())")
+let scratch = fm.temporaryDirectory.appendingPathComponent("ostar-demo-\(getpid())")
 try! fm.createDirectory(at: scratch, withIntermediateDirectories: true)
 // Claude Code names a project's chat folder after the real path, so resolve /var to /private/var first.
 let home = URL(fileURLWithPath: String(cString: realpath(scratch.path, nil)))
 defer { try? fm.removeItem(at: home) }
-let config = home.appendingPathComponent(".config/omlx-claude-launcher")
+let config = home.appendingPathComponent(".config/ostar")
 try! fm.createDirectory(at: config, withIntermediateDirectories: true)
 let now = Date()
 let paths = projects.map { home.appendingPathComponent("Sites/" + $0.0).path }
@@ -134,6 +144,24 @@ final class Stub: Sendable {
         case ("GET", "/api/status"):
             let busy = state.withLock { $0.loaded.contains(large) }
             return (200, ["status": "ok", "active_requests": busy ? 1 : 0, "waiting_requests": 0], 0.2)
+        case ("GET", _) where path.hasPrefix("/-/package/") && path.hasSuffix("/dist-tags"):
+            // In place of the npm registry: the newest version of a harness's package.
+            let package = String(path.dropFirst("/-/package/".count).dropLast("/dist-tags".count))
+            guard let known = Listed.programs.first(where: { $0.package == package }) else { return refuse(404, "Not Found") }
+            return (200, ["latest": known.newest], 0.1)
+        case ("GET", "/admin/api/activity"):
+            // What oMLX keeps for its live displays. The largest model is at work while it is loaded:
+            // it writes at a speed that wanders, and every twenty seconds it reads a prompt for four.
+            let (loaded, loading) = state.withLock { $0 }
+            let time = Stub.clock, reading = time.truncatingRemainder(dividingBy: 20) < 4
+            return (200, ["active_models": ["models": models.filter { loaded.contains($0.id) || loading[$0.id] != nil }.map { model -> [String: Any] in
+                let busy = model.id == large && loaded.contains(large)
+                return ["id": model.id, "is_loading": loading[model.id] != nil, "active_requests": busy ? 1 : 0, "waiting_requests": 0,
+                        "prefilling": busy && reading ? [["request_id": "demo", "processed": 9000, "total": 24000,
+                                                           "speed": (750 + 60 * sin(time)).rounded(), "phase": "prefill"]] : [],
+                        "generating": busy && !reading ? [["request_id": "demo", "generated_tokens": 512,
+                                                            "tokens_per_second": ((42 + 5 * sin(time / 2)) * 10).rounded() / 10]] : []]
+            }]], 0)
         default: break
         }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -212,6 +240,43 @@ sqlite3_close(history)
 
 var environment = ProcessInfo.processInfo.environment
 environment["HOME"] = home.path
+if !Listed.real {
+    // Pretend programs for the harnesses that are "installed", first on the PATH of every shell that
+    // starts in this home. The window asks them for their version and runs their update command.
+    let bin = home.appendingPathComponent("bin")
+    try! fm.createDirectory(at: bin, withIntermediateDirectories: true)
+    for program in Listed.programs where Listed.harnesses.contains(where: { $0.0 == program.name && $0.2 }) {
+        let file = bin.appendingPathComponent(program.name)
+        write("""
+            #!/bin/sh
+            # The demo's stand-in for \(program.title). It knows its version and how to update, and nothing else.
+            kept="$HOME/.demo-version-\(program.name)"
+            now=$(cat "$kept" 2>/dev/null || echo \(program.version))
+            case "$1" in
+            --version) echo "\(program.says.replacingOccurrences(of: "%", with: "$now"))" ;;
+            update|upgrade)
+                echo "Current version: $now"
+                echo "Checking for updates..."
+                sleep 2
+                if [ "$now" = "\(program.newest)" ]; then echo "\(program.title) is up to date ($now)"; exit 0; fi
+                echo "Installing \(program.newest)..."
+                sleep 3
+                echo \(program.newest) > "$kept"
+                echo "Successfully updated from $now to version \(program.newest)" ;;
+            *) echo "This is the demo's stand-in for \(program.title)."; exit 64 ;;
+            esac
+
+            """, file)
+        try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
+    let first = "export PATH=\"$HOME/bin:$PATH\"\n"
+    write(first, home.appendingPathComponent(".zshrc"))
+    write(first, home.appendingPathComponent(".bash_profile"))
+    try! fm.createDirectory(at: home.appendingPathComponent(".config/fish"), withIntermediateDirectories: true)
+    write("set -gx PATH $HOME/bin $PATH\n", home.appendingPathComponent(".config/fish/config.fish"))
+    // The stub answers for the registry. Nothing outside this Mac is asked.
+    environment["OCL_HARNESS_REGISTRY"] = "http://127.0.0.1:\(listener.port!.rawValue)"
+}
 environment["OCL_CONFIG_DIR"] = config.path
 environment["OCL_OMLX_SETTINGS"] = settings.path
 // Wherever this program was copied to, that is where the window finds its omlx-cli.
@@ -249,12 +314,22 @@ listener.cancel()
 @MainActor func standIn(_ arguments: [String]) -> Never {
     if arguments == ["start"] { exit(0) }
     if arguments == ["launch", "list"] {
-        print("  claude    Claude Code (installed)")
+        // As oMLX prints it: every integration it has, the desktop apps among them, and whether it finds each.
+        print("Available integrations:")
+        for (name, title, pretended) in Listed.harnesses {
+            let found = Listed.real ? Listed.onPath(name) : pretended
+            print("  " + name + String(repeating: " ", count: max(0, 12 - name.count)) + " \(title) (\(found ? "installed" : "not installed"))")
+        }
         exit(0)
     }
     guard arguments.count >= 4, arguments[2] == "--model" else {
-        fputs("usage: Demo launch <tool> --model <id> [-- --continue | -- --resume [session]]\n", stderr)
+        fputs("usage: Demo launch <harness> --model <id> [-- <its own arguments>]\n", stderr)
         exit(2)
+    }
+    // oMLX starts nothing it does not find, and says how to install it.
+    if let (name, title, pretended) = Listed.harnesses.first(where: { $0.0 == arguments[1] }), !(Listed.real ? Listed.onPath(name) : pretended) {
+        print("\(title) is not installed.\nInstall: see oMLX's own hint")
+        exit(1)
     }
     // OCL_DEMO_CHAT names a program to run in the pretend chat's place, with the same arguments.
     // It puts anything at all into a chat's terminal, such as a measurement of the terminal itself.
@@ -266,6 +341,37 @@ listener.cancel()
         exit(127)
     }
     PretendChat(tool: arguments[1], model: arguments[3], own: Array(arguments.dropFirst(4).drop { $0 == "--" })).run()
+}
+
+/// What the demo's oMLX lists: its name for each, what it calls it, and whether it is "installed".
+/// In a type, because the stand-in runs from the top of this file, before a plain value down here is set.
+///
+/// With `OCL_DEMO_REAL` set the list says what is really there: a harness is installed when the
+/// `PATH` has a program of its name, which is how oMLX looks for one. The desktop apps are never
+/// found that way. It goes with `OCL_DEMO_CHAT` and Tests/harness.sh, which starts the real ones.
+enum Listed {
+    static let real = !(ProcessInfo.processInfo.environment["OCL_DEMO_REAL"] ?? "").isEmpty
+    static func onPath(_ name: String) -> Bool {
+        guard !["claude_desktop", "codex_app", "dsh"].contains(name) else { return false }
+        return (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").contains {
+            FileManager.default.isExecutableFile(atPath: $0 + "/" + name)
+        }
+    }
+    /// The pretend program of each harness: what it prints for its version, with % for the number,
+    /// and what the pretend registry calls the newest.
+    static let programs: [(name: String, title: String, package: String, version: String, newest: String, says: String)] = [
+        ("claude", "Claude Code", "@anthropic-ai/claude-code", "2.1.332", "2.1.346", "% (Claude Code)"),
+        ("codex", "Codex", "@openai/codex", "0.177.4", "0.177.4", "codex-cli %"),
+        ("opencode", "OpenCode", "opencode-ai", "1.19.6", "1.19.6", "%"),
+        ("hermes", "Hermes Agent", "", "1.0.3", "1.0.3", "Hermes Agent v% (2026.9.24)"),
+        ("pi", "Pi", "@earendil-works/pi-coding-agent", "1.10.0", "1.10.0", "%"),
+    ]
+    static let harnesses = [
+        ("claude", "Claude Code", true), ("claude_desktop", "Claude Desktop", true), ("codex", "Codex", true),
+        ("codex_app", "Codex App", false), ("opencode", "OpenCode", true), ("openclaw", "OpenClaw", false),
+        ("hermes", "Hermes Agent", true), ("pi", "Pi", true), ("vibe", "Mistral Vibe", false),
+        ("copilot", "Copilot CLI", false), ("dsh", "DeepSeek Harness", false),
+    ]
 }
 
 /// Columns a character takes in a terminal: two for East Asian wide characters and emoji, none for
@@ -343,7 +449,11 @@ enum Wake {
     /// The project folder as the system calls it, the session's name, and where its records go.
     let path: String
     let session = UUID().uuidString.lowercased()
-    let records = ProcessInfo.processInfo.environment["OCL_DEMO_RECORDS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+    /// Whether it stands in for Claude Code, which alone keeps these records and reports what it is doing.
+    var claude: Bool { tool == "claude" }
+    var records: URL? {
+        claude ? ProcessInfo.processInfo.environment["OCL_DEMO_RECORDS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } : nil
+    }
     var effort = "high"
     var transcript: [Paragraph] = []
     /// The paragraphs of the answer still to come, and how many pieces of the first are out.
@@ -470,6 +580,11 @@ enum Wake {
     /// Tells the terminal what the chat is doing, the way Claude Code does (OSC 7501, the program
     /// status protocol): idle, working, done, or blocked on a permission or a question.
     func report(_ state: String, kind: String? = nil, message: String? = nil) {
+        // Only Claude Code speaks this protocol. Another harness rings the bell when it is blocked.
+        guard claude else {
+            if state == "blocked" { out += "\u{07}" }
+            return
+        }
         out += "\u{1B}]7501;state=\(state)" + (state == "clear" ? "" : ":app=claude-code") + (kind.map { ":kind=" + $0 } ?? "")
             + (message.map { ":msg=" + Data($0.utf8).base64EncodedString() } ?? "") + "\u{07}"
     }
@@ -699,7 +814,7 @@ enum Wake {
         var paragraphs = [
             Paragraph(),
             Paragraph(lead: "\u{1B}[38;5;208m✳\u{1B}[0m ", pieces: [Piece(text: "Pretend chat", style: "1")]
-                + words("in place of \(tool) for the demo. Nothing here reaches a model.", "2")),
+                + words("in place of \(Listed.harnesses.first { $0.0 == tool }?.1 ?? tool) for the demo. Nothing here reaches a model.", "2")),
             Paragraph(pieces: words("model", "2") + [Piece(text: model, style: "38;5;208")] + words("in", "2") + [Piece(text: folder)]),
             remark("Every answer is the same canned text. /exit or Ctrl+D quits, /fail quits with status 3, "
                 + "/hang stops answering for good, /long prints 300 lines. /ask and /permit wait three "
@@ -707,9 +822,11 @@ enum Wake {
                 + "next answer is recorded with."),
             Paragraph(),
         ]
-        if let mode = own.first, ["--continue", "--resume"].contains(mode) {
+        // Each harness has its own words for going on: "--continue", or Codex's "resume --last".
+        let last = own.contains("--continue") || own.contains("--last")
+        if last || ["--resume", "resume"].contains(own.first ?? "") {
             // Without a session the real tool lists its chats to choose from. Here one is as good as another.
-            let which = mode == "--continue" ? "Continuing the last pretend chat."
+            let which = last ? "Continuing the last pretend chat."
                 : own.count > 1 ? "Resuming pretend chat \(own[1])." : "Resuming a pretend chat."
             paragraphs += [
                 remark(which),

@@ -322,6 +322,7 @@ extension Tests {
         updates.skip()
         await updates.settled()
         check(dismissed == 1 && store.appUpdateRecord().skipped == "1.0.1", "Skip This Version closes the window and is remembered")
+        check(updates.releaseSkipped && updates.line == "You skipped version 1.0.1.", "Settings says that the version was skipped")
 
         // The next start: the skipped version is not announced, a newer one is, and asking always shows.
         let next = SoftwareUpdate(store: store, running: "1.0.0")
@@ -335,17 +336,25 @@ extension Tests {
         await next.check(manual: false)
         check(next.release?.version == "1.0.1" && nextAnnounced.isEmpty, "A skipped version is not announced again")
         await next.check(manual: true)
-        check(nextShown == 1 && nextAnnounced.isEmpty, "Asked for, a skipped version shows all the same")
+        check(nextShown == 1 && nextAnnounced.isEmpty && next.releaseSkipped, "Asked for, a skipped version shows all the same, and is said to be skipped")
         answer.set(.found(release("1.0.2")))
         await next.check(manual: false)
-        check(nextAnnounced == ["1.0.2"], "A version newer than the skipped one is announced")
+        check(nextAnnounced == ["1.0.2"] && !next.releaseSkipped, "A version newer than the skipped one is announced")
+        answer.set(.found(release("1.0.1")))
+        await next.check(manual: true)
+        next.later()
+        await next.settled()
+        check(store.appUpdateRecord().skipped == nil && next.skipped == nil && !next.releaseSkipped && next.line == "Version 1.0.1 is available.",
+              "Later in the window that shows a skipped version takes the skip back")
+        await next.check(manual: false)
+        check(nextAnnounced == ["1.0.2", "1.0.1"], "and the version is announced again")
 
         // A look that fails.
         let before = updates.phase
         answer.set(.failed(.unreachable))
         clock += 25 * 3600
         await updates.tick()
-        check(asked.get() == 7 && updates.phase == before && announced == ["1.0.1"], "A daily look that finds no network says nothing and keeps what it knew")
+        check(asked.get() == 9 && updates.phase == before && announced == ["1.0.1"], "A daily look that finds no network says nothing and keeps what it knew")
         await updates.check(manual: true)
         check(updates.phase == .failed("Could not reach GitHub. Try again later.") && updates.line == "Could not reach GitHub. Try again later.",
               "Asked for, it says that GitHub could not be reached")
@@ -356,16 +365,16 @@ extension Tests {
         updates.automatic = false
         clock += 25 * 3600
         await updates.tick()
-        check(asked.get() == 9, "Turned off, the daily look asks nothing")
+        check(asked.get() == 11, "Turned off, the daily look asks nothing")
         await updates.check(manual: true)
-        check(asked.get() == 10 && updates.phase == .current, "Check Now asks whether or not the daily look is on")
+        check(asked.get() == 12 && updates.phase == .current, "Check Now asks whether or not the daily look is on")
         var nowhere = updates.setup
         nowhere.feed = nil
         updates.setup = nowhere
         await updates.check(manual: false)
-        check(asked.get() == 10 && updates.phase == .current, "Where SHELLSTAR_UPDATE_FEED names nothing that may be asked, the daily look asks nothing")
+        check(asked.get() == 12 && updates.phase == .current, "Where SHELLSTAR_UPDATE_FEED names nothing that may be asked, the daily look asks nothing")
         await updates.check(manual: true)
-        check(asked.get() == 10 && updates.line == UpdateProblem.nowhere.text, "And Check Now says why")
+        check(asked.get() == 12 && updates.line == UpdateProblem.nowhere.text, "And Check Now says why")
         nowhere.feed = URL(string: "http://127.0.0.1:1/releases")
         updates.setup = nowhere
         held.set(true)
@@ -940,6 +949,16 @@ extension Tests {
         await updates.tick()
         check(raised.count == 1, "and the version is not announced again")
 
+        // A click on the notification about it: macOS sends a reopen with the click, and the update window stays in front.
+        let clicks = fronted.count
+        delegate.updateNotificationClicked()
+        let reopened = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: true)
+        check(!reopened && fronted.count == clicks + 2 && fronted.suffix(2).allSatisfy { $0 === window },
+              "A click on the update notification ends with the update window in front, also after the reopen that comes with it")
+        try await settle(window)
+        found = elements(window)
+        check(found.contains { $0.text.contains("You skipped this version. Choose Later to be reminded of it again.") }, "The window says the version was skipped")
+
         // A copy that cannot replace itself offers Download instead.
         var elsewhere = updates.setup
         elsewhere.app = root.appendingPathComponent("AppTranslocation/0A1B/d/Shellstar.app")
@@ -968,8 +987,8 @@ extension Tests {
         func failed() -> Bool { if case .failed = updates.progress { true } else { false } }
         try await wait { app.quits > quits && updates.progress != .relaunching || failed() }
         check(app.quits == quits + 1 && updates.progress == .ready && updates.handOff.map { version(of: $0.staged) } == "1.0.1"
-              && version(of: installed) == "1.0.0",
-              "downloads and checks the new version, then quits as Quit does; a quit that was cancelled keeps it ready")
+              && version(of: installed) == "1.0.0" && updates.skipped == nil,
+              "downloads and checks the new version, then quits as Quit does; a quit that was cancelled keeps it ready; and the skip is taken back")
         guard let handOff = updates.handOff else { fatalError("FAILED: The new app waits beside the installed one") }
         var spawned: [UpdateHandOff] = []
         updates.spawn = { spawned.append($0) }

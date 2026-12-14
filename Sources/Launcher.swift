@@ -164,6 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The Software Update window, once there was something to show in it.
     private(set) var updateWindow: NSWindow?
     private var updateCloser: UpdateWindowCloser?
+    /// When the notification about a new version was last clicked. macOS sends a reopen with the click, which would
+    /// bring the main window over the update window that the click asked for.
+    private var updateClicked: ContinuousClock.Instant?
     private var monitor: Any?
     private var claim: WindowClaim?
     /// Folders this copy was asked to open, for the copy that already has the window.
@@ -228,11 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             notifier.open = { [weak self] in self?.reveal($0) }
             // Start oMLX on the notice that it stopped responding. The window stays where it is.
             notifier.act = { [weak state] action in if action == .startServer { state?.startServer() } }
-            // A notification left from before the app was last quit knows of a release that this run has not asked for yet.
-            notifier.openUpdate = { [weak self] in
-                guard let self else { return }
-                if self.state.updates.release == nil { self.checkForUpdates(nil) } else { self.showUpdate(quietly: false) }
-            }
+            notifier.openUpdate = { [weak self] in self?.updateNotificationClicked() }
         }
         let updates = state.updates
         updates.show = { [weak self] in self?.showUpdate(quietly: false) }
@@ -266,11 +265,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The Terminal menu opens the app again when a session ends. A copy that is still running gets this
     /// and no arguments: its window comes forward, or is made, and shows what the session changed.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // The reopen that comes with a click on the update notification: the click asked for the update window.
+        if updateJustClicked, let updateWindow {
+            updateClicked = nil
+            front(updateWindow, false)
+            return false
+        }
         // The app is running already, so this is not a launch: the window is made, and only asks to come forward.
         if window == nil { present(force: true, launch: false) } else { showWindow() }
         return true
     }
-    func applicationDidBecomeActive(_ notification: Notification) { renew() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        renew()
+        // Coming forward for the click on the update notification, the app leaves that window in front.
+        if updateJustClicked, let updateWindow, updateWindow.isVisible { front(updateWindow, false) }
+    }
+    /// Someone clicked the notification about a new version: its window comes forward. A notification left from
+    /// before the app was last quit knows of a release that this run has not asked for yet, so that one checks again.
+    func updateNotificationClicked() {
+        updateClicked = .now
+        if state.updates.release == nil { checkForUpdates(nil) } else { showUpdate(quietly: false) }
+    }
+    private var updateJustClicked: Bool { updateClicked.map { ContinuousClock.now - $0 < .seconds(2) } ?? false }
     /// The Terminal menu changes the same files while this window waits behind it.
     private func renew() {
         guard window != nil else { return }

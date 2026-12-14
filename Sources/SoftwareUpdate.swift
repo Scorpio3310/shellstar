@@ -292,6 +292,9 @@ final class SoftwareUpdate {
     var release: UpdateRelease? {
         if case .available(let release) = phase { release } else { nil }
     }
+    /// Whether the release that was found is the version the person skipped. Asked for, it shows all the same, and
+    /// says so.
+    var releaseSkipped: Bool { release.map { $0.version == skipped } ?? false }
 
     /// Reads what the settings folder keeps. A save on its way wins over what the file still says.
     func reload() {
@@ -375,6 +378,8 @@ final class SoftwareUpdate {
     /// Where this copy cannot replace itself, it is Download instead.
     func install() {
         guard let release, !progress.busy else { return }
+        // Installing a version that was skipped takes the skip back.
+        if releaseSkipped { remember(skipped: nil) }
         if progress == .ready, handOff != nil { relaunch(); return }
         guard place.installable else { download(); return }
         let setup = setup, running = running
@@ -439,17 +444,22 @@ final class SoftwareUpdate {
     /// Skip This Version: the daily look no longer announces it. A newer one is announced again.
     func skip() {
         guard let release else { return }
-        skipped = release.version
-        skipSaves += 1
-        save({ try $0.skip(appVersion: release.version) }, then: { [weak self] in self?.skipSaves -= 1 })
+        remember(skipped: release.version)
         stop()
         dismiss()
     }
-    /// Later: the window goes, and so does a download under way. The next daily look offers the release again.
+    /// Later: the window goes, and so does a download under way. The next daily look offers the release again, also
+    /// one that was skipped: Later in the window that shows it takes the skip back.
     func later() {
         if phase == .checking { unwanted = true }
+        if releaseSkipped { remember(skipped: nil) }
         stop()
         dismiss()
+    }
+    private func remember(skipped version: String?) {
+        skipped = version
+        skipSaves += 1
+        save({ try $0.skip(appVersion: version) }, then: { [weak self] in self?.skipSaves -= 1 })
     }
     /// The window was closed. While the app quits to install, what is ready stays for the worker.
     func closed() {
@@ -493,7 +503,8 @@ final class SoftwareUpdate {
     var line: String? {
         switch phase {
         case .checking: return "Checking for updates…"
-        case .available(let release): return "Version \(release.version) is available."
+        case .available(let release):
+            return release.version == skipped ? "You skipped version \(release.version)." : "Version \(release.version) is available."
         case .failed(let text): return text
         case .current: return "\(appName) is up to date." + (checked.map { " Checked \(Self.when($0, now: clock()))." } ?? "")
         case .idle: return checked.map { "Last checked \(Self.when($0, now: clock()))." }

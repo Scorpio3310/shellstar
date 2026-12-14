@@ -160,7 +160,9 @@ struct UpdateView: View {
     }
 
     @ViewBuilder private func available(_ release: UpdateRelease) -> some View {
-        heading("A new version of \(appName) is available", "\(appName) \(release.version) is out — you have \(updates.running).")
+        let line = "\(appName) \(release.version) is out — you have \(updates.running)."
+        heading("A new version of \(appName) is available",
+                updates.releaseSkipped ? line + " You skipped this version. Choose Later to be reminded of it again." : line)
         VStack(alignment: .leading, spacing: 6) {
             Text("Release Notes").font(.callout.weight(.semibold))
             ReleaseNotesView(notes: release.notes)

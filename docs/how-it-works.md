@@ -66,6 +66,14 @@ Then the app runs `git -C <project> worktree add -b <branch> <folder> HEAD`, thr
 
 When git is done the new folder gets the model, the harness and the launch options of the project it came from, joins the project list, and a new chat starts in it. If you left the sheet meanwhile, the folder only joins the list.
 
+## The Settings window
+
+Every row of Settings is one entry in `Sources/SettingsCatalog.swift`: its pane, its section, its title, the line under the title, the longer text that shows when the pointer rests on it, and words it is also found by. The panes, the search and the checks all read that table, and a check makes sure that every path into Settings that this file, the README and the app's own words give, such as **Settings › Chats › Open Chats In**, names a pane and a row that are there.
+
+- A change is saved as it is made, through the same paths as the menus and the keys: the small files in the settings folder (`interface`, `chats`, `notifications`, `restore-chats`, `menu-bar`, `font-family`, `font-size`, `harness`, `harness-updates`, `status-bar`, `status-bar-items`), `browser.json` for the browser, and the app's preferences for the appearance. A change that cannot be saved is undone and a banner at the foot of the window says why.
+- The search matches each of its words against a row's title, its line, its pane's name and its other words, ignoring case and accents, and shows what it found by pane, with the rows' own controls.
+- **Reset to Defaults…** goes through each row's own setter with the value it has at first, so that the window, the open chats and the menu bar follow as they do for a click: the window at the start, the system's appearance, the item in the menu bar, chats in the window, the open chats listed again, notifications, the system's monospaced font at 13 points, the default harness from `TOOL` in the config or Claude Code (the `harness` file is removed), the daily question to npm, the status bar with all nine facts, and the browser on, without scripts, asking before its tools, with dev servers beside the chat. The recent and pinned folders, each folder's model, harness and launch options, the sites allowed in `browser.json` and the list of open chats are not touched.
+
 ## The browser for agents
 
 A chat in the window can drive a browser beside its terminal. From the harness to the page:

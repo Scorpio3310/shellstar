@@ -252,6 +252,20 @@ Under the folder path the window shows the current branch and the number of unco
 
 **Open in Editor** (E) opens the folder in the app named by `EDITOR_APP` in the config file, else in the first of Cursor, Visual Studio Code, Zed, Nova, Sublime Text and Windsurf that is installed.
 
+### Settings
+
+**Settings** (⌘,) is a window of its own. Its panes are in a sidebar, and each row says in a line what a change does. A change applies at once.
+
+- **General**: what opens at the start (the project window or the Terminal menu), light or dark, and the item in the menu bar.
+- **Chats**: whether a chat runs in the window or in Terminal, whether the chats you had open are listed again at the next start, and notifications.
+- **Terminal**: the font and text size of every chat.
+- **Harnesses**: the harness a new project starts with, and the daily question to the npm registry.
+- **Status Bar**: whether the bar shows under a chat, and which of its nine facts.
+- **Browser for Agents**: the browser beside a chat, scripts in pages, browser tools without asking, dev servers beside the chat, and the sites you allowed.
+- **About**: the version, the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes. Your projects, their models, harnesses and launch options, the sites you allowed and the open chats stay.
+
+**Search Settings** at the top of the sidebar (⌘F) finds a row by its name, by what it does or by a word such as *Dock* or *npm*, and shows it with its control.
+
 ## What stays on your Mac
 
 - The app talks to oMLX on a loopback address only and refuses redirects and proxies. It reads the health, model-status and server-status endpoints and, while a chat with the status bar is shown and the bar shows a speed, oMLX's live activity for the two speeds. It asks oMLX to load or unload a model only when you press that button, and starts the oMLX server only when you press **Start oMLX**. It does not install or configure oMLX.

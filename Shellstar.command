@@ -1408,16 +1408,23 @@ pick_tool() {  # PATH
     if [ "$state" = installed ]; then
       ok+=(1)
       if [ "$name" = "$WANT" ]; then PL_INFO+=("$name  ✓ current"); cur=$i; else PL_INFO+=("$name"); fi
+    elif [[ $state == "unavailable: "* ]]; then
+      # The app's helper names a harness it cannot set up for the engine, and says why.
+      ok+=(2); PL_INFO+=("not available · ${state#unavailable: }")
     else
       ok+=(0); PL_INFO+=("not installed${TI_HINT:+ · $TI_HINT}")
     fi
     i=$((i+1))
   done < <("${RUNNER[@]}" launch list 2>/dev/null |
-           sed -n -E 's/^ +([a-z][a-z0-9_]*) +(.*) \((installed|not installed)\)$/\1|\2|\3/p')
+           sed -n -E 's/^ +([a-z][a-z0-9_]*) +(.*) \((installed|not installed|unavailable: [^()]*)\)$/\1|\2|\3/p')
   if ((i == 0)); then TOAST="${WARN}${ENGINE_NAME} listed no harnesses${RST}"; return 1; fi
   dname "$path"; PL_START=$cur
   pick_list "Harness" "for $DNAME · what starts in the folder on ${ENGINE_NAME}" "use" 0 || return 1
   name=${PL_VAL[PL_PICK]}
+  if [ "${ok[PL_PICK]}" = 2 ]; then
+    TOAST="${WARN}${PL_INFO[PL_PICK]#not available · }${RST}"
+    return 1
+  fi
   if [ "${ok[PL_PICK]}" != 1 ]; then
     tool_info "$name"
     TOAST="${WARN}${PL_LABEL[PL_PICK]} is not installed.${RST}${TI_HINT:+ ${MUT}Install: ${TXT}${TI_HINT}${RST}}"

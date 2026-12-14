@@ -19,6 +19,12 @@ struct OllamaEngine: Engine {
     var runner: [String] { [helper, "--run", kind.rawValue] }
     var identity: String { kind.rawValue + " " + base.absoluteString }
     func port() -> Int? { base.port }
+    /// Ollama answers all three ways of asking, and asks for no key.
+    var target: Recipe.Target? {
+        var text = base.absoluteString
+        while text.hasSuffix("/") { text.removeLast() }
+        return Recipe.Target(base: text, name: name)
+    }
 
     static let standardPort = 11434
     /// The context window a server this app starts gets: what the hungriest harness asks for.

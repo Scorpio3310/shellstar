@@ -134,6 +134,24 @@ struct UnloadConfirmation: ViewModifier {
     }
 }
 
+/// The harnesses the engine cannot set up, at the end of a menu of harnesses: named, and not to be chosen.
+/// The project's own row says why.
+struct HarnessesUnavailable: View {
+    let state: PickerState
+    let except: String
+    var body: some View {
+        let none = state.harnesses.filter { !$0.unavailable.isEmpty && $0.id != except }
+        if !none.isEmpty {
+            Divider()
+            Section("Not Available on \(state.engine.name)") {
+                ForEach(none) { harness in
+                    Button(harness.name) {}.disabled(true)
+                }
+            }
+        }
+    }
+}
+
 struct ProjectDetail: View {
     let state: PickerState
     private var ready: Bool { state.catalog.state == .ready }
@@ -144,7 +162,17 @@ struct ProjectDetail: View {
             Form {
                 Section {
                     harnessChoice
-                    if !state.harness.installed {
+                    if !state.harness.unavailable.isEmpty {
+                        // The engine cannot set this harness up. Nothing here would change that: another is chosen.
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("\(state.harness.name) can't run on \(state.engine.name)", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                            Text(state.harness.unavailable)
+                                .font(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                    } else if !state.harness.installed {
                         LabeledContent {
                             Button("How to Install…") { state.showInstall(state.harness) }
                                 .help("Shows the command that installs \(state.harness.name)")
@@ -265,10 +293,12 @@ struct ProjectDetail: View {
     private var harnessChoice: some View {
         let all = state.harnesses
         return Picker(selection: Binding(get: { state.tool }, set: state.pickHarness)) {
-            ForEach(all.filter(\.installed)) { Text($0.name).tag($0.id) }
-            // The project's own stays the selection while it is not installed, so that the row says what would start.
-            if !state.harness.installed { Text(state.harness.name + " (not installed)").tag(state.tool) }
-            let missing = all.filter { !$0.installed && $0.id != state.tool }
+            ForEach(all.filter(\.usable)) { Text($0.name).tag($0.id) }
+            // The project's own stays the selection while it cannot start, so that the row says what would start.
+            if !state.harness.usable {
+                Text(state.harness.name + (state.harness.unavailable.isEmpty ? " (not installed)" : " (not available)")).tag(state.tool)
+            }
+            let missing = all.filter { !$0.installed && $0.unavailable.isEmpty && $0.id != state.tool }
             if !missing.isEmpty {
                 Divider()
                 Section("Not Installed") {
@@ -277,6 +307,7 @@ struct ProjectDetail: View {
                     }
                 }
             }
+            HarnessesUnavailable(state: state, except: state.tool)
             // The project's harness as it is installed: which version, and its own way to a newer one.
             if state.harness.installed && !state.harness.update.isEmpty {
                 Divider()

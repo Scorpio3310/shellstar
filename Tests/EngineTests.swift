@@ -15,6 +15,7 @@ struct FakeEngine: Engine {
     var runner: [String] = ["/nowhere/runner"]
     var answer: @Sendable (String) -> Catalog
     var log = EngineLog()
+    var target: Recipe.Target? = nil
     var name: String { kind.name }
     var source: URL { URL(string: "https://example.com/engine")! }
     var identity: String { "fake-" + kind.rawValue }

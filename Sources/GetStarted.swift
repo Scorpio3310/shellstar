@@ -57,8 +57,12 @@ struct Requirement: Identifiable, Equatable {
 
         let harness: Requirement
         if let listed {
-            let installed = listed.filter(\.installed)
-            if installed.isEmpty {
+            let installed = listed.filter(\.usable)
+            if let own = listed.first(where: { $0.id == standard.id }), !own.unavailable.isEmpty {
+                // The engine cannot start the harness new projects start with: another has to be chosen.
+                harness = Requirement(kind: .harness, text: "\(standard.name) can't run on \(engine)", met: false,
+                                      remedy: installed.isEmpty ? .none : .install)
+            } else if installed.isEmpty {
                 harness = Requirement(kind: .harness, text: "None installed", met: false, remedy: .install)
             } else if installed.contains(where: { $0.id == standard.id }) {
                 harness = Requirement(kind: .harness, text: installed.count == 1 ? standard.name
@@ -99,7 +103,7 @@ struct GetStarted: View {
             Section {
                 ForEach(state.requirements) { item in
                     // With a harness to choose from, the row is the choice of the one a project starts with.
-                    if item.kind == .harness, item.met || item.remedy == .install && state.harnesses.contains(where: \.installed) {
+                    if item.kind == .harness, item.met || item.remedy == .install && state.harnesses.contains(where: \.usable) {
                         harnessChoice
                     } else if case .reveal(let found) = item.remedy {
                         // The same rows as in a project's details: each file, what it sets, and a way to it.
@@ -173,9 +177,11 @@ struct GetStarted: View {
     private var harnessChoice: some View {
         let all = state.harnesses, standard = state.harness(state.fallbackTool)
         return Picker(selection: Binding(get: { state.fallbackTool }, set: state.setDefaultHarness)) {
-            ForEach(all.filter(\.installed)) { Text($0.name).tag($0.id) }
-            if !standard.installed { Text(standard.name + " (not installed)").tag(standard.id) }
-            let missing = all.filter { !$0.installed && $0.id != standard.id }
+            ForEach(all.filter(\.usable)) { Text($0.name).tag($0.id) }
+            if !standard.usable {
+                Text(standard.name + (standard.unavailable.isEmpty ? " (not installed)" : " (not available)")).tag(standard.id)
+            }
+            let missing = all.filter { !$0.installed && $0.unavailable.isEmpty && $0.id != standard.id }
             if !missing.isEmpty {
                 Divider()
                 Section("Not Installed") {
@@ -184,6 +190,7 @@ struct GetStarted: View {
                     }
                 }
             }
+            HarnessesUnavailable(state: state, except: standard.id)
         } label: {
             Label("Harness", systemImage: "terminal")
         }

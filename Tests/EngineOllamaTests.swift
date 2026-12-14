@@ -110,8 +110,12 @@ extension Tests {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         }
         let values = ["PATH": bin.path + ":/usr/bin:/bin", "HOME": dir.path, "SHELLSTAR_OLLAMA": bin.appendingPathComponent("ollama").path]
-        let listed = Harness.parse(EngineRun.list(.ollama) { EngineRun.find($0, in: values) })
-        check(listed.map(\.id) == ["claude"] && listed[0].installed, "Ollama lists the harnesses it starts, each found on the PATH")
+        let listed = Harness.parse(EngineRun.list(engine) { EngineRun.find($0, in: values) })
+        let codex = listed.first { $0.id == "codex" }, hermes = listed.first { $0.id == "hermes" }
+        check(listed.map(\.id) == Harness.known.map(\.id) && listed[0].usable && codex?.installed == false && codex?.unavailable == ""
+              && hermes?.unavailable == "Hermes Agent can be set up only by changing its own settings files, which \(appName) leaves alone."
+              && listed.filter { !$0.unavailable.isEmpty }.map(\.id).sorted() == ["hermes", "openclaw", "vibe"],
+              "Ollama lists every harness: those it starts as found on the PATH, the others with why it cannot")
         check(EngineRun.output(16384) == 4096 && EngineRun.output(49152) == 12288 && EngineRun.output(262144) == 32000
               && EngineRun.output(2048) == 1024, "A reply may take a quarter of the context window, and no more than 32,000 tokens")
         try FileManager.default.removeItem(at: dir.appendingPathComponent(OllamaEngine.note))
@@ -128,8 +132,9 @@ extension Tests {
               "Claude Code starts through Ollama's own launcher, with a reply limit for its context window, and never with --yes")
         let refused = await EngineRun.step(["launch", "claude", "--model", "qwen3:0.6b"], engine: engine, store: Store(dir), environment: values)
         check(refused == .say("qwen3:0.6b is unavailable on Ollama: Requires 48K.", 1), "A model too small for the harness is refused")
-        let other = await EngineRun.step(["launch", "codex", "--model", "gemma4:31b"], engine: engine, store: Store(dir), environment: values)
-        if case .say(let text, let status) = other { check(status == 1 && text.contains("Codex"), "A harness Ollama cannot start is refused, by name") }
-        else { check(false, "A harness Ollama cannot start is refused, by name") }
+        let other = await EngineRun.step(["launch", "hermes", "--model", "gemma4:31b"], engine: engine, store: Store(dir), environment: values)
+        check(other == .say(hermes?.unavailable ?? "-", 1), "A harness Ollama cannot start is refused, and says why")
+        let absent = await EngineRun.step(["launch", "codex", "--model", "gemma4:31b"], engine: engine, store: Store(dir), environment: values)
+        check(absent == .say("Codex is not installed.", 127), "A harness that is not on the PATH is not started")
     }
 }

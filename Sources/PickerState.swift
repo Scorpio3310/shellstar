@@ -1084,6 +1084,7 @@ final class PickerState {
     func pickHarness(_ id: String) {
         guard selected != nil, Harness.valid(id), id != tool else { return }
         let choice = harness(id)
+        guard choice.unavailable.isEmpty else { notice = choice.unavailable; return }
         guard choice.installed else { installRequest = choice; return }
         let target = path
         enqueue { [self] in
@@ -1104,6 +1105,7 @@ final class PickerState {
     func setDefaultHarness(_ id: String) {
         guard Harness.valid(id), id != fallbackTool else { return }
         let choice = harness(id)
+        guard choice.unavailable.isEmpty else { notice = choice.unavailable; return }
         guard choice.installed else { installRequest = choice; return }
         let previous = fallbackTool
         fallbackTool = id
@@ -1477,6 +1479,7 @@ final class PickerState {
         guard let project = selected else { chooseFolder(); return }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
         let harness = harness
+        guard harness.unavailable.isEmpty else { notice = harness.unavailable; return }
         guard harness.installed else { installRequest = harness; return }
         guard let kind = ChatMode(rawValue: mode), harness.arguments(kind, session: chat) != nil else {
             notice = "\(harness.name) cannot \(mode) a chat \(Self.unfit)"

@@ -53,24 +53,19 @@ enum EngineRun {
     /// Claude Code's own default is far more than a small window holds, and it then fails with "Prompt is too long".
     static func output(_ context: Int) -> Int { max(1024, min(context / 4, 32000)) }
 
-    /// The harnesses an engine can start, by its own launcher or by the app's.
-    static func serves(_ kind: EngineKind) -> [String] {
-        switch kind {
-        case .omlx: Harness.known.map(\.id)
-        case .ollama: ["claude"]
-        case .endpoint: []
-        }
-    }
-
     /// Why a harness cannot run on an engine. Nil when it can.
-    static func refusal(_ tool: String, on kind: EngineKind) -> String? {
-        guard !serves(kind).contains(tool) else { return nil }
-        return "\(Harness.named(tool).name) can't be set up for \(kind.name) yet."
+    static func refusal(_ tool: String, on engine: any Engine) -> String? {
+        // Ollama's own launcher sets Claude Code up without a file of Claude Code's.
+        if engine.kind == .ollama && tool == "claude" { return nil }
+        guard let target = engine.target else { return nil }
+        return Recipe.refusal(tool, target: target)
     }
 
-    /// The plan for one launch. `context` is the model's context window, when it is known.
-    static func plan(_ launch: Launch, on engine: any Engine, context: Int?, environment: [String: String]) -> Result<Plan, Refusal> {
-        if let why = refusal(launch.tool, on: engine.kind) { return .failure(Refusal(why)) }
+    /// The plan for one launch. `context` is the model's context window, when it is known, and `models` every
+    /// model of the engine with its own. Files a recipe needs go in `folder`, the app's own.
+    static func plan(_ launch: Launch, on engine: any Engine, context: Int?, models: [(id: String, limit: Int?)] = [],
+                     folder: URL, environment: [String: String]) -> Result<Plan, Refusal> {
+        if let why = refusal(launch.tool, on: engine) { return .failure(Refusal(why)) }
         switch (engine.kind, launch.tool) {
         case (.ollama, "claude"):
             // Ollama's own launcher sets Claude Code up as oMLX's does and changes no file of Claude Code's.
@@ -86,7 +81,17 @@ enum EngineRun {
             return .success(Plan(program: ollama, arguments: ["launch", "claude", "--model", launch.model]
                                  + (launch.words.isEmpty ? [] : ["--"] + launch.words), environment: values))
         default:
-            return .failure(Refusal("\(Harness.named(launch.tool).name) can't be set up for \(engine.name) yet."))
+            guard let target = engine.target else {
+                return .failure(Refusal("\(Harness.named(launch.tool).name) can't be set up for \(engine.name)."))
+            }
+            do {
+                return .success(try Recipe.plan(launch, target: target, context: context, models: models, folder: folder,
+                                                environment: environment))
+            } catch let refusal as Refusal {
+                return .failure(refusal)
+            } catch {
+                return .failure(Refusal("\(appName) could not write its settings for \(Harness.named(launch.tool).name): \(error.localizedDescription)"))
+            }
         }
     }
     struct Refusal: Error, Equatable {
@@ -94,13 +99,15 @@ enum EngineRun {
         init(_ text: String) { self.text = text }
     }
 
-    /// The list `omlx-cli launch list` prints, for the harnesses this engine can start. Each is installed when
-    /// its program is on the `PATH`, which is the account's shell's: that shell asks.
-    static func list(_ kind: EngineKind, find: (String) -> String?) -> String {
+    /// The list `omlx-cli launch list` prints. Each harness is installed when its program is on the `PATH`, which
+    /// is the account's shell's: that shell asks. One the engine cannot start says why, where oMLX would say
+    /// whether it is installed.
+    static func list(_ engine: any Engine, find: (String) -> String?) -> String {
         var lines = ["Available integrations:"]
-        for harness in Harness.known where serves(kind).contains(harness.id) {
-            lines.append("  \(harness.id.padding(toLength: max(12, harness.id.count), withPad: " ", startingAt: 0)) \(harness.name) "
-                         + (find(harness.id) == nil ? "(not installed)" : "(installed)"))
+        for harness in Harness.known {
+            let state = refusal(harness.id, on: engine).map { "(unavailable: \($0.filter { $0 != "(" && $0 != ")" }))" }
+                ?? (find(harness.id) == nil ? "(not installed)" : "(installed)")
+            lines.append("  \(harness.id.padding(toLength: max(12, harness.id.count), withPad: " ", startingAt: 0)) \(harness.name) \(state)")
         }
         return lines.joined(separator: "\n") + "\n"
     }
@@ -122,14 +129,19 @@ enum EngineRun {
         case "start":
             return await start(engine, store: store, environment: environment)
         case "launch" where args.count == 2 && args[1] == "list":
-            return .say(list(engine.kind) { find($0, in: environment) }, 0)
+            return .say(list(engine) { find($0, in: environment) }, 0)
         case "launch":
             guard let launch = Launch.parse(Array(args.dropFirst())) else { return .say("Usage: launch <harness> --model <id> [-- arguments]", 2) }
             let catalog = await engine.catalog(for: launch.tool)
             guard catalog.state == .ready else { return .say(catalog.message, 1) }
             let model = catalog.model(launch.model)
             if let model, model.blocked { return .say("\(launch.model) is unavailable on \(engine.name): \(model.reason).", 1) }
-            switch plan(launch, on: engine, context: model?.limit, environment: environment) {
+            if let why = refusal(launch.tool, on: engine) { return .say(why, 1) }
+            guard find(launch.tool, in: environment) != nil else {
+                return .say("\(Harness.named(launch.tool).name) is not installed.", 127)
+            }
+            switch plan(launch, on: engine, context: model?.limit, models: catalog.models.map { ($0.id, $0.limit) },
+                        folder: store.dir, environment: environment) {
             case .failure(let refusal): return .say(refusal.text, 1)
             case .success(let plan):
                 guard let program = find(plan.program, in: environment) else { return .say("\(plan.program) isn't on the PATH.", 127) }

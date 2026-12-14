@@ -71,10 +71,13 @@ protocol Engine: Sendable {
     func recent() -> [String: Speed]
     /// The port it listens on, so that the browser does not take it for a dev server.
     func port() -> Int?
+    /// What the app's own recipes tell a harness of it. Nil for an engine whose own launcher sets every harness up.
+    var target: Recipe.Target? { get }
 }
 
 extension Engine {
     func has(_ capability: EngineCapabilities) -> Bool { capabilities.contains(capability) }
+    var target: Recipe.Target? { nil }
 }
 
 /// oMLX, through its own HTTP API and its own `omlx-cli`.

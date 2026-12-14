@@ -23,6 +23,10 @@ struct Harness: Identifiable, Equatable, Sendable {
     var install = ""
     /// Whether oMLX found it. True until oMLX has been asked.
     var installed = true
+    /// Why the engine cannot start it, as the engine's launcher says. Empty when it can.
+    var unavailable = ""
+    /// Whether a chat can start with it: it is installed, and the engine can set it up.
+    var usable: Bool { installed && unavailable.isEmpty }
     /// The program's own command that brings it up to date, as it is typed: the program first.
     /// Empty when it has none. The same program says which version it is, asked with `--version`.
     var update: [String] = []
@@ -120,8 +124,16 @@ struct Harness: Identifiable, Equatable, Sendable {
         var result: [Harness] = [], seen = Set<String>()
         for line in text.split(whereSeparator: \.isNewline) {
             let state: Bool, rest: Substring
+            var why = ""
             if line.hasSuffix(" (installed)") { state = true; rest = line.dropLast(12) }
             else if line.hasSuffix(" (not installed)") { state = false; rest = line.dropLast(16) }
+            // The app's helper, for an engine other than oMLX, names a harness it cannot start and says why.
+            else if line.hasSuffix(")"), let cut = line.range(of: " (unavailable: ") {
+                why = String(line[cut.upperBound...].dropLast()).trimmingCharacters(in: .whitespaces)
+                guard !why.isEmpty, printable(why), why.count <= 300 else { continue }
+                state = true
+                rest = line[..<cut.lowerBound]
+            }
             else { continue }
             guard line.first == " " else { continue }
             let words = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
@@ -132,6 +144,7 @@ struct Harness: Identifiable, Equatable, Sendable {
             var harness = named(id)
             harness.name = title
             harness.installed = state
+            harness.unavailable = why
             result.append(harness)
         }
         return result

@@ -22,6 +22,7 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 - Keeps the Mac awake while a chat runs, for the chats you choose.
 - Shows the git branch of the folder and how many uncommitted changes it has.
 - Offers the same launcher as a keyboard-driven Terminal menu, if you prefer that.
+- Keeps itself up to date: once a day it asks GitHub for a newer release, and installs it when you choose **Install and Relaunch**.
 
 It is a launcher. oMLX runs the models and Claude Code, or the harness you chose, does the work. This app only connects the two.
 
@@ -37,6 +38,15 @@ It is a launcher. oMLX runs the models and Claude Code, or the harness you chose
 Download `Shellstar-<version>.dmg` from the [Releases](https://github.com/Scorpio3310/shellstar/releases) page, open it and drag **Shellstar** to Applications. A release is signed with a Developer ID and notarized by Apple, so it opens without a warning from Gatekeeper.
 
 ![The window of the disk image: Shellstar, an arrow and the Applications folder](docs/images/disk-image.png)
+
+### Updates
+
+Once a day the app asks GitHub whether a newer release is out. When one is, a notification says so, or where Shellstar may not notify, its **Software Update** window comes up behind the window you are in. The window shows what is new, with **Install and Relaunch**, **Later** and **Skip This Version**. **Shellstar › Check for Updates…** asks at once.
+
+- **Install and Relaunch** downloads the disk image, checks that the app inside it is Shellstar, signed with a Developer ID of the same team as the one you have, and puts it in place of yours. Shellstar quits as **Quit** does, asking first if chats are running, and opens again as the new version, with the chats that were open listed again, as after any quit.
+- A copy that cannot replace itself offers **Download** instead, which opens the release's page: one that runs from the disk image or from Downloads, one in a folder you cannot change, and one you built yourself without a Developer ID.
+- **Settings › About › Check for Updates Automatically** turns the daily question off. **Check Now** in the same place asks at once.
+- Releases reach the app only from the public Releases page. While the repository is private GitHub answers that there is nothing, and the app says that it is up to date.
 
 ### Build it yourself
 
@@ -284,7 +294,7 @@ Under the folder path the window shows the current branch and the number of unco
 - **Harnesses**: the harness a new project starts with, and the daily question to the npm registry.
 - **Status Bar**: whether the bar shows under a chat, and which of its nine facts.
 - **Browser for Agents**: the browser beside a chat, scripts in pages, browser tools without asking, dev servers beside the chat, and the sites you allowed.
-- **About**: the version, the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes. Your projects, their models, harnesses and launch options, the sites you allowed and the open chats stay.
+- **About**: the version, Software Update (the daily question to GitHub and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes. Your projects, their models, harnesses and launch options, the sites you allowed and the open chats stay, and so does the choice about updates.
 
 **Search Settings** at the top of the sidebar (⌘F) finds a row by its name, by what it does or by a word such as *Dock* or *npm*, and shows it with its control.
 
@@ -300,7 +310,8 @@ Under the folder path the window shows the current branch and the number of unco
 - Its own state is in `~/.config/shellstar`: recent and pinned folders, the model, the harness and the launch options per folder, the chosen interface, the terminal's font and text size, and which chats were open when it last quit. That last list names folders, harnesses, models and conversation ids, and nothing of what was said. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
 - If the file with the saved models cannot be read, the launcher starts with an empty list, keeps the damaged file next to it as `project-models.damaged-<time>.json` and says so once.
 - To learn which harnesses are installed it runs oMLX's `omlx-cli launch list` through your login shell, as a chat would be started. That command only looks for the programs on your `PATH`. To learn which version a harness is it runs that harness with `--version` the same way.
-- One request leaves your Mac: once a day the app asks the npm registry, `registry.npmjs.org`, for the newest version of the harness of the project you are looking at. The request names the package, such as `@anthropic-ai/claude-code`, and nothing else: no key, no cookie, nothing about you, your projects or your chats. Like any server, the registry sees the address the request comes from. **Settings › Harnesses › Check for Harness Updates** turns it off. Nothing is downloaded or installed until you choose **Update…**, and then it is the harness's own command that does it.
+- Two requests leave your Mac on their own. Once a day the app asks the npm registry, `registry.npmjs.org`, for the newest version of the harness of the project you are looking at. The request names the package, such as `@anthropic-ai/claude-code`, and nothing else: no key, no cookie, nothing about you, your projects or your chats. **Settings › Harnesses › Check for Harness Updates** turns it off. Nothing is downloaded or installed until you choose **Update…**, and then it is the harness's own command that does it.
+- And once a day it asks GitHub's API, `api.github.com`, for the releases of `Scorpio3310/shellstar`. The request names the repository, and Shellstar's version in its User-Agent, and nothing else. **Settings › About › Check for Updates Automatically** turns it off. Nothing is downloaded until you choose **Install and Relaunch**; then the disk image comes from GitHub as well. Like any server, the registry and GitHub see the address a request comes from.
 - The context window is the smallest one among the selected model and the Opus, Sonnet and Haiku models configured in oMLX, because Claude Code applies one limit to the whole session. An unloaded model may get a smaller window once it loads, so the number is an estimate until then.
 - The Terminal menu reads `~/.config/shellstar/config`, which is a shell file. Only use a config you wrote or trust. The menu refuses a config that belongs to another user or that others can write to.
 - A chat in the window is a program of this app as far as macOS is concerned. When Claude Code or a tool it runs first reaches for your Documents, Desktop or Downloads folder, the camera, your contacts and the like, macOS asks on behalf of **Shellstar**. What you allowed Terminal does not carry over.
@@ -355,7 +366,7 @@ Layout:
 | `release.sh`, `Release/` | Makes the signed and notarized disk image; the layout of its window and the picture behind the icons |
 | `Launcher.entitlements` | What a program in a chat may ask macOS for under the hardened runtime |
 | `AppIcon.icon` | The icon as an Icon Composer document. The build compiles it |
-| `docs/how-it-works.md` | What `omlx launch` does, how the context window is chosen, and how the browser for agents works |
+| `docs/how-it-works.md` | What `omlx launch` does, how the context window is chosen, how the browser for agents works, and how the app updates itself |
 | `THIRD-PARTY-NOTICES.md` | The licence of SwiftTerm, which every built app also carries |
 
 The version lives in `Info.plist`. `Shellstar.command` repeats it, and the build stops if the two differ.

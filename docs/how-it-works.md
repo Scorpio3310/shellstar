@@ -70,9 +70,9 @@ When git is done the new folder gets the model, the harness and the launch optio
 
 Every row of Settings is one entry in `Sources/SettingsCatalog.swift`: its pane, its section, its title, the line under the title, the longer text that shows when the pointer rests on it, and words it is also found by. The panes, the search and the checks all read that table, and a check makes sure that every path into Settings that this file, the README and the app's own words give, such as **Settings › Chats › Open Chats In**, names a pane and a row that are there.
 
-- A change is saved as it is made, through the same paths as the menus and the keys: the small files in the settings folder (`interface`, `chats`, `notifications`, `restore-chats`, `menu-bar`, `font-family`, `font-size`, `harness`, `harness-updates`, `status-bar`, `status-bar-items`), `browser.json` for the browser, and the app's preferences for the appearance. A change that cannot be saved is undone and a banner at the foot of the window says why.
+- A change is saved as it is made, through the same paths as the menus and the keys: the small files in the settings folder (`interface`, `chats`, `notifications`, `restore-chats`, `menu-bar`, `font-family`, `font-size`, `harness`, `harness-updates`, `status-bar`, `status-bar-items`, `app-updates`), `browser.json` for the browser, and the app's preferences for the appearance. A change that cannot be saved is undone and a banner at the foot of the window says why.
 - The search matches each of its words against a row's title, its line, its pane's name and its other words, ignoring case and accents, and shows what it found by pane, with the rows' own controls.
-- **Reset to Defaults…** goes through each row's own setter with the value it has at first, so that the window, the open chats and the menu bar follow as they do for a click: the window at the start, the system's appearance, the item in the menu bar, chats in the window, the open chats listed again, notifications, the system's monospaced font at 13 points, the default harness from `TOOL` in the config or Claude Code (the `harness` file is removed), the daily question to npm, the status bar with all nine facts, and the browser on, without scripts, asking before its tools, with dev servers beside the chat. The recent and pinned folders, each folder's model, harness and launch options, the sites allowed in `browser.json` and the list of open chats are not touched.
+- **Reset to Defaults…** goes through each row's own setter with the value it has at first, so that the window, the open chats and the menu bar follow as they do for a click: the window at the start, the system's appearance, the item in the menu bar, chats in the window, the open chats listed again, notifications, the system's monospaced font at 13 points, the default harness from `TOOL` in the config or Claude Code (the `harness` file is removed), the daily question to npm, the status bar with all nine facts, and the browser on, without scripts, asking before its tools, with dev servers beside the chat. The recent and pinned folders, each folder's model, harness and launch options, the sites allowed in `browser.json` and the list of open chats are not touched, and neither is About: whether the app asks GitHub for updates stays as you chose it, because a reset should not start a request you turned off.
 
 ## The browser for agents
 
@@ -596,6 +596,41 @@ Neither program says which of its processes has which conversation, and a chat c
 - **OpenCode** has nothing of the kind. The launcher takes the conversation that changed last in the chat's folder since the chat's shell began. That is only asked when one OpenCode chat runs in the folder. With two there, each keeps what was last known of it: the conversation it was opened with, or nothing. An OpenCode started in the same folder outside the launcher can be taken for the chat's.
 
 `codex resume <id>` and `opencode --session <id>` open a specific conversation. Neither harness reports when it is at work, so the mark for a working chat is not shown for them.
+
+## How the app updates itself
+
+The app has an updater of its own, in `Sources/SoftwareUpdate.swift`, `UpdateInstall.swift` and `UpdateWindow.swift`. Nothing of it runs in the Terminal menu, in the app's command-line modes or in the checks.
+
+**The check.** Five seconds after the start, and then every hour with some leeway for macOS, the app looks whether a day has passed since GitHub last answered, and if so, and **Settings › About › Check for Updates Automatically** is on, it asks:
+
+```
+GET https://api.github.com/repos/Scorpio3310/shellstar/releases?per_page=20
+Accept: application/vnd.github+json
+Accept-Language: en
+User-Agent: Shellstar/1.0.0
+```
+
+The session is an ephemeral one with no cookies, cache or credentials, it follows no redirect, and it reads at most 8 MB. Of the answer it takes the releases that are neither drafts nor prereleases, whose tag is a plain version (`v1.0.1` is 1.0.1), and that carry `Shellstar-<version>.dmg` as `release.sh` names it, with a size that fits and an https link. A `digest` that GitHub gives must be `sha256:` and 64 hex digits, or the release is passed over. The newest of those that is newer than the running version, number by number, is offered. GitHub answers a request without an account for a private repository with 404, and so does a repository without releases: both are "up to date". An error, a refusal or an answer that cannot be read is said when you asked; the daily check says nothing and tries again at the next hour that it is due. **Check Now** and **Shellstar › Check for Updates…** ask whether or not the daily check is on.
+
+**What it says.** The daily check never takes the keyboard: it posts a notification, *Shellstar 1.0.1 is available*, which opens the window when clicked, as macOS's own updates do, so that a chat you are typing in keeps the keyboard and the news waits in Notification Center if you are away. Without leave to notify, which the app does not ask for this, the window is put up behind the one in front, without making Shellstar the active app. A version is announced once per run. **Skip This Version** stops the announcements of that version; a newer one is announced again, and asking always shows the window.
+
+**The install.** **Install and Relaunch** does these steps, and stops at the first that fails, with a line in the window that says why:
+
+1. The disk image is downloaded into a folder of its own in the temporary folder, over https only (GitHub sends the file on to its storage), no larger than GitHub said. Cancel stops it.
+2. Its SHA-256 is compared with GitHub's digest, when GitHub gave one.
+3. `hdiutil attach -nobrowse -readonly -noautoopen` mounts it at a folder of the app's choosing, where Finder does not show it.
+4. `Shellstar.app` in it must have the running app's bundle identifier and the release's version, which must be newer than the running one. Its signature is checked with the Security framework (`SecStaticCodeCheckValidityWithErrors`, strict, every architecture, all nested code) against a requirement made from the running app's own signature: `anchor apple generic and identifier "io.github.scorpio3310.shellstar" and certificate leaf[subject.OU] = "<team>"`, so only an app signed with a Developer ID of the same team passes.
+5. It is copied with `ditto` into a folder that macOS makes for a replacement, on the volume of the installed app, the image is detached, and the copy is checked once more.
+
+Then the app quits as **Quit** does: it asks first when chats are running, keeps the list of open chats for the next start, and waits for what is being saved. Cancelling that question leaves the new app ready for another try. As the app ends it copies its own executable to `$TMPDIR/Shellstar-Update-Worker-<id>/Shellstar Update` and starts it as `--shellstar-update-worker <pid> <new app> <installed app>`, a hidden first argument that the program reads before anything else, so the copy sets up no window and reads no settings. The worker waits for the app's process to end (at most two minutes), checks the new app against the installed one's signature again, swaps the two with one atomic `renamex_np(…, RENAME_SWAP)`, removes the old app and opens the new one. When anything fails on the way the installed app stays as it was and is opened again. The worker removes its own folder at the end.
+
+A copy that cannot replace itself offers **Download**, which opens the release's page, and says why: one built here and signed for this Mac alone (no team to check an update against), one that macOS runs from a translocated copy, one on a read-only volume such as its own disk image, and one whose folder you may not change, such as Applications for a standard user.
+
+**Files.** `app-updates` in the settings folder holds `on` or `off`, like the other switches, and the window follows a change to it. `app-update.json` keeps when GitHub last answered and the version you skipped; it is a record rather than a choice, so the window does not watch it. Every update, and every check that failed, adds a line to `~/Library/Logs/Shellstar/Update.log`, which Console shows; it starts again past 256 KB.
+
+**For trying it.** `SHELLSTAR_UPDATE_FEED` names another list of the same shape: a whole address, https anywhere or http to `127.0.0.1`, `localhost` or `::1` only, and a disk image from an http list on this Mac may come over http as well. Anything else there means that nothing is asked. `SHELLSTAR_UPDATE_TRUST=adhoc` lets a copy signed for this Mac alone install a new app that is signed the same way, as long as its identifier is the app's; a copy with a Developer ID keeps to its team whatever it says. Both are switches for the checks and for trying an update end to end. Whoever can set an app's environment can change the app itself as well, so neither opens anything that was closed.
+
+The checks in `Tests/UpdaterTests.swift` serve the releases and real disk images of tiny apps made in the test from a loopback stand-in, and run the whole path from the check to the swap; they never ask GitHub and never open an app.
 
 ## How a release is signed
 

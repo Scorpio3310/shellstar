@@ -131,8 +131,8 @@ struct Store {
     }
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
-        ["recent-folders", "pinned-folders", Store.models, Store.harnesses, Store.options, "config", "interface", "chats", "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar",
-         "harness", "harness-updates", "restore-chats"].map {
+        ["recent-folders", "pinned-folders", Store.models, Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
+         "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats"].map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }

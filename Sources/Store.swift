@@ -90,6 +90,29 @@ enum Formerly {
     }
 }
 
+/// What is kept of a chat that was open in the window, so that the next start can offer it again:
+/// where it ran, with what, and which conversation it was when its harness says.
+struct KeptChat: Codable, Equatable, Sendable {
+    var folder: String
+    var harness: String
+    var model: String
+    /// The conversation, by its harness's own name for it. Nil when that is not known.
+    var session: String?
+
+    /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
+    static func named(_ session: String) -> Bool {
+        !session.isEmpty && session.count <= 100 && session.first != "-" && session.unicodeScalars.allSatisfy {
+            ("a" ... "z").contains($0) || ("A" ... "Z").contains($0) || ("0" ... "9").contains($0) || $0 == "-" || $0 == "_"
+        }
+    }
+    /// Whether everything in it is something the launcher could have written.
+    var sound: Bool {
+        folder.hasPrefix("/") && printable(folder) && Harness.valid(harness)
+            && (model.isEmpty || printable(model) && !model.hasPrefix("-")) && model.count <= 300
+            && (session.map(KeptChat.named) ?? true)
+    }
+}
+
 /// Keep v2's plain-text history. New data never goes into a project or oMLX.
 struct Store {
     static let models = "project-models.json"
@@ -97,6 +120,13 @@ struct Store {
     static let harnesses = "project-harnesses.json"
     /// What the registry last said of each harness: its newest version and the time of the answer.
     static let versions = "harness-versions.json"
+    /// The extra words a folder starts a harness with, kept the same way as the models. There is one
+    /// entry per harness and folder: an option of one harness means nothing to another.
+    static let options = "project-options.json"
+    /// The chats that were open in the window when it was last looked at. See `KeptChat`.
+    static let chats = "open-chats.json"
+    /// No more of them than this are kept or offered again.
+    static let mostChats = 24
     /// Said once when the models file cannot be read: by the window, and by `--snapshot` for the Terminal menu.
     static let unreadable = "Could not read the saved models. Choose a model again. The old file will be kept."
     let dir: URL
@@ -135,8 +165,8 @@ struct Store {
     }
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
-        ["recent-folders", "pinned-folders", Store.models, Store.harnesses, "config", "interface", "chats", "font-size", "font-family", "status-bar", "menu-bar",
-         "harness", "harness-updates"].map {
+        ["recent-folders", "pinned-folders", Store.models, Store.harnesses, Store.options, "config", "interface", "chats", "font-size", "font-family", "status-bar", "menu-bar",
+         "harness", "harness-updates", "restore-chats"].map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -216,6 +246,37 @@ struct Store {
     func setMenuBar(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "menu-bar") }
     }
+    /// Whether the chats that are open when the app quits are listed again at its next start. They are,
+    /// unless the file says off.
+    var restoresChats: Bool {
+        ((try? read("restore-chats")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+    }
+    func setRestoresChats(_ on: Bool) throws {
+        try locked {
+            try write(on ? "on\n" : "off\n", "restore-chats")
+            // What was kept until now is not offered when this is turned on again some day.
+            if !on { try? fm.removeItem(at: file(Store.chats)) }
+        }
+    }
+    /// The chats that were open, in the order of their rows. A file that cannot be read counts as
+    /// none, and so does each entry that the launcher could not have written.
+    func openChats() -> [KeptChat] {
+        guard let data = try? Data(contentsOf: file(Store.chats)), data.count <= 1 << 20,
+              let list = try? JSONDecoder().decode([KeptChat].self, from: data) else { return [] }
+        return Array(list.filter(\.sound).prefix(Store.mostChats))
+    }
+    func keep(chats: [KeptChat]) throws {
+        guard chats.allSatisfy(\.sound) else { throw LauncherError.invalid }
+        try locked {
+            guard !chats.isEmpty else {
+                if fm.fileExists(atPath: file(Store.chats).path) { try fm.removeItem(at: file(Store.chats)) }
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            try encoder.encode(Array(chats.prefix(Store.mostChats))).write(to: file(Store.chats), options: .atomic)
+        }
+    }
     /// Whether the registry is asked now and then which version of a harness is the newest. It is,
     /// unless the file says off.
     var harnessUpdates: Bool {
@@ -278,6 +339,17 @@ struct Store {
     func assign(_ path: String, harness: String?) throws {
         guard path.hasPrefix("/"), printable(path), harness.map(Harness.valid) ?? true else { throw LauncherError.invalid }
         try choose(path, harness, in: Store.harnesses)
+    }
+    /// What an entry of the options file is called: the harness, a colon, the folder. A harness's name
+    /// has no colon in it, so the first one ends it.
+    static func optionsKey(_ path: String, _ harness: String) -> String { harness + ":" + path }
+    /// The extra words per harness and folder, as they were typed. A file that cannot be read, and a
+    /// line in it that cannot be kept, count as none.
+    func launchOptions() -> [String: String] { (choices(Store.options) ?? [:]).filter { LaunchOptions.plain($0.value) } }
+    func assign(_ path: String, options: String?, harness: String) throws {
+        guard path.hasPrefix("/"), printable(path), Harness.valid(harness),
+              options.map(LaunchOptions.plain) ?? true else { throw LauncherError.invalid }
+        try choose(Store.optionsKey(path, harness), options, in: Store.options)
     }
     private func history() throws -> [Project] {
         var seen = Set<String>()

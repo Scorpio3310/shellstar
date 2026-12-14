@@ -18,7 +18,8 @@ struct PickerView: View {
 
     private func presented(_ screen: Screen) -> Binding<Bool> {
         Binding(get: { state.screen == screen }, set: { shown in
-            if !shown && state.screen == screen { state.show(.projects) }
+            // The sheet that waits for git stays until git is done.
+            if !shown && state.screen == screen && !(screen == .worktree && state.worktreeBusy) { state.show(.projects) }
         })
     }
 
@@ -60,6 +61,8 @@ struct PickerView: View {
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
+        .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
+        .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .modifier(CloseConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))

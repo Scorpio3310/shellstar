@@ -14,6 +14,9 @@ struct Harness: Identifiable, Equatable, Sendable {
     var continues: [String] = []
     /// Arguments that open the program's own list of earlier conversations. Empty when it has none.
     var resumes: [String] = []
+    /// Arguments that open one conversation, and stand before its id. Empty when it has no such way,
+    /// or when the launcher cannot know a conversation's id.
+    var opens: [String] = []
     /// The smallest context window it takes, in tokens.
     var minimum: Int? = nil
     /// How oMLX says it is installed.
@@ -32,12 +35,13 @@ struct Harness: Identifiable, Equatable, Sendable {
     static let apps: Set<String> = ["claude_desktop", "codex_app", "dsh"]
     /// The ones oMLX starts in a terminal, in its own order.
     static let known: [Harness] = [
-        Harness(id: "claude", name: "Claude Code", continues: ["--continue"], resumes: ["--resume"],
+        Harness(id: "claude", name: "Claude Code", continues: ["--continue"], resumes: ["--resume"], opens: ["--resume"],
                 minimum: Catalog.minimum, install: "npm install -g @anthropic-ai/claude-code",
                 update: ["claude", "update"], package: "@anthropic-ai/claude-code"),
-        Harness(id: "codex", name: "Codex", continues: ["resume", "--last"], resumes: ["resume"],
+        Harness(id: "codex", name: "Codex", continues: ["resume", "--last"], resumes: ["resume"], opens: ["resume"],
                 install: "npm install -g @openai/codex", update: ["codex", "update"], package: "@openai/codex"),
-        Harness(id: "opencode", name: "OpenCode", continues: ["--continue"],
+        // It has no list to open from the command line. One conversation is opened by its id.
+        Harness(id: "opencode", name: "OpenCode", continues: ["--continue"], opens: ["--session"],
                 install: "curl -fsSL https://opencode.ai/install | bash", update: ["opencode", "upgrade"], package: "opencode-ai"),
         Harness(id: "openclaw", name: "OpenClaw", install: "npm install -g openclaw",
                 update: ["openclaw", "update"], package: "openclaw"),
@@ -68,13 +72,28 @@ struct Harness: Identifiable, Equatable, Sendable {
     static func named(_ id: String) -> Harness {
         known.first { $0.id == id } ?? Harness(id: id, name: id)
     }
-    /// Claude Code keeps every conversation as a file the launcher can list, and names the model
-    /// tiers that every model has to fit beside.
-    var keepsTranscripts: Bool { id == Harness.standard }
+    /// Whether the launcher can read which conversations it has had in a folder: Claude Code's
+    /// transcripts, and the databases of Codex and OpenCode.
+    var keepsTranscripts: Bool { Histories.readable.contains(id) }
+    /// Whether the launcher can tell which conversation a running one is, so that the line under
+    /// its chat can show that conversation's figures and a chat can be gone on with after a quit.
+    /// Claude Code lists its running sessions, Codex holds its conversation's file open, and with
+    /// OpenCode it is the conversation that changes in the folder while the chat runs.
+    var reportsSession: Bool { keepsTranscripts }
+    /// Claude Code names the model tiers that every model has to fit beside.
     var tiered: Bool { id == Harness.standard }
+    /// Whether this could be its name for a conversation. Nothing else is ever handed to it as one.
+    func names(session: String) -> Bool {
+        switch id {
+        case "opencode": OpenCodeStore.names(session)
+        default: UUID(uuidString: session) != nil
+        }
+    }
+    /// Whether a chat can ask for the list of its earlier conversations: its own list, or the launcher's.
+    var lists: Bool { !resumes.isEmpty || (keepsTranscripts && !opens.isEmpty) }
 
     /// What follows `--` when oMLX starts it: nothing for a new conversation, nil when it has no such way.
-    /// Only a program that keeps transcripts is handed one conversation by its id.
+    /// One conversation is asked for by its id, and only by something that can be one.
     func arguments(_ mode: ChatMode, session: String? = nil) -> [String]? {
         switch mode {
         case .new: return session == nil ? [] : nil
@@ -82,9 +101,8 @@ struct Harness: Identifiable, Equatable, Sendable {
         case .update: return nil
         case .continue: return session == nil && !continues.isEmpty ? continues : nil
         case .resume:
-            guard !resumes.isEmpty else { return nil }
-            guard let session else { return resumes }
-            return keepsTranscripts && UUID(uuidString: session) != nil ? resumes + [session] : nil
+            guard let session else { return resumes.isEmpty ? nil : resumes }
+            return !opens.isEmpty && names(session: session) ? opens + [session] : nil
         }
     }
 

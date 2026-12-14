@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as temp:
 if [ "$1" != --snapshot ]; then exec "$OCL_TEST_HELPER" "$@"; fi
 printf '%s\n' "$2" >> "$HOME/asked"
 # What the real helper says of the harnesses and of each folder's own, whatever the server's state.
-harnesses() { "$OCL_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|uses)' || true; }
+harnesses() { "$OCL_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|uses|opt)' || true; }
 if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; harnesses "$2"; exit; fi
 if [ -e "$HOME/offline" ]; then printf 'status\toffline\toMLX offline\n'; harnesses "$2"; exit; fi
 if [ -e "$HOME/refuse" ]; then exit 1; fi
@@ -75,7 +75,7 @@ printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'
 # Hermes Agent takes no model under 64K, and the stand-in's second model is one of those for it.
 if [ "$2" = hermes ]; then printf 'model\tQwen3.8\t32K · On disk · Requires 64K\t0\n'
 else printf 'model\tQwen3.8\t256K · On disk · estimated\t1\n'; fi
-printf '%s\n' "$saved" | grep -E '^(saved|tool|uses)' || true
+printf '%s\n' "$saved" | grep -E '^(saved|tool|uses|opt)' || true
 ''')
     env["OCL_OMLX_SETTINGS"] = str(root / "fixture")
     (root / "fixture").write_text('{"server":{"port":99999}}')
@@ -540,6 +540,19 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     assert args()[1] == "launch claude --model Qwen4 -- --resume"
     press("\r")
     stop()
+    # Codex and OpenCode open one chat by its id too, each in its own words and with ids of its own kind.
+    start("--native","resume",str(one),"Qwen4","codex",session)
+    assert "resuming the selected chat" in wait_for("session ended")
+    assert args() == [str(one),"launch codex --model Qwen4 -- resume " + session]
+    press("\r")
+    stop()
+    spoken = "ses_d8ca1c199ffem3B4urW3MF7Vn9"
+    start("--native","resume",str(one),"Qwen4","opencode",spoken)
+    assert "resuming the selected chat" in wait_for("session ended")
+    assert args() == [str(one),"launch opencode --model Qwen4 -- --session " + spoken]
+    press("\r")
+    stop()
+    print("PASS  Codex and OpenCode are asked for one earlier chat by its id, each in its own words")
     for bad in (["--native","new",str(one),"Qwen4"],
                 ["--native","new",str(one),"Qwen4","Codex"],
                 ["--native","new",str(one),"Qwen4","codex_app"],
@@ -547,7 +560,12 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
                 ["--native","new",str(one),"Qwen4","--help"],
                 ["--native","new",str(one),"Qwen4","../claude"],
                 ["--native","new",str(one),"Qwen4","claude\n"],
-                ["--native","resume",str(one),"Qwen4","codex",session],
+                ["--native","resume",str(one),"Qwen4","hermes",session],
+                ["--native","resume",str(one),"Qwen4","codex",spoken],
+                ["--native","resume",str(one),"Qwen4","opencode",session],
+                ["--native","resume",str(one),"Qwen4","opencode","ses_ab;id"],
+                ["--native","resume",str(one),"Qwen4","opencode","ses_"],
+                ["--native","new",str(one),"Qwen4","codex",session],
                 ["--native","resume",str(one),"Qwen4", "claude","--dangerously-skip-permissions"],
                 ["--native","continue",str(one),"Qwen4", "claude",session],
                 ["--native","resume",str(one),"Qwen4", "claude",session + "\n"],
@@ -560,13 +578,54 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
         start(*bad)
         stop(2)
         assert launches() == count, bad
-    print("PASS  Resume passes only a session id to Claude Code, and a hand-off that does not fit is refused whole")
+    print("PASS  Resume passes only a conversation's id, in the form its harness gives ids, and a hand-off that does not fit is refused whole")
     start("--last")
     wait_for("session ended")
     assert args() == [str(one),"launch claude --model Qwen4"]
     press("q")
     stop()
     print("PASS  --last reuses the saved model")
+    # A folder's own launch options, as the app keeps them for one harness in one folder. oMLX's own
+    # go before "--", the harness's after the launcher's words for going on, and each word arrives
+    # as one argument, the empty one and the one with a blank included.
+    options = config / "project-options.json"
+    options.write_text(json.dumps({f"claude:{one}": "--cross-session --permission-mode plan -p 'two words' ''",
+                                   f"codex:{one}": "--full-auto", f"claude:{two}": "'never closed"}))
+    def probed(*native):
+        start("--native", *native, OCL_OMLX_CLI=str(root/"probe"))
+        card = wait_for("session ended")
+        press("\r")
+        stop()
+        given = json.loads((root/"probed").read_text())["args"]
+        (root/"probed").unlink()
+        return card, given
+    extra = ["--permission-mode", "plan", "-p", "two words", ""]
+    card, given = probed("new", str(one), "Qwen4", "claude")
+    assert given == ["launch", "claude", "--model", "Qwen4", "--cross-session", "--"] + extra, given
+    assert "with --cross-session --permission-mode plan -p two words" in card, card
+    card, given = probed("continue", str(one), "Qwen4", "claude")
+    assert given == ["launch", "claude", "--model", "Qwen4", "--cross-session", "--", "--continue"] + extra, given
+    card, given = probed("resume", str(one), "Qwen4", "claude", session)
+    assert given == ["launch", "claude", "--model", "Qwen4", "--cross-session", "--", "--resume", session] + extra, given
+    # A line that cannot be read adds nothing, and another harness in the same folder has its own.
+    card, given = probed("continue", str(two), "Qwen3.8", "claude")
+    assert given == ["launch", "claude", "--model", "Qwen3.8", "--", "--continue"] and "never closed" not in card, given
+    card, given = probed("new", str(one), "Qwen4", "codex")
+    assert given == ["launch", "codex", "--model", "Qwen4", "--", "--full-auto"] and "with --full-auto" in card, given
+    # The menu in Terminal starts the folder the same way.
+    start()
+    wait_for("settings")
+    press("\r", "session ended")
+    assert args() == [str(one), "launch claude --model Qwen4 --cross-session -- --permission-mode plan -p two words "], args()
+    press("c", "session ended")
+    assert args()[1] == "launch claude --model Qwen4 --cross-session -- --continue --permission-mode plan -p two words ", args()
+    options.unlink()
+    press("a", "session ended")
+    assert args()[1] == "launch claude --model Qwen4", args()
+    press("\r", "settings")
+    press("q")
+    stop()
+    print("PASS  A folder's launch options reach oMLX and the harness word for word, in the app's window and in the menu")
 
     # In the app's window (--native with OCL_EMBEDDED=1) the chat is the tool and nothing else.
     def chat(*args, tool="claude", **more):

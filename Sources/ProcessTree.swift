@@ -37,6 +37,27 @@ enum ProcessTree {
         return list.prefix(size / stride).map(ProcessEntry.init)
     }
     static func table() -> [ProcessEntry] { read([CTL_KERN, KERN_PROC, KERN_PROC_ALL]) }
+    /// The files a process has open, by their paths as the system resolves them. Empty for a process
+    /// that has gone or belongs to someone else. Only the names are asked for: nothing is read from a file.
+    static func files(of pid: pid_t) -> [String] {
+        guard pid > 1 else { return [] }
+        let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard needed > 0 else { return [] }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        // A process can open more between the two calls, so there is room for some more.
+        var list = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(needed) / stride + 32)
+        let filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, Int32(list.count * stride))
+        guard filled > 0 else { return [] }
+        var paths: [String] = []
+        let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        for item in list.prefix(Int(filled) / stride) where item.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+            var info = vnode_fdinfowithpath()
+            guard proc_pidfdinfo(pid, item.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { continue }
+            let path = withUnsafeBytes(of: &info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            if path.hasPrefix("/") { paths.append(path) }
+        }
+        return paths
+    }
     static func entry(_ pid: pid_t) -> ProcessEntry? {
         guard pid > 1 else { return nil }
         return read([CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]).first { $0.pid == pid }

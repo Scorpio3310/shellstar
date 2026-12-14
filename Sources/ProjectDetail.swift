@@ -146,6 +146,7 @@ struct ProjectDetail: View {
                     } label: {
                         Label("Model Status", systemImage: "memorychip")
                     }
+                    launchOptions
                     TierIssue(text: state.catalog.issue)
                 } header: {
                     projectIdentity(project)
@@ -252,6 +253,26 @@ struct ProjectDetail: View {
         .help("\(state.harness.name) runs in the chat, set up by oMLX to use the model below")
     }
 
+    /// The extra words this project starts its harness with. They are typed in a sheet, which has
+    /// room to say where each word goes.
+    private var launchOptions: some View {
+        let text = state.optionsText
+        return LabeledContent {
+            HStack(spacing: 8) {
+                if text.isEmpty { Text("None") } else {
+                    Text(text).font(.body.monospaced()).lineLimit(1).truncationMode(.tail)
+                }
+                Button("Edit…") { state.show(.options) }
+                    .controlSize(.small).padding(.vertical, -2)
+                    .help("Change the extra arguments \(state.harness.name) starts with in this project")
+            }
+        } label: {
+            Label("Launch Options", systemImage: "slider.horizontal.3")
+        }
+        .help(text.isEmpty ? "Extra arguments for \(state.harness.name) in this project, such as a permission mode"
+              : "\(state.harness.name) starts in this project with: \(text)")
+    }
+
     private var modelChoice: some View {
         Picker(selection: Binding(get: { state.chosen?.id ?? "" }, set: state.pickModel)) {
             if state.chosen == nil {
@@ -302,7 +323,7 @@ struct ProjectDetail: View {
     private var commands: some View {
         HStack {
             let harness = state.harness
-            if !harness.resumes.isEmpty {
+            if harness.lists {
                 Button("Resume…") { state.perform(.resume) }
                     .help(harness.keepsTranscripts ? "Choose an earlier chat (R)" : "Choose an earlier chat in \(harness.name)'s own list (R)")
             }
@@ -311,6 +332,11 @@ struct ProjectDetail: View {
                     .help(state.chats.first.map { "Continue “\($0.title)” (C)" } ?? "Continue last chat (C)")
             }
             Spacer()
+            // Only a project in a repository can have a worktree.
+            if state.repository != nil {
+                Button("Worktree…", systemImage: "arrow.triangle.branch") { state.perform(.worktreeChat) }
+                    .help("Start a new chat on a new branch, in a worktree of its own (⌥⌘N)")
+            }
             Button(state.title(.newChat)) { state.launch("new") }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 .help("Start a new chat (Return)")
@@ -335,6 +361,8 @@ struct SettingsView: View {
                     .help("This Window runs the chat beside the project list. Terminal hands the chat to Terminal and quits.")
                     Toggle("Notify When a Chat Is Waiting", isOn: Binding(get: { state.notifications }, set: state.setNotifications))
                         .help("Shows a notification when the harness asks for permission, has a question or has finished in a chat that you are not looking at. The mark in the sidebar and the number on the Dock icon show either way.")
+                    Toggle("Reopen Chats After Quitting", isOn: Binding(get: { state.restoresChats }, set: state.setRestoresChats))
+                        .help("Chats that are open when \(appName) quits are listed again at its next start. Nothing runs until you continue one, and where the harness keeps records, the same conversation goes on.")
                     Toggle("Show in Menu Bar", isOn: Binding(get: { state.menuBar }, set: state.setMenuBar))
                         .help("Keeps \(appName) in the menu bar, where it shows whether a chat is working and how many wait for you. Closing the window then leaves the chats running, and Quit ends them.")
                     Picker("Launcher", selection: Binding(get: { state.terminal }, set: state.setMode)) {

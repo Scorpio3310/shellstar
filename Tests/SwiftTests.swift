@@ -175,9 +175,11 @@ struct Tests {
     /// so no check can load a model, run git on a project or open an editor on this Mac.
     nonisolated static let inert = Services(
         load: { _ in fatalError("Unexpected load") }, unload: { _ in fatalError("Unexpected unload") },
-        activity: { fatalError("Unexpected status request") }, repository: { _ in nil }, changes: { _ in nil },
+        activity: { fatalError("Unexpected status request") }, repository: { _ in nil },
+        worktree: { _ in fatalError("Unexpected git worktree") }, plan: { try Git.plan(for: $0, branch: $1) },
+        history: { _, _ in [] }, changes: { _ in nil },
         editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { [:] }, recent: { [:] },
-        pace: { nil }, session: { _ in nil }, present: { _ in true }, version: { _, _ in nil },
+        pace: { nil }, session: { _ in nil }, identify: { _, _, _ in nil }, figures: { _, _ in nil }, present: { _ in true }, version: { _, _ in nil },
         newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
@@ -237,6 +239,13 @@ struct Tests {
         // The first project is in a repository with three changes. The others are plain folders.
         services.repository = { $0.hasSuffix("/ostar") ? Repository(branch: "main") : nil }
         services.changes = { _ in 3 }
+        // Where a worktree of the first project would go. Nothing of it is on the disk.
+        services.plan = { path, branch in
+            let name = branch.trimmingCharacters(in: .whitespaces)
+            guard name != "main" else { throw WorktreePlan.Fault(text: "A branch named main is there already.") }
+            let folder = path + "-worktrees/" + URL(fileURLWithPath: path).lastPathComponent + "-" + Git.slug(name)
+            return WorktreePlan(source: path, folder: folder, project: folder, branch: name)
+        }
         services.harnesses = { _, _ in found.withLock { $0 } }
         // The harness says its version only for the picture of a project that could be updated.
         let installed = Shared<String?>(nil)
@@ -381,6 +390,12 @@ struct Tests {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
             }
         }
+        /// The size a sheet takes when nothing holds it to another.
+        func fitted<Content: View>(_ root: Content) -> CGSize {
+            let size = NSHostingView(rootView: root).fittingSize
+            check(size.width == 540 && size.height > 150 && size.height < 420, "A sheet is as tall as what it says")
+            return size
+        }
         let unloaded = "Qwen4-35B-A3B-Dflash2"
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let suffix = scheme == .light ? "Light" : "Dark"
@@ -408,6 +423,24 @@ struct Tests {
             state.saved[state.path] = large
             state.show(.chats)
             try render(ChatBrowser(state: state), "Chats-" + suffix, CGSize(width: 560, height: 420), appearance)
+            // The two sheets of a project: its launch options with the command line they lead to, and a
+            // new branch with the place its worktree goes to.
+            state.show(.options)
+            state.optionsDraft = "--cross-session --permission-mode plan --add-dir ~/Sites/design-system"
+            check(state.optionsFault == nil && state.optionsPreview?.hasPrefix("omlx launch claude --model \(large) --cross-session -- --permission-mode plan") == true,
+                  "A line of options and its command line · " + suffix)
+            try render(LaunchOptionsSheet(state: state), "Options-" + suffix, fitted(LaunchOptionsSheet(state: state)), appearance)
+            state.optionsDraft = "--model other"
+            check(state.optionsFault != nil && state.optionsPreview == nil, "A line that cannot be taken · " + suffix)
+            try render(LaunchOptionsSheet(state: state), "Options-" + suffix + "-Fault", fitted(LaunchOptionsSheet(state: state)), appearance)
+            state.show(.worktree)
+            state.worktreeDraft = "fix/login-redirect"
+            check(state.worktreePlan?.folder == home + "/Sites/ostar-worktrees/ostar-fix-login-redirect" && state.worktreeProblem.isEmpty,
+                  "A new branch and where its worktree goes · " + suffix)
+            try render(WorktreeSheet(state: state), "Worktree-" + suffix, fitted(WorktreeSheet(state: state)), appearance)
+            state.worktreeDraft = "main"
+            check(state.worktreePlan == nil && state.worktreeProblem == "A branch named main is there already.", "A branch that is there already · " + suffix)
+            try render(WorktreeSheet(state: state), "Worktree-" + suffix + "-Taken", fitted(WorktreeSheet(state: state)), appearance)
             state.show(.projects)
             // A project whose harness has a newer version, in the small window, where the line is the tightest.
             func read(_ version: String?) {
@@ -592,12 +625,13 @@ struct Tests {
               && told.filter { !$0.hasPrefix("tool\t") }.count == 7 && !told.contains { $0.hasPrefix("notice") || $0.hasPrefix("issue") },
               "The snapshot lists the status, the models and the saved choices, one tab-separated line each")
         // The menu reads a line with a shell that takes two tabs in a row for one, so no field is empty.
-        check(told.contains("tool\tclaude\tClaude Code\t--continue\t--resume\tnpm install -g @anthropic-ai/claude-code")
-              && told.contains("tool\tcodex\tCodex\tresume --last\tresume\tnpm install -g @openai/codex")
-              && told.contains("tool\topenclaw\tOpenClaw\t-\t-\tnpm install -g openclaw")
+        check(told.contains("tool\tclaude\tClaude Code\t--continue\t--resume\tnpm install -g @anthropic-ai/claude-code\t--resume")
+              && told.contains("tool\tcodex\tCodex\tresume --last\tresume\tnpm install -g @openai/codex\tresume")
+              && told.contains("tool\topencode\tOpenCode\t--continue\t-\tcurl -fsSL https://opencode.ai/install | bash\t--session")
+              && told.contains("tool\topenclaw\tOpenClaw\t-\t-\tnpm install -g openclaw\t-")
               && told.filter { $0.hasPrefix("tool\t") }.count == Harness.known.count
               && told.allSatisfy { !$0.contains("\t\t") || $0.hasPrefix("model\t") } && !told.contains { $0.hasPrefix("uses") },
-              "The snapshot says of each harness what it is called, how it goes on and lists, and how it is installed")
+              "The snapshot says of each harness what it is called, how it goes on and lists, how it is installed, and how one chat is opened by its id")
 
         // A model file that cannot be parsed, and one that cannot be read at all.
         let broken = Store(temp.appendingPathComponent("broken"))
@@ -1070,12 +1104,18 @@ struct Tests {
         let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
         check(projectMenu.prefix(2) == ["Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
               && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
+        let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
+        check(fileMenu.prefix(2) == ["New Chat", "New Chat in Worktree…"] && shortcut("New Chat in Worktree…") == "⌥⌘N"
+              && projectMenu.prefix(3).last == "Launch Options…" && shortcut("Launch Options…") == "",
+              "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
         // Two commands move between open chats and one is about the chat that is shown, and none is open here.
-        check(Command.allCases.filter { ![.nextChat, .previousChat, .keepAwake].contains($0) }.allSatisfy(picker.enabled)
-              && !picker.enabled(.nextChat) && !picker.enabled(.previousChat) && !picker.enabled(.keepAwake) && !picker.checked(.keepAwake),
-              "With a project, a model and oMLX, every command is enabled except the three that need an open chat")
+        // A worktree is of a repository, and this folder is in none.
+        check(Command.allCases.filter { ![.nextChat, .previousChat, .keepAwake, .worktreeChat].contains($0) }.allSatisfy(picker.enabled)
+              && !picker.enabled(.nextChat) && !picker.enabled(.previousChat) && !picker.enabled(.keepAwake) && !picker.checked(.keepAwake)
+              && !picker.enabled(.worktreeChat),
+              "With a project, a model and oMLX, every command is enabled except the three that need an open chat and the one that needs a repository")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1199,6 +1239,8 @@ struct Tests {
         try await late(temp, catalog: result)
         try await harnesses(temp)
         try await updates(temp, catalog: result)
+        try await additions(temp, catalog: result)
+        try await histories(temp, catalog: result)
         try await application(temp, catalog: result)
         try await terminal(temp)
     }
@@ -1289,9 +1331,9 @@ struct Tests {
         for name in ["claude", "codex", "hermes"] { try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path) }
         var setup = ChatSetup()
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.5.0"
+        setup.release = "0.5.1"
         setup.environment = ["HOME": home.path, "PATH": bin.path + ":/usr/bin:/bin", "OCL_EMBEDDED": "1", "TERM": "dumb", "TERM_PROGRAM": "Apple_Terminal"]
-        let surroundings = ChatEnvironment.make(setup.environment, version: "0.5.0")
+        let surroundings = ChatEnvironment.make(setup.environment, version: "0.5.1")
         func asking(_ program: String) -> [String] { [setup.shell.path] + setup.shell.arguments([program, "--version"]) }
         let read = [await Harness.version(asking("claude"), environment: surroundings), await Harness.version(asking("codex"), environment: surroundings),
                     await Harness.version(asking("hermes"), environment: surroundings), await Harness.version(asking("nosuchprogram"), environment: surroundings),
@@ -1446,6 +1488,785 @@ struct Tests {
         check(terminals.chats.isEmpty, "The update runs leave nothing behind")
     }
 
+    // MARK: Launch options, chats from the last run, and worktrees
+
+    static func additions(_ temp: URL, catalog result: Catalog) async throws {
+        let root = temp.appendingPathComponent("additions")
+        let throwaway = root.appendingPathComponent("home")
+        try fm.createDirectory(at: throwaway, withIntermediateDirectories: true)
+
+        // MARK: A line of launch options
+
+        func split(_ text: String) -> [String]? { try? LaunchOptions.words(text, home: "/Users/me") }
+        func fault(_ text: String, for tool: String = "claude") -> String? {
+            do { _ = try LaunchOptions.read(text, for: tool); return nil } catch { return (error as? LaunchOptions.Fault)?.text ?? "?" }
+        }
+        check(split("--permission-mode plan") == ["--permission-mode", "plan"] && split("  a   b  ") == ["a", "b"] && split("") == []
+              && split(#"-p "fix the tests" 'it''s' a\ b "q\"x\\y" ''"#) == ["-p", "fix the tests", "its", "a b", "q\"x\\y", ""],
+              "A line of options is split into words by blanks, with quotes and backslashes as a shell reads them")
+        check(split(#"--add-dir ~/notes ~ '~/kept' x~/y "~" \~/z"#) == ["--add-dir", "/Users/me/notes", "/Users/me", "~/kept", "x~/y", "~", "~/z"]
+              && split("$HOME `id` *.txt $(date) a;b |c") == ["$HOME", "`id`", "*.txt", "$(date)", "a;b", "|c"],
+              "A leading ~ that is not quoted is the home folder, and nothing else is filled in, matched or run")
+        check(fault("'open") == "A quote is opened and not closed." && fault("ends\\") != nil && fault("a\u{7}b") != nil
+              && fault(String(repeating: "x", count: LaunchOptions.longest + 1)) != nil
+              && fault(Array(repeating: "w", count: LaunchOptions.most + 1).joined(separator: " ")) != nil
+              && fault(Array(repeating: "w", count: LaunchOptions.most).joined(separator: " ")) == nil,
+              "A quote left open, a backslash at the end, a character that cannot be shown and a line too long are said, not guessed at")
+        let mixed = try LaunchOptions.read("--cross-session --permission-mode plan --opus big --haiku=small -- --model x --cross-session", for: "claude")
+        check(mixed.launcher == ["--cross-session", "--opus", "big", "--haiku", "small"]
+              && mixed.harness == ["--permission-mode", "plan", "--model", "x", "--cross-session"],
+              "With Claude Code, oMLX's own options go to oMLX and every other word to Claude Code. After a -- of one's own, all of them do")
+        let codex = try LaunchOptions.read("--cross-session --tools-profile x --opus big", for: "codex")
+        let claw = try LaunchOptions.read("--tools-profile minimal --cross-session", for: "openclaw")
+        check(codex.launcher.isEmpty && codex.harness == ["--cross-session", "--tools-profile", "x", "--opus", "big"]
+              && claw.launcher == ["--tools-profile", "minimal"] && claw.harness == ["--cross-session"],
+              "An option oMLX has for one harness is just a word for another")
+        check(fault("--model x") == "--model cannot be set here. The model is chosen in the Model row." && fault("--model=x") != nil
+              && fault("--api-key secret", for: "codex")?.hasPrefix("--api-key cannot be set here.") == true && fault("-- --model x") == nil
+              && fault("--cross-session=1") == "--cross-session takes no value." && fault("--opus") == "--opus needs a value after it."
+              && fault("--opus --sonnet") != nil && fault("--sonnet=") != nil
+              && fault("--tools-profile wide", for: "openclaw") == "--tools-profile is one of minimal, coding, messaging and full."
+              && fault("--tools-profile=full", for: "openclaw") == nil,
+              "The model and oMLX's key are not set here, and an option of oMLX's that lacks its value or has a wrong one is refused with the reason")
+        check(mixed.command(tool: "claude", model: "m", words: ["--continue"])
+                == ["launch", "claude", "--model", "m", "--cross-session", "--opus", "big", "--haiku", "small", "--", "--continue",
+                    "--permission-mode", "plan", "--model", "x", "--cross-session"]
+              && LaunchOptions().command(tool: "pi", model: "m") == ["launch", "pi", "--model", "m"]
+              && LaunchOptions(launcher: ["--cross-session"]).command(tool: "claude", model: "m") == ["launch", "claude", "--model", "m", "--cross-session"]
+              && LaunchOptions().command(tool: "codex", model: "m", words: ["resume", "--last"]) == ["launch", "codex", "--model", "m", "--", "resume", "--last"],
+              "oMLX's options stand before the --, the launcher's own words for going on right after it, then the project's")
+        check(mixed.advice?.contains("telemetry and feature-flag requests to Anthropic") == true && mixed.advice?.contains("tier model") == true
+              && claw.advice == nil && codex.advice == nil && LaunchOptions(harness: ["--cross-session", "--opus"]).advice == nil
+              && LaunchOptions(launcher: ["--sonnet", "x"]).advice == "A tier model set here is not counted in the context window the project shows.",
+              "What an option of oMLX's changes beyond its words is said: traffic to Anthropic, and tier models the window does not count")
+        check(LaunchOptionsSheet.note(Harness.named("claude")) == "Every word goes to Claude Code as it is, except oMLX's own --cross-session, --haiku, --opus and --sonnet."
+              && LaunchOptionsSheet.note(Harness.named("openclaw")) == "Every word goes to OpenClaw as it is, except oMLX's own --tools-profile."
+              && LaunchOptionsSheet.note(Harness.named("codex")) == "Every word goes to Codex as it is."
+              && LaunchOptionsSheet.whole("own --cross-session, --haiku") == "own -\u{2060}-\u{2060}cross-\u{2060}session, -\u{2060}-\u{2060}haiku"
+              && LaunchOptionsSheet.whole("plain words") == "plain words",
+              "The sheet names oMLX's own options for the harness, and keeps each name whole where the sentence wraps")
+        check(["plain-1.0/x", "two words", "it's", "", "a=b"].map(LaunchOptions.quoted) == ["plain-1.0/x", "'two words'", "'it'\\''s'", "''", "a=b"]
+              && LaunchOptions.tidy("  --a\n--b\t c  ") == "--a --b  c" && LaunchOptions.plain("x") && !LaunchOptions.plain("")
+              && !LaunchOptions.plain("a\u{1B}b"), "A command line is shown as it could be typed, and a kept line is one line")
+
+        // MARK: Kept per folder and harness, and told to the Terminal menu
+
+        let store = Store(root.appendingPathComponent("settings"))
+        func project(_ name: String, plan: String = #"echo "RAN:$2:$6"; IFS= read -r line; exit 0"#) throws -> URL {
+            let url = root.appendingPathComponent(name)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            try plan.write(to: url.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+            return url
+        }
+        let one = try project("one"), two = try project("two")
+        for (index, item) in [two, one].enumerated() {
+            try store.record(item.path, time: 100 + index, limit: 10)
+            try store.assign(item.path, model: large)
+        }
+        check(store.launchOptions().isEmpty, "A project has no options until someone gives it some")
+        try store.assign(one.path, options: "--cross-session --permission-mode plan -p 'two words' ''", harness: "claude")
+        try store.assign(one.path, options: "--full-auto", harness: "codex")
+        try store.assign(two.path, options: "'never closed", harness: "claude")
+        check(store.launchOptions() == ["claude:" + one.path: "--cross-session --permission-mode plan -p 'two words' ''", "codex:" + one.path: "--full-auto",
+                                        "claude:" + two.path: "'never closed"]
+              && (try? store.assign("relative", options: "x", harness: "claude")) == nil && (try? store.assign(one.path, options: "x", harness: "Not A Name")) == nil
+              && (try? store.assign(one.path, options: "a\nb", harness: "claude")) == nil && (try? store.assign(one.path, options: "", harness: "claude")) == nil
+              && store.launchOptions().count == 3,
+              "Options are kept as typed, for one harness in one folder, and nothing that is not a line for a harness in a folder is kept")
+        let told = TerminalApp.snapshot(result, store).filter { $0.hasPrefix("opt\t") }
+        check(told == ["opt\t\(one.path)\tclaude\to\t--cross-session", "opt\t\(one.path)\tclaude\th\t--permission-mode", "opt\t\(one.path)\tclaude\th\tplan",
+                       "opt\t\(one.path)\tclaude\th\t-p", "opt\t\(one.path)\tclaude\th\ttwo words", "opt\t\(one.path)\tclaude\th\t",
+                       "opt\t\(one.path)\tcodex\th\t--full-auto"],
+              "The Terminal menu is told each word and where it goes, in order, and nothing of a line that cannot be read")
+        try store.assign(two.path, options: nil, harness: "claude")
+        try store.assign(one.path, options: nil, harness: "codex")
+        try store.assign(one.path, options: nil, harness: "claude")
+        check(store.launchOptions().isEmpty, "Taken away, they are gone from the file")
+
+        // MARK: The sheet
+
+        let script = root.appendingPathComponent("stub.command")
+        try stub.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "0.5.1"
+        setup.environment = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        let running = Shared<String?>(nil), made = Shared<[WorktreePlan]>([]), answer = Shared<String?>(nil), gate = Shared<Bool>(true)
+        var services = inert
+        services.identify = { _, _, _ in running.get() }
+        services.repository = { $0.hasSuffix("/shop") || $0.contains("/shop-worktrees/") ? Repository(branch: "main") : nil }
+        services.worktree = { plan in
+            made.update { $0.append(plan) }
+            while !gate.get() { try? await Task.sleep(for: .milliseconds(10)) }
+            if let said = answer.get() { return said }
+            try? fm.createDirectory(atPath: plan.project, withIntermediateDirectories: true)
+            try? #"echo "RAN:$2:$6"; IFS= read -r line; exit 0"#.write(toFile: plan.project + "/plan", atomically: true, encoding: .utf8)
+            return nil
+        }
+        func window() -> PickerState {
+            let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in sample }, fetch: { _ in result },
+                                    services: services, setup: setup)
+            state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+            state.catalog = result
+            state.reload()
+            return state
+        }
+        func pressed(_ code: UInt16, _ text: String) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                             characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+        }
+        let first = window()
+        check(first.selected?.path == one.path && first.optionsText.isEmpty && first.can(.launchOptions) && first.extras.isEmpty,
+              "A project starts as oMLX starts it, and its options can be asked for")
+        first.perform(.launchOptions)
+        check(first.screen == .options && first.optionsDraft.isEmpty && first.optionsFault == nil
+              && first.optionsPreview == "omlx launch claude --model \(large)", "The sheet opens with what the project has, and shows the command line that leads to")
+        first.optionsDraft = "--cross-session --permission-mode plan -p 'two words'"
+        check(first.optionsAdvice?.hasPrefix("--cross-session lets other Claude Code sessions reach this one.") == true, "and what that line lets out of the Mac")
+        check(first.optionsFault == nil && first.optionsPreview == "omlx launch claude --model \(large) --cross-session -- --permission-mode plan -p 'two words'"
+              && !first.key(pressed(36, "\r"), focus: .text) && !first.key(pressed(125, "\u{F701}")) && first.terminals.chats.isEmpty && first.screen == .options,
+              "What is typed is read at once, and Return and the arrows are the sheet's own: no chat starts behind it")
+        first.optionsDraft = "--model other"
+        first.saveOptions()
+        await first.settled()
+        check(first.optionsFault?.hasPrefix("--model cannot be set here.") == true && first.optionsPreview == nil && first.screen == .options
+              && store.launchOptions().isEmpty, "A line that cannot be taken is not saved, and the sheet stays to say why")
+        first.optionsDraft = "  --cross-session --permission-mode plan\n"
+        first.saveOptions()
+        await first.settled()
+        check(first.screen == .projects && first.optionsText == "--cross-session --permission-mode plan"
+              && store.launchOptions() == ["claude:" + one.path: "--cross-session --permission-mode plan"],
+              "Saved, the line is the project's for its harness, tidied to one line, and the sheet closes")
+        first.pickHarness("codex")
+        await first.settled()
+        check(first.optionsText.isEmpty, "Another harness for the project has options of its own, and none yet")
+        first.pickHarness("claude")
+        await first.settled()
+        first.select(Project(path: two.path))
+        check(first.optionsText.isEmpty, "And another project has none of this one's")
+        first.select(Project(path: one.path))
+        first.show(.options)
+        check(first.optionsDraft == "--cross-session --permission-mode plan", "Opened again, the sheet has the line to change")
+        check(first.key(pressed(53, "\u{1B}")) && first.screen == .projects && first.optionsText == "--cross-session --permission-mode plan",
+              "Escape closes the sheet and keeps what was saved")
+        first.show(.options)
+        first.optionsDraft = ""
+        first.saveOptions()
+        await first.settled()
+        check(first.optionsText.isEmpty && store.launchOptions().isEmpty && first.screen == .projects, "An empty line takes the options away")
+
+        // MARK: The chats that were open
+
+        check(KeptChat.named(sample[0].id) && KeptChat.named("ses_4f8a9c_b") && !KeptChat.named("") && !KeptChat.named("--help")
+              && !KeptChat.named("a b") && !KeptChat.named("a/b") && !KeptChat.named(String(repeating: "a", count: 101)),
+              "A conversation's name is one that can be handed to a harness: letters, digits, hyphens and underscores")
+        check(store.restoresChats && store.openChats().isEmpty, "Chats are offered again unless that is switched off, and none is kept yet")
+        let many = (0 ..< Store.mostChats + 5).map { KeptChat(folder: one.path, harness: "claude", model: large, session: $0 == 0 ? sample[0].id : nil) }
+        try store.keep(chats: many)
+        check(store.openChats() == Array(many.prefix(Store.mostChats))
+              && (try? store.keep(chats: [KeptChat(folder: "relative", harness: "claude", model: large)])) == nil
+              && (try? store.keep(chats: [KeptChat(folder: one.path, harness: "claude", model: large, session: "--resume")])) == nil
+              && (try? store.keep(chats: [KeptChat(folder: one.path, harness: "Not A Name", model: large)])) == nil
+              && store.openChats().count == Store.mostChats, "Open chats are kept in order, up to a limit, and nothing the launcher could not have written is")
+        try #"[{"folder":"relative","harness":"claude","model":"m"},{"folder":"\#(one.path)","harness":"claude","model":"-x"},"#
+            .appending(#"{"folder":"\#(one.path)","harness":"claude","model":"m","session":"a b"},{"folder":"\#(two.path)","harness":"pi","model":""}]"#)
+            .write(to: store.file(Store.chats), atomically: true, encoding: .utf8)
+        check(store.openChats() == [KeptChat(folder: two.path, harness: "pi", model: "")], "An entry that is not sound is passed over")
+        try "not json".write(to: store.file(Store.chats), atomically: true, encoding: .utf8)
+        check(store.openChats().isEmpty, "A file that cannot be read counts as no chats")
+        try store.keep(chats: [])
+        check(!fm.fileExists(atPath: store.file(Store.chats).path), "With no chat open there is no file")
+
+        first.restoreChats()
+        check(await until { first.chatsRestored } && first.terminals.chats.isEmpty, "A start after which nothing was open lists nothing")
+        first.launch("new")
+        await first.settled()
+        guard let chat = first.terminals.chats.first else { fatalError("FAILED: A chat opens in the window") }
+        check(await until { screen(chat).contains("RAN:new:") } && chat.session == nil && !chat.dormant, "A new chat runs, and which conversation it is is not known yet")
+        await first.remember()
+        await first.settled()
+        check(store.openChats() == [KeptChat(folder: one.path, harness: "claude", model: large)], "An open chat is noted in the settings folder as soon as it runs")
+        running.set(sample[0].id)
+        for _ in 0 ..< 5 { await first.remember() }
+        await first.settled()
+        check(chat.session == sample[0].id && store.openChats() == [KeptChat(folder: one.path, harness: "claude", model: large, session: sample[0].id)]
+              && first.resumes(chat), "Once its harness says which conversation it is, that is noted with it")
+        // The conversation changes inside the same process, as after /clear, and the app quits before the next look.
+        running.set(sample[1].id)
+        first.freeze()
+        first.terminals.endAll()
+        _ = await until { !first.terminals.busy }
+        await first.remember()
+        await first.settled()
+        check(first.terminals.chats.isEmpty && store.openChats() == [KeptChat(folder: one.path, harness: "claude", model: large, session: sample[1].id)],
+              "Quitting notes each chat once more as it is at that moment, and the chats that end with the app stay noted")
+        first.thaw()
+        check(first.terminals.chats.count == 1 && first.terminals.chats[0].dormant && first.terminals.shown == nil,
+              "An app that stays after all lists the chats it ended on its way out")
+        first.terminals.endAll()
+
+        let second = window()
+        second.restoreChats()
+        check(await until { second.terminals.chats.first?.title == sample[1].title }, "At the next start the chat is listed again, under the title its harness keeps for it")
+        guard let kept = second.terminals.chats.first else { fatalError("FAILED: A kept chat is listed") }
+        check(second.terminals.chats.count == 1 && kept.dormant && kept.over && kept.phase == .ended(nil) && kept.subtitle == sample[1].title
+              && kept.outcome == "Open when oStar last quit" && kept.status == "Not running" && kept.session == sample[1].id && kept.tool == "claude"
+              && kept.model == large && second.terminals.shown == nil && second.terminals.quitQuestion == nil && second.resumes(kept)
+              && screen(kept).contains("This chat was open when oStar last quit") && kept.process == nil,
+              "It is a row with nothing running in it: not shown, not asked about when quitting, and it says what it is")
+        await second.remember()
+        await second.settled()
+        check(store.openChats().count == 1, "A chat from last time that nobody has touched is offered at the start after that as well")
+        running.set(nil)
+        second.resume(in: kept)
+        await second.settled()
+        check(second.terminals.chats.count == 1 && second.terminals.chats[0] === kept && !kept.dormant && kept.mode == .resume && kept.session == sample[1].id,
+              "Continue starts it in the same row")
+        let resumed = await until { screen(kept).contains("RAN:resume:" + sample[1].id) }
+        let handed = (try? Data(contentsOf: one.appendingPathComponent("args"))).map { String(decoding: $0, as: UTF8.self).split(separator: "\0").map(String.init) }
+        check(resumed && handed == ["--native", "resume", one.path, large, "claude", sample[1].id],
+              "and what goes on is the very conversation that was open, not the folder's newest")
+        second.requestClose(kept)
+        second.confirmClose()
+        _ = await until { !second.terminals.busy }
+        await second.remember()
+        await second.settled()
+        check(store.openChats().isEmpty && !fm.fileExists(atPath: store.file(Store.chats).path), "A chat that someone closes is not offered again")
+
+        second.launch("new")
+        await second.settled()
+        await second.remember()
+        await second.settled()
+        check(store.openChats().count == 1 && second.restoresChats, "Another chat is noted in its turn")
+        second.setRestoresChats(false)
+        await second.settled()
+        await second.remember()
+        await second.settled()
+        check(!second.restoresChats && !store.restoresChats && store.openChats().isEmpty && !fm.fileExists(atPath: store.file(Store.chats).path),
+              "Switched off, nothing is noted and what was noted is gone")
+        second.setRestoresChats(true)
+        await second.settled()
+        await second.remember()
+        await second.settled()
+        check(store.restoresChats && store.openChats().count == 1, "Switched on again, what is open now is noted")
+        second.terminals.endAll()
+        _ = await until { !second.terminals.busy }
+
+        let gone = root.appendingPathComponent("gone").path
+        try store.keep(chats: [KeptChat(folder: gone, harness: "claude", model: large, session: sample[0].id),
+                               KeptChat(folder: two.path, harness: "claude", model: large),
+                               KeptChat(folder: two.path, harness: "codex", model: large, session: sample[2].id)])
+        let third = window()
+        third.restoreChats()
+        check(await until { third.chatsRestored } && third.terminals.chats.map(\.folder) == [two.path, two.path],
+              "A kept chat whose folder is gone is not listed")
+        let plain = third.terminals.chats[0], other = third.terminals.chats[1]
+        check(plain.subtitle == "From last time" && !third.resumes(plain) && other.tool == "codex" && !third.resumes(other),
+              "Without a known conversation, or with another harness than the project has now, it is only a chat from last time")
+        third.resume(in: plain)
+        await third.settled()
+        check(await until { screen(plain).contains("RAN:continue:") } && plain.mode == .continue && !plain.dormant,
+              "Continue then goes on with the folder's newest conversation")
+        third.terminals.endAll()
+        _ = await until { !third.terminals.busy }
+        try store.keep(chats: [])
+
+        // MARK: A worktree of its own
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        check(Git.suggestion(Date(timeIntervalSince1970: 1_797_239_700), calendar: calendar) == "chat-1214-0915",
+              "A new branch is offered a name from the day and the minute")
+        check(["fix-login", "feature/login", "v1.2", "čiščenje", "a_b"].allSatisfy(Git.names)
+              && !["", "-x", "a b", "a..b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "/a", "a/", "a//b", ".a", "a/.b", "a.lock", "a.lock/b", "a.", "@",
+                   "a@{b", "HEAD", "a\tb", String(repeating: "a", count: 101)].contains(where: Git.names),
+              "A branch's name is checked by git's own rules before git is asked")
+        check(Git.slug("feature/login") == "feature-login" && Git.slug("fix: a  b") == "fix-a-b" && Git.slug("čiščenje") == "čiščenje"
+              && Git.slug("///") == "" && Git.slug(".hidden.") == "hidden" && Git.slug("v1.2_x") == "v1.2_x",
+              "The branch's name becomes part of the folder's, with what a folder should not have turned into hyphens")
+        func write(_ text: String, _ path: String) throws {
+            let url = root.appendingPathComponent(path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        func planned(_ path: String, _ branch: String) -> (plan: WorktreePlan?, fault: String) {
+            do { return (try Git.plan(for: root.appendingPathComponent(path).path, branch: branch), "") }
+            catch { return (nil, (error as? WorktreePlan.Fault)?.text ?? "?") }
+        }
+        let shop = try project("shop")
+        try write("ref: refs/heads/main\n", "shop/.git/HEAD")
+        try write("abc\n", "shop/.git/refs/heads/main")
+        try write("# pack-refs with: peeled fully-peeled sorted\n0123 refs/heads/packed/one\n4567 refs/tags/v1\n", "shop/.git/packed-refs")
+        try fm.createDirectory(at: shop.appendingPathComponent("packages/app"), withIntermediateDirectories: true)
+        let base = root.path + "/shop-worktrees/"
+        check(planned("shop", "fix-login").plan == WorktreePlan(source: shop.path, folder: base + "shop-fix-login", project: base + "shop-fix-login", branch: "fix-login")
+              && planned("shop", "  feature/login ").plan?.folder == base + "shop-feature-login" && planned("shop", "feature/login").plan?.branch == "feature/login",
+              "A worktree goes beside the repository, in a folder named after the project and the branch")
+        check(planned("shop/packages/app", "x").plan == WorktreePlan(source: shop.path + "/packages/app", folder: base + "shop-x",
+                                                                    project: base + "shop-x/packages/app", branch: "x"),
+              "A project that is a folder inside its repository is the same folder inside the worktree")
+        check(planned("shop", "").fault == "Give the new branch a name." && planned("shop", "a b").fault == "git does not take this as a branch name."
+              && planned("shop", "main").fault == "A branch named main is there already." && planned("shop", "packed/one").fault == "A branch named packed/one is there already."
+              && planned("shop", "v1").plan != nil && planned("one", "x").fault == "This folder is not in a git repository.",
+              "A name git would not take, a branch that is there already and a folder outside a repository are said before anything is made")
+        try write("ref: refs/heads/topic\n", "shop/.git/worktrees/tree/HEAD")
+        try write("../..\n", "shop/.git/worktrees/tree/commondir")
+        try write("abc\n", "shop/.git/refs/heads/topic")
+        try write("gitdir: \(shop.path)/.git/worktrees/tree\n", "shop-worktrees/shop-topic/.git")
+        try fm.createDirectory(at: root.appendingPathComponent("shop-worktrees/shop-left"), withIntermediateDirectories: true)
+        check(planned("shop-worktrees/shop-topic", "next").plan?.folder == base + "shop-next"
+              && planned("shop-worktrees/shop-topic", "main").fault == "A branch named main is there already."
+              && planned("shop", "topic").fault == "A branch named topic is there already."
+              && planned("shop", "left").fault == "\(shortened(base + "shop-left")) is there already.",
+              "A project that is a worktree itself gets its sibling beside it, not a nest of its own, and a folder that is there is not written over")
+        try write("ref: refs/heads/main\n", "fresh/.git/HEAD")
+        try fm.createDirectory(at: root.appendingPathComponent("fresh/.git/refs/heads"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent("fresh/.git/objects"), withIntermediateDirectories: true)
+        check(planned("fresh", "x").fault == "This repository has no commit yet, and a worktree starts from one." && planned("fresh", "").fault == planned("fresh", "x").fault,
+              "A repository that has no commit yet says so, whatever the branch would be called")
+        try store.record(shop.path, time: 300, limit: 10)
+        try store.assign(shop.path, model: large)
+        try store.assign(shop.path, harness: "claude")
+        try store.assign(shop.path, options: "--permission-mode plan", harness: "claude")
+        let fourth = window()
+        fourth.select(Project(path: one.path))
+        await fourth.settled()
+        check(!fourth.can(.worktreeChat) && fourth.repository == nil, "A project outside a repository is offered no worktree")
+        fourth.select(Project(path: shop.path))
+        await fourth.settled()
+        check(fourth.repository == Repository(branch: "main") && fourth.can(.worktreeChat), "One in a repository is")
+        fourth.perform(.worktreeChat)
+        check(fourth.screen == .worktree && fourth.worktreeDraft.hasPrefix("chat-") && fourth.worktreePlan?.folder == base + "shop-" + fourth.worktreeDraft
+              && fourth.worktreeProblem.isEmpty && fourth.worktreeFault.isEmpty && !fourth.worktreeBusy,
+              "The sheet opens with a name for the branch and says where the worktree goes")
+        fourth.worktreeDraft = "a b"
+        fourth.createWorktree()
+        check(fourth.worktreePlan == nil && fourth.worktreeProblem == "git does not take this as a branch name." && made.get().isEmpty && !fourth.worktreeBusy,
+              "A name that cannot be used makes nothing")
+        fourth.worktreeDraft = "fix-login"
+        answer.set("git: fatal: nope")
+        gate.set(false)
+        fourth.createWorktree()
+        check(fourth.worktreeBusy && !fourth.can(.worktreeChat) && fourth.key(pressed(53, "\u{1B}")) && fourth.screen == .worktree,
+              "While git works the sheet waits: Escape does not close it, and no second worktree is asked for")
+        fourth.createWorktree()
+        gate.set(true)
+        check(await until { !fourth.worktreeBusy } && made.get().count == 1 && fourth.worktreeFault == "git: fatal: nope" && fourth.screen == .worktree
+              && fourth.terminals.chats.isEmpty && fourth.path == shop.path, "What git says when it fails is shown in the sheet, and nothing starts")
+        answer.set(nil)
+        fourth.createWorktree()
+        check(await until { fourth.terminals.chats.count == 1 } && fourth.worktreeFault.isEmpty, "When git has made the worktree, a chat opens")
+        await fourth.settled()
+        let tree = base + "shop-fix-login"
+        guard let branched = fourth.terminals.chats.first else { fatalError("FAILED: A chat starts in the worktree") }
+        check(made.get().last == WorktreePlan(source: shop.path, folder: tree, project: tree, branch: "fix-login") && branched.folder == tree
+              && fourth.path == tree && fourth.screen == .projects && fourth.projects.first?.path == tree
+              && store.assignments()[tree] == large && store.harnesses()[tree] == "claude"
+              && store.launchOptions()["claude:" + tree] == "--permission-mode plan" && fourth.optionsText == "--permission-mode plan",
+              "It runs in the new folder, which is a project of its own from then on with the model, harness and options of the one it came from")
+        check(await until { screen(branched).contains("RAN:new:") }, "and it is a new chat")
+        // Someone moves on while git is still at work.
+        fourth.select(Project(path: shop.path))
+        await fourth.settled()
+        fourth.perform(.worktreeChat)
+        fourth.worktreeDraft = "later"
+        gate.set(false)
+        fourth.createWorktree()
+        fourth.show(.projects)
+        gate.set(true)
+        check(await until { !fourth.worktreeBusy && fourth.notice == "The worktree shop-later is ready." } && fourth.terminals.chats.count == 1
+              && fourth.projects.contains { $0.path == base + "shop-later" } && fourth.path == shop.path,
+              "A worktree that is ready after its sheet was left joins the list, and no chat starts behind anyone's back")
+        fourth.terminals.endAll()
+        _ = await until { !fourth.terminals.busy }
+
+        guard let real = Git.tool() else { return }
+        // The real thing, with a git that knows none of the owner's settings.
+        let quiet = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_NAME": "Test",
+                     "GIT_COMMITTER_EMAIL": "test@example.invalid"]
+        func git(_ folder: URL, _ arguments: String...) -> Bool {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: real)
+            task.arguments = ["-C", folder.path, "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=trunk"] + arguments
+            task.environment = quiet
+            task.standardInput = FileHandle.nullDevice
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = FileHandle.nullDevice
+            do { try task.run() } catch { return false }
+            task.waitUntilExit()
+            return task.terminationStatus == 0
+        }
+        let depot = root.appendingPathComponent("depot")
+        try fm.createDirectory(at: depot.appendingPathComponent("docs"), withIntermediateDirectories: true)
+        for name in ["a.txt", "docs/c.txt"] { try "x".write(to: depot.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        guard git(depot, "init", "-q"), git(depot, "add", "."), git(depot, "commit", "-q", "-m", "one") else { fatalError("FAILED: git depot") }
+        try "changed".write(to: depot.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let shell = ChatShell(path: "/bin/sh", flags: [])
+        let asked = try Git.plan(for: depot.appendingPathComponent("docs").path, branch: "side/quest")
+        let said = await Git.addWorktree(asked, tool: real, shell: shell, environment: quiet)
+        let side = root.path + "/depot-worktrees/depot-side-quest"
+        check(said == nil && asked.folder == side && asked.project == side + "/docs" && Git.repository(asked.project) == Repository(branch: "side/quest")
+              && (try? String(contentsOfFile: side + "/a.txt", encoding: .utf8)) == "x" && fm.fileExists(atPath: side + "/docs/c.txt")
+              && (try? String(contentsOf: depot.appendingPathComponent("a.txt"), encoding: .utf8)) == "changed" && Git.repository(depot.path) == Repository(branch: "trunk"),
+              "git makes the branch and checks the last commit out in the new folder. The project stays on its branch with its uncommitted change")
+        let sibling = try? Git.plan(for: asked.project, branch: "next")
+        check(sibling?.folder == root.path + "/depot-worktrees/depot-next" && sibling?.project == root.path + "/depot-worktrees/depot-next/docs"
+              && (try? Git.plan(for: depot.path, branch: "side/quest")) == nil,
+              "From the real worktree the next one goes beside it, and the branch that was just made is known to be there")
+        let twice = await Git.addWorktree(WorktreePlan(source: depot.path, folder: root.path + "/depot-worktrees/depot-again", project: "", branch: "trunk"),
+                                          tool: real, shell: shell, environment: quiet)
+        check(twice?.hasPrefix("git: fatal:") == true && !fm.fileExists(atPath: root.path + "/depot-worktrees/depot-again"),
+              "What git refuses is said in git's words, and nothing is left behind")
+        let refused = [await Git.addWorktree(asked, tool: real, shell: shell, environment: quiet),
+                       await Git.addWorktree(WorktreePlan(source: depot.path, folder: "relative", project: "", branch: "x"), tool: real, shell: shell, environment: quiet),
+                       await Git.addWorktree(WorktreePlan(source: depot.path, folder: root.path + "/depot-worktrees/y", project: "", branch: "-x"), tool: real, shell: shell, environment: quiet)]
+        let without = await Git.addWorktree(asked, tool: nil, shell: shell, environment: quiet)
+        check(refused.allSatisfy { $0 == LauncherError.invalid.rawValue } && without == "git was not found on this Mac.",
+              "A folder that is there already, a path that is not whole and a name that reads as an option never reach git, and a Mac without git says so")
+    }
+
+    // MARK: The conversations Codex and OpenCode keep
+
+    /// A database as another program would leave it. The connection stays open for as long as the
+    /// caller keeps it, as that program's would while it runs.
+    static func database(_ url: URL, wal: Bool = false, _ statements: [String]) -> OpaquePointer? {
+        var handle: OpaquePointer?
+        guard sqlite3_open(url.path, &handle) == SQLITE_OK else { fatalError("FAILED: A database for the checks opens") }
+        for statement in (wal ? ["PRAGMA journal_mode=WAL", "PRAGMA wal_autocheckpoint=0"] : []) + statements {
+            guard sqlite3_exec(handle, statement, nil, nil, nil) == SQLITE_OK else {
+                fatalError("FAILED: \(statement.prefix(80)): \(String(cString: sqlite3_errmsg(handle)))")
+            }
+        }
+        return handle
+    }
+
+    static func histories(_ temp: URL, catalog result: Catalog) async throws {
+        let root = temp.appendingPathComponent("histories")
+        let shop = root.appendingPathComponent("Projects/shop"), notes = root.appendingPathComponent("Projects/notes")
+        for folder in [shop, notes] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        guard let real = realpath(shop.path, nil).map({ pointer -> String in defer { free(pointer) }; return String(cString: pointer) }) else {
+            fatalError("FAILED: The checks' folder has a real path")
+        }
+        check(Histories.spellings(shop.path).first == shop.path && Histories.spellings(shop.path).contains(real)
+              && Histories.spellings("/nowhere/\u{10D}aj").map { Array($0.unicodeScalars).count } == [12, 13] && Histories.marks(3) == "?1, ?2, ?3",
+              "A folder is looked for as it was opened, as the system resolves it, and with its accents composed either way")
+
+        // MARK: Codex
+
+        let codex = root.appendingPathComponent("codex-home"), day = codex.appendingPathComponent("sessions/2026/12/13")
+        try fm.createDirectory(at: day, withIntermediateDirectories: true)
+        let named = "01a27362-2101-7e63-8f91-e4d91ada16ce", plain = "01a27361-1902-70e1-bcf4-377ac3e8b553"
+        let helper = "01a2735e-d4a6-76b3-b987-8b131ea4b2d7", outside = "01a27356-baf4-7b53-93e7-7730e58b69e4"
+        let batch = "01a27354-3960-7680-9eab-15bb88378fd1", shelved = "01a27355-660d-78c2-991f-15d9f4b16728"
+        let elsewhere = "01a27300-0000-7000-8000-000000000001"
+        func rollout(_ id: String, _ lines: [String]) throws -> String {
+            let file = day.appendingPathComponent("rollout-2026-12-13T23-09-00-\(id).jsonl")
+            try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+            return file.path
+        }
+        let count = #"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":4200,"output_tokens":264,"total_tokens":4464},"last_token_usage":{"input_tokens":1444,"cached_input_tokens":544,"output_tokens":44,"total_tokens":1488},"model_context_window":31129}}}"#
+        let namedFile = try rollout(named, [
+            #"{"timestamp":"2026-12-14T07:09:00.566Z","ordinal":0,"type":"session_meta","payload":{"id":"\#(named)","cwd":"\#(shop.path)","source":"cli"}}"#,
+            #"{"type":"turn_context","payload":{"cwd":"\#(shop.path)","model":"old-model","effort":"low"}}"#,
+            #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":900}}}}"#,
+            #"{"type":"turn_context","payload":{"cwd":"\#(shop.path)","model":"demo-model","effort":"high"}}"#,
+            #"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"say \"type\":\"token_count\" please"}]}}"#,
+            count,
+            // Neither of these is Codex's own count: one is not an event, the other is a record of another kind inside one.
+            #"{"type":"token_count","payload":{"info":{"last_token_usage":{"total_tokens":7}}}}"#,
+            #"{"type":"event_msg","payload":{"type":"task_complete","note":{"type":"token_count"}}}"#,
+        ])
+        let plainFile = try rollout(plain, [#"{"type":"turn_context","payload":{"model":"other-model"}}"#])
+        let helperFile = try rollout(helper, [#"{"type":"turn_context","payload":{"model":"demo-model"}}"#, count])
+        let strayFile = root.appendingPathComponent("rollout-2026-12-13T23-09-00-\(outside).jsonl")
+        try (count + "\n").write(to: strayFile, atomically: true, encoding: .utf8)
+        check(CodexStore.facts(in: URL(fileURLWithPath: namedFile)) == ChatFacts(model: "demo-model", effort: "high", tokens: 1488)
+              && CodexStore.facts(in: URL(fileURLWithPath: plainFile)) == ChatFacts(model: "other-model")
+              && CodexStore.facts(in: root.appendingPathComponent("gone.jsonl")) == nil,
+              "A conversation's file says the model and effort of its newest turn, and what the conversation took of the context window with its newest reply")
+        check(CodexStore.id(of: URL(fileURLWithPath: namedFile)) == named && CodexStore.id(of: URL(fileURLWithPath: "/x/rollout-\(named)x.jsonl")) == nil
+              && CodexStore.id(of: URL(fileURLWithPath: "/x/\(named).jsonl")) == nil
+              && CodexStore.rollout(namedFile, in: codex)?.path == namedFile && CodexStore.rollout(strayFile.path, in: codex) == nil
+              && CodexStore.rollout(codex.path + "/sessions/../../x.jsonl", in: codex) == nil && CodexStore.rollout("sessions/x.jsonl", in: codex) == nil
+              && CodexStore.rollout(codex.path + "/sessions/a/b.txt", in: codex) == nil,
+              "A file is a conversation's when it lies in Codex's own folder and ends with the conversation's id")
+
+        let layout = """
+            CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+              source TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL, tokens_used INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+              git_branch TEXT, first_user_message TEXT NOT NULL DEFAULT '', model TEXT, updated_at_ms INTEGER, preview TEXT NOT NULL DEFAULT '',
+              name TEXT, attached_thread_parent_id TEXT)
+            """
+        func thread(_ id: String, _ file: String, made: Int, changed: Int, source: String = "cli", folder: URL = shop, title: String,
+                    name: String? = nil, model: String? = "demo-model", branch: String? = nil, archived: Int = 0, parent: String? = nil) -> String {
+            func quoted(_ text: String?) -> String { text.map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" } ?? "NULL" }
+            return """
+                INSERT INTO threads (id, rollout_path, created_at, updated_at, source, cwd, title, tokens_used, archived, git_branch, first_user_message,
+                  model, updated_at_ms, preview, name, attached_thread_parent_id)
+                VALUES (\(quoted(id)), \(quoted(file)), \(made), \(changed / 1000), \(quoted(source)), \(quoted(folder.path)), \(quoted(title)), 4464, \(archived),
+                  \(quoted(branch)), \(quoted(title)), \(quoted(model)), \(changed), \(quoted(title)), \(quoted(name)), \(quoted(parent)))
+                """
+        }
+        // An older list beside the one in use, and names that only look like one.
+        sqlite3_close(database(codex.appendingPathComponent("state_4.sqlite"),
+                               [layout, thread(elsewhere, namedFile, made: 1, changed: 1_797_000_000_000, title: "From the older list")]))
+        for name in ["state_x.sqlite", "state_12.txt", "state_.sqlite", "thread_history_1.sqlite"] {
+            try "".write(to: codex.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        // Codex leaves what it wrote in the write-ahead log, so the list is read through that log.
+        let writer = database(codex.appendingPathComponent("state_5.sqlite"), wal: true, [
+            layout,
+            thread(named, namedFile, made: 1_797_232_140, changed: 1_797_232_165_599, title: "SLOWTURN say hi from the TUI", name: "Greet from fake title", branch: "main"),
+            thread(plain, plainFile, made: 1_797_232_072, changed: 1_797_232_073_046, title: "Say   hello\nfrom the TUI", model: nil),
+            thread(outside, strayFile.path, made: 1_797_232_090, changed: 1_797_232_100_000, title: "It's kept elsewhere", name: "", model: "two words"),
+            thread(helper, helperFile, made: 1_797_232_150, changed: 1_797_232_170_000, title: "A helper's own thread", parent: named),
+            thread(batch, namedFile, made: 1_797_231_229, changed: 1_797_232_180_000, source: "exec", title: "Say hello"),
+            thread(shelved, namedFile, made: 1_797_231_306, changed: 1_797_232_190_000, title: "Put away", archived: 1),
+            thread(elsewhere, namedFile, made: 1_797_231_300, changed: 1_797_232_200_000, folder: notes, title: "In another folder"),
+            thread("not-an-id", namedFile, made: 1_797_231_300, changed: 1_797_232_210_000, title: "No id of Codex's"),
+        ])
+        check(CodexStore.database(in: codex)?.lastPathComponent == "state_5.sqlite" && CodexStore.database(in: root) == nil
+              && fm.fileExists(atPath: codex.path + "/state_5.sqlite-wal") && fm.fileExists(atPath: codex.path + "/state_5.sqlite-shm"),
+              "Codex's list is the state file with the highest number")
+        let found = CodexStore.list(for: shop.path, in: codex)
+        check(found.map(\.id) == [named, outside, plain] && found.map(\.title) == ["Greet from fake title", "It's kept elsewhere", "Say hello from the TUI"],
+              "Codex's chats in a folder, newest first, under the name Codex gave each or else its first prompt. Not the archived ones, a helper's, `codex exec` runs or another folder's")
+        check(found.map(\.model) == ["demo-model", "", "other-model"] && found.map(\.branch) == ["main", "", ""] && found.map(\.tokens) == [1488, 0, 0]
+              && found[0].time == Date(timeIntervalSince1970: 1_797_232_165.599),
+              "Each with its model, branch and time, and with the size its own file says. A file outside Codex's folder is not read")
+        check(CodexStore.list(for: notes.path, in: codex).map(\.title) == ["In another folder"] && CodexStore.list(for: root.path, in: codex).isEmpty
+              && CodexStore.list(for: shop.path, in: root).isEmpty, "Another folder has its own, and a folder Codex never ran in has none")
+        check(CodexStore.facts(of: named, in: codex) == ChatFacts(model: "demo-model", effort: "high", tokens: 1488)
+              && CodexStore.facts(of: outside, in: codex) == nil && CodexStore.facts(of: "x' OR '1'='1", in: codex) == nil
+              && CodexStore.facts(of: "01a27300-0000-7000-8000-00000000ffff", in: codex) == nil,
+              "One conversation's figures are found by its id, and by nothing that is not one")
+
+        // The process that writes a conversation holds its file open.
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: "/bin/sh")
+        holder.arguments = ["-c", "exec /bin/sleep 60 3>>\"$0\"", namedFile]
+        holder.standardInput = FileHandle.nullDevice
+        holder.standardOutput = FileHandle.nullDevice
+        holder.standardError = FileHandle.nullDevice
+        try holder.run()
+        defer { if holder.isRunning { holder.terminate() } }
+        let name = URL(fileURLWithPath: namedFile).lastPathComponent
+        check(await until { ProcessTree.files(of: holder.processIdentifier).contains { $0.hasSuffix("/" + name) } }
+              && ProcessTree.files(of: 0).isEmpty && ProcessTree.files(of: 1).isEmpty && ProcessTree.files(of: 99_999_999).isEmpty,
+              "The system says which files a process of one's own has open, by name")
+        guard let leader = ProcessTree.entry(holder.processIdentifier) else { fatalError("FAILED: The process that holds the file runs") }
+        check(CodexStore.session(of: leader, in: codex) == named && CodexStore.session(of: leader, in: root) == nil,
+              "So the conversation of a running Codex is the one whose file its process holds open")
+        check(CodexStore.session(of: leader, in: codex, files: { _ in ["/etc/hosts", strayFile.path, helperFile, namedFile, plainFile, namedFile] }) == named
+              && CodexStore.session(of: leader, in: codex, files: { _ in [plainFile, "/dev/null"] }) == plain
+              && CodexStore.session(of: leader, in: codex, files: { _ in [] }) == nil
+              && CodexStore.session(of: leader, in: codex, files: { _ in [helperFile, try! rollout(batch, ["{}"])] }) == nil,
+              "With several files open it is the newest that someone began in the terminal, and with none of those it is not known")
+        holder.terminate()
+        holder.waitUntilExit()
+        check(CodexStore.session(of: leader, in: codex, files: { _ in [namedFile] }) == nil, "A process that has gone has no conversation")
+        // Codex has gone. What it left beside its list is read through all the same.
+        sqlite3_close(writer)
+        check(CodexStore.list(for: shop.path, in: codex).map(\.id) == [named, outside, plain], "Once Codex has closed its list it reads the same")
+        // A list that was tidied up has no log beside it, and is read as it stands.
+        var tidy: OpaquePointer?
+        guard sqlite3_open(codex.path + "/state_5.sqlite", &tidy) == SQLITE_OK,
+              sqlite3_exec(tidy, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil) == SQLITE_OK else { fatalError("FAILED: The list is tidied up") }
+        sqlite3_close(tidy)
+        for suffix in ["-wal", "-shm"] { try? fm.removeItem(atPath: codex.path + "/state_5.sqlite" + suffix) }
+        check(CodexStore.list(for: shop.path, in: codex).map(\.id) == [named, outside, plain] && CodexStore.facts(of: named, in: codex)?.tokens == 1488
+              && !fm.fileExists(atPath: codex.path + "/state_5.sqlite-wal") && !fm.fileExists(atPath: codex.path + "/state_5.sqlite-shm"),
+              "A list without a log beside it is read as it stands, and nothing is made beside it")
+
+        // An earlier layout has fewer columns, and a later one may lack the ones this needs.
+        let early = root.appendingPathComponent("codex-early"), odd = root.appendingPathComponent("codex-odd")
+        for folder in [early, odd] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        sqlite3_close(database(early.appendingPathComponent("state_2.sqlite"), [
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT, updated_at INTEGER, title TEXT)",
+            "INSERT INTO threads VALUES ('\(named)', '\(shop.path)', 1797232165, 'An early chat'), ('\(plain)', '\(shop.path)', 0, 'Without a time'), ('\(batch)', '\(shop.path)', 5, '')",
+        ]))
+        sqlite3_close(database(odd.appendingPathComponent("state_9.sqlite"), ["CREATE TABLE threads (id TEXT PRIMARY KEY, folder TEXT, updated_at INTEGER)",
+                                                                              "CREATE TABLE other (id TEXT)"]))
+        try "not a database".write(to: odd.appendingPathComponent("state_10.sqlite"), atomically: true, encoding: .utf8)
+        let earlier = CodexStore.list(for: shop.path, in: early)
+        check(earlier == [Chat(id: named, title: "An early chat", time: Date(timeIntervalSince1970: 1_797_232_165))]
+              && CodexStore.list(for: shop.path, in: odd).isEmpty && CodexStore.facts(of: named, in: early) == nil && CodexStore.session(of: leader, in: odd) == nil,
+              "A list with fewer columns shows less, and one that cannot be read, or is kept another way, shows nothing")
+
+        // MARK: OpenCode
+
+        let data = root.appendingPathComponent("data/opencode")
+        try fm.createDirectory(at: data, withIntermediateDirectories: true)
+        let spoken = "ses_d8ca1c199ffem3B4urW3MF7Vn9", child = "ses_d8ca14d09ffeJHlRrKa0Tf3j1x", fresh = "ses_d8ca0710bffejH1pzpShBV58A1"
+        let put = "ses_d8ca1a0cdffe2pc3eEG92MUUOE", other = "ses_d8ca4463cffedp0R53MYgTvLNT"
+        func reply(_ total: Int, done: Bool = true) -> String {
+            let tokens = done ? #"{"total":\#(total),"input":\#(total - 603),"output":37,"reasoning":15,"cache":{"write":15,"read":536}}"#
+                              : #"{"input":0,"output":0,"reasoning":0,"cache":{"write":0,"read":0}}"#
+            return #"{"role":"assistant","agent":"build","tokens":\#(tokens),"modelID":"demo-model","providerID":"omlx"\#(done ? #","finish":"stop""# : "")}"#
+        }
+        let asked = #"{"role":"user","agent":"build","model":{"providerID":"omlx","modelID":"demo-model"}}"#
+        let book = data.appendingPathComponent("opencode.db")
+        let keeper = database(book, wal: true, [
+            """
+            CREATE TABLE session (id text PRIMARY KEY, project_id text NOT NULL, parent_id text, directory text NOT NULL, title text NOT NULL,
+              tokens_input integer DEFAULT 0 NOT NULL, model text, time_created integer NOT NULL, time_updated integer NOT NULL, time_archived integer)
+            """,
+            "CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)",
+            "CREATE TABLE credential (id text PRIMARY KEY, value text NOT NULL)",
+            """
+            INSERT INTO session VALUES
+              ('\(spoken)', 'global', NULL, '\(shop.path)', 'Greeting  smoke test', 469243800, '{"id":"demo-model","providerID":"omlx","variant":"default"}', 1797231885926, 1797231895477, NULL),
+              ('\(child)', 'global', '\(spoken)', '\(shop.path)', 'A helper''s session', 0, NULL, 1797231890000, 1797231899999, NULL),
+              ('\(fresh)', 'global', NULL, '\(shop.path)', 'New session - 2026-12-14T07:05:07.562Z', 0, NULL, 1797231800000, 1797231800500, NULL),
+              ('\(put)', 'global', NULL, '\(shop.path)', 'Put away', 0, NULL, 1797231700000, 1797231899000, 1797231899500),
+              ('\(other)', 'global', NULL, '\(notes.path)', 'In another folder', 0, 'not a record', 1797231720899, 1797231721438, NULL),
+              ('ses bad id', 'global', NULL, '\(shop.path)', 'No id of OpenCode''s', 0, NULL, 1797231600000, 1797231898000, NULL)
+            """,
+            """
+            INSERT INTO message VALUES
+              ('msg_1', '\(spoken)', 1, 1, '\(asked)'), ('msg_2', '\(spoken)', 2, 2, '\(reply(1056))'), ('msg_3', '\(spoken)', 3, 3, '\(asked)'),
+              ('msg_4', '\(spoken)', 4, 4, '\(reply(1136))'), ('msg_5', '\(spoken)', 5, 5, '\(asked)'), ('msg_6', '\(spoken)', 6, 6, '\(reply(0, done: false))'),
+              ('msg_7', '\(spoken)', 7, 7, 'not a record'), ('msg_8', '\(other)', 8, 8, '\(reply(4000))')
+            """,
+        ])
+        let kept = OpenCodeStore.list(for: shop.path, at: book)
+        check(kept.map(\.id) == [spoken, fresh] && kept.map(\.title) == ["Greeting smoke test", "New session - 2026-12-14T07:05:07.562Z"]
+              && kept.map(\.model) == ["demo-model", ""] && kept.map(\.tokens) == [1136, 0] && kept[0].time == Date(timeIntervalSince1970: 1_797_231_895.477)
+              && kept[0].branch.isEmpty,
+              "OpenCode's chats in a folder, newest first, with the model and the size of the newest reply that was finished. Not the archived ones, a helper's or another folder's")
+        check(OpenCodeStore.list(for: notes.path, at: book).map(\.tokens) == [4000] && OpenCodeStore.list(for: root.path, at: book).isEmpty
+              && OpenCodeStore.facts(of: spoken, at: book) == ChatFacts(model: "demo-model", tokens: 1136) && OpenCodeStore.facts(of: fresh, at: book) == nil
+              && OpenCodeStore.facts(of: "ses_x' OR '1'='1", at: book) == nil,
+              "One conversation's figures are found by its id: what its newest reply read and wrote, not what the session has used in all")
+        let began: Int64 = 1_797_231_890_000_000
+        check(OpenCodeStore.session(in: shop.path, since: began, at: book) == spoken
+              && OpenCodeStore.session(in: shop.path, since: began + 7_477_000, at: book) == spoken
+              && OpenCodeStore.session(in: shop.path, since: began + 7_500_000, at: book) == nil
+              && OpenCodeStore.session(in: notes.path, since: began, at: book) == nil && OpenCodeStore.session(in: shop.path, since: 0, at: book) == nil
+              && OpenCodeStore.session(in: shop.path, since: 1_797_231_000_000_000, at: book) == spoken,
+              "The conversation of a running OpenCode is the one that changed last in its folder since the chat began. A helper's does not count, nor one put away")
+        sqlite3_close(keeper)
+        let bare = root.appendingPathComponent("bare.db"), junk = root.appendingPathComponent("junk.db")
+        sqlite3_close(database(bare, ["CREATE TABLE session (id text PRIMARY KEY, title text)", "CREATE TABLE message (id text, session_id text)"]))
+        try "not a database".write(to: junk, atomically: true, encoding: .utf8)
+        check(OpenCodeStore.list(for: shop.path, at: book).map(\.id) == [spoken, fresh]
+              && [bare, junk, root.appendingPathComponent("gone.db")].allSatisfy {
+                  OpenCodeStore.list(for: shop.path, at: $0).isEmpty && OpenCodeStore.facts(of: spoken, at: $0) == nil
+                      && OpenCodeStore.session(in: shop.path, since: began, at: $0) == nil
+              } && !fm.fileExists(atPath: root.path + "/gone.db"),
+              "A store that is missing, cannot be read or is kept another way shows nothing, and nothing is made in its place")
+
+        // MARK: In the window
+
+        let store = Store(root.appendingPathComponent("settings"))
+        let script = root.appendingPathComponent("stub.command")
+        try stub.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        for (index, folder) in [notes, shop].enumerated() {
+            try #"echo "RAN:$2:$5:$6"; IFS= read -r line; exit 0"#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+            try store.record(folder.path, time: 100 + index, limit: 10)
+            try store.assign(folder.path, model: large)
+        }
+        try store.assign(shop.path, harness: "codex")
+        try store.assign(notes.path, harness: "opencode")
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "0.5.1"
+        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        let asks = Shared<[String]>([]), places = Shared<[String?]>([])
+        var services = inert
+        services.history = { tool, path in
+            asks.update { $0.append(tool + ":" + URL(fileURLWithPath: path).lastPathComponent) }
+            return tool == "codex" ? CodexStore.list(for: path, in: codex) : tool == "opencode" ? OpenCodeStore.list(for: path, at: book) : []
+        }
+        services.identify = { _, tool, folder in
+            places.update { $0.append(folder.map { URL(fileURLWithPath: $0).lastPathComponent }) }
+            return tool == "codex" ? plain : folder == nil ? nil : spoken
+        }
+        services.figures = { tool, id in tool == "codex" ? CodexStore.facts(of: id, in: codex) : OpenCodeStore.facts(of: id, at: book) }
+        let shared = services
+        func opened() -> PickerState {
+            let made = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in fatalError("Claude Code's transcripts are not asked") },
+                                   fetch: { _ in result }, services: shared, setup: setup)
+            made.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+            made.catalog = result
+            made.reload()
+            made.restoreChats()
+            return made
+        }
+        let window = opened()
+        check(await until { window.chatsRestored } && window.selected?.path == shop.path && window.tool == "codex", "A project that uses Codex")
+        let listed = await until { window.chats.map(\.id) == [named, outside, plain] }
+        check(listed && Set(asks.get()) == ["codex:shop"] && window.enabled(.resume), "Its recent chats are Codex's own, read from Codex's list")
+        window.perform(.resume)
+        check(window.screen == .chats && window.chatOptions.count == 3, "Resume lists them in the window")
+        window.resume(window.chats[0])
+        await window.settled()
+        guard let first = window.terminals.chats.first else { fatalError("FAILED: A Codex chat opens") }
+        let handed = await until { screen(first).contains("RAN:resume:codex:" + named) }
+        check(handed && first.session == named && first.mode == .resume && window.screen == .projects,
+              "A click goes on with that very conversation, which Codex is asked for by its id")
+        window.show(first)
+        await window.observe()
+        check(window.chatFacts[first.id] == ChatFacts(model: "other-model") && places.get().last == "shop"
+              && window.status(of: first).first?.text == "other-model",
+              "The line under a running Codex chat follows the conversation its process writes, which may be another by now")
+        for _ in 0 ..< 5 { await window.remember() }
+        await window.settled()
+        check(first.session == plain && store.openChats() == [KeptChat(folder: shop.path, harness: "codex", model: large, session: plain)],
+              "and that is the conversation the next start would go on with")
+        window.select(Project(path: notes.path))
+        check(await until { window.chats.map(\.id) == [other] } && window.tool == "opencode" && asks.get().last == "opencode:notes"
+              && window.enabled(.resume) && window.harness.resumes.isEmpty,
+              "A project that uses OpenCode lists OpenCode's chats, so Resume is there though OpenCode has no list to open")
+        window.resume(window.chats[0])
+        await window.settled()
+        guard let second = window.terminals.chats.last, second !== first else { fatalError("FAILED: An OpenCode chat opens") }
+        let spokenTo = await until { screen(second).contains("RAN:resume:opencode:" + other) }
+        check(spokenTo && second.session == other, "and a click opens that conversation by OpenCode's own id")
+        window.show(second)
+        await window.observe()
+        check(window.chatFacts[second.id] == ChatFacts(model: "demo-model", tokens: 1136) && places.get().last == "notes",
+              "The line under the only OpenCode chat in a folder shows the conversation that changes there")
+        window.launch("new")
+        await window.settled()
+        guard let third = window.terminals.chats.last, third !== second else { fatalError("FAILED: A second OpenCode chat opens") }
+        _ = await until { screen(third).contains("RAN:new:opencode:") }
+        window.show(third)
+        await window.observe()
+        check(window.chatFacts[third.id] == nil && places.get().last == .some(nil),
+              "With two OpenCode chats in one folder nobody can say which conversation is whose, and the line shows only what oMLX measures")
+        window.launch("resume", chat: named)
+        await window.settled()
+        check(window.notice.hasPrefix("OpenCode cannot resume a chat") && window.terminals.chats.count == 3, "An id that is not one of OpenCode's starts nothing")
+        window.freeze()
+        await window.settled()
+        window.terminals.endAll()
+        _ = await until { !window.terminals.busy }
+        check(store.openChats().map(\.session) == [plain, other, nil] && store.openChats().map(\.harness) == ["codex", "opencode", "opencode"],
+              "What was open is kept with the conversation each chat was last known to be")
+
+        // The next start.
+        try store.keep(chats: [KeptChat(folder: shop.path, harness: "codex", model: large, session: named),
+                               KeptChat(folder: notes.path, harness: "opencode", model: large, session: other)])
+        let later = opened()
+        let titled = await until { later.terminals.chats.map(\.title) == ["Greet from fake title", "In another folder"] }
+        check(titled && later.terminals.chats.allSatisfy { $0.dormant && later.resumes($0) },
+              "At the next start each is listed under the title its own harness keeps for it")
+        guard let again = later.terminals.chats.first else { fatalError("FAILED: A kept Codex chat is listed") }
+        later.resume(in: again)
+        await later.settled()
+        let went = await until { screen(again).contains("RAN:resume:codex:" + named) }
+        check(went && !again.dormant && again.session == named, "and Continue goes on with that very conversation")
+        later.terminals.endAll()
+        _ = await until { !later.terminals.busy }
+        try store.keep(chats: [])
+    }
+
     // MARK: Saves that land late
 
     /// A save lands a moment after it was asked for: within a millisecond as a rule, up to two seconds while
@@ -1459,13 +2280,22 @@ struct Tests {
         check(claude.arguments(.new) == [] && claude.arguments(.continue) == ["--continue"] && claude.arguments(.resume) == ["--resume"]
               && claude.arguments(.resume, session: session) == ["--resume", session],
               "Claude Code: a new chat, the last one, its list, and one chat by its id")
+        let open = Harness.named("opencode"), spoken = "ses_d8ca1c199ffem3B4urW3MF7Vn9"
         check(codex.arguments(.continue) == ["resume", "--last"] && codex.arguments(.resume) == ["resume"]
-              && codex.arguments(.resume, session: session) == nil && codex.arguments(.new, session: session) == nil
+              && codex.arguments(.resume, session: session) == ["resume", session] && codex.arguments(.new, session: session) == nil
               && claude.arguments(.resume, session: "not-a-session") == nil && claude.arguments(.continue, session: session) == nil,
-              "Codex goes on in its own words, and only Claude Code is handed one chat by its id")
+              "Codex goes on in its own words, and is handed one chat by its id in those words too")
+        check(open.arguments(.resume) == nil && open.arguments(.continue) == ["--continue"] && open.arguments(.resume, session: spoken) == ["--session", spoken]
+              && open.arguments(.resume, session: session) == nil && codex.arguments(.resume, session: spoken) == nil
+              && open.lists && codex.lists && claude.lists && !claw.lists && !Harness.named("hermes").lists && Harness.named("pi").lists,
+              "OpenCode has no list of its own to open, but opens one chat by its id, which is not a UUID. So the window can offer a list for it")
+        check(open.names(session: spoken) && !["", "ses_", "ses_abc", "ses-d8ca1c199ffem3B4urW3MF7Vn9", "xes_d8ca1c199ffem3B4urW3MF7Vn9", "ses_d8ca 1c199ffe",
+                                             "ses_d8ca1c199ffe;id", "--help", "ses_" + String(repeating: "a", count: 61)].contains(where: OpenCodeStore.names)
+              && codex.names(session: session) && !codex.names(session: "--last") && !claude.names(session: spoken),
+              "What is handed to a harness as a conversation's id has the form that harness gives its ids")
         check(claw.arguments(.new) == [] && claw.arguments(.continue) == nil && claw.arguments(.resume) == nil
-              && Harness.named("opencode").arguments(.resume) == nil && Harness.named("opencode").arguments(.continue) == ["--continue"],
-              "A harness without a way to go on, or without a list, has none")
+              && claw.arguments(.resume, session: session) == nil && Harness.named("pi").arguments(.resume, session: session) == nil,
+              "A harness without a way to go on, or without a list, has none, and one whose records are not read is handed no id")
         let unknown = Harness.named("newcomer")
         check(unknown.name == "newcomer" && unknown.arguments(.new) == [] && unknown.arguments(.continue) == nil && unknown.minimum == nil
               && !unknown.tiered && !unknown.keepsTranscripts && unknown.installed,
@@ -1476,7 +2306,8 @@ struct Tests {
               "A harness name is lower-case letters, digits and underscores, and not a desktop app")
         check(Harness.known.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "pi", "vibe", "copilot"]
               && Harness.known.allSatisfy { Harness.valid($0.id) && !$0.install.isEmpty && $0.installed }
-              && Harness.known.filter(\.tiered).map(\.id) == ["claude"] && Harness.known.filter(\.keepsTranscripts).map(\.id) == ["claude"]
+              && Harness.known.filter(\.tiered).map(\.id) == ["claude"] && Harness.known.filter(\.keepsTranscripts).map(\.id) == ["claude", "codex", "opencode"]
+              && Harness.known.filter(\.reportsSession) == Harness.known.filter(\.keepsTranscripts) && Harness.known.filter { !$0.opens.isEmpty } == Harness.known.filter(\.keepsTranscripts)
               && Harness.named("hermes").minimum == 65536 && claude.minimum == 49152 && codex.minimum == nil,
               "The known harnesses, each with how it is installed and what it needs of a model")
 
@@ -1640,7 +2471,7 @@ struct Tests {
         }
         var setup = ChatSetup()
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.5.0"
+        setup.release = "0.5.1"
         setup.environment = ["HOME": temp.path, "PATH": "/usr/bin:/bin", "OCL_EMBEDDED": "1", "TERM_PROGRAM": "Apple_Terminal", "OCL_KEEP": "kept"]
         var commands: [[String]] = []
         let window = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
@@ -1679,13 +2510,19 @@ struct Tests {
         await window.settled()
         check(store.harnesses() == [one: "codex"] && window.tool == "codex" && window.catalog.tool == "codex"
               && window.enabled(.newChat) && window.enabled(.continueChat) && window.enabled(.resume), "A choice is saved for the selected project")
-        for command in [Command.continueChat, .resume, .newChat] {
+        for command in [Command.continueChat, .newChat] {
             window.perform(command)
             await window.settled()
         }
-        check(commands == [["--native", "continue", one, large, "codex"], ["--native", "resume", one, large, "codex"],
-                           ["--native", "new", one, large, "codex"]] && window.screen == .projects,
-              "Its chats start with that harness, and Resume opens the harness's own list")
+        check(commands == [["--native", "continue", one, large, "codex"], ["--native", "new", one, large, "codex"]] && window.screen == .projects,
+              "Its chats start with that harness")
+        window.perform(.resume)
+        await window.settled()
+        check(window.screen == .chats && commands.count == 2, "Codex keeps a list the launcher reads, so Resume lists its chats in the window")
+        window.show(.projects)
+        window.launch("resume")
+        await window.settled()
+        check(commands.last == ["--native", "resume", one, large, "codex"] && commands.count == 3, "and Codex's own list is a chat away")
 
         window.select(project(two))
         check(window.tool == "claude" && window.catalog.tool == "claude" && window.harness(in: one).id == "codex"
@@ -3173,7 +4010,14 @@ extension Tests {
         check(Array(goingOn.arguments.suffix(5)) == ["--native", "continue", plain.path, large, "codex"]
               && unfit(.new, "codex") == nil && unfit(.resume, "codex") == nil && unfit(.new, "newcomer") == nil,
               "Another harness is handed over by its name, after the model")
-        check(unfit(.resume, "codex", session) == .invalid && unfit(.continue, "openclaw") == .invalid
+        let byID = try ChatLaunch.make(mode: .resume, path: plain.path, model: large, tool: "codex", session: session, setup: setup)
+        let spoken = "ses_d8ca1c199ffem3B4urW3MF7Vn9"
+        let bySes = try ChatLaunch.make(mode: .resume, path: plain.path, model: large, tool: "opencode", session: spoken, setup: setup)
+        check(Array(byID.arguments.suffix(6)) == ["--native", "resume", plain.path, large, "codex", session]
+              && Array(bySes.arguments.suffix(6)) == ["--native", "resume", plain.path, large, "opencode", spoken],
+              "Codex and OpenCode are handed one chat by its id as well, each by an id of its own kind")
+        check(unfit(.resume, "codex", spoken) == .invalid && unfit(.resume, "opencode", session) == .invalid && unfit(.resume, "hermes", session) == .invalid
+              && unfit(.new, "codex", session) == .invalid && unfit(.continue, "openclaw") == .invalid
               && unfit(.resume, "opencode") == .invalid && unfit(.continue, "newcomer") == .invalid
               && ["Codex", "codex_app", "claude_desktop", "dsh", "", "--help", "../claude", "co dex", "claude\n"].allSatisfy { unfit(.new, $0) == .invalid },
               "A harness without such a way to start, a desktop app and a name oMLX could not take start nothing")
@@ -4712,7 +5556,7 @@ extension Tests {
         check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
               && reasons.values.allSatisfy { $0.hasPrefix("A program running in oStar wants to ") && $0.hasSuffix(".") },
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
-        check(plist["CFBundleShortVersionString"] as? String == "0.5.0" && plist["CFBundleVersion"] as? String == "3", "This is version 0.5.0, build 3")
+        check(plist["CFBundleShortVersionString"] as? String == "0.5.1" && plist["CFBundleVersion"] as? String == "4", "This is version 0.5.1, build 4")
         check(plist["CFBundleName"] as? String == "oStar" && plist["CFBundleDisplayName"] as? String == "oStar"
               && plist["CFBundleIdentifier"] as? String == "io.github.scorpio3310.ostar" && plist["CFBundleIdentifier"] as? String != Formerly.domain,
               "The app is oStar, and to macOS another app than Claude oMLX was")
@@ -4769,6 +5613,10 @@ extension Tests {
         let done = OpenChat.still(folder: folders[0], model: large, phase: .ended(0), title: "Explain the build script")
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         for chat in [running, waiting, failed, done] { terminals.add(chat) }
+        // One that was open when the app last quit, and has not been started again.
+        terminals.restore([KeptChat(folder: folders[3], harness: "claude", model: medium, session: sample[3].id)])
+        guard let kept = terminals.chats.last, kept.dormant else { fatalError("FAILED: A chat from the last run is listed") }
+        kept.retitle(sample[3].title)
         // What the app would have read about the running chat and from oMLX's history.
         state.chatFacts[running.id] = ChatFacts(model: large, effort: "high", tokens: 38 * 1024)
         state.recent = [large: Speed(generation: 129, prompt: 1040)]
@@ -4777,13 +5625,16 @@ extension Tests {
               "The line under a chat: all of it for the running one, less for one without a session, none for one that ended · " + suffix)
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
         state.show(running)
-        check(terminals.chats.map(\.status) == ["Running", "Needs attention", "Ended", "Ended"] && terminals.chats.map(\.subtitle)
-              == ["Fix the login redirect loop", "approve Bash: npm test", "Resumed chat", "Explain the build script"] && terminals.attention == 1,
-              "The sidebar's chats: one running, one that needs attention, two that ended · " + suffix)
+        check(terminals.chats.map(\.status) == ["Running", "Needs attention", "Ended", "Ended", "Not running"] && terminals.chats.map(\.subtitle)
+              == ["Fix the login redirect loop", "approve Bash: npm test", "Resumed chat", "Explain the build script", sample[3].title] && terminals.attention == 1,
+              "The sidebar's chats: one running, one that needs attention, two that ended, one from the last run · " + suffix)
         try render(window, "OpenChats-" + suffix)
         state.show(failed)
         check(failed.outcome == "Claude Code quit with an error (code 1)" && done.outcome == "Chat ended", "What the bar under an ended chat says · " + suffix)
         try render(window, "OpenChat-Ended-" + suffix)
+        state.show(kept)
+        check(kept.outcome == "Open when oStar last quit" && state.resumes(kept), "What the bar under a chat from the last run says · " + suffix)
+        try render(window, "OpenChat-Kept-" + suffix)
         state.show(done)
         state.notice = "oMLX is offline. Start it, then try again."
         try render(window, "OpenChat-Notice-" + suffix)

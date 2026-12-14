@@ -13,6 +13,9 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 - On a first start, lists what a chat needs (oMLX, a harness, a model) and offers the next step for whatever is missing.
 - Loads a model ahead of time and unloads it when you need the memory back.
 - Starts a new chat, continues the last one, or resumes any earlier chat in that folder.
+- Brings back the chats that were open when you quit, each one click away from going on.
+- Starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way.
+- Remembers extra launch arguments for each project: the harness's own, such as a permission mode, and oMLX's.
 - Runs the chats in its own window, several at a time, each in a built-in terminal. Terminal.app is still there if you prefer it.
 - Tells you when Claude Code asks for permission, has a question or has finished in a chat you are not looking at: a mark in the sidebar, a number on the Dock icon and a notification.
 - Keeps the Mac awake while a chat runs, for the chats you choose.
@@ -57,10 +60,12 @@ Choose a folder with **Open Folder…** under the project list, or drop one on t
 | Action | Quick window | Terminal menu |
 | --- | --- | --- |
 | New chat | Return or ⌘N | Return |
+| New chat in a git worktree | ⌥⌘N, or **Worktree…** | |
 | Continue the last chat | C or ⇧⌘N | C |
 | Resume an earlier chat | R or ⇧⌘O, or click a chat | R |
 | Change the model for the folder | M or ⌘K | M |
 | Change the harness for the folder | **Harness** in the project's details | T |
+| Extra arguments for the folder | **Launch Options** in the project's details | |
 | Load or unload the model | L or ⌘L | |
 | Choose a folder | N or ⌘O | N |
 | Pin or unpin | F or ⌘D | F |
@@ -110,7 +115,8 @@ A chat opens in the window, beside the project list, and is listed under **Open 
   ![The item in the menu bar with a chat that works and one that waits, and its menu of open chats](docs/images/menu-bar.png)
 
 - **Settings › Terminal Font** sets the font of the built-in terminal for every chat. It lists the installed fonts whose letters are all one width, and starts with the system's monospaced font. The text size stays with ⌘+, ⌘− and ⌘0.
-- Under a chat that has ended, **Resume** continues the folder's last conversation in the same place, **New Chat** starts an empty one, and **Close** removes the chat from the list. The conversation itself stays saved either way.
+- Under a chat that has ended, **Resume** goes on with that chat's conversation in the same place, **New Chat** starts an empty one, and **Close** removes the chat from the list. The conversation itself stays saved either way. Where the launcher does not know which conversation the chat was, Resume takes the folder's newest.
+- The chats that were open when you quit are **listed again at the next start**, with a clock for a mark and **From last time** under the name. Such a row is only a reminder: nothing runs in it and no model is loaded until you press **Continue**, which goes on with the conversation that was open there. **New Chat** starts an empty one in its place, and **Close** takes the row off the list. **Settings › Reopen Chats After Quitting** turns this off.
 - Closing a running chat and quitting ask first, because they stop Claude Code. So does closing the window when the app has no item in the menu bar. Nothing is lost: resume the conversation later.
 - The terminal behaves like the one you know. Shift+Return starts a new line, Option types the characters of your keyboard layout (`@`, `[`, `{` and so on), Option with an arrow moves by word, ⌘C and ⌘V copy and paste, and a file dropped on the chat is typed as its path. Faint text is drawn dark or light enough to read in both appearances.
 - Claude Code starts through your login shell, as it does in Terminal, so it sees the same `PATH` and environment.
@@ -137,13 +143,29 @@ Things to know:
 - Claude Code deletes transcripts after 30 days by default. Change `cleanupPeriodDays` in Claude Code's settings to keep them longer.
 - Do not resume the same chat in two windows at once. Both would write to one transcript.
 
+### Launch options
+
+**Launch Options** in a project's details (**Project › Launch Options…**) takes one line of extra arguments. They are added every time that project's harness starts there: a new chat, Continue and Resume, in the window and in the Terminal menu.
+
+- Every word goes to the harness as it is. For Claude Code that could be `--permission-mode plan` or `--add-dir ~/Sites/shared`.
+- A few options are oMLX's own, and those go to oMLX instead: with Claude Code `--cross-session`, `--opus <model>`, `--sonnet <model>` and `--haiku <model>`, and with OpenClaw `--tools-profile <minimal|coding|messaging|full>`. To hand one of these words to the harness itself, write `--` first: everything after it is the harness's.
+- The sheet shows the command line the words lead to, so you see what goes where before you save. The Terminal menu's launch card names the options too.
+- The line is split as a shell would split it: blanks separate words, single and double quotes group them, a backslash takes the next character as it is, and a leading `~` is your home folder. Nothing else is expanded and nothing is run: `$HOME`, `*` and backticks stay the characters they are.
+- `--model` and `--api-key` are refused. The model has its own row, and oMLX's key stays in oMLX's settings.
+- The line belongs to one harness in one folder. Switch the project to Codex and it has Codex's line, which starts empty.
+- `--cross-session` makes the chat reachable from other Claude Code sessions. For that, oMLX lets Claude Code send telemetry and feature-flag requests to Anthropic, which it otherwise keeps off. The sheet says so when you type it.
+- A tier model set with `--opus`, `--sonnet` or `--haiku` is not counted in the context window the project shows. That number still comes from the tier models in oMLX's settings.
+
 ### Other harnesses
 
 Claude Code is what a folder starts until you choose otherwise. **Harness**, above the model in a project's details (T in the Terminal menu), lists the harnesses oMLX can set up for a chat in a terminal: Claude Code, Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe and Copilot CLI. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
 
 - oMLX configures the harness for the model and starts it. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words.
 - A harness oMLX does not find on your `PATH` is listed under **Not Installed**. Choosing it shows the command that installs it, to copy. The launcher installs nothing itself.
-- **Continue** and **Resume…** appear for the harnesses that have them. Resume opens the harness's own list of earlier conversations, in a chat. The list of recent chats in the window, the warning about a chat that is too large and the status bar's effort and context figures come from Claude Code's transcripts, and are there for Claude Code only.
+- **Continue** and **Resume…** appear for the harnesses that have them. For **Codex** and **OpenCode** the window lists the folder's earlier conversations as it does for Claude Code. **Recent Chats** and **Resume…** read Codex's own list and OpenCode's own database, and show each chat's name, its model and its size, and for Codex the branch. A click goes on with that very conversation: `codex resume <id>`, `opencode --session <id>`. The list leaves out what the harness itself would: archived chats, the ones a helper ran, and `codex exec` runs. **Codex Picker** opens Codex's own list in a chat. OpenCode has no such list to open.
+- The status bar under a running Codex or OpenCode chat shows the model of the newest reply and how much of the context window the conversation takes, and for Codex the effort. A chat that was open when you quit goes on with its own conversation at the next start, as with Claude Code.
+- How a running chat is matched with its conversation differs by harness. Claude Code says which session a process runs. Codex holds its conversation's file open, and the launcher asks macOS for the names of the files the chat's processes have open. OpenCode says nothing, so the launcher takes the conversation that changed last in the folder since the chat began. With two OpenCode chats running in one folder it cannot tell them apart and keeps what it knew of each, and an OpenCode that you run in the same folder outside the launcher can be taken for the chat's.
+- For the other harnesses Resume opens the harness's own list of earlier conversations, in a chat, and the status bar shows the model the chat was started with and what oMLX measures.
 - The model list follows the harness: Claude Code needs a context window of 48K and holds every model to the Opus, Sonnet and Haiku models set in oMLX, Hermes needs 64K, and the others take any model.
 - OpenClaw has neither: its chat always goes on with OpenClaw's own main session, and it needs OpenClaw's gateway, which oMLX starts.
 - A harness other than Claude Code does not report what it is doing. Its chat shows the bell when the harness rings it or sends a notification, and the mark for a chat that works is not shown.
@@ -176,6 +198,19 @@ The row also shows tokens per second once oMLX has measured the model for at lea
 
 Under the folder path the window shows the current branch and the number of uncommitted changes. A new folder counts as one change, whatever it holds. The count needs git from the Command Line Tools or Xcode. The window shows the branch alone without git. It does the same where a true count would mean running the repository's own filters (Git LFS, CRLF conversion and the like), and for a repository that belongs to another user.
 
+**Worktree…**, beside New Chat (⌥⌘N), starts a chat on a branch of its own. It asks for the name of a new branch and shows where the worktree will go. Then git makes the branch from the commit you are on and checks it out in a folder beside the repository:
+
+```
+~/Sites/shop                          the project
+~/Sites/shop-worktrees/shop-fix-login its worktree for the branch fix-login
+```
+
+- The new folder is a project of its own from then on, listed like any other, with the model, the harness and the launch options of the project it came from. Its chats are its own too.
+- Changes you have not committed stay in the project. The worktree starts from the last commit.
+- A project that is a folder inside its repository is the same folder inside the worktree. A project that is a worktree itself gets its sibling beside it.
+- This is `git worktree add -b <branch> <folder> HEAD`, run through your login shell as a chat is, so that git finds what its hooks and filters need, such as Git LFS. Like any checkout it runs the repository's own `post-checkout` hook.
+- The launcher never removes a worktree or a branch. When you are done: `git worktree remove <folder>`, and **Remove from History** for the project.
+
 **Open in Editor** (E) opens the folder in the app named by `EDITOR_APP` in the config file, else in the first of Cursor, Visual Studio Code, Zed, Nova, Sublime Text and Windsurf that is installed.
 
 ## What stays on your Mac
@@ -184,8 +219,10 @@ Under the folder path the window shows the current branch and the number of unco
 - For the speed it reads oMLX's usage history, `usage.sqlite3`, read-only. That file holds token counts and timings per hour, not conversations.
 - For the branch and the changes it reads `.git` and runs `git status` with the repository's own hooks, filters and file-system monitor switched off, so that looking at a folder does not run code from it.
 - To list chats it reads the transcripts under `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`). It shows titles and sizes, writes nothing there, and sends nothing anywhere.
+- For a project that uses Codex it reads Codex's list of conversations (`~/.codex/state_<n>.sqlite`, or under `CODEX_HOME`) and the end of a conversation's own file under `~/.codex/sessions`. For one that uses OpenCode it reads the `session` and `message` tables of OpenCode's database (`~/.local/share/opencode/opencode.db`, or under `XDG_DATA_HOME`). Both are opened read-only. Of a conversation it takes the title, the folder, the time, the model, the branch and the token counts of the newest reply. OpenCode keeps its accounts and credentials in the same database: those tables are never asked for.
+- To match a running Codex chat with its conversation it asks macOS for the names of the files that the chat's own processes have open. It reads nothing through them.
 - For the status bar it reads which session Claude Code lists for the chat's own process (`~/.claude/sessions`) and, from that session's transcript, the model, the effort and the token counts of the newest reply. Nothing else of the conversation is looked at, and nothing is read while the status bar is hidden.
-- Its own state is in `~/.config/ostar`: recent and pinned folders, the model and the harness per folder, the chosen interface, and the terminal's font and text size. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
+- Its own state is in `~/.config/ostar`: recent and pinned folders, the model, the harness and the launch options per folder, the chosen interface, the terminal's font and text size, and which chats were open when it last quit. That last list names folders, harnesses, models and conversation ids, and nothing of what was said. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
 - Until 0.5 the app was called Claude oMLX and kept its state in `~/.config/omlx-claude-launcher`. On its first start oStar copies that folder and leaves the old one as it is.
 - If the file with the saved models cannot be read, the launcher starts with an empty list, keeps the damaged file next to it as `project-models.damaged-<time>.json` and says so once.
 - To learn which harnesses are installed it runs oMLX's `omlx-cli launch list` through your login shell, as a chat would be started. That command only looks for the programs on your `PATH`. To learn which version a harness is it runs that harness with `--version` the same way.

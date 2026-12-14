@@ -25,7 +25,7 @@ struct ChatRow: View {
             Spacer(minLength: 8)
             if oversized {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                    .help("About \(chat.size) tokens, more than the selected model's context window. Claude Code has to compact this chat first.")
+                    .help("About \(chat.size) tokens, more than the selected model's context window. The chat has to be compacted before the model can go on with it.")
                     .accessibilityLabel("Larger than the context window")
             }
             Text(chat.time, format: .relative(presentation: .numeric, unitsStyle: .narrow))
@@ -81,9 +81,10 @@ struct ChatBrowser: View {
                             Label(state.chatSearch.isEmpty ? "No Earlier Chats" : "No Matching Chats",
                                   systemImage: "bubble.left.and.bubble.right")
                         } description: {
-                            Text(state.chatSearch.isEmpty
+                            Text(!state.chatSearch.isEmpty ? "Try another title, model or branch."
+                                 : state.harness.id == Harness.standard
                                  ? "Chats started in this folder appear here. Claude Code removes them after 30 days unless you change cleanupPeriodDays."
-                                 : "Try another title, model or branch.")
+                                 : "Chats that \(state.harness.name) started in this folder, in a terminal, appear here.")
                         }
                     }
                 }
@@ -91,8 +92,11 @@ struct ChatBrowser: View {
             Divider()
             if !state.notice.isEmpty { Feedback(state: state).padding(.top, 12) }
             HStack {
-                Button("Claude Code Picker") { state.show(.projects); state.launch("resume") }
-                    .help("Open Claude Code's own list in Terminal. It can also show chats from other folders.")
+                // The harness's own list, for the ones that have one to open.
+                if !state.harness.resumes.isEmpty {
+                    Button("\(state.harness.name) Picker") { state.show(.projects); state.launch("resume") }
+                        .help("Open \(state.harness.name)'s own list in a chat. It can also show chats from other folders.")
+                }
                 Spacer()
                 Button("Cancel") { state.show(.projects) }.keyboardShortcut(.cancelAction)
                 Button("Resume") {

@@ -5,11 +5,11 @@ Notes on what happens between a click in the launcher and a running Claude Code 
 ## From the window to Claude Code
 
 1. The app starts your login shell on a pseudo-terminal of its own: `<shell> -l -i -c 'exec "$@"' <shell> <script> --native <mode> <folder> <model> <harness> [session]`. The shell starts in your home folder and reads its startup files, so `PATH` is what Terminal would give, and then replaces itself with the launcher script. The folder, the model and the harness are passed as arguments and never pasted into a command string.
-2. The script, `oStar.command`, checks the arguments whole. The mode is `new`, `continue` or `resume`. The harness is oMLX's name for it, in lower-case letters, digits and underscores, and not one of the desktop apps. A session is accepted only with `resume`, only for Claude Code and only when it is a UUID.
-3. The script changes to the folder only now, so nothing in a project runs before the tool that asks whether you trust the folder, and runs `omlx-cli launch <harness> --model <model>`. For Claude Code that is `launch claude`, followed by `-- --continue`, `-- --resume` or `-- --resume <session>` when needed. Another harness gets its own words after the `--`: Codex, for one, continues with `resume --last` and lists its conversations with `resume`.
+2. The script, `oStar.command`, checks the arguments whole. The mode is `new`, `continue` or `resume`. The harness is oMLX's name for it, in lower-case letters, digits and underscores, and not one of the desktop apps. A session is accepted only with `resume`, only for a harness whose conversations the app can list, and only in the form that harness gives its ids: a UUID for Claude Code and Codex, `ses_` and letters and digits for OpenCode.
+3. The script changes to the folder only now, so nothing in a project runs before the tool that asks whether you trust the folder, and runs `omlx-cli launch <harness> --model <model>`. For Claude Code that is `launch claude`, followed by `-- --continue`, `-- --resume` or `-- --resume <session>` when needed. Another harness gets its own words after the `--`: Codex continues with `resume --last`, lists its conversations with `resume` and opens one with `resume <session>`, and OpenCode opens one with `--session <session>`.
 4. oMLX works out the server address, the models and the context window, sets up the harness and replaces itself with it.
 
-Which harnesses there are, and whether each is installed, is what `omlx-cli launch list` prints. The app asks through the same login shell, because oMLX looks for each program on the `PATH`. What a harness is asked for to continue or to list its conversations, and the smallest context window it takes, is a table in `Sources/Harness.swift`. The Terminal menu gets that table from the app with the model list.
+Which harnesses there are, and whether each is installed, is what `omlx-cli launch list` prints. The app asks through the same login shell, because oMLX looks for each program on the `PATH`. What a harness is asked for to continue, to list its conversations or to open one of them, and the smallest context window it takes, is a table in `Sources/Harness.swift`. The Terminal menu gets that table from the app with the model list.
 
 oMLX starts Claude Code with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, which also keeps it from updating itself or saying that it could. So the app looks instead. It runs the harness with `--version` through the login shell, at most every six hours, and asks the npm registry for the package's `dist-tags` once a day (half an hour after an answer that did not come). `latest` there, when it is a plain version and a later one, is what the project offers. **Update…** runs the harness's own update command from the same table, in the login shell and in the home folder, in a tab of the window. When that run ends the list of installed harnesses and the version are read again. Hermes and Mistral Vibe have no package on npm and are only asked for their version.
 
@@ -31,6 +31,38 @@ The built-in terminal is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)
 - **Status bar.** The line under a running chat is put together from three places, all of them only read. Claude Code lists every running session in `~/.claude/sessions/<process id>.json`, with the session's id and folder. The app looks for such a file among the processes the chat started, and passes over one that says it began before its process did, because that is a leftover of an earlier process with the same number. From that session's transcript it takes the newest reply of the main conversation: the model, the `effort` Claude Code recorded for it, and its token counts. Speed comes from oMLX's `usage.sqlite3`: the hour that runs, else since the hour before, else today, with three seconds of generation as the least that counts, and the seven-day figure when today has none. Memory comes from the model list oMLX already gives. All of this is read every two seconds for the chat that is shown, away from the main thread, a transcript only when it has changed, and not at all while the bar is hidden (`status-bar` in the settings folder says `off`). A field that is missing or is not one plain word shows nothing.
 - **Menu bar.** The item is one status item whose picture the app draws itself: the icon's mark, whose cursor blinks while at least one chat reports that it works, and a badge with the number of chats that wait, which is the number on the Dock icon. It is a single colour with a hole for the number, so macOS tints it like every other item. While a chat works the picture changes twice a second. When macOS is asked to reduce motion it does not change: the cursor is drawn hollow for as long as a chat works. With the item on, the app no longer ends when its window closes: the chats keep their terminals and processes, the window stops asking oMLX for its state until it is shown again, and a chat counts as looked at only while the window is on screen. `menu-bar` in the settings folder says `off` when the item is turned off.
 - **Staying awake.** **Keep Mac Awake** is a choice for one chat. While at least one such chat runs, the app holds a single power assertion of the kind `caffeinate -i` takes (`PreventUserIdleSystemSleep`): the Mac does not go to sleep by itself, the display may still turn off, and closing a notebook's lid still puts it to sleep. `pmset -g assertions` lists the hold under the app's name. It is let go when the last of those chats ends or is closed, and macOS drops it by itself if the app ends in any other way.
+
+## A project's launch options
+
+A project's extra arguments are one line of text, kept as typed in `project-options.json` under the key `<harness>:<folder>`. The line is never handed to a shell. The app splits it into words itself (`Sources/LaunchOptions.swift`): blanks separate words, single quotes keep everything, double quotes keep everything but `\"` and `\\`, a backslash outside quotes takes the next character, and a leading unquoted `~` or `~/` becomes the home folder. Variables, globs and command substitution are not a thing here: they stay the characters that were typed.
+
+The words are then sorted by where they go. `omlx-cli launch` has a few options of its own, and which ones depends on the harness: `--cross-session`, `--opus`, `--sonnet` and `--haiku` for Claude Code, `--tools-profile` for OpenClaw. Those stand before the `--`. Every other word stands after it, behind the launcher's own words for Continue and Resume:
+
+```
+omlx-cli launch claude --model <model> --cross-session -- --resume <session> --permission-mode plan
+```
+
+A `--` in the line itself ends the sorting: every word after it is the harness's. `--model` and `--api-key` are refused before that point, and an option of oMLX's that lacks its value, or has one oMLX would not take, is refused with the reason, so that a line that is saved is a line oMLX will accept.
+
+The script does not read the file. It gets the words from the app's helper, with the models and the harnesses: one `opt` line per word, with the folder, the harness, `o` or `h` for the side of the `--` it belongs on, and the word last on the line, so that it may be empty or hold blanks. A line of options that cannot be read is left out whole. The hand-off from the window to the script (`--native …`) is unchanged: the script looks the folder's words up itself, so a chat started in the window and one started in the Terminal menu get the same ones.
+
+## The chats that were open
+
+While chats are open the app keeps a list of them in `open-chats.json`: for each the folder, the harness, the model, and the conversation's id once it is known. It writes the list when it changes, looked at every two seconds, and once more at the moment it quits, so the list survives a crash or a restart of the Mac. A chat that you close leaves the list. A chat that ends by itself stays on it for as long as its row stays in the window.
+
+Which conversation a chat is comes from the same place as the status bar's figures: for Claude Code the file it keeps for each running session, found among the chat's own processes, and for Codex and OpenCode what "Codex and OpenCode" below describes. The id can change while a chat runs, after `/clear` for one, so it is looked up again every ten seconds and once more when the app quits.
+
+At the next start each entry whose folder is still there becomes a row under Open Chats with no process behind it. It costs nothing: no shell, no harness, no model. Its title is read from the harness's own record of the conversation. **Continue** starts the row like any other chat, as `resume` with the conversation's id when the id is known and the project still uses the harness the chat ran with, and as `continue` otherwise. A row nobody touches is offered again at the start after that. With **Settings › Reopen Chats After Quitting** off, the file is removed and nothing is written.
+
+## A worktree for a chat
+
+The worktree sheet works out where the worktree would go before git is asked for anything, by reading the repository's own files: `.git` (a folder, or the one-line file of a linked worktree), `commondir`, `HEAD`, `refs/heads` and `packed-refs`. A name git would refuse, a branch that exists and a folder that exists are said in the sheet while you type. So is a repository without a commit, which has nothing to check out.
+
+The folder is `<parent>/<name>-worktrees/<name>-<branch>`, where `<name>` is the folder of the repository's first work tree and the branch has its slashes and other awkward characters turned into hyphens. A project that is a subfolder of its repository maps to the same subfolder of the worktree, and a project that is itself a linked worktree gets a sibling in the same `-worktrees` folder.
+
+Then the app runs `git -C <project> worktree add -b <branch> <folder> HEAD`, through the login shell and with `GIT_TERMINAL_PROMPT=0`, for at most three minutes. Elsewhere the app runs git with the repository's hooks and filters switched off, because looking at a folder must not run code from it. Here they stay on: this is a checkout you asked for, and one without the repository's filters (Git LFS, line endings) would not be the project. What git prints when it refuses is shown in the sheet.
+
+When git is done the new folder gets the model, the harness and the launch options of the project it came from, joins the project list, and a new chat starts in it. If you left the sheet meanwhile, the folder only joins the list.
 
 ## How fast the terminal is
 
@@ -87,7 +119,7 @@ Every request goes to the loopback address from oMLX's settings, with its API ke
 
 One request goes elsewhere: `GET https://registry.npmjs.org/-/package/<name>/dist-tags`, once a day for the harness of the project that is shown, with no key and no cookie, following no redirect and reading at most half a megabyte. **Settings › Check for Harness Updates** switches it off.
 
-The Terminal menu does not talk to oMLX itself. It runs the app's helper, `Launcher --snapshot claude`, and reads lines of tab-separated fields: `status`, one `model` per model, one `saved` per folder with a saved model, `issue` when a tier model blocks every launch and `notice` for something to tell you once.
+The Terminal menu does not talk to oMLX itself. It runs the app's helper, `Launcher --snapshot claude`, and reads lines of tab-separated fields: `status`, one `model` per model, one `saved` per folder with a saved model, `issue` when a tier model blocks every launch, `notice` for something to tell you once, and one `opt` for each word of a folder's launch options.
 
 ## What `omlx launch claude` does
 
@@ -177,6 +209,31 @@ Claude Code writes one transcript per conversation to
 It lists the 50 newest chats, skips transcripts without a prompt and those started outside a terminal, and reads large files from both ends instead of loading them whole. The record layout is internal to Claude Code and can change. When a field is missing the row shows less. It does not break the list.
 
 `claude --continue` opens the newest conversation in the current folder. `claude --resume <session id>` opens a specific one, and `claude --resume` alone shows Claude Code's own picker. Transcripts older than `cleanupPeriodDays` (30 by default) are removed when Claude Code starts.
+
+### Codex and OpenCode
+
+Both keep their conversations in SQLite databases of their own. The launcher opens them read-only (`Sources/Histories.swift`), asks only for the columns it shows, and checks first which columns a table has: a layout that has changed shows less or nothing, never an error.
+
+**Codex** lists its conversations in `~/.codex/state_<n>.sqlite` (`CODEX_HOME` moves `~/.codex`; the highest `<n>` is the layout in use), one row a conversation in the table `threads`, and writes each conversation to a file under `~/.codex/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`.
+
+| Shown | Taken from |
+| --- | --- |
+| Title | `name`, the name Codex or you gave the chat, else `title`, `preview` or `first_user_message` |
+| Time, model, branch | `updated_at_ms`, `model`, `git_branch` |
+| Size, effort | The newest `token_count` event and the newest `turn_context` record in the conversation's file: what the last request took, not the running total in `tokens_used` |
+
+The list is the rows whose `cwd` is the folder, with `source = 'cli'`, not archived and without a parent thread. That is what `codex resume` lists too: no `codex exec` runs and no helper threads. A conversation's file is read only when its path lies inside `~/.codex/sessions`.
+
+**OpenCode** keeps everything in `~/.local/share/opencode/opencode.db` (`XDG_DATA_HOME` moves `~/.local/share`). A conversation is a row of the table `session`, with its `directory`, `title` and `time_updated`. The size and the model come from the newest finished assistant message in the table `message`: its `tokens` and `modelID`. Archived sessions and those with a `parent_id` are left out. The same file has tables for OpenCode's accounts and credentials. No query names them.
+
+Both programs write through a write-ahead log, and what they wrote last often lies only in that log. A database with its log and the log's index beside it is read through them, as the owner itself would read it. One without them is read as it stands. The launcher never makes a file in another program's folder.
+
+Neither program says which of its processes has which conversation, and a chat can begin another conversation inside the same process. So for a running chat:
+
+- **Codex** holds its conversation's file open for as long as it writes to it. The launcher asks macOS which files the chat's own processes have open (`proc_pidinfo`, names only), and the one under `~/.codex/sessions` names the conversation. With several, it is the newest that was begun in the terminal.
+- **OpenCode** has nothing of the kind. The launcher takes the conversation that changed last in the chat's folder since the chat's shell began. That is only asked when one OpenCode chat runs in the folder. With two there, each keeps what was last known of it: the conversation it was opened with, or nothing. An OpenCode started in the same folder outside the launcher can be taken for the chat's.
+
+`codex resume <id>` and `opencode --session <id>` open a specific conversation. Neither harness reports when it is at work, so the mark for a working chat is not shown for them.
 
 ## How a release is signed
 

@@ -196,6 +196,155 @@ enum Git {
     }
 }
 
+/// A new branch with a folder of its own beside the repository: a linked worktree. Several chats can
+/// then work on one repository at a time without writing over each other's files.
+struct WorktreePlan: Equatable, Sendable {
+    /// The project's folder, which git is run for.
+    let source: String
+    /// Where the worktree goes.
+    let folder: String
+    /// The project's folder in it: the worktree itself, or the subfolder the project is in its repository.
+    let project: String
+    let branch: String
+    /// Why this cannot be made, in words for whoever typed the branch's name.
+    struct Fault: Error, Equatable {
+        let text: String
+    }
+}
+
+extension Git {
+    /// A name for the branch that nothing has yet: the day and the minute. It is there to be typed over.
+    static func suggestion(_ date: Date = Date(), calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+        return String(format: "chat-%02d%02d-%02d%02d", parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0, parts.minute ?? 0)
+    }
+    /// Whether git would take this as a branch's name, by the rules it documents for one. git has
+    /// the last word when the worktree is made. This only says so sooner.
+    static func names(branch: String) -> Bool {
+        guard !branch.isEmpty, branch.count <= 100, branch != "@", branch != "HEAD", !branch.hasPrefix("-"),
+              branch.rangeOfCharacter(from: .controlCharacters) == nil,
+              branch.rangeOfCharacter(from: CharacterSet(charactersIn: " ~^:?*[\\\u{7F}")) == nil,
+              !branch.contains(".."), !branch.contains("@{"), !branch.hasSuffix(".") else { return false }
+        return branch.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
+            !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasSuffix(".lock")
+        }
+    }
+    /// The branch's name as part of a folder's name: what is not a letter, a digit, a dot, a hyphen
+    /// or an underscore becomes a hyphen.
+    static func slug(_ branch: String) -> String {
+        var result = ""
+        for scalar in branch.unicodeScalars {
+            let plain = scalar.properties.isAlphabetic || ("0" ... "9").contains(scalar) || "._-".unicodeScalars.contains(scalar)
+            if plain { result.unicodeScalars.append(scalar) } else if !result.hasSuffix("-") { result.append("-") }
+        }
+        while result.hasPrefix(".") || result.hasPrefix("-") { result.removeFirst() }
+        while result.hasSuffix("-") || result.hasSuffix(".") { result.removeLast() }
+        return result
+    }
+    /// What linked worktrees share: the repository's own `.git`, wherever the folder's data is.
+    private static func common(_ data: URL) -> URL {
+        guard let whole = text(data.appendingPathComponent("commondir"), limit: 4096), !whole.contains("\u{FFFD}") else { return data }
+        let name = whole.trimmingCharacters(in: .newlines)
+        guard !name.isEmpty else { return data }
+        return URL(fileURLWithPath: name, relativeTo: data).standardizedFileURL
+    }
+    /// Whether the repository has a branch of this name already, as far as its own files say.
+    private static func has(branch: String, in common: URL) -> Bool {
+        if fm.fileExists(atPath: common.appendingPathComponent("refs/heads/" + branch).path) { return true }
+        guard let packed = text(common.appendingPathComponent("packed-refs"), limit: 8 << 20) else { return false }
+        return packed.split(whereSeparator: \.isNewline).contains { $0.hasSuffix(" refs/heads/" + branch) }
+    }
+
+    /// Where a worktree for a new branch would go, and whether it can: beside the repository's first
+    /// folder, in `<name>-worktrees/<name>-<branch>`, so that the list of projects says whose it is.
+    /// A project that is itself a linked worktree gets its sibling there, not a nest of its own.
+    static func plan(for path: String, branch: String) throws -> WorktreePlan {
+        let branch = branch.trimmingCharacters(in: .whitespaces)
+        guard let (top, data) = place(for: path) else { throw WorktreePlan.Fault(text: "This folder is not in a git repository.") }
+        let shared = common(data)
+        // A branch that HEAD names and that is not there yet: the repository is new, and has nothing to check out.
+        if let head = text(data.appendingPathComponent("HEAD"), limit: 4096)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           head.hasPrefix("ref: refs/heads/"), !has(branch: String(head.dropFirst(16)), in: shared) {
+            throw WorktreePlan.Fault(text: "This repository has no commit yet, and a worktree starts from one.")
+        }
+        guard !branch.isEmpty else { throw WorktreePlan.Fault(text: "Give the new branch a name.") }
+        guard names(branch: branch) else { throw WorktreePlan.Fault(text: "git does not take this as a branch name.") }
+        guard !has(branch: branch, in: shared) else { throw WorktreePlan.Fault(text: "A branch named \(branch) is there already.") }
+        // The first work tree is the folder around the shared `.git`. A bare repository has none, and
+        // then the worktree goes beside the folder the project is in.
+        let first = shared.lastPathComponent == ".git" ? shared.deletingLastPathComponent() : top
+        let name = first.lastPathComponent, part = slug(branch)
+        guard !part.isEmpty, printable(name), name != "/" else { throw WorktreePlan.Fault(text: "git does not take this as a branch name.") }
+        let folder = first.deletingLastPathComponent().appendingPathComponent(name + "-worktrees").appendingPathComponent(name + "-" + part)
+        guard !fm.fileExists(atPath: folder.path) else { throw WorktreePlan.Fault(text: "\(shortened(folder.path)) is there already.") }
+        // A project that is a folder inside its repository is the same folder inside the worktree.
+        let here = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
+        var project = folder.path
+        if here.hasPrefix(top.path + "/") { project += String(here.dropFirst(top.path.count)) }
+        guard printable(project) else { throw WorktreePlan.Fault(text: LauncherError.unlistable.rawValue) }
+        return WorktreePlan(source: path, folder: folder.path, project: project, branch: branch)
+    }
+
+    /// Makes the branch and its worktree, from the commit the project's folder is on. Nil when it
+    /// worked, else what went wrong.
+    ///
+    /// This is `git worktree add`, asked for by name, and it is run the way a chat is: through the
+    /// account's shell, so that git is the one the person uses and finds what its hooks and filters
+    /// need, such as Git LFS. What is checked out is the repository's own, as it is for every chat
+    /// that starts in it afterwards.
+    @concurrent static func addWorktree(_ plan: WorktreePlan, tool: String? = Git.tool(), shell: ChatShell = .account,
+                                        environment: [String: String] = env, patience: Duration = .seconds(180)) async -> String? {
+        guard let tool else { return "git was not found on this Mac." }
+        guard names(branch: plan.branch), plan.folder.hasPrefix("/"), plan.source.hasPrefix("/"), printable(plan.folder),
+              printable(plan.source), !fm.fileExists(atPath: plan.folder) else { return LauncherError.invalid.rawValue }
+        let file = fm.temporaryDirectory.appendingPathComponent("oStar-worktree-\(UUID().uuidString)")
+        guard fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]),
+              let output = FileHandle(forWritingAtPath: file.path) else { return "Could not start git." }
+        defer {
+            try? output.close()
+            try? fm.removeItem(at: file)
+        }
+        var values = ChatEnvironment.make(environment, version: version)
+        values["OCL_EMBEDDED"] = nil
+        // Nobody is there to answer a question, so git must not wait for one.
+        values["GIT_TERMINAL_PROMPT"] = "0"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: shell.path)
+        process.arguments = shell.arguments([tool, "-C", plan.source, "worktree", "add", "-b", plan.branch, plan.folder, "HEAD"])
+        process.environment = values
+        process.currentDirectoryURL = URL(fileURLWithPath: values["HOME"].flatMap { folder($0) ? $0 : nil } ?? "/")
+        process.standardInput = FileHandle.nullDevice
+        // What is printed goes to a file, for the reason `Harness.list` gives.
+        process.standardOutput = output
+        process.standardError = output
+        let late = OSAllocatedUnfairLock(initialState: false)
+        let started: Bool = await withCheckedContinuation { done in
+            process.terminationHandler = { _ in done.resume(returning: true) }
+            do { try process.run() } catch {
+                process.terminationHandler = nil
+                done.resume(returning: false)
+                return
+            }
+            let pid = process.processIdentifier
+            Task.detached {
+                try? await Task.sleep(for: patience)
+                if process.isRunning {
+                    late.withLock { $0 = true }
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+        guard started else { return "Could not start git." }
+        if process.terminationReason == .exit, process.terminationStatus == 0, folder(plan.folder) { return nil }
+        if late.withLock({ $0 }) { return "git did not finish in time. \(shortened(plan.folder)) may be incomplete." }
+        // git says what is wrong in a line that starts with "fatal:". A shell's own files may have printed before it.
+        let said = (try? Data(contentsOf: file)).map { String(decoding: $0.suffix(16 * 1024), as: UTF8.self) } ?? ""
+        let lines = said.split(whereSeparator: \.isNewline).map { TerminalText.plain(String($0), limit: 240) }.filter { !$0.isEmpty }
+        let reason = lines.last { $0.hasPrefix("fatal:") || $0.hasPrefix("error:") } ?? lines.last ?? ""
+        return reason.isEmpty ? "git could not make the worktree." : "git: " + reason
+    }
+}
+
 /// The app that "Open in …" hands a project to. The Terminal menu makes the same choice.
 enum Editor {
     static let known = ["Cursor", "Visual Studio Code", "Zed", "Nova", "Sublime Text", "Windsurf"]

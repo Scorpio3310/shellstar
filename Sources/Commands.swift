@@ -7,7 +7,7 @@ enum Command: Int, CaseIterable {
     case changeModel, load, pin, showInFinder, editor, remove
     case find, sidebar, reload, settings
     case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
-    case updateHarness
+    case updateHarness, launchOptions, worktreeChat
 
     var title: String {
         switch self {
@@ -35,6 +35,8 @@ enum Command: Int, CaseIterable {
         case .keepAwake: "Keep Mac Awake"
         case .statusBar: "Hide Status Bar"
         case .updateHarness: "Update Harness…"
+        case .launchOptions: "Launch Options…"
+        case .worktreeChat: "New Chat in Worktree…"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -42,6 +44,7 @@ enum Command: Int, CaseIterable {
         switch self {
         case .newChat: ("n", .command)
         case .continueChat: ("n", [.command, .shift])
+        case .worktreeChat: ("n", [.command, .option])
         case .resume: ("o", [.command, .shift])
         case .openFolder: ("o", .command)
         case .changeModel: ("k", .command)
@@ -61,7 +64,7 @@ enum Command: Int, CaseIterable {
         case .previousChat: (String(UnicodeScalar(NSUpArrowFunctionKey)!), [.command, .option])
         // As in Finder and Safari.
         case .statusBar: ("/", .command)
-        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness: nil
+        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions: nil
         }
     }
 }
@@ -103,7 +106,7 @@ enum MainMenu {
         standard("Quit \(appName)", #selector(NSApplication.terminate(_:)), "q", to: app)
 
         let file = menu("File")
-        add(.newChat, .continueChat, .resume, to: file)
+        add(.newChat, .worktreeChat, .continueChat, .resume, to: file)
         file.addItem(.separator())
         add(.openFolder, .terminal, to: file)
         file.addItem(.separator())
@@ -134,7 +137,7 @@ enum MainMenu {
         add(.reload, to: view)
 
         let project = menu("Project")
-        add(.changeModel, .load, to: project)
+        add(.changeModel, .load, .launchOptions, to: project)
         project.addItem(.separator())
         // Named after the shown project's harness.
         add(.updateHarness, to: project)

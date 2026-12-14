@@ -17,7 +17,7 @@
 
 shopt -s extglob
 
-VERSION="0.5.0"
+VERSION="0.5.1"
 APP_TITLE="oStar"
 
 # ── paths ───────────────────────────────────────────────────────────────────
@@ -51,12 +51,15 @@ SAVED_PATHS=(); SAVED_IDS=()
 # (USES_*), else DEFAULT_TOOL from the config. NATIVE_TOOL is the app's word, which overrides both.
 DEFAULT_TOOL="claude"; NATIVE_TOOL=""; WANT="claude"; USES_SIG=""
 USES_PATHS=(); USES_IDS=()
+# The extra words a folder starts a harness with, one word each: o for oMLX's own, h for the harness's.
+OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=()
+PRE_WORDS=(); POST_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
 # and from a helper that says nothing of it, Claude Code is the one that is known.
-TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-)
-TI_NAME="claude"; TI_CONT=""; TI_RES=""; TI_HINT=""
+TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-); TOOL_OPENS=(--resume)
+TI_NAME="claude"; TI_CONT=""; TI_RES=""; TI_HINT=""; TI_OPEN=""
 SEL_NAME="claude"; SEL_CONT=""; SEL_RES=""
-RUN_NAME="Claude Code"; RUN_CONT=""; RUN_RES=""
+RUN_NAME="Claude Code"; RUN_CONT=""; RUN_RES=""; RUN_OPEN=""
 SERVER_STATE="checking"; STATUS_TEXT="Checking oMLX"
 CLAUDE_PROJECTS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 
@@ -499,16 +502,23 @@ check_server() {
     fi
   fi
   # What the helper says of the harnesses replaces what was known. When it says nothing, that stays.
-  case $data in *$'\ntool\t'*) USES_PATHS=(); USES_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=() ;; esac
-  while IFS=$'\t' read -r kind a b c d e; do
+  case $data in *$'\ntool\t'*)
+    USES_PATHS=(); USES_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=(); TOOL_OPENS=()
+    OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=() ;;
+  esac
+  while IFS=$'\t' read -r kind a b c d e f; do
     case $kind in
       status) SERVER_STATE=$a; STATUS_TEXT=$b ;;
       model) MODEL_IDS+=("$a"); MODEL_INFOS+=("$b"); MODEL_OK+=("$c"); MODEL_ALIASES+=("$d") ;;
       saved) SAVED_PATHS+=("$a"); SAVED_IDS+=("$b") ;;
       # A harness: its name, then what follows "--" to go on with the newest conversation and to
-      # list the earlier ones, then how it is installed. A dash is "it has none".
-      tool) TOOL_IDS+=("$a"); TOOL_NAMES+=("$b"); TOOL_CONTS+=("$c"); TOOL_RESS+=("$d"); TOOL_HINTS+=("$e") ;;
+      # list the earlier ones, then how it is installed, then what stands before a conversation's
+      # id to open that one. A dash is "it has none", and so is a helper that does not say.
+      tool) TOOL_IDS+=("$a"); TOOL_NAMES+=("$b"); TOOL_CONTS+=("$c"); TOOL_RESS+=("$d"); TOOL_HINTS+=("$e"); TOOL_OPENS+=("${f:--}") ;;
       uses) USES_PATHS+=("$a"); USES_IDS+=("$b"); sig+="$a=$b;" ;;
+      # One extra word for a folder and harness, in the order the words are passed. The word is the
+      # last thing on the line, so it may be empty or have blanks in it.
+      opt) case $c in o|h) OPT_PATHS+=("$a"); OPT_TOOLS+=("$b"); OPT_KINDS+=("$c"); OPT_WORDS+=("$d") ;; esac ;;
       issue) MODEL_ISSUE=$a ;;   # why models are unavailable, e.g. a tier model in oMLX that is too small
       # Something the app wants said, such as saved models it could not read. Once, not on every refresh.
       notice) if [ -n "$a" ] && [ "$a" != "$LAST_NOTICE" ]; then LAST_NOTICE=$a; TOAST="${WARN}${a}${RST}"; fi ;;
@@ -570,18 +580,30 @@ resolve_tool() {  # PATH → WANT
   done
 }
 
+# The extra words the folder starts this harness with, as the window keeps them: oMLX's own options
+# (PRE_WORDS), which go before "--", and the harness's (POST_WORDS), which go after it.
+launch_words() {  # DIR TOOL → PRE_WORDS POST_WORDS
+  local i
+  PRE_WORDS=(); POST_WORDS=()
+  for ((i=0; i<${#OPT_PATHS[@]}; i++)); do
+    [ "${OPT_PATHS[i]}" = "$1" ] && [ "${OPT_TOOLS[i]}" = "$2" ] || continue
+    if [ "${OPT_KINDS[i]}" = o ]; then PRE_WORDS+=("${OPT_WORDS[i]}"); else POST_WORDS+=("${OPT_WORDS[i]}"); fi
+  done
+}
+
 # What the launcher knows of a harness: its name, what follows "--" when oMLX starts it to go on with
 # the newest conversation (TI_CONT) and to show its own list of earlier ones (TI_RES), and how it is
 # installed. Empty means it has none. One the launcher has not heard of can only begin a new chat.
-tool_info() {  # NAME → TI_NAME TI_CONT TI_RES TI_HINT
+tool_info() {  # NAME → TI_NAME TI_CONT TI_RES TI_HINT TI_OPEN
   local i
-  TI_NAME=$1; TI_CONT=""; TI_RES=""; TI_HINT=""
+  TI_NAME=$1; TI_CONT=""; TI_RES=""; TI_HINT=""; TI_OPEN=""
   for ((i=0; i<${#TOOL_IDS[@]}; i++)); do
     [ "${TOOL_IDS[i]}" = "$1" ] || continue
     TI_NAME=${TOOL_NAMES[i]}
     [ "${TOOL_CONTS[i]}" = - ] || TI_CONT=${TOOL_CONTS[i]}
     [ "${TOOL_RESS[i]}" = - ] || TI_RES=${TOOL_RESS[i]}
     [ "${TOOL_HINTS[i]}" = - ] || TI_HINT=${TOOL_HINTS[i]}
+    [ "${TOOL_OPENS[i]:--}" = - ] || TI_OPEN=${TOOL_OPENS[i]}
     break
   done
 }
@@ -1374,7 +1396,7 @@ show_help() {
 # ════════════════════════════════════════════════════════════════════════════
 
 launch_card() {  # DIR MODE NOTE [SESSION]
-  local m mode=$2 modeword name path fits=1
+  local m mode=$2 modeword name path fits=1 extra
   term_size; FRAME=""; FLINES=0
   dname "$1"; pretty "$1"; name=$DNAME; path=$PRETTY
   m="${MODEL} · ${MODEL_DETAIL}"
@@ -1399,6 +1421,11 @@ launch_card() {  # DIR MODE NOTE [SESSION]
   else
     trunc_end "${RUN_NAME}  ·  ${modeword}" $(( COLS - 5 )); emit "    ${MUT}${TRUNC}${RST}"
     trunc_end "$m" $(( COLS - 5 )); emit "    ${MUT}${TRUNC}${RST}"
+  fi
+  # The folder's own launch options, so that a chat that starts unlike the others says why.
+  if (( ${#PRE_WORDS[@]} + ${#POST_WORDS[@]} )); then
+    extra="${PRE_WORDS[*]}"; extra="${extra:+$extra }${POST_WORDS[*]}"
+    trunc_end "with ${extra}" $(( COLS - 5 )); emit "    ${MUT}${TRUNC}${RST}"
   fi
   [ -n "$3" ] && emit "    ${WARN}$3${RST}"
   rule $(( COLS - 5 )); emit "  ${FAINT}${RULE}${RST}"
@@ -1436,7 +1463,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     resolve_tool "$dir"
     if [ "$WANT" != "$TOOL" ]; then TOOL=$WANT; check_server; fi
   fi
-  tool_info "$TOOL"; RUN_NAME=$TI_NAME; RUN_CONT=$TI_CONT; RUN_RES=$TI_RES
+  tool_info "$TOOL"; RUN_NAME=$TI_NAME; RUN_CONT=$TI_CONT; RUN_RES=$TI_RES; RUN_OPEN=$TI_OPEN
   resolve_model "$dir"
   if [ -n "$preferred" ]; then MODEL=$preferred; model_info; fi
   if ((CAN_USE == 0)); then
@@ -1456,17 +1483,25 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     note=""
     # A harness that has no such way begins a new chat, and says so.
     if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
-    if [ "$mode" = resume ] && [ -z "$RUN_RES" ]; then note="$RUN_NAME has no list of earlier chats to open from here. This is a new chat."; mode=new; fi
-    dname "$dir"; ((EMBEDDED)) || set_title "❯ $DNAME"   # the chat's row in the app names the folder already
     [ "$mode" = resume ] || session=""
+    # One chat is opened by its id, in the harness's own words for that. Without an id, resume opens the harness's own list.
+    if [ "$mode" = resume ] && [ -n "$session" ] && [ -z "$RUN_OPEN" ]; then note="$RUN_NAME cannot open one earlier chat from here. This is a new chat."; mode=new; session=""; fi
+    if [ "$mode" = resume ] && [ -z "$session" ] && [ -z "$RUN_RES" ]; then note="$RUN_NAME has no list of earlier chats to open from here. This is a new chat."; mode=new; fi
+    dname "$dir"; ((EMBEDDED)) || set_title "❯ $DNAME"   # the chat's row in the app names the folder already
+    launch_words "$dir" "$TOOL"
     launch_card "$dir" "$mode" "${note:-$MODELS_NOTE}" "$session"
     MODELS_NOTE=""
     args=(launch "$TOOL" --model "$MODEL")
-    # What follows "--" goes to the harness as it is. Its words come from the launcher's own list.
+    ((${#PRE_WORDS[@]})) && args+=("${PRE_WORDS[@]}")
+    # What follows "--" goes to the harness as it is: first the launcher's own words for going on
+    # with a conversation, then the folder's.
+    words=()
     case $mode in
-      continue) read -r -a words <<< "$RUN_CONT"; args+=(-- "${words[@]}") ;;
-      resume)   read -r -a words <<< "$RUN_RES"; args+=(-- "${words[@]}"); [ -n "$session" ] && args+=("$session") ;;
+      continue) read -r -a words <<< "$RUN_CONT" ;;
+      resume)   if [ -n "$session" ]; then read -r -a words <<< "$RUN_OPEN"; words+=("$session"); else read -r -a words <<< "$RUN_RES"; fi ;;
     esac
+    ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
+    ((${#words[@]})) && args+=(-- "${words[@]}")
     session=""  # Resuming again from the end-of-session menu opens the harness's own list.
     RUN_STAMP=$(date +%s); RUN_T0=$SECONDS; t0=$RUN_T0; RUN_DIR=$dir
     ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
@@ -1701,9 +1736,15 @@ check_native() {
   # The harness by oMLX's name for it, which is letters, digits and underscores. Not a desktop app.
   [[ $5 =~ ^[a-z][a-z0-9_]*$ ]] || return 1
   case $5 in claude_desktop|codex_app|dsh) return 1 ;; esac
-  # The quick window may name one chat. Only a session id is passed on, and only to Claude Code.
+  # The quick window may name one chat. Only a conversation's id is passed on, in the form the
+  # harness gives its ids, and only to a harness whose ids the window can know.
   if (( $# == 6 )); then
-    [ "$2" = resume ] && [ "$5" = claude ] && [[ $6 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1
+    [ "$2" = resume ] || return 1
+    case $5 in
+      claude|codex) [[ $6 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1 ;;
+      opencode) [[ $6 =~ ^ses_[0-9A-Za-z]{4,60}$ ]] || return 1 ;;
+      *) return 1 ;;
+    esac
   fi
 }
 

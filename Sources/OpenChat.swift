@@ -36,6 +36,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private(set) var activity: ChatActivity?
     /// Why nothing could be started, when nothing could.
     private(set) var failure = ""
+    /// The conversation that runs in it, by its harness's own name for it, once that is known. It is
+    /// what Resume under the ended chat goes on with, and what is kept for the next start.
+    private(set) var session: String?
+    /// Listed again from the last time the app ran. Nothing has run in this row since.
+    private(set) var dormant = false
     /// The terminal. A run of the chat has one view from start to end, whatever the window shows meanwhile.
     private(set) var view: LocalProcessTerminalView
 
@@ -65,8 +70,34 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         view = OpenChat.makeView(font: font)
         adopt(view, theme: theme)
     }
-    convenience init(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, font: NSFont, theme: TerminalTheme) {
+    convenience init(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, session: String? = nil,
+                     font: NSFont, theme: TerminalTheme) {
         self.init(folder: launch.directory, launch: launch, mode: mode, model: model, tool: tool, font: font, theme: theme)
+        self.session = session
+    }
+    /// A chat from the last time the app ran: a row and an empty terminal, with no program behind
+    /// them. It stays that way until someone asks for it to go on.
+    static func kept(_ item: KeptChat, font: NSFont, theme: TerminalTheme) -> OpenChat {
+        let chat = OpenChat(folder: item.folder, launch: nil, mode: item.session == nil ? .continue : .resume, model: item.model,
+                            tool: item.harness, font: font, theme: theme)
+        chat.phase = .ended(nil)
+        chat.dormant = true
+        chat.session = item.session
+        // The terminal would be blank otherwise, and a blank terminal looks like a fault.
+        chat.view.feed(text: "\r\n  \u{1B}[2mThis chat was open when \(appName) last quit.\r\n"
+                       + "  Nothing runs here until you continue it or start a new one.\u{1B}[0m\r\n")
+        return chat
+    }
+    /// What the conversation is called, as far as its harness's records say. Until a program in the
+    /// row gives its terminal a title of its own.
+    func retitle(_ text: String) {
+        guard dormant, title.isEmpty else { return }
+        title = TerminalText.plain(text)
+    }
+    /// The conversation that runs here turned out to be this one.
+    func note(session id: String) {
+        guard !over, KeptChat.named(id), session != id else { return }
+        session = id
     }
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
@@ -89,12 +120,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var subtitle: String {
         if attention { return (call ?? ChatCall().said(of: harness.name)).line }
         if !title.isEmpty { return title }
+        if dormant { return "From last time" }
         return mode == .update ? (over ? "\(harness.name) update" : "Updating \(harness.name)") : mode.label
     }
     /// What the bar under an ended chat says.
     var outcome: String {
         guard case .ended(let code) = phase else { return "" }
         if !failure.isEmpty { return failure }
+        if dormant { return "Open when \(appName) last quit" }
         if mode == .update {
             switch code {
             case 0: return "\(harness.name) update finished"
@@ -117,7 +150,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// What runs in it, for a tooltip: the model, or for an update run the harness.
     var about: String { model.isEmpty ? harness.name : model }
     var status: String {
-        attention ? "Needs attention" : over ? "Ended" : phase == .starting ? "Starting"
+        attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended" : phase == .starting ? "Starting"
             : activity == .working ? "Working" : "Running"
     }
     /// Whether this chat is what keeps the Mac awake right now.
@@ -182,8 +215,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
 
     /// Starts the chat again in the same place, with a new terminal. Returns what the run before
     /// left behind, for the caller to end.
-    func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, font: NSFont, theme: TerminalTheme) -> Retired {
+    func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, session: String? = nil,
+                 font: NSFont, theme: TerminalTheme) -> Retired {
         let old = discard()
+        // Another run, and perhaps another conversation: what the last one was is known only when the launch names it.
+        self.session = session
+        dormant = false
         self.launch = launch
         self.mode = mode
         self.model = model

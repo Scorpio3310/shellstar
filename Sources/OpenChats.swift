@@ -75,8 +75,8 @@ final class OpenChats {
     /// Opens a chat and shows it. Its process starts when the window has placed the terminal, or after
     /// a moment when the window never does.
     @discardableResult
-    func open(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard) -> OpenChat {
-        let chat = OpenChat(launch, mode: mode, model: model, tool: tool, font: font, theme: theme)
+    func open(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, session: String? = nil) -> OpenChat {
+        let chat = OpenChat(launch, mode: mode, model: model, tool: tool, session: session, font: font, theme: theme)
         add(chat)
         show(chat, focus: true)
         startSoon(chat)
@@ -90,7 +90,8 @@ final class OpenChats {
         chat.bell = effects.bell
         if chats.isEmpty { makeRoom() }
         chats.append(chat)
-        if notifies { effects.prepare() }
+        // A row from the last run has nothing to wait for yet.
+        if notifies && !chat.dormant { effects.prepare() }
         report()
     }
     /// Turns notifications on or off. Off takes back the ones that are showing.
@@ -104,11 +105,18 @@ final class OpenChats {
         }
     }
     /// Runs an ended chat again in the same row and the same place in the window.
-    func restart(_ chat: OpenChat, _ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard) {
+    func restart(_ chat: OpenChat, _ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard,
+                 session: String? = nil) {
         settle(chat)
-        end(chat.restart(launch, mode: mode, model: model, tool: tool, font: font, theme: theme))
+        end(chat.restart(launch, mode: mode, model: model, tool: tool, session: session, font: font, theme: theme))
+        if notifies { effects.prepare() }
         show(chat, focus: true)
         startSoon(chat)
+    }
+    /// Lists the chats of the last run again, under the ones that are open. None of them is shown
+    /// and nothing is started: each waits until it is asked to go on.
+    func restore(_ kept: [KeptChat]) {
+        for item in kept.prefix(Store.mostChats) { add(OpenChat.kept(item, font: font, theme: theme)) }
     }
     private func startSoon(_ chat: OpenChat) {
         Task { [weak chat] in

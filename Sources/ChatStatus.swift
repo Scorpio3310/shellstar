@@ -89,6 +89,14 @@ enum LiveSession {
         return text
     }
 
+    /// The conversation that runs under a chat's shell, by Claude Code's name for it. Nil when
+    /// Claude Code does not run there or has not said yet.
+    static func id(of leader: ProcessEntry, registry: URL = LiveSession.registry) -> String? {
+        let table = ProcessTree.table()
+        guard table.contains(leader) else { return nil }
+        return entry(for: ProcessTree.members(of: leader.pid, in: table), in: registry)?.id
+    }
+
     /// What is known about the chat whose shell is `leader`. Nil when Claude Code does not run there,
     /// and without a model while the conversation has no reply yet.
     static func facts(of leader: ProcessEntry, registry: URL = LiveSession.registry, root: URL = Sessions.root) -> ChatFacts? {

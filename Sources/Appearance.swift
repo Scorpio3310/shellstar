@@ -2,9 +2,11 @@ import SwiftUI
 import AppKit
 
 enum LauncherLayout {
-    static let minimum = CGSize(width: 742, height: 482)
-    static let standard = CGSize(width: 836, height: 660)
-    static let settings = CGSize(width: 468, height: 580)
+    /// The smallest window still shows a project's rows whole above its buttons, and the standard
+    /// one its three recent chats too.
+    static let minimum = CGSize(width: 742, height: 520)
+    static let standard = CGSize(width: 836, height: 698)
+    static let settings = CGSize(width: 468, height: 620)
     /// What a terminal needs to be comfortable: about 110 columns and 36 lines beside the sidebar.
     static let chat = CGSize(width: 1000, height: 680)
 

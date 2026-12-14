@@ -25,14 +25,28 @@ enum TerminalApp {
             lines.append(["model",model.id,info,model.blocked ? "0":"1",model.alias].joined(separator: "\t"))
         }
         for (path, id) in saved ?? [:] where printable(path) && printable(id) { lines.append("saved\t\(path)\t\(id)") }
-        // What the menu has to know of each harness: its name, and what follows `--` to go on with the
-        // newest conversation and to list the earlier ones. A dash stands for "it has no such way",
+        // What the menu has to know of each harness: its name, what follows `--` to go on with the
+        // newest conversation and to list the earlier ones, how it is installed, and what stands
+        // before a conversation's id to open that one. A dash stands for "it has no such way",
         // because the menu's shell reads two tabs in a row as one.
         for harness in Harness.known {
             let words = [harness.continues, harness.resumes].map { $0.isEmpty ? "-" : $0.joined(separator: " ") }
-            lines.append((["tool", harness.id, harness.name] + words + [harness.install.isEmpty ? "-" : harness.install]).joined(separator: "\t"))
+            let opens = harness.opens.isEmpty ? "-" : harness.opens.joined(separator: " ")
+            lines.append((["tool", harness.id, harness.name] + words + [harness.install.isEmpty ? "-" : harness.install, opens]).joined(separator: "\t"))
         }
         for (path, id) in store.harnesses() where printable(path) { lines.append("uses\t\(path)\t\(id)") }
+        // The extra words of a folder and harness, one word a line and in the order they are passed:
+        // `o` for oMLX's own, which go before `--`, and `h` for the harness's, which go after it. The
+        // word is the last thing on its line, so it may be empty or hold blanks. A line of options
+        // that cannot be read is left out whole: half of what someone typed is not what they meant.
+        for (key, text) in store.launchOptions().sorted(by: { $0.key < $1.key }) {
+            guard let cut = key.firstIndex(of: ":") else { continue }
+            let tool = String(key[..<cut]), path = String(key[key.index(after: cut)...])
+            guard Harness.valid(tool), path.hasPrefix("/"), printable(path),
+                  let options = try? LaunchOptions.read(text, for: tool) else { continue }
+            for word in options.launcher { lines.append("opt\t\(path)\t\(tool)\to\t\(word)") }
+            for word in options.harness { lines.append("opt\t\(path)\t\(tool)\th\t\(word)") }
+        }
         return lines
     }
     /// Waits for `open` to hand the request to Terminal, so it never runs on the main thread.
@@ -313,6 +327,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func showWindow(forward: Bool = false) {
         guard let window else { return }
         leaving = false
+        // The app was on its way out and stays. The chats it ended are offered again.
+        state.thaw()
         state.attended = true
         front(window, forward)
         renew()
@@ -413,6 +429,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window?.orderOut(nil)
         settings?.orderOut(nil)
         leaving = true
+        // What is open now is what the next start offers. It is noted before the chats end.
+        state.freeze()
         // The chats go with the window, now and not a moment later: AppKit quits an app whose last window
         // has closed, and that quit must find no running chat to ask about a second time.
         state.terminals.endAll()
@@ -441,6 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // `leave` has asked nothing and waited for everything by then.
         if waited { return .terminateNow }
         guard agreed() else { return .terminateCancel }
+        state.freeze()
         guard state.busy || !state.terminals.chats.isEmpty || state.terminals.busy else { return .terminateNow }
         Task {
             await settle()

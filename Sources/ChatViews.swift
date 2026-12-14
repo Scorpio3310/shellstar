@@ -47,6 +47,8 @@ struct OpenChatRow: View {
     @ViewBuilder private var mark: some View {
         if chat.attention {
             Image(systemName: "bell.badge.fill").foregroundStyle(Self.waiting)
+        } else if chat.dormant {
+            Image(systemName: "clock.arrow.circlepath")
         } else if case .ended(let code) = chat.phase {
             Image(systemName: code == 0 ? "checkmark.circle" : "exclamationmark.circle")
         } else if chat.running {
@@ -80,7 +82,8 @@ struct ChatEndBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Label(chat.outcome, systemImage: chat.phase == .ended(0) ? "checkmark.circle" : "exclamationmark.triangle")
+            Label(chat.outcome, systemImage: chat.dormant ? "clock.arrow.circlepath"
+                  : chat.phase == .ended(0) ? "checkmark.circle" : "exclamationmark.triangle")
                 .foregroundStyle(.secondary).lineLimit(1)
                 .accessibilityLabel(chat.outcome)
             Spacer(minLength: 12)
@@ -97,9 +100,9 @@ struct ChatEndBar: View {
             }
             // What starts is the project's harness as it is set now, which may be another than the one that ended.
             if chat.mode != .update, !state.harness(in: chat.folder).continues.isEmpty {
-                Button("Resume") { state.resume(in: chat) }
+                Button(chat.dormant ? "Continue" : "Resume") { state.resume(in: chat) }
                     .buttonStyle(.borderedProminent)
-                    .help("Continue the last chat of \(chat.name), here")
+                    .help(state.resumes(chat) ? "Go on with this conversation, here" : "Continue the last chat of \(chat.name), here")
             }
         }
         .controlSize(.large)

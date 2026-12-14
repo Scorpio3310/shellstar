@@ -67,8 +67,10 @@ enum Usage {
         } ?? [:]
     }
 
-    /// Asks the history one thing. Nil when it is missing or cannot be read right now.
-    private static func consult<Value>(_ url: URL, meanwhile: () -> Void = {}, _ ask: (OpaquePointer) -> Value?) -> Value? {
+    /// Asks the history one thing. Nil when it is missing or cannot be read right now. The harnesses'
+    /// own databases are read the same way: they belong to another program too, and that program may
+    /// be writing to them at this moment.
+    static func consult<Value>(_ url: URL, meanwhile: () -> Void = {}, _ ask: (OpaquePointer) -> Value?) -> Value? {
         // Opening a file that is not there must not create it.
         guard fm.fileExists(atPath: url.path) else { return nil }
         // While oMLX has the file open, its write-ahead log and the log's index lie beside it, and a

@@ -1,4 +1,4 @@
-// BenchBuy: a small single-page shop for trying the browser that agents drive in oStar.
+// BenchBuy: a small single-page shop for trying the browser that agents drive in Shellstar.
 // Plain JavaScript and no build step. Every view is drawn from the path, so a reload shows the same page.
 'use strict';
 

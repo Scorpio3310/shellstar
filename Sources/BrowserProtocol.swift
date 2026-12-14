@@ -1,10 +1,10 @@
 import Foundation
 
-// The built-in browser's wire format. The app and the `ostar-browser` helper both compile this file,
+// The built-in browser's wire format. The app and the `shellstar-browser` helper both compile this file,
 // so it uses Foundation only and none of the app's own globals.
 //
 // The helper is how a harness reaches the browser pane of the chat it runs in: as a stdio MCP server
-// (`ostar-browser --mcp`) or as a plain command (`ostar-browser click e3`). Either way it sends one
+// (`shellstar-browser --mcp`) or as a plain command (`shellstar-browser click e3`). Either way it sends one
 // request per line of JSON over the app's Unix socket and reads one reply per line. The app works out
 // which chat is asking from the process that connected, never from what the request says.
 
@@ -12,11 +12,11 @@ enum BrowserWire {
     /// Raised when a request or reply changes in a way an older helper or app would misread.
     static let version = 1
     /// The socket's path. The app sets it in a chat's environment; `--socket` overrides it.
-    static let socketVariable = "OSTAR_BROWSER_SOCKET"
+    static let socketVariable = "SHELLSTAR_BROWSER_SOCKET"
     /// The helper's own path, for the launcher script.
-    static let helperVariable = "OSTAR_BROWSER_HELPER"
+    static let helperVariable = "SHELLSTAR_BROWSER_HELPER"
     /// Words the launcher script adds after "--" for the harness, one per line.
-    static let wordsVariable = "OSTAR_BROWSER_WORDS"
+    static let wordsVariable = "SHELLSTAR_BROWSER_WORDS"
     /// The socket file in the app's configuration folder.
     static let socketName = "browser.sock"
     /// No request or reply line is longer. A screenshot travels as a file path, not as bytes.
@@ -24,8 +24,8 @@ enum BrowserWire {
     /// The prefix of every MCP tool name.
     static let toolPrefix = "browser_"
     /// The `client` of an `open` that comes from a program in the chat opening its page the way it would open a web
-    /// browser (`BROWSER`, `ostar-browser --browser <url>`), such as a dev server that starts. Not the agent's own step.
-    static let openerClient = "ostar-open"
+    /// browser (`BROWSER`, `shellstar-browser --browser <url>`), such as a dev server that starts. Not the agent's own step.
+    static let openerClient = "shellstar-open"
 }
 
 enum BrowserCommand: String, Codable, CaseIterable, Sendable {
@@ -112,12 +112,12 @@ struct BrowserRequest: Codable, Sendable, Equatable {
     var id: Int
     var command: BrowserCommand
     var arguments = BrowserArguments()
-    /// Who asks, for the pane's step list and the agent's pointer: `Claude Code`, `Codex`, or `ostar-browser`.
+    /// Who asks, for the pane's step list and the agent's pointer: `Claude Code`, `Codex`, or `shellstar-browser`.
     var client: String?
 }
 
 enum BrowserFailure: String, Codable, Sendable {
-    /// The process that asked does not belong to a chat in the oStar window.
+    /// The process that asked does not belong to a chat in the Shellstar window.
     case notChat
     /// The browser is switched off in Settings.
     case off
@@ -166,7 +166,7 @@ struct BrowserTool: Sendable {
     let command: BrowserCommand
     let summary: String
     let parameters: [Parameter]
-    /// Positional words on the command line, in order, mapped to parameters: `ostar-browser fill e3 "text"`.
+    /// Positional words on the command line, in order, mapped to parameters: `shellstar-browser fill e3 "text"`.
     let positional: [String]
 
     static let all: [BrowserTool] = [

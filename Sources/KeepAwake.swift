@@ -7,7 +7,7 @@ import IOKit.pwr_mgt
 @MainActor
 final class KeepAwake {
     /// What `pmset -g assertions` and Activity Monitor say is keeping the Mac awake.
-    static let reason = "oStar: a chat is set to keep the Mac awake"
+    static let reason = "Shellstar: a chat is set to keep the Mac awake"
     private var assertion: IOPMAssertionID?
 
     var holding: Bool { assertion != nil }

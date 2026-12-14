@@ -159,7 +159,7 @@ struct Harness: Identifiable, Equatable, Sendable {
     /// What a command prints, once it has ended. Nil when it cannot be run.
     @concurrent private static func output(of command: [String], environment: [String: String], patience: Duration) async -> Data? {
         guard let executable = command.first, executable.hasPrefix("/"), fm.isExecutableFile(atPath: executable) else { return nil }
-        let file = fm.temporaryDirectory.appendingPathComponent("oStar-harnesses-\(UUID().uuidString)")
+        let file = fm.temporaryDirectory.appendingPathComponent("Shellstar-harnesses-\(UUID().uuidString)")
         guard fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]),
               let output = FileHandle(forWritingAtPath: file.path) else { return nil }
         defer {

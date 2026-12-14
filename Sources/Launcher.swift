@@ -51,14 +51,14 @@ enum TerminalApp {
     }
     /// Waits for `open` to hand the request to Terminal, so it never runs on the main thread.
     @concurrent static func open(_ args: [String] = []) async throws {
-        guard let script = Bundle.main.path(forResource: "oStar", ofType: "command"),
+        guard let script = Bundle.main.path(forResource: "Shellstar", ofType: "command"),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         let url: URL
         if args.isEmpty {
             url = URL(fileURLWithPath: script)
         } else {
             guard args.allSatisfy(printable) else { throw LauncherError.invalid }
-            let temp = fm.temporaryDirectory.appendingPathComponent("oStar-\(UUID().uuidString).command")
+            let temp = fm.temporaryDirectory.appendingPathComponent("Shellstar-\(UUID().uuidString).command")
             let bytes = Data(command(script: script, args: args).utf8)
             try bytes.write(to: temp, options: .withoutOverwriting)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: temp.path)
@@ -85,20 +85,14 @@ struct Launcher {
     @MainActor static func main() {
         umask(0o077)
         let args = Array(CommandLine.arguments.dropFirst())
-        let store = Store()
         guard let first = args.first, first.hasPrefix("--"), first != "--window" else {
-            // Before anything reads a preference: the window's place and the appearance come from there.
-            let defaults = UserDefaults.standard
-            for (key, value) in Formerly.preferences(from: defaults.persistentDomain(forName: Formerly.domain),
-                                                     unset: { defaults.object(forKey: $0) == nil }) {
-                defaults.set(value, forKey: key)
-            }
             let app = NSApplication.shared
             let delegate = AppDelegate(forceWindow: args.first == "--window")
             app.delegate = delegate
             withExtendedLifetime(delegate) { app.run() }
             return
         }
+        let store = Store()
         do {
             switch first {
             case "--snapshot" where args.count == 2:
@@ -121,7 +115,7 @@ struct Launcher {
                 try store.edit(args[1], operation: "restore", restore: (time,index))
             case "--interface" where args.count == 2 && ["window","terminal"].contains(args[1]):
                 try store.setTerminal(args[1] == "terminal")
-            case "--version": print("oStar \(version)")
+            case "--version": print("Shellstar \(version)")
             default: throw LauncherError.invalid
             }
         } catch {
@@ -158,7 +152,7 @@ enum LauncherWindow {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-    static let show = Notification.Name("local.ostar.show-window")
+    static let show = Notification.Name("local.shellstar.show-window")
     private let forceWindow: Bool
     private var opened = false
     private var window: NSWindow?
@@ -228,7 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if !TESTING
         // The checks start the browser themselves, in folders of their own.
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ostar-browser").path
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-browser").path
         state.browsers.start(store: state.store, helper: fm.isExecutableFile(atPath: helper) ? helper : nil,
                              resources: Bundle.main.resourcePath, chats: { [state] in state.terminals.chats })
         // Read when a chat prints an address, so that a port changed in oMLX counts. Only the port is kept.
@@ -286,9 +280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.appearance = Appearance.current.style
         let window = LauncherWindow.make(root: PickerView(state: state), delegate: self)
         window.center()
-        // A new name lets the taller default apply once: the real toolbar is higher than the one the
-        // pictures are drawn with, and the third recent chat sat against the bottom bar.
-        window.setFrameAutosaveName("oStarWindow")
+        // The window keeps its place and size between starts under this name.
+        window.setFrameAutosaveName("ShellstarWindow")
         self.window = window
         // Open chats follow the app between light and dark, also the ones that are not shown.
         state.terminals.setTheme(.of(dark: TerminalTheme.isDark(NSApp.effectiveAppearance)))

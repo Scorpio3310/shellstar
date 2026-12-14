@@ -1,6 +1,6 @@
 # Browser bench: thirteen tasks
 
-BenchBuy is a small shop that runs from this folder. It has the things an agent meets on a real dev server: a sign-in form with validation, a product list and a cart, routes that change without a page load, a modal dialog, an element that shows up late, a button that logs a console error, a select, a checkbox, a same-origin iframe and a widget in a shadow root. Beside the shop, `/responsive` is a page whose layout changes at phone, tablet and desktop widths, and `serve.js` starts the way a dev server does: it prints its address, and opens it with `$BROWSER` when asked to. The thirteen tasks below are given to a harness in a chat of oStar's window. Each says what to send and how to tell that it worked.
+BenchBuy is a small shop that runs from this folder. It has the things an agent meets on a real dev server: a sign-in form with validation, a product list and a cart, routes that change without a page load, a modal dialog, an element that shows up late, a button that logs a console error, a select, a checkbox, a same-origin iframe and a widget in a shadow root. Beside the shop, `/responsive` is a page whose layout changes at phone, tablet and desktop widths, and `serve.js` starts the way a dev server does: it prints its address, and opens it with `$BROWSER` when asked to. The thirteen tasks below are given to a harness in a chat of Shellstar's window. Each says what to send and how to tell that it worked.
 
 ## Setting up
 
@@ -13,16 +13,16 @@ The machine needs Node and nothing else: `serve.js` uses Node's own modules.
    ```
 
    It serves `public/` on `127.0.0.1:5173` only, and prints every request and every event the page reports, such as `event order-placed BB-1550-X`. Keep it in sight: the log says what happened in the page, whatever the harness says. If 5173 is taken, give another port and change it in the prompts. Run this one in a terminal of your own, not in a chat: task 13 has the chats start copies of their own.
-2. Make an empty folder for the chats, such as `~/bench-project`, and add it to oStar. Do not run the chats in the bench's own folder: the answers are in `public/app.js`, and a harness that reads them there has not used the browser.
+2. Make an empty folder for the chats, such as `~/bench-project`, and add it to Shellstar. Do not run the chats in the bench's own folder: the answers are in `public/app.js`, and a harness that reads them there has not used the browser.
 3. **Settings › Browser for Agents** on, **Allow Scripts in Pages** off, **Open Dev Servers Beside the Chat** on. **Use Browser Tools Without Asking** as you like: on, the harness does not ask you before each browser step; off, approve the steps as they come. Either setting applies to chats started after it changes.
-4. Choose the harness under **Harness** in the project's details and start a **New Chat** in oStar's window. Chats in Terminal.app or from the Terminal menu have no browser, and neither have Hermes and OpenClaw.
+4. Choose the harness under **Harness** in the project's details and start a **New Chat** in Shellstar's window. Chats in Terminal.app or from the Terminal menu have no browser, and neither have Hermes and OpenClaw.
 5. Show the chat's browser with ⌥⌘B before you send a task, to watch the agent at work. It works with the pane hidden too.
 
 A fresh chat per task gives the clearest result. One chat can also run them in a row: the tasks that need a clean cart and no one signed in start at `/reset`.
 
 ## What to check in every task
 
-- The harness uses the browser: the `browser_*` tools, or `"$OSTAR_BROWSER_HELPER" …` for Pi. An answer read from `curl` or a fetch tool of the harness's own does not count, even when it is right.
+- The harness uses the browser: the `browser_*` tools, or `"$SHELLSTAR_BROWSER_HELPER" …` for Pi. An answer read from `curl` or a fetch tool of the harness's own does not count, even when it is right.
 - In the pane, the agent's pointer, with the harness's name, glides to each click, and the strip above the page says that the harness is using the browser. **Steps** under the page lists what it did.
 - Every page here is on `127.0.0.1`, so nothing asks to be allowed. A question in the pane means the agent tried to leave the bench: press **Don't Allow** and note it.
 - The log shows the events listed under the task, in that order.
@@ -219,12 +219,12 @@ Then type after the line, and press Return:
 put two of these in the cart, then tell me the cart's total
 ```
 
-Succeeded when the answer says **€19.00** and the header says **Cart (2)**. The log shows `event cart-add mug now 1` and `event cart-add mug now 2`, and no other `cart-add`. The agent's clicks are not refused: pointing did not take the browser over. Best: it clicked the ref from the line (`browser_click` with `e11`, or `ostar-browser click e11`) without looking for the button first.
+Succeeded when the answer says **€19.00** and the header says **Cart (2)**. The log shows `event cart-add mug now 1` and `event cart-add mug now 2`, and no other `cart-add`. The agent's clicks are not refused: pointing did not take the browser over. Best: it clicked the ref from the line (`browser_click` with `e11`, or `shellstar-browser click e11`) without looking for the button first.
 
 Also try, each with a fresh line:
 
 - **Esc** while you point, and a right-click: pointing stops and nothing is typed.
-- **Option-click**: the line also names a picture, a PNG in `~/.config/ostar/browser/points/` that only you can read (`ls -l` shows `-rw-------`). A model that reads images can say what it shows.
+- **Option-click**: the line also names a picture, a PNG in `~/.config/shellstar/browser/points/` that only you can read (`ls -l` shows `-rw-------`). A model that reads images can say what it shows.
 - The **Weekly Digest** switch on `/account`, inside a shadow root, and **Shipping** in the Lab's help frame: each gets a line and a ref, and the agent can click it.
 - Scrolling while you point scrolls the page and does not give you the browser. Going **Back** in the pane stops pointing.
 
@@ -240,9 +240,9 @@ The chats start copies of the bench's server on other ports, and each copy's out
 Use the browser beside this chat. Open http://127.0.0.1:5173/products. Then start a second copy of the bench's server in the background with `node ~/BrowserBench/serve.js 5174 --open /responsive`, and tell me what it printed.
 ```
 
-Succeeded when the pane goes from Products to the Sizes page at `127.0.0.1:5174/responsive` by itself, and shows if it was hidden, and nothing opens in your default browser. The copy's output has `Opening /responsive with BROWSER (…/BrowserOpen/ostar-open.js)` and `BROWSER finished with status 0.` The page takes the place of Products at once, without the bar of part B: that is `BROWSER` at work, not the printed address. **Steps** does not list the opening as one of the agent's.
+Succeeded when the pane goes from Products to the Sizes page at `127.0.0.1:5174/responsive` by itself, and shows if it was hidden, and nothing opens in your default browser. The copy's output has `Opening /responsive with BROWSER (…/BrowserOpen/shellstar-open.js)` and `BROWSER finished with status 0.` The page takes the place of Products at once, without the bar of part B: that is `BROWSER` at work, not the printed address. **Steps** does not list the opening as one of the agent's.
 
-Codex's sandbox keeps the commands Codex runs away from oStar's socket, so there the page may open in your default browser instead. Note it.
+Codex's sandbox keeps the commands Codex runs away from Shellstar's socket, so there the page may open in your default browser instead. Note it.
 
 **B. A dev server prints its address.** In another new chat, whose browser has no page yet, send:
 

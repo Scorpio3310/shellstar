@@ -32,10 +32,10 @@ func draw(scale: Double) -> CGImage {
     // The arrow, from the app to Applications, in the shapes of the icon: a row of five squares, and
     // the prompt's chevron as its head.
     let unit = 7.0, head = 49.0
-    // The chevron as the icon has it, measured from the corner of its own box, 278.4 by 452.4.
-    let chevron = [(0.0, 52.4), (173.9, 226.2), (0.0, 400.0), (52.4, 452.4), (278.4, 226.2), (52.4, 0.0)]
-    let size = head / 452.4
-    let length = 10 * unit + 278.4 * size
+    // The chevron as the icon has it (ShellstarMark), measured from the corner of its own box, 241.67 by 390.
+    let chevron = [(0.0, 46.67), (148.33, 195.0), (0.0, 343.33), (46.67, 390.0), (241.67, 195.0), (46.67, 0.0)]
+    let size = head / 390
+    let length = 10 * unit + 241.67 * size
     // On whole points, so that the squares have sharp edges on a standard screen too.
     let left = ((app.x + applications.x) / 2 - length / 2).rounded()
     let top = (app.y - unit / 2).rounded(.down)
@@ -50,7 +50,7 @@ func draw(scale: Double) -> CGImage {
     context.fillPath()
 
     // The words below.
-    let words = NSAttributedString(string: "Drag oStar into Applications", attributes: [
+    let words = NSAttributedString(string: "Drag Shellstar into Applications", attributes: [
         .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .medium),
         .foregroundColor: NSColor.black,
         .kern: 0.2,

@@ -1,6 +1,6 @@
 # Third-party notices
 
-oStar includes the software below. Each built app carries the same text in
+Shellstar includes the software below. Each built app carries the same text in
 `Contents/Resources/Licenses/`.
 
 ## SwiftTerm

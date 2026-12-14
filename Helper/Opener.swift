@@ -1,11 +1,11 @@
 import Foundation
 
-/// `ostar-browser --browser <url>`: what `BROWSER` in a chat comes to (through `BrowserOpen/ostar-open.js`). A page on
+/// `shellstar-browser --browser <url>`: what `BROWSER` in a chat comes to (through `BrowserOpen/shellstar-open.js`). A page on
 /// this Mac, such as a dev server that starts with `--open`, opens in the chat's browser pane; anything else, and
-/// anything the app does not take, goes on to the person's own browser as it would have without oStar.
+/// anything the app does not take, goes on to the person's own browser as it would have without Shellstar.
 enum Opener {
     /// The fallback command, set by the app from the chat's own `BROWSER` when it had one.
-    static let fallbackVariable = "OSTAR_BROWSER_FALLBACK"
+    static let fallbackVariable = "SHELLSTAR_BROWSER_FALLBACK"
     static let open = "/usr/bin/open"
     /// Opening a page beside the chat is quick; a program that waits on its browser should not wait long.
     static let patience: Double = 30
@@ -48,7 +48,7 @@ enum Opener {
     /// and no shell ever reads it.
     static func fallback(_ address: String, environment: [String: String]) -> Int32 {
         let words = command(address, environment: environment)
-        // A fallback that comes back here, through a script that runs `ostar-browser --browser`, ends at `open` then.
+        // A fallback that comes back here, through a script that runs `shellstar-browser --browser`, ends at `open` then.
         var inherited = environment
         inherited[fallbackVariable] = nil
         var attributes: posix_spawnattr_t?
@@ -69,14 +69,14 @@ enum Opener {
         var child = pid_t()
         // posix_spawnp looks the program up on PATH, as a shell would. With SETEXEC it returns only when it failed.
         let status = posix_spawnp(&child, words[0], nil, &attributes, arguments, variables)
-        CLI.standardError("ostar-browser: \(words[0]) does not start: \(String(cString: strerror(status)))\n")
+        CLI.standardError("shellstar-browser: \(words[0]) does not start: \(String(cString: strerror(status)))\n")
         return status == ENOENT ? 127 : 126
     }
 
     /// An http or https address of this Mac: 127.0.0.0/8, `[::1]` (and IPv4 loopback written as IPv6), `localhost`
     /// and the names under it, `.test` names, and `0.0.0.0` and `[::]`, which a server that listens on every address
     /// prints and the app opens as loopback. Stricter than the app's policy, which judges it again: an address this
-    /// misses goes to the person's browser, as it did before oStar.
+    /// misses goes to the person's browser, as it did before Shellstar.
     static func local(_ address: String) -> Bool {
         guard address.utf8.allSatisfy({ $0 > 0x20 && $0 < 0x7F && $0 != UInt8(ascii: "\\") }) else { return false }
         let lower = address.lowercased()

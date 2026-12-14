@@ -1,4 +1,4 @@
-# oStar
+# Shellstar
 
 A small native macOS app that starts [Claude Code](https://claude.com/claude-code), or another coding harness, against the local models served by [oMLX](https://github.com/jundot/omlx). Pick a project folder, pick a model, press Return. Claude Code opens right in the window, in that folder, talking to your own Mac instead of the cloud.
 
@@ -34,23 +34,23 @@ It is a launcher. oMLX runs the models and Claude Code, or the harness you chose
 
 ## Install
 
-Download `oStar-<version>.dmg` from the [Releases](https://github.com/Scorpio3310/claude-omlx-launcher/releases) page, open it and drag **oStar** to Applications. A release is signed with a Developer ID and notarized by Apple, so it opens without a warning from Gatekeeper.
+Download `Shellstar-<version>.dmg` from the [Releases](https://github.com/Scorpio3310/shellstar/releases) page, open it and drag **Shellstar** to Applications. A release is signed with a Developer ID and notarized by Apple, so it opens without a warning from Gatekeeper.
 
-![The window of the disk image: oStar, an arrow and the Applications folder](docs/images/disk-image.png)
+![The window of the disk image: Shellstar, an arrow and the Applications folder](docs/images/disk-image.png)
 
 ### Build it yourself
 
 ```bash
-git clone https://github.com/Scorpio3310/claude-omlx-launcher.git
-cd claude-omlx-launcher
+git clone https://github.com/Scorpio3310/shellstar.git
+cd shellstar
 ./build-app.sh
 ```
 
-The app lands in `build/oStar-<version>.app`. Open it from there or drag it to Applications. An app you build yourself opens without a Gatekeeper prompt. It is signed for local use only and has not been notarized, so a copy sent to another Mac is blocked until its owner allows it in **System Settings › Privacy & Security › Open Anyway**.
+The app lands in `build/Shellstar-<version>.app`. Open it from there or drag it to Applications. An app you build yourself opens without a Gatekeeper prompt. It is signed for local use only and has not been notarized, so a copy sent to another Mac is blocked until its owner allows it in **System Settings › Privacy & Security › Open Anyway**.
 
 ### Make a release
 
-`./release.sh` builds the app, signs it with your Developer ID certificate, has Apple notarize it and packs it into `build/release/oStar-<version>.dmg`. The top of the script says what it needs once: the certificate, and a password for Apple's notary service in the Keychain.
+`./release.sh` builds the app, signs it with your Developer ID certificate, has Apple notarize it and packs it into `build/release/Shellstar-<version>.dmg`. The top of the script says what it needs once: the certificate, and a password for Apple's notary service in the Keychain.
 
 ## Using it
 
@@ -113,7 +113,7 @@ A chat opens in the window, beside the project list, and is listed under **Open 
 
   ![The status bar under a chat: model, effort, context, tokens a second, prefill and memory](docs/images/status-bar.png)
 
-- The app keeps an item in the **menu bar**. The cursor of its mark blinks while a chat works, and a badge counts the chats that wait for you. Its menu lists the open chats, says what each is doing, and brings the window back with the one you choose. With the item there, closing the window leaves the chats running: the window comes back from the menu bar or the Dock, and **Quit** ends the chats. **Settings › Show in Menu Bar** turns the item off, and the app is its window again.
+- The app keeps an item in the **menu bar**. The asterisk of its mark turns while a chat works, and a badge counts the chats that wait for you. Its menu lists the open chats, says what each is doing, and brings the window back with the one you choose. With the item there, closing the window leaves the chats running: the window comes back from the menu bar or the Dock, and **Quit** ends the chats. **Settings › Show in Menu Bar** turns the item off, and the app is its window again.
 
   ![The item in the menu bar with a chat that works and one that waits, and its menu of open chats](docs/images/menu-bar.png)
 
@@ -188,7 +188,7 @@ A chat in the window can have a browser beside its terminal. The chat's agent op
 - **Page sizes.** The menu beside the address lays the page out at a device's size: Small Phone (375 × 667), Phone (390 × 844), Large Phone (430 × 932), Tablet (820 × 1180), Tablet, Landscape (1180 × 820), Laptop (1280 × 800) or Desktop (1440 × 900), a size of your own with **Custom Size…**, or the pane's own with **Fit to Pane**. A fixed size is shown whole: centred, drawn smaller when the pane is smaller and never larger, with its size and scale under it. **Rotate** swaps its width and height. The agent can do the same with `browser_resize` to check a phone layout, and hears from `browser_status` when the page is not at the pane's size. Only the width and the height change: the page still sees a Mac, with no touch.
 - **Dev servers open beside the chat.** A page on your Mac that a program in the chat reaches for opens in the chat's browser instead of your default browser:
   - a link to it that you ⌘-click in the chat's terminal;
-  - a page that a program opens the way it opens a web browser, such as `vite --open`, Create React App, Python's `webbrowser` or `gh`. The chat's `BROWSER` names a script of oStar's, which hands pages on your Mac to the chat's browser and anything else to your own browser;
+  - a page that a program opens the way it opens a web browser, such as `vite --open`, Create React App, Python's `webbrowser` or `gh`. The chat's `BROWSER` names a script of Shellstar's, which hands pages on your Mac to the chat's browser and anything else to your own browser;
   - the address a dev server prints when it starts, such as `Local: http://localhost:5173/`. It opens if the chat's browser has no page yet. If another page is open, or you have the browser, or the address was only mentioned, such as in a `curl` command, a bar under the address says **localhost:5173 is ready.**, with **Open**, and ✕ to leave it. A page a program opens while you have the browser is offered the same way.
 - **Pages on your Mac open without asking**: `localhost`, `127.0.0.1` and the other loopback addresses, names that end in `.localhost` or `.test`, and files inside the project folder. Any other site asks you in the pane first: **Allow Once**, **Always Allow** (for this project) or **Don't Allow**. A question left for two minutes counts as Don't Allow. An address you type yourself always opens.
 - What a page says reaches the model marked as content from a web page, data and not instructions. That makes it harder for a page to give the agent orders, not impossible: allow only the sites you trust.
@@ -201,12 +201,12 @@ Each harness is told of the browser in its own words when the chat starts, for t
 
 | Harness | The browser comes as | With **Use Browser Tools Without Asking** |
 | --- | --- | --- |
-| Claude Code | MCP tools, named with `--mcp-config` | `--allowedTools=mcp__ostar-browser` |
-| Codex | MCP tools, named with `-c mcp_servers.ostar_browser…` | The server's tools approved with `-c` |
+| Claude Code | MCP tools, named with `--mcp-config` | `--allowedTools=mcp__shellstar-browser` |
+| Codex | MCP tools, named with `-c mcp_servers.shellstar_browser…` | The server's tools approved with `-c` |
 | OpenCode | MCP tools, named in `OPENCODE_CONFIG_CONTENT` | An allow for the browser's tools after your own rules, in the build, plan and general agents (OpenCode asks only when your settings say so) |
-| Copilot CLI | MCP tools, named with `--additional-mcp-config` | `--allow-tool=ostar-browser` |
+| Copilot CLI | MCP tools, named with `--additional-mcp-config` | `--allow-tool=shellstar-browser` |
 | Mistral Vibe | MCP tools, named in `VIBE_MCP_SERVERS` | Each browser tool's permission set to `always` |
-| Pi | A skill for the `ostar-browser` command, given with `--skill` | Nothing: Pi does not ask |
+| Pi | A skill for the `shellstar-browser` command, given with `--skill` | Nothing: Pi does not ask |
 | Hermes, OpenClaw | Nothing yet | |
 
 The tools are `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_wait`, `browser_console`, `browser_network`, `browser_resize` and thirteen more. [How it works](docs/how-it-works.md#the-browser-for-agents) lists them all. Only chats in the window get the browser: one in Terminal.app or from the Terminal menu does not.
@@ -261,20 +261,19 @@ Under the folder path the window shows the current branch and the number of unco
 - For a project that uses Codex it reads Codex's list of conversations (`~/.codex/state_<n>.sqlite`, or under `CODEX_HOME`) and the end of a conversation's own file under `~/.codex/sessions`. For one that uses OpenCode it reads the `session` and `message` tables of OpenCode's database (`~/.local/share/opencode/opencode.db`, or under `XDG_DATA_HOME`). Both are opened read-only. Of a conversation it takes the title, the folder, the time, the model, the branch and the token counts of the newest reply. OpenCode keeps its accounts and credentials in the same database: those tables are never asked for.
 - To match a running Codex chat with its conversation it asks macOS for the names of the files that the chat's own processes have open. It reads nothing through them.
 - For the status bar it reads which session Claude Code lists for the chat's own process (`~/.claude/sessions`) and, from that session's transcript, the model, the effort and the token counts of the newest reply. Nothing else of the conversation is looked at, and nothing is read while the status bar is hidden.
-- Its own state is in `~/.config/ostar`: recent and pinned folders, the model, the harness and the launch options per folder, the chosen interface, the terminal's font and text size, and which chats were open when it last quit. That last list names folders, harnesses, models and conversation ids, and nothing of what was said. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
-- Until 0.5 the app was called Claude oMLX and kept its state in `~/.config/omlx-claude-launcher`. On its first start oStar copies that folder and leaves the old one as it is.
+- Its own state is in `~/.config/shellstar`: recent and pinned folders, the model, the harness and the launch options per folder, the chosen interface, the terminal's font and text size, and which chats were open when it last quit. That last list names folders, harnesses, models and conversation ids, and nothing of what was said. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
 - If the file with the saved models cannot be read, the launcher starts with an empty list, keeps the damaged file next to it as `project-models.damaged-<time>.json` and says so once.
 - To learn which harnesses are installed it runs oMLX's `omlx-cli launch list` through your login shell, as a chat would be started. That command only looks for the programs on your `PATH`. To learn which version a harness is it runs that harness with `--version` the same way.
 - One request leaves your Mac: once a day the app asks the npm registry, `registry.npmjs.org`, for the newest version of the harness of the project you are looking at. The request names the package, such as `@anthropic-ai/claude-code`, and nothing else: no key, no cookie, nothing about you, your projects or your chats. Like any server, the registry sees the address the request comes from. **Settings › Check for Harness Updates** turns it off. Nothing is downloaded or installed until you choose **Update…**, and then it is the harness's own command that does it.
 - The context window is the smallest one among the selected model and the Opus, Sonnet and Haiku models configured in oMLX, because Claude Code applies one limit to the whole session. An unloaded model may get a smaller window once it loads, so the number is an estimate until then.
-- The Terminal menu reads `~/.config/ostar/config`, which is a shell file. Only use a config you wrote or trust. The menu refuses a config that belongs to another user or that others can write to.
-- A chat in the window is a program of this app as far as macOS is concerned. When Claude Code or a tool it runs first reaches for your Documents, Desktop or Downloads folder, the camera, your contacts and the like, macOS asks on behalf of **oStar**. What you allowed Terminal does not carry over.
+- The Terminal menu reads `~/.config/shellstar/config`, which is a shell file. Only use a config you wrote or trust. The menu refuses a config that belongs to another user or that others can write to.
+- A chat in the window is a program of this app as far as macOS is concerned. When Claude Code or a tool it runs first reaches for your Documents, Desktop or Downloads folder, the camera, your contacts and the like, macOS asks on behalf of **Shellstar**. What you allowed Terminal does not carry over.
 - What is printed in a chat cannot read or replace the clipboard. Only you copy and paste.
 - The app learns that a chat waits from what Claude Code tells its terminal (the program status protocol, and a bell or a notification escape from other tools). The notification shows those words, such as the command that needs approval. It is made on your Mac and sent nowhere.
 - The browser for agents keeps each project's cookies, storage and caches in a website data store of its own, which WebKit keeps for the app. It reads nothing of Safari's or another browser's, and they see nothing of it.
-- A chat's agent reaches its browser through `ostar-browser` in the app, over a socket that only your user can open, `browser.sock` in `~/.config/ostar`. The app tells which chat is asking from the process at the other end, so a program outside the window's chats gets no browser, and one chat cannot drive another's.
-- The browser's settings and the sites each project always allows are in `browser.json`. A picture the agent takes of a page goes to `~/.config/ostar/browser/shots`. The MCP server removes it once it has passed it on; one taken with the `ostar-browser` command stays until you delete it.
-- **Point at Element** types its line into the chat's input and sends nothing: you read it and press Return. A picture from an Option-click goes to `~/.config/ostar/browser/points`, readable by you alone. Pictures there that are more than an hour old are removed when the next one is taken.
+- A chat's agent reaches its browser through `shellstar-browser` in the app, over a socket that only your user can open, `browser.sock` in `~/.config/shellstar`. The app tells which chat is asking from the process at the other end, so a program outside the window's chats gets no browser, and one chat cannot drive another's.
+- The browser's settings and the sites each project always allows are in `browser.json`. A picture the agent takes of a page goes to `~/.config/shellstar/browser/shots`. The MCP server removes it once it has passed it on; one taken with the `shellstar-browser` command stays until you delete it.
+- **Point at Element** types its line into the chat's input and sends nothing: you read it and press Return. A picture from an Option-click goes to `~/.config/shellstar/browser/points`, readable by you alone. Pictures there that are more than an hour old are removed when the next one is taken.
 - To find a dev server's address, the app reads the lines that change on a chat's screen, in the app, as they are drawn. It keeps the addresses a chat has already shown, for as long as the chat is open, and nothing else.
 - `BROWSER` in a chat names a script inside the app. It sends pages on your Mac to the chat's browser and every other address to the `BROWSER` you had, or else to macOS's `open`, so other sites open in your default browser as before.
 - What opens without asking is decided for the page in the tab, the address it shows. What that page then loads (scripts, images, fonts, frames) loads as it would in any browser.
@@ -282,9 +281,9 @@ Under the folder path the window shows the current branch and the number of unco
 
 ## Development
 
-The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is no Xcode project. The one dependency is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the built-in terminal. It is pinned to an exact revision in `TerminalKit/Package.resolved`, built into `build/TerminalKit` and linked statically, and a pin that no longer matches stops the build. The Terminal menu is one bash script, `oStar.command`, that also works on its own.
+The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is no Xcode project. The one dependency is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the built-in terminal. It is pinned to an exact revision in `TerminalKit/Package.resolved`, built into `build/TerminalKit` and linked statically, and a pin that no longer matches stops the build. The Terminal menu is one bash script, `Shellstar.command`, that also works on its own.
 
-The build signs the app for local use, under the hardened runtime and with the entitlements in `Launcher.entitlements`. Set `OCL_SIGN_IDENTITY` to the name of a signing identity to sign with that instead.
+The build signs the app for local use, under the hardened runtime and with the entitlements in `Launcher.entitlements`. Set `SHELLSTAR_SIGN_IDENTITY` to the name of a signing identity to sign with that instead.
 
 ```bash
 ./Tests/run.sh
@@ -296,7 +295,7 @@ builds the app, checks the signature, and tests model limits, storage, chat disc
 ./Tests/browser.sh
 ```
 
-builds `ostar-browser` and runs the browser's checks alone, with web views that keep no website data and pages from loopback servers of their own. To try the browser with a real harness, `node Tests/BrowserBench/serve.js 5173` serves a small shop and a page whose layout changes at phone, tablet and desktop widths, `/responsive`. With `--open` it opens its address with `$BROWSER`, as a dev server does. `Tests/BrowserBench/tasks.md` has thirteen tasks to give a chat and how to tell that each worked.
+builds `shellstar-browser` and runs the browser's checks alone, with web views that keep no website data and pages from loopback servers of their own. To try the browser with a real harness, `node Tests/BrowserBench/serve.js 5173` serves a small shop and a page whose layout changes at phone, tablet and desktop widths, `/responsive`. With `--open` it opens its address with `$BROWSER`, as a dev server does. `Tests/BrowserBench/tasks.md` has thirteen tasks to give a chat and how to tell that each worked.
 
 ```bash
 ./Tests/demo.sh
@@ -310,10 +309,10 @@ Layout:
 | --- | --- |
 | `Sources/` | The app: window, built-in terminal, model catalog, chat discovery, storage |
 | `TerminalKit/` | The package that pins and builds SwiftTerm |
-| `oStar.command` | The Terminal menu, and the script that starts a chat's harness |
-| `Helper/` | `ostar-browser`, through which a chat's harness drives its browser |
-| `BrowserSkill/` | The skill that teaches Pi the `ostar-browser` command. The build copies it into the app |
-| `BrowserOpen/` | `ostar-open.js`, the script a chat's `BROWSER` names, which sends pages on this Mac to the chat's browser. The build copies it into the app |
+| `Shellstar.command` | The Terminal menu, and the script that starts a chat's harness |
+| `Helper/` | `shellstar-browser`, through which a chat's harness drives its browser |
+| `BrowserSkill/` | The skill that teaches Pi the `shellstar-browser` command. The build copies it into the app |
+| `BrowserOpen/` | `shellstar-open.js`, the script a chat's `BROWSER` names, which sends pages on this Mac to the chat's browser. The build copies it into the app |
 | `Tests/` | Checks, the off-screen renderer, the demo, `bench.sh`, which measures a terminal, `harness.sh`, which starts the real harnesses in the demo, and `BrowserBench/`, a shop and a responsive page for trying the browser with a real harness |
 | `release.sh`, `Release/` | Makes the signed and notarized disk image; the layout of its window and the picture behind the icons |
 | `Launcher.entitlements` | What a program in a chat may ask macOS for under the hardened runtime |
@@ -321,7 +320,7 @@ Layout:
 | `docs/how-it-works.md` | What `omlx launch` does, how the context window is chosen, and how the browser for agents works |
 | `THIRD-PARTY-NOTICES.md` | The licence of SwiftTerm, which every built app also carries |
 
-The version lives in `Info.plist`. `oStar.command` repeats it, and the build stops if the two differ.
+The version lives in `Info.plist`. `Shellstar.command` repeats it, and the build stops if the two differ.
 
 ## License
 

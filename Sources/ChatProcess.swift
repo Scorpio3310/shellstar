@@ -58,9 +58,9 @@ enum ChatEnvironment {
     static let foreign: Set<String> = [
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
-        "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "OCL_EMBEDDED",
+        "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED",
         // A chat gets the browser's values from this app's own browser, or none while it is off.
-        "OSTAR_BROWSER_SOCKET", "OSTAR_BROWSER_HELPER", "OSTAR_BROWSER_WORDS",
+        "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS",
     ]
     static let foreignPrefixes = ["KITTY_", "WEZTERM_", "GHOSTTY_", "ALACRITTY_", "WARP_", "KONSOLE_"]
 
@@ -71,10 +71,10 @@ enum ChatEnvironment {
         }
         result["TERM"] = "xterm-256color"
         result["COLORTERM"] = "truecolor"
-        result["TERM_PROGRAM"] = "oStar"
+        result["TERM_PROGRAM"] = "Shellstar"
         result["TERM_PROGRAM_VERSION"] = version
         // Tells the launcher script that the app shows the end of the chat itself.
-        result["OCL_EMBEDDED"] = "1"
+        result["SHELLSTAR_EMBEDDED"] = "1"
         // An app started from Finder has no locale, and without one the shell takes every accent for bytes.
         if (result["LANG"] ?? "").isEmpty && (result["LC_ALL"] ?? "").isEmpty { result["LANG"] = language }
         return result
@@ -97,7 +97,7 @@ enum ChatEnvironment {
 /// shell and its own environment. The checks hand in a stand-in script, a shell that reads no
 /// one's files, and a throwaway home.
 struct ChatSetup: Sendable {
-    var script: @Sendable () -> String? = { Bundle.main.path(forResource: "oStar", ofType: "command") }
+    var script: @Sendable () -> String? = { Bundle.main.path(forResource: "Shellstar", ofType: "command") }
     var shell = ChatShell.account
     var environment = env
     /// What the chat is told the terminal's version is: the app's.
@@ -146,7 +146,7 @@ struct ChatLaunch: Equatable, Sendable {
         guard folder(path) else { throw LauncherError.missing }
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         // The app's word to its launcher script, which has no part in this.
-        values["OCL_EMBEDDED"] = nil
+        values["SHELLSTAR_EMBEDDED"] = nil
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(harness.update),
                           environment: ChatEnvironment.list(values), directory: path, start: home)

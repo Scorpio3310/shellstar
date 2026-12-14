@@ -99,7 +99,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     // MARK: Starting and stopping
 
     /// Loads the policy, starts the control socket in `store`'s folder and tells new chats where it is.
-    /// The chats are read again for every request. `helper` is the `ostar-browser` binary in the app.
+    /// The chats are read again for every request. `helper` is the `shellstar-browser` binary in the app.
     func start(store: Store, helper: String?, resources: String?, chats: @escaping @MainActor () -> [OpenChat]) {
         if started { stop() }
         started = true
@@ -115,7 +115,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             let path = try socketPath(for: store)
             // The socket runs while the browser is off too, so that a chat started before gets a clear answer.
             let control = BrowserControl(socket: path, chats: chats) { [weak self] request, chat in
-                guard let self else { return .failure(request.id, .off, "oStar's browser has stopped. Go on without it.") }
+                guard let self else { return .failure(request.id, .off, "Shellstar's browser has stopped. Go on without it.") }
                 return await self.perform(request, for: chat)
             }
             try control.start()
@@ -156,10 +156,10 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if standard.path.utf8.count <= longestSocket { return standard }
         let digest = SHA256.hash(data: Data(store.dir.standardizedFileURL.path.utf8))
         let tag = digest.prefix(6).map { String(format: "%02x", $0) }.joined()
-        let short = FileManager.default.temporaryDirectory.appendingPathComponent("ostar-\(tag)", isDirectory: true)
+        let short = FileManager.default.temporaryDirectory.appendingPathComponent("shellstar-\(tag)", isDirectory: true)
             .appendingPathComponent(BrowserWire.socketName)
         if short.path.utf8.count <= longestSocket { return short }
-        return URL(fileURLWithPath: "/tmp/ostar-\(getuid())-\(tag)", isDirectory: true).appendingPathComponent(BrowserWire.socketName)
+        return URL(fileURLWithPath: "/tmp/shellstar-\(getuid())-\(tag)", isDirectory: true).appendingPathComponent(BrowserWire.socketName)
     }
     /// Where the harnesses' configuration files and the screenshots go.
     nonisolated static func files(in store: Store) -> URL { store.file("browser") }
@@ -373,8 +373,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     func perform(_ request: BrowserRequest, for chat: OpenChat) async -> BrowserReply {
         guard request.version == BrowserWire.version else {
             return .failure(request.id, .version,
-                            "This ostar-browser speaks version \(request.version) of the browser protocol and oStar speaks version "
-                            + "\(BrowserWire.version). Start the chat again from oStar's window, so that it uses the helper that comes with this oStar.")
+                            "This shellstar-browser speaks version \(request.version) of the browser protocol and Shellstar speaks version "
+                            + "\(BrowserWire.version). Start the chat again from Shellstar's window, so that it uses the helper that comes with this Shellstar.")
         }
         prune()
         // Questions about the browser itself never wait for a command that runs, such as a site the person is asked about.
@@ -382,7 +382,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let previous = lanes[chat.id]?.last?.task, arrived = ContinuousClock.now
         let work = Task { @MainActor [weak self] () -> BrowserReply in
             _ = await previous?.value
-            guard let self else { return .failure(request.id, .off, "oStar's browser has stopped. Go on without it.") }
+            guard let self else { return .failure(request.id, .off, "Shellstar's browser has stopped. Go on without it.") }
             return await self.run(request, chat, since: arrived)
         }
         lanes[chat.id, default: []].append(Lane(task: work, command: request.command))
@@ -888,7 +888,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let step = "Read the requests"
         let taken = page.takeRequests()
         guard taken.watching else {
-            return Outcome("This Mac's WebKit does not tell oStar about a page's requests, so there are none to list. Failed loads that the page itself notices are in \(say.tool(.console)).",
+            return Outcome("This Mac's WebKit does not tell Shellstar about a page's requests, so there are none to list. Failed loads that the page itself notices are in \(say.tool(.console)).",
                            step: step)
         }
         var box = networks[chat] ?? Network()
@@ -926,7 +926,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         return Outcome(text + lost, step: step)
     }
     private func screenshot(_ arguments: BrowserArguments, _ page: any Page) async throws -> Outcome {
-        guard let config else { throw Stop(.failed, "The browser has not started. Start the chat again from oStar's window.") }
+        guard let config else { throw Stop(.failed, "The browser has not started. Start the chat again from Shellstar's window.") }
         let whole = arguments.all ?? false
         let data = try await page.screenshot(full: whole)
         guard !data.isEmpty else { throw Stop(.failed, "The page gave no picture. Take a snapshot to read it instead.") }
@@ -942,7 +942,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     }
     private func runScript(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
         guard policy.scripts else {
-            throw Stop(.blocked, "Running JavaScript in pages is switched off. The person can allow it in oStar's Settings › Browser for Agents (Allow Scripts in Pages); until then use snapshot, click, fill and text.")
+            throw Stop(.blocked, "Running JavaScript in pages is switched off. The person can allow it in Shellstar's Settings › Browser for Agents (Allow Scripts in Pages); until then use snapshot, click, fill and text.")
         }
         guard let expression = arguments.expression, !expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw Stop(.badRequest, "\(say.tool(.eval)) needs a JavaScript expression, such as document.title.")
@@ -1307,7 +1307,7 @@ extension BrowserHub {
             case .unanswered, .superseded:
                 return own ? "Nobody answered the question to allow \(site) within \(BrowserHub.span(patience)), so it was not opened. Ask the person in the chat to allow it, then try again."
                            : "The page tried to open \(site), but nobody allowed it in time. It stayed where it was."
-            case .off: return "The browser was switched off in oStar's Settings before \(site) could open. Go on without the browser."
+            case .off: return "The browser was switched off in Shellstar's Settings before \(site) could open. Go on without the browser."
             case .closed: return "The chat's browser closed before \(site) could open."
             }
         }
@@ -1366,10 +1366,10 @@ extension BrowserHub {
     /// How the replies name the tools: as MCP tools, or as the command line's words.
     struct Speech {
         let cli: Bool
-        init(_ client: String?) { cli = client.map { $0 == "ostar-browser" || $0.hasPrefix("ostar-browser ") } ?? true }
-        func tool(_ command: BrowserCommand) -> String { cli ? "ostar-browser \(command.rawValue)" : command.toolName }
+        init(_ client: String?) { cli = client.map { $0 == "shellstar-browser" || $0.hasPrefix("shellstar-browser ") } ?? true }
+        func tool(_ command: BrowserCommand) -> String { cli ? "shellstar-browser \(command.rawValue)" : command.toolName }
         var off: String {
-            "The browser is switched off in oStar's Settings › Browser for Agents. Go on without it, or ask the person to switch it on."
+            "The browser is switched off in Shellstar's Settings › Browser for Agents. Go on without it, or ask the person to switch it on."
         }
         var userControl: String {
             "The person is using the browser now, so nothing was done. Wait until they hand it back (\(tool(.status)) says when), or ask them in the chat what to do; reading the page with \(tool(.snapshot)) or \(tool(.text)) still works."
@@ -1558,12 +1558,12 @@ extension BrowserHub {
 
     /// `eval`'s function body: the expression's value, awaited, as JSON that DOM nodes, cycles and functions cannot break.
     nonisolated static func script(_ expression: String, statements: Bool) -> String {
-        let run = statements ? "const __ostarResult = await (async () => {\n\(expression)\n})();"
-                             : "const __ostarResult = await (\n\(expression)\n);"
+        let run = statements ? "const __shellstarResult = await (async () => {\n\(expression)\n})();"
+                             : "const __shellstarResult = await (\n\(expression)\n);"
         return run + "\n" + #"""
-        if (__ostarResult === undefined) return "undefined";
-        const __ostarSeen = new WeakSet();
-        const __ostarJSON = JSON.stringify(__ostarResult, function (key, value) {
+        if (__shellstarResult === undefined) return "undefined";
+        const __shellstarSeen = new WeakSet();
+        const __shellstarJSON = JSON.stringify(__shellstarResult, function (key, value) {
           if (typeof value === "bigint") return value.toString();
           if (typeof value === "function") return "[function " + (value.name || "anonymous") + "]";
           if (typeof value === "symbol") return String(value);
@@ -1577,12 +1577,12 @@ extension BrowserHub {
           if (value instanceof Set) return Array.from(value);
           if (typeof NodeList !== "undefined" && (value instanceof NodeList || value instanceof HTMLCollection)) return Array.from(value);
           if (value !== null && typeof value === "object") {
-            if (__ostarSeen.has(value)) return "[circular]";
-            __ostarSeen.add(value);
+            if (__shellstarSeen.has(value)) return "[circular]";
+            __shellstarSeen.add(value);
           }
           return value;
         });
-        return __ostarJSON === undefined ? String(__ostarResult) : __ostarJSON;
+        return __shellstarJSON === undefined ? String(__shellstarResult) : __shellstarJSON;
         """#
     }
     /// What is at the point (`x`, `y`), through open shadow roots and same-origin frames.

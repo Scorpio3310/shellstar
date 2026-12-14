@@ -334,8 +334,8 @@ extension Tests {
               "resize before any page makes the tab and says so: \(reply.text)")
         check(hub.tabs[chat.id]?.layout == BrowserViewport.named("phone") && hub.shown.contains(chat.id) && steps == ["Resized to Phone (390 × 844)"],
               "The tab is laid out at the phone's size, the pane shows, and the step is in the list")
-        reply = await send(BrowserArguments(device: "Phone"), client: "ostar-browser")
-        check(reply.ok && reply.text == "The page is laid out at Phone (390 × 844) already. No page is open yet: open one with ostar-browser open."
+        reply = await send(BrowserArguments(device: "Phone"), client: "shellstar-browser")
+        check(reply.ok && reply.text == "The page is laid out at Phone (390 × 844) already. No page is open yet: open one with shellstar-browser open."
               && steps.count == 1,
               "The same size again says so, in the command line's words, and leaves no step: \(reply.text)")
         reply = await send(BrowserArguments(), command: .status)

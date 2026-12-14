@@ -114,8 +114,8 @@ extension Tests {
 
         // The web view and where it lives.
         let scripts = tab.webView.configuration.userContentController.userScripts
-        check(tab.webView is BrowserWebView && tab.webView.isInspectable && tab.webView.configuration.applicationNameForUserAgent == "oStar",
-              "The tab's web view tells the person's events from the engine's, can be inspected, and names oStar in its user agent")
+        check(tab.webView is BrowserWebView && tab.webView.isInspectable && tab.webView.configuration.applicationNameForUserAgent == "Shellstar",
+              "The tab's web view tells the person's events from the engine's, can be inspected, and names Shellstar in its user agent")
         check(scripts.count == (PageScripts.library.isEmpty ? 2 : 3) && scripts.allSatisfy { $0.injectionTime == .atDocumentStart && !$0.isForMainFrameOnly }
               && scripts.contains { $0.source == PageScripts.library } == !PageScripts.library.isEmpty,
               "The page library, when there is one, and the engine's hooks go into every frame at document start")

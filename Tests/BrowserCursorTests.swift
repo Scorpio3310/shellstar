@@ -15,7 +15,7 @@ private final class CursorPage: NSView {
 extension Tests {
     static func browserCursor(_ temp: URL) async throws {
         // Pictures of the pointer and the bar, for looking at the design, only when asked for.
-        if let folder = ProcessInfo.processInfo.environment["OCL_CURSOR_PICTURES"] {
+        if let folder = ProcessInfo.processInfo.environment["SHELLSTAR_CURSOR_PICTURES"] {
             try await cursorPictures(URL(fileURLWithPath: folder), temp)
         }
         try await cursorPointer()

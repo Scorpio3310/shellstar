@@ -2,13 +2,13 @@ import Foundation
 
 extension PageScripts {
     /// The page library's source. It runs in `world` in every frame, where the page's own scripts cannot see it
-    /// or change the built-in objects it uses. Every call goes through `__ostar.call`, which takes one JSON request
+    /// or change the built-in objects it uses. Every call goes through `__shellstar.call`, which takes one JSON request
     /// and gives one JSON answer, so that a failure comes back as words rather than as an exception.
-    /// The object is also there for Safari's Web Inspector, in the "oStar Agent" world: `__ostar.snapshot({})`.
+    /// The object is also there for Safari's Web Inspector, in the "Shellstar Agent" world: `__shellstar.snapshot({})`.
     static let source = #"""
     (() => {
       'use strict';
-      if (globalThis.__ostar) return;
+      if (globalThis.__shellstar) return;
 
       const NAME = 80, VALUE = 100, LINE = 100, CONTEXT = 150, CONTEXT_CHARS = 8000;
       const WIDGETS = new Set(['button', 'checkbox', 'combobox', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
@@ -54,7 +54,7 @@ extension PageScripts {
         if (event.persisted) { counter = 0; refs = new WeakMap(); elements = new Map(); }
       });
 
-      const fail = (kind, message) => { const error = new Error(message); error.ostar = kind; return error; };
+      const fail = (kind, message) => { const error = new Error(message); error.shellstar = kind; return error; };
       // Icon-font glyphs, zero-width and direction-changing characters and control characters mean nothing to a model.
       const clean = s => String(s)
         .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u200b\u202a-\u202e\u2066-\u2069\ufeff\ue000-\uf8ff]/g, '')
@@ -1038,12 +1038,12 @@ extension PageScripts {
         if (!f) return JSON.stringify({ ok: false, error: 'script', message: 'The page library has no call ' + r.method + '.' });
         try { return JSON.stringify({ ok: true, value: f(r.args || {}) }, tidy); }
         catch (e) {
-          if (e && e.ostar) return JSON.stringify({ ok: false, error: e.ostar, message: e.message }, tidy);
+          if (e && e.shellstar) return JSON.stringify({ ok: false, error: e.shellstar, message: e.message }, tidy);
           return JSON.stringify({ ok: false, error: 'script', message: String(e && e.message || e) }, tidy);
         }
         finally { active = null; }
       }
-      Object.defineProperty(globalThis, '__ostar', {
+      Object.defineProperty(globalThis, '__shellstar', {
         value: Object.freeze(Object.assign({ call, version: 1 }, api)), configurable: true
       });
     })();

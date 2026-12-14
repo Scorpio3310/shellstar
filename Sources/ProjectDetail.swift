@@ -406,7 +406,7 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
-            Text(state.settingsNotice.isEmpty ? "oStar \(version)" : state.settingsNotice)
+            Text(state.settingsNotice.isEmpty ? "Shellstar \(version)" : state.settingsNotice)
                 .font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.bottom, 18)
         }
         .frame(width: LauncherLayout.settings.width, height: LauncherLayout.settings.height)

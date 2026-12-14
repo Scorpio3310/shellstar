@@ -15,7 +15,7 @@ struct LocalSettings {
         let path = env["OMLX_BASE_PATH"] ?? (try? String(contentsOf: bootstrap, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !path.isEmpty { base = URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
-        return (base, env["OCL_OMLX_SETTINGS"].map { URL(fileURLWithPath: $0) } ?? base.appendingPathComponent("settings.json"))
+        return (base, env["SHELLSTAR_OMLX_SETTINGS"].map { URL(fileURLWithPath: $0) } ?? base.appendingPathComponent("settings.json"))
     }
 
     static func load() throws -> LocalSettings {

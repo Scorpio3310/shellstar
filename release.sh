@@ -6,14 +6,14 @@
 #   1. A "Developer ID Application" certificate in the Keychain
 #      (Xcode › Settings › Accounts › Manage Certificates).
 #   2. A password for notarytool in the Keychain, under a name of your choice:
-#        xcrun notarytool store-credentials claude-omlx-notary --apple-id <Apple ID> --team-id <team ID>
+#        xcrun notarytool store-credentials shellstar-notary --apple-id <Apple ID> --team-id <team ID>
 #      It asks for an app-specific password, which account.apple.com makes.
 #
 # Usage: ./release.sh [--no-notarize]
 #   --no-notarize        stop after signing. That disk image is for trying things out: on another
 #                        Mac, Gatekeeper warns about an app Apple has not checked.
-#   OCL_SIGN_IDENTITY    which certificate, when the Keychain has several
-#   OCL_NOTARY_PROFILE   notarytool's Keychain profile (default: claude-omlx-notary)
+#   SHELLSTAR_SIGN_IDENTITY    which certificate, when the Keychain has several
+#   SHELLSTAR_NOTARY_PROFILE   notarytool's Keychain profile (default: shellstar-notary)
 #
 # The disk image lands in build/release/. Nothing is uploaded anywhere except to Apple's notary
 # service; the last lines say how to attach the image to a GitHub release.
@@ -27,19 +27,19 @@ case "${1:-}" in
     --no-notarize) notarize=0 ;;
     *) die "usage: ./release.sh [--no-notarize]" ;;
 esac
-name="oStar"
+name="Shellstar"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
 
 # A release is what a commit says it is.
 if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then die "there are uncommitted changes: commit them first"; fi
 
 identities=$(security find-identity -v -p codesigning | grep '"Developer ID Application: ' || true)
-if [[ -n "${OCL_SIGN_IDENTITY:-}" ]]; then identities=$(grep -F -- "$OCL_SIGN_IDENTITY" <<<"$identities" || true); fi
-[[ -n "$identities" ]] || die "no Developer ID Application certificate in the Keychain${OCL_SIGN_IDENTITY:+ matches \"$OCL_SIGN_IDENTITY\"}"
-[[ $(grep -c . <<<"$identities") -eq 1 ]] || die "several Developer ID Application certificates: name one in OCL_SIGN_IDENTITY"
+if [[ -n "${SHELLSTAR_SIGN_IDENTITY:-}" ]]; then identities=$(grep -F -- "$SHELLSTAR_SIGN_IDENTITY" <<<"$identities" || true); fi
+[[ -n "$identities" ]] || die "no Developer ID Application certificate in the Keychain${SHELLSTAR_SIGN_IDENTITY:+ matches \"$SHELLSTAR_SIGN_IDENTITY\"}"
+[[ $(grep -c . <<<"$identities") -eq 1 ]] || die "several Developer ID Application certificates: name one in SHELLSTAR_SIGN_IDENTITY"
 identity=$(awk '{print $2}' <<<"$identities")
 
-profile=${OCL_NOTARY_PROFILE:-claude-omlx-notary}
+profile=${SHELLSTAR_NOTARY_PROFILE:-shellstar-notary}
 if (( notarize )); then
     xcrun notarytool history --keychain-profile "$profile" > /dev/null 2>&1 \
         || die "notarytool cannot sign in with the Keychain profile \"$profile\" (the top of release.sh says how to store one)"
@@ -67,15 +67,15 @@ submit() {
 }
 
 echo "==> Building $name $version"
-OCL_SIGN_IDENTITY="$identity" OCL_SIGN_TIMESTAMP=1 ./build-app.sh > "$work/build.log" 2>&1 \
+SHELLSTAR_SIGN_IDENTITY="$identity" SHELLSTAR_SIGN_TIMESTAMP=1 ./build-app.sh > "$work/build.log" 2>&1 \
     || { tail -30 "$work/build.log" >&2; die "the build failed"; }
-built="build/oStar-$version.app"
+built="build/Shellstar-$version.app"
 
 # What notarization asks of a signature, checked here so that a refusal is not the first to say it.
 # Apple asks the same of the helper inside the app as of the app.
 codesign --verify --deep --strict "$built" || die "the app's signature is not valid"
-for code in "$built" "$built/Contents/Helpers/ostar-browser"; do
-    if [[ "$code" == "$built" ]]; then what="the app"; else what="the helper ostar-browser"; fi
+for code in "$built" "$built/Contents/Helpers/shellstar-browser"; do
+    if [[ "$code" == "$built" ]]; then what="the app"; else what="the helper shellstar-browser"; fi
     [[ -e "$code" ]] || die "$what is not in the build"
     signature=$(codesign -dvv "$code" 2>&1)
     grep -q '^Authority=Developer ID Application: ' <<<"$signature" || die "$what is not signed with a Developer ID"
@@ -122,7 +122,7 @@ hdiutil detach "$volume" -quiet || hdiutil detach "$volume" -force -quiet
 volume=""
 
 mkdir -p build/release
-dmg="build/release/oStar-$version.dmg"
+dmg="build/release/Shellstar-$version.dmg"
 rm -f "$dmg"
 hdiutil convert -quiet "$work/rw.dmg" -format ULFO -o "$dmg"
 hdiutil verify -quiet "$dmg"
@@ -144,7 +144,7 @@ echo "Disk image: $dmg ($(du -h "$dmg" | cut -f1 | tr -d ' '))"
 echo "SHA-256:    $(shasum -a 256 "$dmg" | cut -d' ' -f1)"
 if (( notarize )); then
     echo "Signed with a Developer ID and notarized. To publish it on GitHub:"
-    echo "    gh release create v$version \"$dmg\" --title \"oStar $version\" --notes-file build/release/notes.md"
+    echo "    gh release create v$version \"$dmg\" --title \"Shellstar $version\" --notes-file build/release/notes.md"
 else
     echo "Signed with a Developer ID, NOT notarized: on another Mac, Gatekeeper warns about it."
 fi

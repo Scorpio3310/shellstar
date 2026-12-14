@@ -775,7 +775,7 @@ final class PickerState {
     /// its `PATH` from the account's shell, so that shell is what asks.
     /// Where oMLX's own command-line tool is looked for.
     private var omlxTool: String {
-        env["OCL_OMLX_CLI"] ?? store.config["OMLX_CLI"] ?? "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
+        env["SHELLSTAR_OMLX_CLI"] ?? store.config["OMLX_CLI"] ?? "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
     }
     /// oMLX may be installed while the window is open, as the first start suggests. Once its tool is
     /// there it is asked what it finds, without a reload.
@@ -790,7 +790,7 @@ final class PickerState {
         let cli = omlxTool
         let command = [setup.shell.path] + setup.shell.arguments([cli, "launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
-        values["OCL_EMBEDDED"] = nil
+        values["SHELLSTAR_EMBEDDED"] = nil
         let found = await services.harnesses(command, values)
         if listed != found { listed = found }
         let gone = found == nil && !services.present(cli)
@@ -1023,7 +1023,7 @@ final class PickerState {
             versionRead[id] = now
             let command = [setup.shell.path] + setup.shell.arguments([program, "--version"])
             var values = ChatEnvironment.make(setup.environment, version: setup.release)
-            values["OCL_EMBEDDED"] = nil
+            values["SHELLSTAR_EMBEDDED"] = nil
             let found = await services.version(command, values)
             if installedVersions[id] != found { installedVersions[id] = found }
         }

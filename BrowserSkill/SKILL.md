@@ -1,14 +1,14 @@
 ---
-name: ostar-browser
-description: Use the browser beside this chat in oStar to open the project's web pages (usually its dev server on localhost), read them as text, click, fill in forms, wait for results and read console errors. Use it whenever you need to see or check a web page.
+name: shellstar-browser
+description: Use the browser beside this chat in Shellstar to open the project's web pages (usually its dev server on localhost), read them as text, click, fill in forms, wait for results and read console errors. Use it whenever you need to see or check a web page.
 ---
 
 # The browser beside this chat
 
-oStar shows a browser next to this chat, and the person watches every step you take in it. You drive it with one shell command:
+Shellstar shows a browser next to this chat, and the person watches every step you take in it. You drive it with one shell command:
 
 ```bash
-"$OSTAR_BROWSER_HELPER" <command> [words…] [--option value]
+"$SHELLSTAR_BROWSER_HELPER" <command> [words…] [--option value]
 ```
 
 Each command prints a short reply. A command that fails exits with status 1 and says why: read it and do what it says.
@@ -53,8 +53,8 @@ Put text with spaces in quotes.
 Start the project's dev server first if it is not running (in the background). Then open the page and look at it:
 
 ```bash
-"$OSTAR_BROWSER_HELPER" open http://localhost:5173/login
-"$OSTAR_BROWSER_HELPER" snapshot
+"$SHELLSTAR_BROWSER_HELPER" open http://localhost:5173/login
+"$SHELLSTAR_BROWSER_HELPER" snapshot
 ```
 
 The snapshot looks like this:
@@ -72,11 +72,11 @@ Page: Sign In — http://localhost:5173/login
 Act by ref, wait for the result, and read the console:
 
 ```bash
-"$OSTAR_BROWSER_HELPER" fill e2 "ada@example.test"
-"$OSTAR_BROWSER_HELPER" fill e3 "test-password"
-"$OSTAR_BROWSER_HELPER" click e4
-"$OSTAR_BROWSER_HELPER" wait "Signed in"
-"$OSTAR_BROWSER_HELPER" console
+"$SHELLSTAR_BROWSER_HELPER" fill e2 "ada@example.test"
+"$SHELLSTAR_BROWSER_HELPER" fill e3 "test-password"
+"$SHELLSTAR_BROWSER_HELPER" click e4
+"$SHELLSTAR_BROWSER_HELPER" wait "Signed in"
+"$SHELLSTAR_BROWSER_HELPER" console
 ```
 
 If `wait` runs out of time or `console` shows an error, read the error, fix the code, then `reload` and `snapshot` again before you act. Refs from before the reload no longer work.

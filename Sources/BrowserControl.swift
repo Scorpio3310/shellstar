@@ -186,7 +186,7 @@ import Foundation
         }
         let id = head.id ?? 0
         if let version = head.version, version != BrowserWire.version {
-            return reject(id, .version, "This ostar-browser speaks version \(version) of the browser's protocol and \(appName) "
+            return reject(id, .version, "This shellstar-browser speaks version \(version) of the browser's protocol and \(appName) "
                           + "speaks version \(BrowserWire.version). Start the chat again from \(appName)'s window to get the matching helper.")
         }
         let body: Body
@@ -391,7 +391,7 @@ private struct Peer: Sendable {
 /// The connections, all on one serial queue off the main actor. Nothing here waits: every descriptor is
 /// non-blocking, and the hub's work runs in tasks of its own.
 private final class Pool: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "ostar.browser.control", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "shellstar.browser.control", qos: .userInitiated)
     private let serve: @Sendable ([UInt8], Peer) async -> [UInt8]
     private var channels: [ObjectIdentifier: Channel] = [:]
     private var closed = false

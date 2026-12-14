@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.0
+
+The first release under this name. Versions 0.1 to 0.6.1 came before it, under the names Claude × oMLX, Claude oMLX and oStar.
+
+- **oStar is now Shellstar**, with a new icon: `>*`, a shell's prompt and a star. The asterisk is also the shell's wildcard: whichever harness you choose. In the menu bar the asterisk turns while a chat works, where the cursor used to blink; for whoever has asked macOS for less motion it stays still with a hole in its middle.
+- Shellstar starts afresh, in `~/.config/shellstar`, under its own preferences and as a new app to macOS (`io.github.scorpio3310.shellstar`): it takes over nothing that oStar or Claude oMLX kept, and leaves their folders as they are. It asks once more for notifications and, when a chat first reaches for them, for your folders, the camera and the like.
+- The Terminal menu is `Shellstar.command`, with the name in its banner. The environment variables that began with `OCL_` begin with `SHELLSTAR_`.
+- A chat's terminal says `TERM_PROGRAM=Shellstar`, where it said `oStar`: a script that looks for the old name has to look for the new one. The browser names itself `Shellstar` in its user agent, and so does the daily question to the npm registry.
+- The browser's helper is `shellstar-browser` and its MCP server has that name, so a harness asks again before the browser's tools are first used, unless **Use Browser Tools Without Asking** is on. Its environment variables begin with `SHELLSTAR_BROWSER_`.
+- `release.sh` looks for notarytool's Keychain profile under `shellstar-notary`.
+
 ## 0.6.1
 
 - **The page's requests.** `browser_network` (`ostar-browser network`) lists what the page asked for since the last call: the method, the status, the kind (the page, a frame, a script, a style, a picture, a font, `fetch`, XHR), the URL, how long it took, and why a request got no answer. `failed` keeps those that failed, a word of the URL those that match, and `all` every one of the last 500. It works while you have the browser, as reading does.

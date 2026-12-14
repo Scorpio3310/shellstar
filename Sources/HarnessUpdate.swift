@@ -68,10 +68,10 @@ enum HarnessRegistry {
     /// The most that is read of an answer. A package's tags are a few hundred bytes, a few thousand at most.
     static let most = 512 * 1024
 
-    /// `OCL_HARNESS_REGISTRY` names another place, for the checks and the demo. Only a server on this
+    /// `SHELLSTAR_HARNESS_REGISTRY` names another place, for the checks and the demo. Only a server on this
     /// Mac is taken, and anything else there means that nothing is asked.
     static func source(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
-        guard let named = environment["OCL_HARNESS_REGISTRY"] else { return standard }
+        guard let named = environment["SHELLSTAR_HARNESS_REGISTRY"] else { return standard }
         guard let parts = URLComponents(string: named), parts.scheme == "http", let host = parts.host, ["127.0.0.1", "localhost"].contains(host),
               let port = parts.port, (1 ... 65535).contains(port), parts.path.isEmpty || parts.path == "/", parts.query == nil,
               parts.user == nil, parts.fragment == nil else { return nil }
@@ -90,7 +90,7 @@ enum HarnessRegistry {
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
-        config.httpAdditionalHeaders = ["Accept": "application/json", "User-Agent": "oStar"]
+        config.httpAdditionalHeaders = ["Accept": "application/json", "User-Agent": "Shellstar"]
         // The stand-in of the checks is on this Mac. A proxy has no part in reaching it.
         if source != standard { config.connectionProxyDictionary = [:] }
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)

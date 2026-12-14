@@ -11,13 +11,13 @@
 // another harness it keeps none of Claude Code's records and does not say what it is doing: when
 // it wants the person it rings the bell, as those harnesses do.
 //
-// OCL_DEMO_CHAT names a program to run in the pretend chat's place (Tests/bench.sh measures the
-// terminal that way), and Tests/harness.sh with OCL_DEMO_REAL starts the real harnesses there.
+// SHELLSTAR_DEMO_CHAT names a program to run in the pretend chat's place (Tests/bench.sh measures the
+// terminal that way), and Tests/harness.sh with SHELLSTAR_DEMO_REAL starts the real harnesses there.
 //
 // The harnesses' own programs are pretended too: each says which version it is, and its update
 // command waits a little and is then the newest. The stub also stands in for the npm registry, so
 // the demo shows a newer Claude Code without running the real one or asking anything outside this
-// Mac. With OCL_DEMO_REAL the real programs and the real registry are used.
+// Mac. With SHELLSTAR_DEMO_REAL the real programs and the real registry are used.
 //
 // The stub loads and unloads its models after a short wait and counts their memory against a
 // limit of 48 GB. While the largest model is loaded it reports one request in progress, so
@@ -31,7 +31,7 @@ let fm = FileManager.default
 let arguments = Array(CommandLine.arguments.dropFirst())
 if let first = arguments.first, ["start", "launch"].contains(first) { standIn(arguments) }
 guard arguments.count == 1 else {
-    fputs("usage: Demo <oStar app bundle>\n", stderr)
+    fputs("usage: Demo <Shellstar app bundle>\n", stderr)
     exit(2)
 }
 let launcher = URL(fileURLWithPath: arguments[0]).appendingPathComponent("Contents/MacOS/Launcher")
@@ -56,7 +56,7 @@ let models = [
     Demo(id: "Qwen4-110B-A8B-oQ4e", type: "llm", context: 1048576, size: 61 * gigabyte),
     Demo(id: "Phi-5-mini-oQ4e", type: "llm", context: 32768, size: 3 * gigabyte),
 ]
-let projects = [("ostar", 120), ("design-system", 2040), ("coffee-store", 7200), ("studio-site", 172800)]
+let projects = [("shellstar", 120), ("design-system", 2040), ("coffee-store", 7200), ("studio-site", 172800)]
 // Title, minutes since the last turn, model, branch, tokens in the conversation.
 let chats = [
     ("Fix the login redirect loop", 15, large, "main", 148000),
@@ -70,12 +70,12 @@ let chats = [
 @Sendable func json(_ value: Any) -> Data { try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) }
 func write(_ text: String, _ url: URL) { try! Data(text.utf8).write(to: url) }
 
-let scratch = fm.temporaryDirectory.appendingPathComponent("ostar-demo-\(getpid())")
+let scratch = fm.temporaryDirectory.appendingPathComponent("shellstar-demo-\(getpid())")
 try! fm.createDirectory(at: scratch, withIntermediateDirectories: true)
 // Claude Code names a project's chat folder after the real path, so resolve /var to /private/var first.
 let home = URL(fileURLWithPath: String(cString: realpath(scratch.path, nil)))
 defer { try? fm.removeItem(at: home) }
-let config = home.appendingPathComponent(".config/ostar")
+let config = home.appendingPathComponent(".config/shellstar")
 try! fm.createDirectory(at: config, withIntermediateDirectories: true)
 let now = Date()
 let paths = projects.map { home.appendingPathComponent("Sites/" + $0.0).path }
@@ -275,15 +275,15 @@ if !Listed.real {
     try! fm.createDirectory(at: home.appendingPathComponent(".config/fish"), withIntermediateDirectories: true)
     write("set -gx PATH $HOME/bin $PATH\n", home.appendingPathComponent(".config/fish/config.fish"))
     // The stub answers for the registry. Nothing outside this Mac is asked.
-    environment["OCL_HARNESS_REGISTRY"] = "http://127.0.0.1:\(listener.port!.rawValue)"
+    environment["SHELLSTAR_HARNESS_REGISTRY"] = "http://127.0.0.1:\(listener.port!.rawValue)"
 }
-environment["OCL_CONFIG_DIR"] = config.path
-environment["OCL_OMLX_SETTINGS"] = settings.path
+environment["SHELLSTAR_CONFIG_DIR"] = config.path
+environment["SHELLSTAR_OMLX_SETTINGS"] = settings.path
 // Wherever this program was copied to, that is where the window finds its omlx-cli.
-environment["OCL_OMLX_CLI"] = Bundle.main.executablePath
+environment["SHELLSTAR_OMLX_CLI"] = Bundle.main.executablePath
 environment["CLAUDE_CONFIG_DIR"] = nil
 // The pretend chat keeps the records Claude Code would keep, in this throwaway home and nowhere else.
-environment["OCL_DEMO_RECORDS"] = home.appendingPathComponent(".claude").path
+environment["SHELLSTAR_DEMO_RECORDS"] = home.appendingPathComponent(".claude").path
 environment["OMLX_BASE_PATH"] = nil
 let app = Process()
 app.executableURL = launcher
@@ -331,9 +331,9 @@ listener.cancel()
         print("\(title) is not installed.\nInstall: see oMLX's own hint")
         exit(1)
     }
-    // OCL_DEMO_CHAT names a program to run in the pretend chat's place, with the same arguments.
+    // SHELLSTAR_DEMO_CHAT names a program to run in the pretend chat's place, with the same arguments.
     // It puts anything at all into a chat's terminal, such as a measurement of the terminal itself.
-    if let program = ProcessInfo.processInfo.environment["OCL_DEMO_CHAT"], !program.isEmpty {
+    if let program = ProcessInfo.processInfo.environment["SHELLSTAR_DEMO_CHAT"], !program.isEmpty {
         var words: [UnsafeMutablePointer<CChar>?] = ([program] + arguments).map { strdup($0) }
         words.append(nil)
         execv(program, words)
@@ -346,11 +346,11 @@ listener.cancel()
 /// What the demo's oMLX lists: its name for each, what it calls it, and whether it is "installed".
 /// In a type, because the stand-in runs from the top of this file, before a plain value down here is set.
 ///
-/// With `OCL_DEMO_REAL` set the list says what is really there: a harness is installed when the
+/// With `SHELLSTAR_DEMO_REAL` set the list says what is really there: a harness is installed when the
 /// `PATH` has a program of its name, which is how oMLX looks for one. The desktop apps are never
-/// found that way. It goes with `OCL_DEMO_CHAT` and Tests/harness.sh, which starts the real ones.
+/// found that way. It goes with `SHELLSTAR_DEMO_CHAT` and Tests/harness.sh, which starts the real ones.
 enum Listed {
-    static let real = !(ProcessInfo.processInfo.environment["OCL_DEMO_REAL"] ?? "").isEmpty
+    static let real = !(ProcessInfo.processInfo.environment["SHELLSTAR_DEMO_REAL"] ?? "").isEmpty
     static func onPath(_ name: String) -> Bool {
         guard !["claude_desktop", "codex_app", "dsh"].contains(name) else { return false }
         return (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").contains {
@@ -438,7 +438,7 @@ enum Wake {
 /// complete, and puts the terminal back as it found it. `/exit`, `/fail`, `/hang` and `/long` are
 /// there to try how the window takes each ending.
 ///
-/// Where the demo names a folder for it (`OCL_DEMO_RECORDS`), it also keeps the two records the window
+/// Where the demo names a folder for it (`SHELLSTAR_DEMO_RECORDS`), it also keeps the two records the window
 /// reads about a running chat, laid out as Claude Code lays them out: the list of running sessions and
 /// the transcript, with the model, the effort and the tokens of each reply. `/model` and `/effort`
 /// change what the next reply says. Without that folder nothing is written anywhere.
@@ -452,7 +452,7 @@ enum Wake {
     /// Whether it stands in for Claude Code, which alone keeps these records and reports what it is doing.
     var claude: Bool { tool == "claude" }
     var records: URL? {
-        claude ? ProcessInfo.processInfo.environment["OCL_DEMO_RECORDS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } : nil
+        claude ? ProcessInfo.processInfo.environment["SHELLSTAR_DEMO_RECORDS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } : nil
     }
     var effort = "high"
     var transcript: [Paragraph] = []

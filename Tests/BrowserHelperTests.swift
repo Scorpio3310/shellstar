@@ -1,8 +1,8 @@
 import Foundation
 import Synchronization
 
-// The helper's checks run build/ostar-browser, as Tests/browser.sh builds it, against a stand-in for the app's
-// end of the socket that the checks start themselves. Nothing here can reach a real oStar: every run of the
+// The helper's checks run build/shellstar-browser, as Tests/browser.sh builds it, against a stand-in for the app's
+// end of the socket that the checks start themselves. Nothing here can reach a real Shellstar: every run of the
 // helper gets a HOME of its own and is told a socket in a folder of these checks.
 
 /// What the stand-in for the app does with a request.
@@ -123,7 +123,7 @@ fileprivate final class HelperFakeApp: Sendable {
     }
 }
 
-/// One run of `ostar-browser --mcp`: lines in on standard input, every line of standard output kept.
+/// One run of `shellstar-browser --mcp`: lines in on standard input, every line of standard output kept.
 fileprivate final class HelperSession {
     let process = Process()
     let output = Shared<[String]>([])
@@ -222,8 +222,8 @@ extension Tests {
     }
 
     static func browserHelper(_ temp: URL) async throws {
-        let helper = fm.currentDirectoryPath + "/build/ostar-browser"
-        guard fm.isExecutableFile(atPath: helper) else { fatalError("FAILED: build/ostar-browser is there. Tests/browser.sh builds it") }
+        let helper = fm.currentDirectoryPath + "/build/shellstar-browser"
+        guard fm.isExecutableFile(atPath: helper) else { fatalError("FAILED: build/shellstar-browser is there. Tests/browser.sh builds it") }
         // A socket's path has room for 103 bytes, and the temporary folder's is longer than that with the checks' folder
         // in it. The sockets go into a short folder of their own, which goes when the checks end, as their temp folder does.
         var template = Array("/private/tmp/osb.XXXXXX".utf8CString)
@@ -248,7 +248,7 @@ extension Tests {
             process.standardError = err
             if let folder { process.currentDirectoryURL = folder }
             let said = Shared(Data()), complained = Shared(Data()), done = Shared(0)
-            do { try process.run() } catch { fatalError("FAILED: ostar-browser starts: \(error)") }
+            do { try process.run() } catch { fatalError("FAILED: shellstar-browser starts: \(error)") }
             for (pipe, box) in [(out, said), (err, complained)] {
                 let handle = pipe.fileHandleForReading
                 Thread.detachNewThread {
@@ -256,7 +256,7 @@ extension Tests {
                     done.update { $0 += 1 }
                 }
             }
-            check(await until(.seconds(30)) { done.get() == 2 && !process.isRunning }, "ostar-browser \(words.joined(separator: " ")) ends")
+            check(await until(.seconds(30)) { done.get() == 2 && !process.isRunning }, "shellstar-browser \(words.joined(separator: " ")) ends")
             return HelperRun(status: process.terminationStatus, out: String(decoding: said.get(), as: UTF8.self),
                              err: String(decoding: complained.get(), as: UTF8.self))
         }
@@ -288,19 +288,19 @@ extension Tests {
         // MARK: Version and help
 
         let plain = await run(["--version"])
-        check(plain.status == 0 && plain.out == "ostar-browser dev (protocol \(BrowserWire.version))\n" && plain.err.isEmpty,
+        check(plain.status == 0 && plain.out == "shellstar-browser dev (protocol \(BrowserWire.version))\n" && plain.err.isEmpty,
               "A helper built on its own says it is a development copy, and the protocol it speaks")
         let bundle = short.appendingPathComponent("Fake.app/Contents")
         try fm.createDirectory(at: bundle.appendingPathComponent("Helpers"), withIntermediateDirectories: true)
-        try fm.copyItem(atPath: helper, toPath: bundle.appendingPathComponent("Helpers/ostar-browser").path)
+        try fm.copyItem(atPath: helper, toPath: bundle.appendingPathComponent("Helpers/shellstar-browser").path)
         let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": "9.8.7"], format: .xml, options: 0)
         try plist.write(to: bundle.appendingPathComponent("Info.plist"))
         try fm.createDirectory(at: short.appendingPathComponent("bin"), withIntermediateDirectories: true)
-        try fm.createSymbolicLink(atPath: short.appendingPathComponent("bin/ostar-browser").path,
-                                  withDestinationPath: bundle.appendingPathComponent("Helpers/ostar-browser").path)
-        let bundled = await run(["--version"], program: bundle.appendingPathComponent("Helpers/ostar-browser").path)
-        let linked = await run(["--version"], program: short.appendingPathComponent("bin/ostar-browser").path)
-        check(bundled.out == "ostar-browser 9.8.7 (protocol \(BrowserWire.version))\n" && linked.out == bundled.out,
+        try fm.createSymbolicLink(atPath: short.appendingPathComponent("bin/shellstar-browser").path,
+                                  withDestinationPath: bundle.appendingPathComponent("Helpers/shellstar-browser").path)
+        let bundled = await run(["--version"], program: bundle.appendingPathComponent("Helpers/shellstar-browser").path)
+        let linked = await run(["--version"], program: short.appendingPathComponent("bin/shellstar-browser").path)
+        check(bundled.out == "shellstar-browser 9.8.7 (protocol \(BrowserWire.version))\n" && linked.out == bundled.out,
               "Inside an app the helper has the app's version, also when it is started through a link")
 
         let help = await run(["help"]), dashed = await run(["--help"]), brief = await run(["-h"])
@@ -316,19 +316,19 @@ extension Tests {
         }
         check(help.status == 0 && help.err.isEmpty && dashed.out == help.out && brief.out == help.out && described
               && ["--json", "--socket <path>", "--mcp", "--version", BrowserWire.socketVariable, "Exit status",
-                  "  ostar-browser --browser <url> [--socket <path>]\n", "$" + BrowserWiring.fallbackVariable].allSatisfy(help.out.contains),
+                  "  shellstar-browser --browser <url> [--socket <path>]\n", "$" + BrowserWiring.fallbackVariable].allSatisfy(help.out.contains),
               "help, --help and -h print every command with its words and summary, the options, and --browser with its fallback")
         check(["  fill <ref> <text>\n", "  snapshot [scope] [--all] [--amount n]\n", "  wait [text] [--ref <ref>] [--url <url>] [--timeout n]\n",
                "  status\n", "  click [ref] [--x n] [--y n]\n", "  resize [device] [--width n] [--height n]\n"].allSatisfy(help.out.contains),
               "Usage lines come from the table: required words in angle brackets, optional ones in square brackets, then the options")
         let fillHelp = await run(["help", "fill"]), fillDashed = await run(["fill", "--help"])
-        check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: ostar-browser fill <ref> <text>\n\nReplace a field's text.\n")
+        check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: shellstar-browser fill <ref> <text>\n\nReplace a field's text.\n")
               && fillHelp.out.contains("--ref <ref>") && fillHelp.out.contains("field ref (required, or the first word)")
               && fillHelp.out.contains("browser_fill") && fillDashed.out == fillHelp.out,
               "help fill and fill --help describe one command and its options")
         let resizeHelp = await run(["help", "resize"]), resizeTool = BrowserTool.all.first { $0.command == .resize }
         check(resizeHelp.status == 0 && resizeTool != nil
-              && resizeHelp.out.hasPrefix("Usage: ostar-browser resize [device] [--width n] [--height n]\n\n\(resizeTool?.summary ?? "-")\n")
+              && resizeHelp.out.hasPrefix("Usage: shellstar-browser resize [device] [--width n] [--height n]\n\n\(resizeTool?.summary ?? "-")\n")
               && ["--device <device>", "(or the first word)", "--width n", "--height n", "CSS pixels", "browser_resize"].allSatisfy(resizeHelp.out.contains),
               "help resize names the devices, the width and height in CSS pixels, and the MCP tool")
         let bare = await run([])
@@ -345,7 +345,7 @@ extension Tests {
             (["status", "--ref", "e3"], "status takes no options."),
             (["scroll", "down", "3"], "scroll takes 1 word (direction), not 2."),
             (["back", "now"], "back takes no words, not 1."),
-            (["--bogus", "snapshot"], "--bogus is not an option of ostar-browser"),
+            (["--bogus", "snapshot"], "--bogus is not an option of shellstar-browser"),
             (["snapshot", "--amount", "1", "--amount", "2"], "--amount is given twice."),
             (["snapshot", "--socket"], "--socket needs a value."),
             (["--mcp", "snapshot"], "--mcp takes no command"),
@@ -356,9 +356,9 @@ extension Tests {
             (["resize", "390", "700"], "resize takes 1 word (device), not 2."),
         ] {
             let result = await run(["--socket", socket] + words)
-            check(result.status == 2 && result.out.isEmpty && result.err.hasPrefix("ostar-browser: ") && result.err.contains(says)
-                  && (result.err.contains("Usage: ostar-browser ") || result.err.contains("ostar-browser help")),
-                  "ostar-browser \(words.joined(separator: " ")) is a usage error: \(says)")
+            check(result.status == 2 && result.out.isEmpty && result.err.hasPrefix("shellstar-browser: ") && result.err.contains(says)
+                  && (result.err.contains("Usage: shellstar-browser ") || result.err.contains("shellstar-browser help")),
+                  "shellstar-browser \(words.joined(separator: " ")) is a usage error: \(says)")
         }
         check(app.count == before, "A command line that cannot be read sends nothing to the app")
 
@@ -366,9 +366,9 @@ extension Tests {
 
         let (snapshot, snapshotAsked) = await ask(["snapshot"])
         check(snapshot.status == 0 && snapshot.out == "did snapshot\n" && snapshot.err.isEmpty && snapshotAsked?.command == .snapshot
-              && snapshotAsked?.arguments == BrowserArguments() && snapshotAsked?.client == "ostar-browser"
+              && snapshotAsked?.arguments == BrowserArguments() && snapshotAsked?.client == "shellstar-browser"
               && snapshotAsked?.version == BrowserWire.version && snapshotAsked?.id == 1,
-              "snapshot sends one request of this protocol's version, from ostar-browser, and prints the reply's text")
+              "snapshot sends one request of this protocol's version, from shellstar-browser, and prints the reply's text")
         let raw = app.lines.withLock { $0.last } ?? ""
         check(!raw.contains("\n") && raw.contains(#""command":"snapshot""#), "The request is one line of JSON")
         for (words, expected) in [
@@ -403,7 +403,7 @@ extension Tests {
             let (result, asked) = await ask(words)
             let command = BrowserCommand(rawValue: words[0].replacingOccurrences(of: BrowserWire.toolPrefix, with: ""))
             check(result.status == 0 && asked?.arguments == expected && command != nil && asked?.command == command,
-                  "ostar-browser \(words.joined(separator: " ")) asks for \(words[0]) with the words in their places")
+                  "shellstar-browser \(words.joined(separator: " ")) asks for \(words[0]) with the words in their places")
         }
         let front = await run(["--socket", socket, "--json", "status"])
         let frontAsked = app.last
@@ -411,21 +411,21 @@ extension Tests {
         check(front.status == 0 && frontAsked?.command == .status && frontReply == .success(1, "did status"),
               "--socket and --json may come before the command, and --json prints the reply as JSON")
 
-        // Where the socket is when no --socket says it: the chat's variable, else oStar's settings folder.
+        // Where the socket is when no --socket says it: the chat's variable, else Shellstar's settings folder.
         let config = short.appendingPathComponent("config"), elsewhere = short.appendingPathComponent("home")
         try fm.createDirectory(at: config, withIntermediateDirectories: true)
-        try fm.createDirectory(at: elsewhere.appendingPathComponent(".config/ostar"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: elsewhere.appendingPathComponent(".config/shellstar"), withIntermediateDirectories: true)
         let configured = try HelperFakeApp(path: config.appendingPathComponent(BrowserWire.socketName).path)
-        let homed = try HelperFakeApp(path: elsewhere.appendingPathComponent(".config/ostar/" + BrowserWire.socketName).path)
+        let homed = try HelperFakeApp(path: elsewhere.appendingPathComponent(".config/shellstar/" + BrowserWire.socketName).path)
         defer { configured.stop(); homed.stop() }
-        let byVariable = await run(["status"], [BrowserWire.socketVariable: socket, "OCL_CONFIG_DIR": config.path])
-        let byConfig = await run(["status"], ["OCL_CONFIG_DIR": config.path, "HOME": elsewhere.path])
+        let byVariable = await run(["status"], [BrowserWire.socketVariable: socket, "SHELLSTAR_CONFIG_DIR": config.path])
+        let byConfig = await run(["status"], ["SHELLSTAR_CONFIG_DIR": config.path, "HOME": elsewhere.path])
         let byHome = await run(["status"], ["HOME": elsewhere.path])
         let byOption = await run(["status", "--socket", socket], [BrowserWire.socketVariable: short.appendingPathComponent("none.sock").path])
         let relative = await run(["status", "--socket", "app.sock"], in: short)
         check(byVariable.status == 0 && byConfig.status == 0 && byHome.status == 0 && byOption.status == 0 && relative.status == 0
               && configured.count == 1 && homed.count == 1 && app.requests.withLock { $0.suffix(3).allSatisfy { $0.command == .status } },
-              "The socket is --socket (relative to the folder the helper runs in), else \(BrowserWire.socketVariable), else browser.sock in OCL_CONFIG_DIR, else in ~/.config/ostar")
+              "The socket is --socket (relative to the folder the helper runs in), else \(BrowserWire.socketVariable), else browser.sock in SHELLSTAR_CONFIG_DIR, else in ~/.config/shellstar")
 
         // A path longer than a socket address holds, through a link to the folder the stand-in listens in.
         let deep = short.appendingPathComponent(String(repeating: "a", count: 60)), through = deep.appendingPathComponent(String(repeating: "b", count: 60))
@@ -463,7 +463,7 @@ extension Tests {
         let nowhere = short.appendingPathComponent("nothing.sock").path
         let missing = await run(["--socket", nowhere, "status"])
         check(missing.status == 1 && missing.out.isEmpty && missing.err.contains(LinkSentence.unreachable),
-              "With no app at the socket the command exits 1 and says the browser works in chats started from oStar's window")
+              "With no app at the socket the command exits 1 and says the browser works in chats started from Shellstar's window")
         let missingJSON = await run(["--socket", nowhere, "status", "--json"])
         let missingReply = try? JSONDecoder().decode(BrowserReply.self, from: Data(missingJSON.out.utf8))
         check(missingJSON.status == 1 && missingReply?.ok == false && missingReply?.text == LinkSentence.unreachable, "--json says so as a reply too")
@@ -524,11 +524,11 @@ extension Tests {
             guard let text = try? String(contentsOf: record, encoding: .utf8) else { return nil }
             return Array(text.components(separatedBy: "\n").dropLast())
         }
-        /// What the recorder writes for these words. ostar-browser takes its own fallback out of what the fallback inherits.
+        /// What the recorder writes for these words. shellstar-browser takes its own fallback out of what the fallback inherits.
         func ran(_ words: [String], inherited: String = "unset") -> [String] {
             words.map { "word:" + $0 } + ["fallback:" + inherited, "cwd:" + spaced.path]
         }
-        /// `ostar-browser --socket <socket> --browser <words>`, or the words given to another program, in the folder with a space.
+        /// `shellstar-browser --socket <socket> --browser <words>`, or the words given to another program, in the folder with a space.
         func browse(_ words: [String], _ extra: [String: String] = [:], program: String? = nil, socket other: String? = nil)
             async -> (run: HelperRun, asked: BrowserRequest?, recorded: [String]?) {
             try? fm.removeItem(at: record)
@@ -576,7 +576,7 @@ extension Tests {
         check(unanswered.status == 7 && unanswered.out.isEmpty && unansweredWrote == ran(["http://localhost:5173/"]), "With no app at the socket, the fallback opens the page")
         let (homeless, _, homelessWrote) = await browse(["--browser", "http://localhost:5173/"], [BrowserWire.socketVariable: ""], program: helper)
         check(homeless.status == 7 && homelessWrote == ran(["http://localhost:5173/"]),
-              "Without --socket or \(BrowserWire.socketVariable), and no oStar in the settings folder, the fallback opens the page")
+              "Without --socket or \(BrowserWire.socketVariable), and no Shellstar in the settings folder, the fallback opens the page")
         app.respond { _ in .reply(.failure(0, .blocked, "No.")) }
         let (far, farAsked, farWrote) = await browse(["http://localhost:5173/"], socket: through.appendingPathComponent("app.sock").path)
         check(far.status == 7 && farAsked != nil && farWrote == ran(["http://localhost:5173/"]),
@@ -620,10 +620,10 @@ extension Tests {
         ] {
             let (result, asked, wrote) = await browse(words)
             check(result.status == 2 && result.out.isEmpty && result.err.contains(says) && asked == nil && wrote == nil,
-                  "ostar-browser --browser \(words.joined(separator: " ")) is a usage error: \(says)")
+                  "shellstar-browser --browser \(words.joined(separator: " ")) is a usage error: \(says)")
         }
 
-        // MARK: BrowserOpen/ostar-open.js, what BROWSER is in a chat
+        // MARK: BrowserOpen/shellstar-open.js, what BROWSER is in a chat
 
         let opener = fm.currentDirectoryPath + "/" + BrowserWiring.opener
         let openerText = (try? String(contentsOfFile: opener, encoding: .utf8)) ?? ""
@@ -639,7 +639,7 @@ extension Tests {
         let (shellFar, shellFarAsked, shellFarWrote) = await browse(["https://example.com/"], [helperVariable: helper], program: opener)
         check(shellLocal.status == 0 && shellAsked?.client == BrowserWire.openerClient && shellAsked?.arguments == BrowserArguments(url: "http://localhost:5173/")
               && shellLocalWrote == nil && shellFar.status == 7 && shellFarAsked == nil && shellFarWrote == ran(["https://example.com/"]),
-              "Through ostar-browser, the shell script opens a local page beside the chat and another one with the fallback")
+              "Through shellstar-browser, the shell script opens a local page beside the chat and another one with the fallback")
         check(!fm.fileExists(atPath: pwned.path), "The shell script does not read the address as shell words either")
 
         // Node only where this Mac already has it: nothing is installed for the checks.
@@ -654,7 +654,7 @@ extension Tests {
             check(nodeLocal.status == 0 && nodeLocal.err.isEmpty && nodeAsked?.client == BrowserWire.openerClient
                   && nodeAsked?.arguments == BrowserArguments(url: "http://127.0.0.1:5173/") && nodeLocalWrote == nil
                   && nodeFar.status == 7 && nodeFarAsked == nil && nodeFarWrote == ran(["https://example.com/"]),
-                  "Through ostar-browser, the Node script opens a local page beside the chat and another one with the fallback")
+                  "Through shellstar-browser, the Node script opens a local page beside the chat and another one with the fallback")
             check(!fm.fileExists(atPath: pwned.path), "The Node script runs no shell")
         } else {
             print("NOTE  node is not on PATH: the Node form of \(BrowserWiring.opener) is not checked here")
@@ -669,7 +669,7 @@ extension Tests {
         check(await until { session.answer("1") != nil }, "The server answers initialize")
         let initialized = session.answer("1")?["result"] as? [String: Any]
         let info = initialized?["serverInfo"] as? [String: Any]
-        check(initialized?["protocolVersion"] as? String == "2025-06-18" && info?["name"] as? String == "ostar-browser"
+        check(initialized?["protocolVersion"] as? String == "2025-06-18" && info?["name"] as? String == "shellstar-browser"
               && info?["version"] as? String == "dev" && (initialized?["capabilities"] as? [String: Any])?["tools"] is [String: Any]
               && (initialized?["instructions"] as? String)?.contains("browser_snapshot") == true
               && session.answer("1")?["jsonrpc"] as? String == "2.0",
@@ -915,5 +915,5 @@ extension Tests {
 
 /// The words the helper uses when the app is not there, as the spec has them.
 fileprivate enum LinkSentence {
-    static let unreachable = "oStar's browser is not reachable. It works in chats started from oStar's window."
+    static let unreachable = "Shellstar's browser is not reachable. It works in chats started from Shellstar's window."
 }

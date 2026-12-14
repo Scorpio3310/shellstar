@@ -10,8 +10,8 @@ terminal_kit
 mkdir -p build
 if [[ -d Helper ]]; then
     swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-        Helper/*.swift Sources/BrowserProtocol.swift -o build/ostar-browser
+        Helper/*.swift Sources/BrowserProtocol.swift -o build/shellstar-browser
 fi
 swiftc -D TESTING -swift-version 6 -parse-as-library -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/Browser*.swift -o build/BrowserTests
-OCL_TEST_ONLY=browser ./build/BrowserTests
+SHELLSTAR_TEST_ONLY=browser ./build/BrowserTests

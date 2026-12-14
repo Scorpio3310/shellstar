@@ -14,7 +14,7 @@ swiftc -D TESTING -swift-version 6 -parse-as-library -target "$target" -module-c
 swiftc -swift-version 6 -O -module-cache-path "$CLANG_MODULE_CACHE_PATH" Tests/Demo.swift -o build/Demo
 # The browser's checks run the helper on its own, outside the app, with this same line as Tests/browser.sh.
 swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    Helper/*.swift Sources/BrowserProtocol.swift -o build/ostar-browser
+    Helper/*.swift Sources/BrowserProtocol.swift -o build/shellstar-browser
 ./build/SwiftTests
 /usr/bin/python3 -u Tests/terminal.py
 if [[ "${1:-}" = --render ]]; then

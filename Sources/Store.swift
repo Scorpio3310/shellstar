@@ -7,7 +7,7 @@ let home = env["HOME"] ?? NSHomeDirectory()
 let homeURL = URL(fileURLWithPath: home, isDirectory: true)
 /// Info.plist is the one place the version is written. Test binaries run outside a bundle.
 let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
-let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "oStar"
+let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "Shellstar"
 
 func printable(_ text: String) -> Bool {
     !text.isEmpty && text.rangeOfCharacter(from: .controlCharacters) == nil
@@ -57,39 +57,6 @@ struct Project: Identifiable, Equatable {
     var name: String { path == home ? "~" : URL(fileURLWithPath: path).lastPathComponent }
 }
 
-/// Before 0.5 the app was Claude oMLX. What that app kept is taken over once, as a copy: the old app,
-/// where it is still installed, goes on with what it had.
-enum Formerly {
-    static let folder = ".config/omlx-claude-launcher"
-    static let domain = "io.github.scorpio3310.claude-omlx"
-    /// The preferences that mean the same now, under their old and their new name.
-    static let renamed = [("launcherAppearance", "launcherAppearance"), ("ClaudeOMLXMadeRoomForChats", "madeRoomForChats"),
-                          ("NSWindow Frame ClaudeOMLXWindow4", "NSWindow Frame oStarWindow"),
-                          ("NSStatusItem Preferred Position ClaudeOMLXMenuBarItem", "NSStatusItem Preferred Position oStarMenuBarItem")]
-
-    /// The preferences to take over, under their new names: those the old app had and this one has
-    /// not set. What the owner has chosen since stays.
-    static func preferences(from old: [String: Any]?, unset: (String) -> Bool) -> [String: Any] {
-        var taken: [String: Any] = [:]
-        for (before, now) in renamed where unset(now) { taken[now] = old?[before] }
-        return taken
-    }
-
-    /// Copies the old settings folder when there is no new one yet. The copy is made beside the new
-    /// name and moved into place whole, so that nobody reads half of it.
-    static func adopt(folder old: URL, as new: URL) {
-        guard !fm.fileExists(atPath: new.path), fm.fileExists(atPath: old.path) else { return }
-        let draft = new.deletingLastPathComponent().appendingPathComponent(".\(new.lastPathComponent).\(getpid())")
-        try? fm.removeItem(at: draft)
-        do {
-            try fm.copyItem(at: old, to: draft)
-            try fm.moveItem(at: draft, to: new)
-        } catch {
-            try? fm.removeItem(at: draft)
-        }
-    }
-}
-
 /// What is kept of a chat that was open in the window, so that the next start can offer it again:
 /// where it ran, with what, and which conversation it was when its harness says.
 struct KeptChat: Codable, Equatable, Sendable {
@@ -133,12 +100,9 @@ struct Store {
     /// How long a change waits for the lock that the Terminal menu's helper also takes.
     let patience: Duration
     init(_ url: URL? = nil, patience: Duration = .seconds(2)) {
-        if let named = url ?? env["OCL_CONFIG_DIR"].map({ URL(fileURLWithPath: $0) }) {
-            dir = named
-        } else {
-            dir = homeURL.appendingPathComponent(".config/ostar")
-            Formerly.adopt(folder: homeURL.appendingPathComponent(Formerly.folder), as: dir)
-        }
+        // An empty SHELLSTAR_CONFIG_DIR means the usual folder, as it does to the Terminal menu and the browser's helper.
+        dir = url ?? env["SHELLSTAR_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            ?? homeURL.appendingPathComponent(".config/shellstar")
         self.patience = patience
     }
     func file(_ name: String) -> URL { dir.appendingPathComponent(name) }

@@ -35,8 +35,6 @@ enum Appearance: String, CaseIterable {
     }
     static let key = "launcherAppearance"
     static var current: Appearance {
-        let defaults = UserDefaults.standard
-        let previous = defaults.persistentDomain(forName: "local.omlx-claude-launcher.preview.glass")
-        return Appearance(rawValue: defaults.string(forKey: key) ?? previous?[key] as? String ?? "") ?? .system
+        Appearance(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .system
     }
 }

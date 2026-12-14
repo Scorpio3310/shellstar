@@ -203,7 +203,7 @@ extension Tests {
 
         page.requests = BrowserTraffic.Taken(watching: false)
         reply = await bench.send(.network)
-        check(reply.ok && reply.text.contains("does not tell oStar about a page's requests") && reply.text.contains("browser_console"),
+        check(reply.ok && reply.text.contains("does not tell Shellstar about a page's requests") && reply.text.contains("browser_console"),
               "Where WebKit does not report requests, network says so and points to the console")
         let tool = BrowserTool.all.first { $0.command == .network }
         check(tool?.parameters.map(\.name) == ["failed", "url", "all"] && tool?.positional == ["url"] && !BrowserHub.changing.contains(.network),

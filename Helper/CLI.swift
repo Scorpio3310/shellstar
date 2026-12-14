@@ -1,6 +1,6 @@
 import Foundation
 
-/// `ostar-browser <command> [words…] [--name value…]`: one request, its reply on standard output, a failure on
+/// `shellstar-browser <command> [words…] [--name value…]`: one request, its reply on standard output, a failure on
 /// standard error. Exit status 0 when done, 1 when it failed, 2 when the command line could not be read.
 enum CLI {
     struct Usage: Error {
@@ -66,7 +66,7 @@ enum CLI {
                 }
             default:
                 guard let tool = command.flatMap(BrowserTool.named) else {
-                    if command == nil { throw Usage(words: "--\(name) is not an option of ostar-browser. Options of a command go after the command.") }
+                    if command == nil { throw Usage(words: "--\(name) is not an option of shellstar-browser. Options of a command go after the command.") }
                     continue
                 }
                 guard let parameter = tool.parameter(name) else {
@@ -162,11 +162,11 @@ enum CLI {
         do {
             plan = try parse(words)
         } catch {
-            var text = "ostar-browser: \(error.words)\n"
+            var text = "shellstar-browser: \(error.words)\n"
             if let tool = error.tool {
-                text += "Usage: ostar-browser \(tool.usage)\n"
+                text += "Usage: shellstar-browser \(tool.usage)\n"
             } else {
-                text += "Run ostar-browser help to see the commands.\n"
+                text += "Run shellstar-browser help to see the commands.\n"
             }
             standardError(text)
             return 2
@@ -198,7 +198,7 @@ enum CLI {
         case .success(let answer):
             reply = answer
         case .failure(let failure):
-            if let detail = failure.detail { standardError("ostar-browser: \(detail)\n") }
+            if let detail = failure.detail { standardError("shellstar-browser: \(detail)\n") }
             reply = .failure(1, .failed, failure.text)
         }
         if json {
@@ -219,7 +219,7 @@ enum CLI {
     /// The help text, from the same table as the MCP tools.
     static func help(_ command: BrowserCommand?) -> String {
         if let command, let tool = BrowserTool.all.first(where: { $0.command == command }) {
-            var text = "Usage: ostar-browser \(tool.usage)\n\n\(tool.summary)\n"
+            var text = "Usage: shellstar-browser \(tool.usage)\n\n\(tool.summary)\n"
             if !tool.parameters.isEmpty {
                 let rows = tool.parameters.map { parameter -> (String, String) in
                     let option = parameter.type == "boolean" ? "--\(parameter.name)" : "--\(parameter.name) \(BrowserTool.placeholder(parameter))"
@@ -237,14 +237,14 @@ enum CLI {
             return text
         }
         var text = """
-        ostar-browser \(HelperInfo.version): the browser pane beside a chat in oStar, for the chat's agent.
+        shellstar-browser \(HelperInfo.version): the browser pane beside a chat in Shellstar, for the chat's agent.
 
         Usage:
-          ostar-browser <command> [words…] [--option value…] [--json] [--socket <path>]
-          ostar-browser help [<command>]
-          ostar-browser --mcp [--socket <path>]
+          shellstar-browser <command> [words…] [--option value…] [--json] [--socket <path>]
+          shellstar-browser help [<command>]
+          shellstar-browser --mcp [--socket <path>]
               A stdio MCP server with the same commands as tools named browser_<command>.
-          ostar-browser --browser <url> [--socket <path>]
+          shellstar-browser --browser <url> [--socket <path>]
               Opens a page on this Mac beside the chat, for programs that open a web browser ($BROWSER).
               Any other page goes to $\(Opener.fallbackVariable), else to open.
 
@@ -258,7 +258,7 @@ enum CLI {
 
         Options:
           --json            Print the reply as JSON.
-          --socket <path>   oStar's socket. Without it: $\(BrowserWire.socketVariable), else \(BrowserWire.socketName) in oStar's settings folder.
+          --socket <path>   Shellstar's socket. Without it: $\(BrowserWire.socketVariable), else \(BrowserWire.socketName) in Shellstar's settings folder.
           --version         Print the version.
 
         Refs such as e12 come from the latest snapshot or find. Put text with spaces in quotes.
@@ -268,7 +268,7 @@ enum CLI {
         return text
     }
 
-    // A reader that has gone, as `ostar-browser help | head -1` leaves it, is no reason to crash.
+    // A reader that has gone, as `shellstar-browser help | head -1` leaves it, is no reason to crash.
     static func standardOutput(_ text: String) {
         try? FileHandle.standardOutput.write(contentsOf: Data(text.utf8))
     }

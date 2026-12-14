@@ -2,8 +2,8 @@ import Foundation
 
 /// The helper's own name and version.
 enum HelperInfo {
-    static let name = "ostar-browser"
-    /// The version of the app this helper is inside (`oStar.app/Contents/Helpers/ostar-browser` reads
+    static let name = "shellstar-browser"
+    /// The version of the app this helper is inside (`Shellstar.app/Contents/Helpers/shellstar-browser` reads
     /// `Contents/Info.plist`), or "dev" for a copy built on its own.
     static let version: String = version(executable: executablePath())
 
@@ -47,16 +47,16 @@ enum LinkFailure: Error, Equatable, Sendable {
     case tooLong
     case cancelled
 
-    static let unreachableText = "oStar's browser is not reachable. It works in chats started from oStar's window."
+    static let unreachableText = "Shellstar's browser is not reachable. It works in chats started from Shellstar's window."
 
     /// Words for the model, which acts on them.
     var text: String {
         switch self {
         case .unreachable: Self.unreachableText
-        case .foreign: "The browser's socket belongs to another user, so ostar-browser does not use it."
-        case .dropped: "oStar's browser closed the connection before it answered. Try again; if it keeps failing, ask the person."
-        case .timedOut(let seconds): "oStar's browser did not answer within \(Int(seconds)) seconds."
-        case .unreadable: "oStar's browser answered in a way this helper cannot read. The app and ostar-browser may be of different versions: start the chat again from oStar."
+        case .foreign: "The browser's socket belongs to another user, so shellstar-browser does not use it."
+        case .dropped: "Shellstar's browser closed the connection before it answered. Try again; if it keeps failing, ask the person."
+        case .timedOut(let seconds): "Shellstar's browser did not answer within \(Int(seconds)) seconds."
+        case .unreadable: "Shellstar's browser answered in a way this helper cannot read. The app and shellstar-browser may be of different versions: start the chat again from Shellstar."
         case .tooLong: "The request is too long to send. Send less text at a time."
         case .cancelled: "Cancelled."
         }
@@ -84,7 +84,7 @@ struct BrowserLink: Sendable {
         self.socket = socket
     }
 
-    /// `--socket`, else `OSTAR_BROWSER_SOCKET`, else `browser.sock` in oStar's settings folder.
+    /// `--socket`, else `SHELLSTAR_BROWSER_SOCKET`, else `browser.sock` in Shellstar's settings folder.
     static func socketPath(option: String?, environment: [String: String], directory: String) -> String {
         func absolute(_ path: String) -> String {
             let expanded = (path as NSString).expandingTildeInPath
@@ -94,11 +94,11 @@ struct BrowserLink: Sendable {
         if let option, !option.isEmpty { return absolute(option) }
         if let named = environment[BrowserWire.socketVariable], !named.isEmpty { return absolute(named) }
         let folder: String
-        if let config = environment["OCL_CONFIG_DIR"], !config.isEmpty {
+        if let config = environment["SHELLSTAR_CONFIG_DIR"], !config.isEmpty {
             folder = config
         } else {
             let home = environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
-            folder = home + "/.config/ostar"
+            folder = home + "/.config/shellstar"
         }
         return absolute(folder + "/" + BrowserWire.socketName)
     }

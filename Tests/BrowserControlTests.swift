@@ -548,11 +548,11 @@ private final class ControlStream: @unchecked Sendable {
     var pid: pid_t { process.processIdentifier }
 
     init(socket: URL, depth: Int) throws {
-        var script = #"/usr/bin/nc -U "$OSTAR_CHECK_SOCKET"; :"#
+        var script = #"/usr/bin/nc -U "$SHELLSTAR_CHECK_SOCKET"; :"#
         for _ in 1 ..< depth { script = "/bin/sh -c '\(script)'; :" }
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", script]
-        process.environment = ["PATH": "/usr/bin:/bin", "OSTAR_CHECK_SOCKET": socket.path]
+        process.environment = ["PATH": "/usr/bin:/bin", "SHELLSTAR_CHECK_SOCKET": socket.path]
         process.standardInput = pipes.input
         process.standardOutput = pipes.output
         process.standardError = FileHandle.nullDevice

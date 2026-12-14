@@ -30,10 +30,10 @@
           ],
           "glass" : true,
           "hidden" : false,
-          "image-name" : "oStar Mark.svg",
-          "name" : "oStar Mark",
+          "image-name" : "Shellstar Mark.svg",
+          "name" : "Shellstar Mark",
           "position" : {
-            "scale" : 1.25,
+            "scale" : 1.3,
             "translation-in-points" : [
               0,
               0

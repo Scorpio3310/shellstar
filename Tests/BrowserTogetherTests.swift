@@ -6,8 +6,8 @@ import Foundation
 // for the others; these find what only shows when the real ones meet.
 extension Tests {
     static func browserTogether(_ temp: URL) async throws {
-        let helper = fm.currentDirectoryPath + "/build/ostar-browser"
-        guard fm.isExecutableFile(atPath: helper) else { fatalError("FAILED: build/ostar-browser is there. Tests/browser.sh builds it") }
+        let helper = fm.currentDirectoryPath + "/build/shellstar-browser"
+        guard fm.isExecutableFile(atPath: helper) else { fatalError("FAILED: build/shellstar-browser is there. Tests/browser.sh builds it") }
         var template = Array("/private/tmp/ost.XXXXXX".utf8CString)
         guard let made = mkdtemp(&template) else { fatalError("FAILED: a short folder for the socket") }
         let short = URL(fileURLWithPath: String(cString: made))

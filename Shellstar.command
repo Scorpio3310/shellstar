@@ -1,48 +1,39 @@
 #!/bin/bash
 #
-#  oStar — project launcher
+#  Shellstar — project launcher
 #
 #  Double-click to pick a project folder and start a coding harness in it
 #  on oMLX's local models: Claude Code, Codex, OpenCode… Remembers recent and
 #  pinned folders, and drops you into a shell there whenever you want one.
 #
 #  Usage
-#    oStar.command              open the launcher
-#    oStar.command <folder>     launch straight into <folder>
-#    oStar.command --last       reopen the most recent folder
-#    oStar.command --help       show this help
+#    Shellstar.command              open the launcher
+#    Shellstar.command <folder>     launch straight into <folder>
+#    Shellstar.command --last       reopen the most recent folder
+#    Shellstar.command --help       show this help
 #
-#  Settings: ~/.config/ostar/config   (press ? in the launcher)
+#  Settings: ~/.config/shellstar/config   (press ? in the launcher)
 #  Uses macOS bash 3.2 and the shared Launcher executable from build-app.sh.
 
 shopt -s extglob
 
-VERSION="0.6.1"
-APP_TITLE="oStar"
+VERSION="1.0.0"
+APP_TITLE="Shellstar"
 
 # ── paths ───────────────────────────────────────────────────────────────────
-CONFIG_DIR="${OCL_CONFIG_DIR:-$HOME/.config/ostar}"
+CONFIG_DIR="${SHELLSTAR_CONFIG_DIR:-$HOME/.config/shellstar}"
 CONFIG_FILE="$CONFIG_DIR/config"
 RECENTS_FILE="$CONFIG_DIR/recent-folders"
 PINS_FILE="$CONFIG_DIR/pinned-folders"
 MODELS_FILE="$CONFIG_DIR/project-models.json"
 STATE_LOCK="$CONFIG_DIR/state.lock"
-# Before 0.5 this was Claude oMLX, with its settings in another folder. They are copied once, whole,
-# and the old folder stays as it is. The app does the same when it is the first to start.
-LEGACY_DIR="$HOME/.config/omlx-claude-launcher"
-if [ -z "${OCL_CONFIG_DIR:-}" ] && [ ! -e "$CONFIG_DIR" ] && [ -d "$LEGACY_DIR" ]; then
-  if cp -Rp "$LEGACY_DIR" "$CONFIG_DIR.$$" 2>/dev/null && [ ! -e "$CONFIG_DIR" ]; then
-    mv "$CONFIG_DIR.$$" "$CONFIG_DIR" 2>/dev/null
-  fi
-  rm -rf "$CONFIG_DIR.$$"
-fi
 START_DIR=$PWD   # a relative folder argument means "from where I ran this", not from home
 SELF=$0
-# Started through a symlink (say ~/bin/ostar): the helper sits next to the real file.
+# Started through a symlink (say ~/bin/shellstar): the helper sits next to the real file.
 if [ -L "$SELF" ]; then SELF=$(realpath "$SELF" 2>/dev/null) || SELF=$0; fi
 HERE="$(cd "$(dirname "$SELF")" && pwd)"
 APP_DIR="$(cd "$HERE/../.." && pwd)"
-if [ ! -x "$APP_DIR/Contents/MacOS/Launcher" ]; then APP_DIR="$HERE/build/oStar-$VERSION.app"; fi
+if [ ! -x "$APP_DIR/Contents/MacOS/Launcher" ]; then APP_DIR="$HERE/build/Shellstar-$VERSION.app"; fi
 HELPER="$APP_DIR/Contents/MacOS/Launcher"
 LEGACY_MODEL=""
 SAVED_PATHS=(); SAVED_IDS=()
@@ -93,12 +84,12 @@ LAST_RM_P=""; LAST_RM_T=0; LAST_RM_I=0
 FIRST_DRAW=1
 
 BANNER=(
-"         ███████╗████████╗ █████╗ ██████╗ "
-"         ██╔════╝╚══██╔══╝██╔══██╗██╔══██╗"
-" ██████╗ ███████╗   ██║   ███████║██████╔╝"
-"██╔═══██╗╚════██║   ██║   ██╔══██║██╔══██╗"
-"╚██████╔╝███████║   ██║   ██║  ██║██║  ██║"
-" ╚═════╝ ╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝"
+"███████╗██╗  ██╗███████╗██╗     ██╗     ███████╗████████╗ █████╗ ██████╗ "
+"██╔════╝██║  ██║██╔════╝██║     ██║     ██╔════╝╚══██╔══╝██╔══██╗██╔══██╗"
+"███████╗███████║█████╗  ██║     ██║     ███████╗   ██║   ███████║██████╔╝"
+"╚════██║██╔══██║██╔══╝  ██║     ██║     ╚════██║   ██║   ██╔══██║██╔══██╗"
+"███████║██║  ██║███████╗███████╗███████╗███████║   ██║   ██║  ██║██║  ██║"
+"╚══════╝╚═╝  ╚═╝╚══════╝╚══════╝╚══════╝╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝"
 )
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -207,7 +198,7 @@ init_config() {
     IFS= read -r OMLX_BASE_PATH < "$HOME/Library/Application Support/oMLX/base-path" || :
     if [ -n "$OMLX_BASE_PATH" ]; then export OMLX_BASE_PATH; fi
   fi
-  [ -n "${OCL_OMLX_CLI:-}" ] && OMLX_CLI=$OCL_OMLX_CLI
+  [ -n "${SHELLSTAR_OMLX_CLI:-}" ] && OMLX_CLI=$SHELLSTAR_OMLX_CLI
   [ -n "$PROJECT_ROOTS" ] || PROJECT_ROOTS=$HOME
   case $MAX_RECENTS in ''|*[!0-9]*) MAX_RECENTS=15 ;; esac
   case $MIN_SESSION in ''|*[!0-9]*) MIN_SESSION=10 ;; esac
@@ -594,31 +585,31 @@ launch_words() {  # DIR TOOL → PRE_WORDS POST_WORDS
 }
 
 # The app's words for the harness that let it use the chat's browser, one a line, as they go after "--".
-# Like OCL_EMBEDDED they are the app's word to this script, which the tool has no use for. A line that
+# Like SHELLSTAR_EMBEDDED they are the app's word to this script, which the tool has no use for. A line that
 # could stand for something else, or for two words, is no word of the app's: then none of them is taken.
 browser_words() {  # → BROWSER_WORDS
   local line
   BROWSER_WORDS=()
-  if ((EMBEDDED)) && [ -n "${OSTAR_BROWSER_WORDS:-}" ]; then
+  if ((EMBEDDED)) && [ -n "${SHELLSTAR_BROWSER_WORDS:-}" ]; then
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       if [[ $line == *[[:cntrl:]]* ]]; then BROWSER_WORDS=(); break; fi
       BROWSER_WORDS+=("$line")
-    done <<< "$OSTAR_BROWSER_WORDS"
+    done <<< "$SHELLSTAR_BROWSER_WORDS"
   fi
-  unset OSTAR_BROWSER_WORDS
+  unset SHELLSTAR_BROWSER_WORDS
 }
 
 # The app's BROWSER for the chat, which opens pages on this Mac beside it. The person's shell files ran after the
 # app set it, and may have set a BROWSER of their own: theirs is then where every other page goes.
 browser_opener() {
-  if ((EMBEDDED)) && [ -n "${OSTAR_BROWSER_OPENER:-}" ] && [[ $OSTAR_BROWSER_OPENER != *[[:space:][:cntrl:]]* ]]; then
-    if [ -n "${BROWSER:-}" ] && [ "$BROWSER" != "$OSTAR_BROWSER_OPENER" ] && [[ $BROWSER != */BrowserOpen/ostar-open.js ]]; then
-      export OSTAR_BROWSER_FALLBACK="$BROWSER"
+  if ((EMBEDDED)) && [ -n "${SHELLSTAR_BROWSER_OPENER:-}" ] && [[ $SHELLSTAR_BROWSER_OPENER != *[[:space:][:cntrl:]]* ]]; then
+    if [ -n "${BROWSER:-}" ] && [ "$BROWSER" != "$SHELLSTAR_BROWSER_OPENER" ] && [[ $BROWSER != */BrowserOpen/shellstar-open.js ]]; then
+      export SHELLSTAR_BROWSER_FALLBACK="$BROWSER"
     fi
-    export BROWSER="$OSTAR_BROWSER_OPENER"
+    export BROWSER="$SHELLSTAR_BROWSER_OPENER"
   fi
-  unset OSTAR_BROWSER_OPENER
+  unset SHELLSTAR_BROWSER_OPENER
 }
 
 # What the launcher knows of a harness: its name, what follows "--" when oMLX starts it to go on with
@@ -811,7 +802,7 @@ header_full() {
 header_compact() {
   ((ROWS >= 12)) || return 0   # a window this low keeps its rows for the list
   emit ""
-  subtitle_line "${ACC}❯${RST}${BOLD}▮ oStar${RST} ${ACC2}for oMLX${RST}"
+  subtitle_line "${ACC}❯${RST}${BOLD}* Shellstar${RST} ${ACC2}for oMLX${RST}"
   emit ""
 }
 
@@ -1408,8 +1399,8 @@ show_help() {
   pretty "$RECENTS_FILE"; hk "history"  "$PRETTY"
   emit ""
   emit "  ${BOLD}${WHITE}From a shell${RST}"
-  hk "<folder>" "oStar.command ~/Sites/my-app   starts right away"
-  hk "--last"   "oStar.command --last          reopens the newest folder"
+  hk "<folder>" "Shellstar.command ~/Sites/my-app   starts right away"
+  hk "--last"   "Shellstar.command --last          reopens the newest folder"
   if ((roomy)); then
     emit ""
     emit "  ${FAINT}Tip: to close the window when you quit, set “When the shell exits” in${RST}"
@@ -1443,7 +1434,7 @@ launch_card() {  # DIR MODE NOTE [SESSION]
     trunc_mid "$path" $(( COLS - 8 - ${#name} )); path=$TRUNC
     (( ${#RUN_NAME} + ${#m} + ${#modeword} + 15 <= COLS )) || fits=0
   else
-    emit "  ${ACC}❯${RST}${BOLD}▮ oStar${RST}"
+    emit "  ${ACC}❯${RST}${BOLD}* Shellstar${RST}"
     emit ""
   fi
   emit "  ${ACC}❯${RST} ${BOLD}${WHITE}${name}${RST}${path:+   ${DIM2}${path}${RST}}"
@@ -1755,10 +1746,10 @@ resize_window() {
 
 # The app's hand-off: --native <new|continue|resume> <folder> <model> <harness> [session]. It is checked whole,
 # before anything else happens, and what does not fit is refused rather than guessed at.
-# With OCL_EMBEDDED=1 in the environment the chat runs in the app's own window instead of Terminal:
+# With SHELLSTAR_EMBEDDED=1 in the environment the chat runs in the app's own window instead of Terminal:
 # nothing is resized or reopened, the script ends with the tool and with the tool's exit status, and
 # when nothing can be started it says why and ends with status 78 (a tool's own failure is never
-# mistaken for that), without waiting for a key. There OSTAR_BROWSER_WORDS, one word a line, tells the
+# mistaken for that), without waiting for a key. There SHELLSTAR_BROWSER_WORDS, one word a line, tells the
 # harness of the chat's browser (see browser_words).
 check_native() {
   (( $# == 5 || $# == 6 )) || return 1
@@ -1785,9 +1776,9 @@ main() {
     -h|--help) usage; exit 0 ;;
     -v|--version) echo "$APP_TITLE launcher $VERSION"; exit 0 ;;
     --native)
-      check_native "$@" || { echo "oStar.command: --native arguments refused" >&2; exit 2; }
+      check_native "$@" || { echo "Shellstar.command: --native arguments refused" >&2; exit 2; }
       # The app's word to this script. The tool, and what the tool starts, has no use for it.
-      if [ "${OCL_EMBEDDED:-}" = 1 ]; then EMBEDDED=1; unset OCL_EMBEDDED; fi ;;
+      if [ "${SHELLSTAR_EMBEDDED:-}" = 1 ]; then EMBEDDED=1; unset SHELLSTAR_EMBEDDED; fi ;;
   esac
   browser_words
   browser_opener

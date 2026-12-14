@@ -60,7 +60,7 @@ extension Tests {
         // MARK: Words
 
         check(BrowserPane.emptyLine(Harness.named("codex")) == "Codex opens pages here with browser_open, or type an address above."
-              && BrowserPane.emptyLine(Harness.named("pi")).contains("ostar-browser open")
+              && BrowserPane.emptyLine(Harness.named("pi")).contains("shellstar-browser open")
               && BrowserPane.emptyLine(Harness.named("hermes")).hasPrefix("Hermes Agent cannot use the browser")
               && BrowserPane.emptyLine(Harness.named("openclaw")).hasPrefix("OpenClaw cannot use the browser"),
               "Before any page the pane says how pages are opened, in words for the harness at hand")
@@ -259,7 +259,7 @@ extension Tests {
         for each in state.terminals.chats { state.terminals.close(each) }
         check(hub.tabs.isEmpty && state.terminals.chats.isEmpty, "The checks leave no tab or chat behind")
 
-        if ProcessInfo.processInfo.environment["OCL_BROWSER_PICTURES"] == "1" {
+        if ProcessInfo.processInfo.environment["SHELLSTAR_BROWSER_PICTURES"] == "1" {
             // The pictures turn the run loop themselves. Inside this task, or any block of the main queue, the
             // main queue would wait for them, and WebKit's answers come that way.
             let store = Store(root.appendingPathComponent("pictures"))
@@ -290,7 +290,7 @@ extension Tests {
                                 chats: { _ in sample }, fetch: { _ in fatalError("Unexpected request during render") }, services: inert)
         state.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         let stamp = Int(Date().timeIntervalSince1970)
-        state.projects = ["ostar", "design-system", "coffee-store", "studio-site"].enumerated().map {
+        state.projects = ["shellstar", "design-system", "coffee-store", "studio-site"].enumerated().map {
             Project(path: home + "/Sites/" + $0.element, time: stamp - [120, 2040, 7200, 172800][$0.offset], pinned: $0.offset < 1)
         }
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })

@@ -7,9 +7,9 @@ extension Tests {
         // Every character a path can have that JSON, TOML or a shell would read as something: blanks,
         // both quotes, a backslash, a dollar, accents and an emoji.
         let odd = root.appendingPathComponent(#"Brskalnik 'č' "q" \ $HOME 😀"#)
-        let app = odd.appendingPathComponent("oStar.app/Contents")
+        let app = odd.appendingPathComponent("Shellstar.app/Contents")
         try fm.createDirectory(at: app.appendingPathComponent("Resources"), withIntermediateDirectories: true)
-        let setup = BrowserWiring.Setup(helper: app.appendingPathComponent("Helpers/ostar-browser").path,
+        let setup = BrowserWiring.Setup(helper: app.appendingPathComponent("Helpers/shellstar-browser").path,
                                         socket: odd.appendingPathComponent("config/browser.sock").path,
                                         resources: app.appendingPathComponent("Resources").path,
                                         files: odd.appendingPathComponent("config/browser").path)
@@ -39,7 +39,7 @@ extension Tests {
                   "\(tool) gets the socket and the helper, and nothing it would have to understand")
         }
         var broken = setup
-        broken.helper = "ostar-browser"
+        broken.helper = "shellstar-browser"
         var unlined = setup
         unlined.socket += "\nmore"
         var marked = setup
@@ -58,7 +58,7 @@ extension Tests {
               "Claude Code is given its MCP file as one word, so that a word of the folder's own after it is not read as another file")
         check(mode(setup.files) == 0o700 && mode(claudeFile) == 0o600,
               "The folder for the files is made for this account alone, and the file is readable by it alone")
-        check(object(claudeFile) == ["mcpServers": ["ostar-browser": ["type": "stdio", "command": setup.helper, "args": arguments, "alwaysLoad": true]]],
+        check(object(claudeFile) == ["mcpServers": ["shellstar-browser": ["type": "stdio", "command": setup.helper, "args": arguments, "alwaysLoad": true]]],
               "The file names the helper, started as an MCP server on the app's socket, with every odd character of the paths intact")
         check(!(words(claude) ?? []).contains { $0.hasPrefix("--settings") || $0.hasPrefix("--disallowedTools") || $0.hasPrefix("--disallowed-tools") },
               "Claude Code is never given --settings or --disallowedTools, so oMLX still adds its own defaults")
@@ -72,7 +72,7 @@ extension Tests {
         moved.socket = odd.appendingPathComponent("other.sock").path
         let renewed = BrowserWiring.environment(tool: "claude", setup: moved, base: [:])
         check(words(renewed) == ["--mcp-config=" + claudeFile]
-              && (object(claudeFile)?["mcpServers"] as? NSDictionary)?["ostar-browser"] as? NSDictionary
+              && (object(claudeFile)?["mcpServers"] as? NSDictionary)?["shellstar-browser"] as? NSDictionary
                   == ["type": "stdio", "command": setup.helper, "args": ["--mcp", "--socket", moved.socket], "alwaysLoad": true],
               "A file that says something else is written again")
         let elsewhere = root.appendingPathComponent("elsewhere.json")
@@ -97,31 +97,31 @@ extension Tests {
 
         // MARK: Codex
 
-        let simple = BrowserWiring.Setup(helper: "/A/ostar-browser", socket: "/S/browser.sock", resources: "/R",
+        let simple = BrowserWiring.Setup(helper: "/A/shellstar-browser", socket: "/S/browser.sock", resources: "/R",
                                          files: root.appendingPathComponent("simple").path)
         check(words(BrowserWiring.environment(tool: "codex", setup: simple, base: [:])) == [
-                  "-c", #"mcp_servers.ostar_browser.command="/A/ostar-browser""#,
-                  "-c", #"mcp_servers.ostar_browser.args=["--mcp","--socket","/S/browser.sock"]"#,
-                  "-c", "mcp_servers.ostar_browser.tool_timeout_sec=210"],
+                  "-c", #"mcp_servers.shellstar_browser.command="/A/shellstar-browser""#,
+                  "-c", #"mcp_servers.shellstar_browser.args=["--mcp","--socket","/S/browser.sock"]"#,
+                  "-c", "mcp_servers.shellstar_browser.tool_timeout_sec=210"],
               "Codex is given the server as -c overrides, with the socket in its arguments and time for a wait or an approval")
         check(!fm.fileExists(atPath: simple.files), "Codex needs no file")
         _ = BrowserWiring.environment(tool: "claude", setup: simple, base: [:])
         _ = BrowserWiring.environment(tool: "copilot", setup: simple, base: [:])
-        let named = #""ostar-browser":{"args":["--mcp","--socket","/S/browser.sock"],"command":"/A/ostar-browser""#
-        check(fm.contents(atPath: simple.files + "/claude-mcp.json") == Data(#"{"mcpServers":{"ostar-browser":{"alwaysLoad":true,"args":["--mcp","--socket","/S/browser.sock"],"command":"/A/ostar-browser","type":"stdio"}}}"#.utf8)
+        let named = #""shellstar-browser":{"args":["--mcp","--socket","/S/browser.sock"],"command":"/A/shellstar-browser""#
+        check(fm.contents(atPath: simple.files + "/claude-mcp.json") == Data(#"{"mcpServers":{"shellstar-browser":{"alwaysLoad":true,"args":["--mcp","--socket","/S/browser.sock"],"command":"/A/shellstar-browser","type":"stdio"}}}"#.utf8)
               && fm.contents(atPath: simple.files + "/copilot-mcp.json") == Data(#"{"mcpServers":{\#(named),"tools":["*"],"type":"local"}}}"#.utf8)
               && BrowserWiring.environment(tool: "opencode", setup: simple, base: [:])[BrowserWiring.opencodeVariable]
-                  == #"{"mcp":{"ostar-browser":{"command":["/A/ostar-browser","--mcp","--socket","/S/browser.sock"],"enabled":true,"type":"local"}}}"#
+                  == #"{"mcp":{"shellstar-browser":{"command":["/A/shellstar-browser","--mcp","--socket","/S/browser.sock"],"enabled":true,"type":"local"}}}"#
               && BrowserWiring.environment(tool: "vibe", setup: simple, base: [:])[BrowserWiring.vibeVariable]
-                  == #"[{"args":["--mcp","--socket","/S/browser.sock"],"command":"/A/ostar-browser","name":"ostar_browser","transport":"stdio"}]"#,
+                  == #"[{"args":["--mcp","--socket","/S/browser.sock"],"command":"/A/shellstar-browser","name":"shellstar_browser","transport":"stdio"}]"#,
               "Claude Code, Copilot CLI, OpenCode and Mistral Vibe are given the server in plain JSON, the same text every time")
         let codex = BrowserWiring.environment(tool: "codex", setup: setup, base: [:])
         let overrides = words(codex) ?? []
         check(codex.count == 3 && overrides.count == 6 && stride(from: 0, to: 6, by: 2).allSatisfy { overrides[$0] == "-c" }
-              && overrides[1].hasPrefix("mcp_servers.ostar_browser.command=")
-              && untoml(String(overrides[1].dropFirst("mcp_servers.ostar_browser.command=".count))) == setup.helper
-              && overrides[3].hasPrefix("mcp_servers.ostar_browser.args=")
-              && tomlList(String(overrides[3].dropFirst("mcp_servers.ostar_browser.args=".count))) == arguments,
+              && overrides[1].hasPrefix("mcp_servers.shellstar_browser.command=")
+              && untoml(String(overrides[1].dropFirst("mcp_servers.shellstar_browser.command=".count))) == setup.helper
+              && overrides[3].hasPrefix("mcp_servers.shellstar_browser.args=")
+              && tomlList(String(overrides[3].dropFirst("mcp_servers.shellstar_browser.args=".count))) == arguments,
               "Codex reads the paths back as they are, quotes, backslashes, accents and emoji included")
         let tricky = ["", "plain", #"say "hi""#, #"back\slash\"#, "line\nbreak\ttab\r", "\u{1}\u{1F}\u{7F}", "Črna mapa 😀 👩‍💻", "\\" + "u0041 is not an escape"]
         check(BrowserWiring.toml(#"a"b\c č 😀"#) == #""a\"b\\c č 😀""# && BrowserWiring.toml("\u{7F}\u{1}\n") == #""\u007F\u0001\n""#
@@ -133,7 +133,7 @@ extension Tests {
         let copilot = BrowserWiring.environment(tool: "copilot", setup: setup, base: [:])
         let copilotFile = (setup.files as NSString).appendingPathComponent("copilot-mcp.json")
         check(copilot.count == 3 && words(copilot) == ["--additional-mcp-config", "@" + copilotFile] && mode(copilotFile) == 0o600
-              && object(copilotFile) == ["mcpServers": ["ostar-browser": ["type": "local", "command": setup.helper, "args": arguments, "tools": ["*"]]]],
+              && object(copilotFile) == ["mcpServers": ["shellstar-browser": ["type": "local", "command": setup.helper, "args": arguments, "tools": ["*"]]]],
               "Copilot CLI is given a file of its own, in the form of its MCP configuration, with every tool offered")
 
         // MARK: Pi
@@ -142,7 +142,7 @@ extension Tests {
               "Pi is not told of a skill the app does not have, which would keep it from starting")
         let skill = app.appendingPathComponent("Resources/BrowserSkill")
         try fm.createDirectory(at: skill, withIntermediateDirectories: true)
-        try Data("---\nname: ostar-browser\n---\n".utf8).write(to: skill.appendingPathComponent("SKILL.md"))
+        try Data("---\nname: shellstar-browser\n---\n".utf8).write(to: skill.appendingPathComponent("SKILL.md"))
         let pi = BrowserWiring.environment(tool: "pi", setup: setup, base: [:])
         check(pi.count == 3 && words(pi) == ["--skill", skill.path], "Pi is given the skill that teaches it the helper's commands")
 
@@ -153,30 +153,30 @@ extension Tests {
             BrowserWiring.environment(tool: "opencode", setup: setup, base: existing.map { [BrowserWiring.opencodeVariable: $0] } ?? [:])
         }
         let fresh = opencode(nil)
-        check(fresh.count == 3 && words(fresh) == nil && parsed(fresh[BrowserWiring.opencodeVariable]) as? NSDictionary == ["mcp": ["ostar-browser": server]],
+        check(fresh.count == 3 && words(fresh) == nil && parsed(fresh[BrowserWiring.opencodeVariable]) as? NSDictionary == ["mcp": ["shellstar-browser": server]],
               "OpenCode is given the server in its inline configuration and no words")
         let theirs = #"{"$schema":"https://opencode.ai/config.json","model":"omlx/Qwen","share":false,"limit":1.5,"#
-            + #""mcp":{"other":{"type":"remote","url":"http://127.0.0.1:9/mcp"},"ostar-browser":{"type":"local","command":["/old"]}}}"#
+            + #""mcp":{"other":{"type":"remote","url":"http://127.0.0.1:9/mcp"},"shellstar-browser":{"type":"local","command":["/old"]}}}"#
         let merged = parsed(opencode(theirs)[BrowserWiring.opencodeVariable]) as? NSDictionary
         check(merged == ["$schema": "https://opencode.ai/config.json", "model": "omlx/Qwen", "share": false, "limit": 1.5,
-                         "mcp": ["other": ["type": "remote", "url": "http://127.0.0.1:9/mcp"], "ostar-browser": server]]
+                         "mcp": ["other": ["type": "remote", "url": "http://127.0.0.1:9/mcp"], "shellstar-browser": server]]
               && (merged?["share"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() } == true,
               "OpenCode's own inline configuration is kept, with its servers, and an older entry of this one is replaced")
-        check(["", "  \n"].allSatisfy { parsed(opencode($0)[BrowserWiring.opencodeVariable]) as? NSDictionary == ["mcp": ["ostar-browser": server]] },
+        check(["", "  \n"].allSatisfy { parsed(opencode($0)[BrowserWiring.opencodeVariable]) as? NSDictionary == ["mcp": ["shellstar-browser": server]] },
               "An empty inline configuration counts as none")
         check([#"{"mcp":"#, "[1]", #"{"mcp":[]}"#, #"{"mcp":"x"}"#, "nope", "// comment\n{}"].allSatisfy { opencode($0) == both },
               "An inline configuration that is no JSON object, or whose servers are not one, is left alone and nothing is added")
 
         // MARK: Mistral Vibe
 
-        let entry: NSDictionary = ["name": "ostar_browser", "transport": "stdio", "command": setup.helper, "args": arguments]
+        let entry: NSDictionary = ["name": "shellstar_browser", "transport": "stdio", "command": setup.helper, "args": arguments]
         func vibe(_ existing: String?) -> [String: String] {
             BrowserWiring.environment(tool: "vibe", setup: setup, base: existing.map { [BrowserWiring.vibeVariable: $0] } ?? [:])
         }
         let alone = vibe(nil)
         check(alone.count == 3 && words(alone) == nil && parsed(alone[BrowserWiring.vibeVariable]) as? NSArray == [entry],
               "Mistral Vibe is given a list with the server and no words")
-        let list = #"[{"name":"fetch","transport":"stdio","command":"uvx","args":["mcp-server-fetch"]},{"name":"ostar_browser","command":"/old"},7]"#
+        let list = #"[{"name":"fetch","transport":"stdio","command":"uvx","args":["mcp-server-fetch"]},{"name":"shellstar_browser","command":"/old"},7]"#
         check(parsed(vibe(list)[BrowserWiring.vibeVariable]) as? NSArray
                   == [["name": "fetch", "transport": "stdio", "command": "uvx", "args": ["mcp-server-fetch"]], 7, entry],
               "A list Vibe already has is kept, and an older entry of the same name is replaced")
@@ -233,7 +233,7 @@ extension Tests {
         }
         let launched = try started("claude", .continue)
         check(launched[BrowserWire.socketVariable] == setup.socket && launched[BrowserWire.helperVariable] == setup.helper
-              && launched[BrowserWire.wordsVariable] == "--mcp-config=" + claudeFile && launched["OCL_EMBEDDED"] == "1",
+              && launched[BrowserWire.wordsVariable] == "--mcp-config=" + claudeFile && launched["SHELLSTAR_EMBEDDED"] == "1",
               "A chat in the window starts with the browser's variables beside the app's word to its script")
         let inline = try started("opencode")
         check(inline[BrowserWiring.opencodeVariable] == "{broken" && inline[BrowserWire.wordsVariable] == nil
@@ -246,7 +246,7 @@ extension Tests {
               "While the browser is off a chat starts without any of its variables")
 
         // The settings, as the hub fills them in, reach a chat as it starts.
-        let resources = root.appendingPathComponent("Plain/oStar.app/Contents/Resources")
+        let resources = root.appendingPathComponent("Plain/Shellstar.app/Contents/Resources")
         let opener = resources.appendingPathComponent(BrowserWiring.opener)
         try fm.createDirectory(at: opener.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: opener)
@@ -260,7 +260,7 @@ extension Tests {
         asking.environment["BROWSER"] = "w3m"
         asking.browser = { chosen }
         let trusted = try started("claude", with: asking)
-        check(trusted[BrowserWire.wordsVariable] == "--mcp-config=\(claudeFile)\n--allowedTools=mcp__ostar-browser"
+        check(trusted[BrowserWire.wordsVariable] == "--mcp-config=\(claudeFile)\n--allowedTools=mcp__shellstar-browser"
               && trusted[BrowserWiring.browserVariable] == opener.path && trusted[BrowserWiring.fallbackVariable] == "w3m",
               "A chat started with both settings on allows the browser's tools and sends pages through the app's script, with the BROWSER it had behind it")
         asking.browser = { nil }
@@ -290,17 +290,17 @@ extension Tests {
             BrowserWiring.environment(tool: tool, setup: setup, base: base)
         }
 
-        check(words(on("claude")) == ["--mcp-config=" + claudeFile, "--allowedTools=mcp__ostar-browser"]
+        check(words(on("claude")) == ["--mcp-config=" + claudeFile, "--allowedTools=mcp__shellstar-browser"]
               && words(off("claude")) == ["--mcp-config=" + claudeFile],
               "Claude Code is allowed every tool of the browser's server, as one word after its MCP file, only with the setting on")
         check(words(BrowserWiring.environment(tool: "codex", setup: trustingSimple, base: [:])) == [
-                  "-c", #"mcp_servers.ostar_browser.command="/A/ostar-browser""#,
-                  "-c", #"mcp_servers.ostar_browser.args=["--mcp","--socket","/S/browser.sock"]"#,
-                  "-c", "mcp_servers.ostar_browser.tool_timeout_sec=210",
-                  "-c", #"mcp_servers.ostar_browser.default_tools_approval_mode="approve""#]
+                  "-c", #"mcp_servers.shellstar_browser.command="/A/shellstar-browser""#,
+                  "-c", #"mcp_servers.shellstar_browser.args=["--mcp","--socket","/S/browser.sock"]"#,
+                  "-c", "mcp_servers.shellstar_browser.tool_timeout_sec=210",
+                  "-c", #"mcp_servers.shellstar_browser.default_tools_approval_mode="approve""#]
               && words(off("codex"))?.count == 6,
               "Codex approves the tools of the browser's server alone, and only with the setting on")
-        check(words(on("copilot")) == ["--additional-mcp-config", "@" + copilotFile, "--allow-tool=ostar-browser"]
+        check(words(on("copilot")) == ["--additional-mcp-config", "@" + copilotFile, "--allow-tool=shellstar-browser"]
               && words(off("copilot")) == ["--additional-mcp-config", "@" + copilotFile],
               "Copilot CLI is allowed every tool of the browser's server, as one word after its MCP file")
         check(["pi", "hermes", "openclaw", "newcomer"].allSatisfy { on($0) == off($0) },
@@ -329,20 +329,20 @@ extension Tests {
 
         // MARK: Mistral Vibe
 
-        let names = BrowserTool.all.map { "VIBE_TOOLS__ostar_browser_\($0.command.toolName)__PERMISSION" }
+        let names = BrowserTool.all.map { "VIBE_TOOLS__shellstar_browser_\($0.command.toolName)__PERMISSION" }
         let vibe = on("vibe")
-        check(names.contains("VIBE_TOOLS__ostar_browser_browser_open__PERMISSION") && Set(names).count == BrowserTool.all.count
+        check(names.contains("VIBE_TOOLS__shellstar_browser_browser_open__PERMISSION") && Set(names).count == BrowserTool.all.count
               && vibe.count == 3 + names.count && names.allSatisfy { vibe[$0] == "always" }
               && vibe[BrowserWiring.vibeVariable] == off("vibe")[BrowserWiring.vibeVariable] && words(vibe) == nil,
               "Mistral Vibe is told each of the browser's tools by the name it gives it, one variable each, beside the same servers")
         let servers = #"[{"name":"fetch","transport":"stdio","command":"uvx","args":["mcp-server-fetch"]}]"#
         let own = ["VIBE_TOOLS__BASH__PERMISSION": "always", "VIBE_TOOLS": #"{"read_file":{"permission":"ask"}}"#,
-                   "VIBE_TOOLS__OSTAR_BROWSER_BROWSER_CLICK__PERMISSION": "ask", BrowserWiring.vibeVariable: servers]
+                   "VIBE_TOOLS__SHELLSTAR_BROWSER_BROWSER_CLICK__PERMISSION": "ask", BrowserWiring.vibeVariable: servers]
         let mine = on("vibe", own)
         let chat = own.merging(mine) { $1 }
         check(mine["VIBE_TOOLS__BASH__PERMISSION"] == nil && mine["VIBE_TOOLS"] == nil
               && chat["VIBE_TOOLS__BASH__PERMISSION"] == "always" && chat["VIBE_TOOLS"] == own["VIBE_TOOLS"]
-              && chat["VIBE_TOOLS__OSTAR_BROWSER_BROWSER_CLICK__PERMISSION"] == "always" && names.allSatisfy { chat[$0] == "always" }
+              && chat["VIBE_TOOLS__SHELLSTAR_BROWSER_BROWSER_CLICK__PERMISSION"] == "always" && names.allSatisfy { chat[$0] == "always" }
               && (parsed(chat[BrowserWiring.vibeVariable]) as? NSArray)?.count == 2,
               "The person's own Vibe settings for other tools are left as they are, and their own spelling of a browser tool's says the same")
         check(on("vibe", [BrowserWiring.vibeVariable: "{}"]) == both,
@@ -355,19 +355,19 @@ extension Tests {
             wiring.unasked = unasked
             return BrowserWiring.environment(tool: "opencode", setup: wiring, base: existing.map { [BrowserWiring.opencodeVariable: $0] } ?? [:])[BrowserWiring.opencodeVariable]
         }
-        let server = #""mcp":{"ostar-browser":{"command":["/A/ostar-browser","--mcp","--socket","/S/browser.sock"],"enabled":true,"type":"local"}}"#
-        let allow = #"{"permission":{"ostar-browser_browser_*":"allow"}}"#
+        let server = #""mcp":{"shellstar-browser":{"command":["/A/shellstar-browser","--mcp","--socket","/S/browser.sock"],"enabled":true,"type":"local"}}"#
+        let allow = #"{"permission":{"shellstar-browser_browser_*":"allow"}}"#
         check(opencode(nil) == "{\(server),\"agent\":{\"build\":\(allow),\"plan\":\(allow),\"general\":\(allow)}}"
               && opencode(nil, false) == "{\(server)}",
               "OpenCode's build, plan and general agents allow the browser's tools, and no other agent is touched")
-        let rules = #"{"model":"omlx/Qwen","permission":{"bash":"allow","*":"ask","ostar-browser_*":"ask"},"#
-            + #""agent":{"build":{"model":"omlx/Big","permission":{"ostar-browser_browser_*":"deny","edit":"ask","*":"ask"}},"#
+        let rules = #"{"model":"omlx/Qwen","permission":{"bash":"allow","*":"ask","shellstar-browser_*":"ask"},"#
+            + #""agent":{"build":{"model":"omlx/Big","permission":{"shellstar-browser_browser_*":"deny","edit":"ask","*":"ask"}},"#
             + #""plan":{"permission":"ask"},"general":{"disable":true},"explore":{"permission":{"*":"deny"}},"review":{"permission":{"*":"ask"}}},"#
             + #""limit":1.5e3}"#
-        check(opencode(rules) == #"{"model":"omlx/Qwen","permission":{"bash":"allow","*":"ask","ostar-browser_*":"ask"},"#
-                  + #""agent":{"build":{"model":"omlx/Big","permission":{"edit":"ask","*":"ask","ostar-browser_browser_*":"allow"}},"#
-                  + #""plan":{"permission":{"*":"ask","ostar-browser_browser_*":"allow"}},"#
-                  + #""general":{"disable":true,"permission":{"ostar-browser_browser_*":"allow"}},"#
+        check(opencode(rules) == #"{"model":"omlx/Qwen","permission":{"bash":"allow","*":"ask","shellstar-browser_*":"ask"},"#
+                  + #""agent":{"build":{"model":"omlx/Big","permission":{"edit":"ask","*":"ask","shellstar-browser_browser_*":"allow"}},"#
+                  + #""plan":{"permission":{"*":"ask","shellstar-browser_browser_*":"allow"}},"#
+                  + #""general":{"disable":true,"permission":{"shellstar-browser_browser_*":"allow"}},"#
                   + #""explore":{"permission":{"*":"deny"}},"review":{"permission":{"*":"ask"}}},"limit":1.5e3,"# + server + "}",
               "The person's own OpenCode rules keep their order and their values, and the browser's allow comes last in each of the three agents")
         check(opencode(rules, false) == String(rules.dropLast()) + "," + server + "}",
@@ -382,10 +382,10 @@ extension Tests {
 
     /// `BROWSER` for the programs in a chat.
     private static func browserWiringOpener(_ root: URL) throws {
-        let app = root.appendingPathComponent("Opener/oStar.app/Contents")
+        let app = root.appendingPathComponent("Opener/Shellstar.app/Contents")
         let resources = app.appendingPathComponent("Resources")
         let script = resources.appendingPathComponent(BrowserWiring.opener)
-        let setup = BrowserWiring.Setup(helper: app.appendingPathComponent("Helpers/ostar-browser").path,
+        let setup = BrowserWiring.Setup(helper: app.appendingPathComponent("Helpers/shellstar-browser").path,
                                         socket: root.appendingPathComponent("Opener/browser.sock").path,
                                         resources: resources.path, files: root.appendingPathComponent("Opener/files").path)
         var opening = setup
@@ -411,14 +411,14 @@ extension Tests {
         check(tools.allSatisfy { BrowserWiring.environment(tool: $0, setup: setup, base: ["BROWSER": "w3m"])[BrowserWiring.browserVariable] == nil },
               "With the setting off no BROWSER is given, and the chat keeps its own")
         let fallbacks: [(String, String?)] = [("w3m", "w3m"), ("open -a Firefox %s", "open -a Firefox %s"), (script.path, nil),
-                                              ("/Applications/oStar.app/Contents/Resources/BrowserOpen/ostar-open.js", nil), (" ", nil), ("", nil)]
+                                              ("/Applications/Shellstar.app/Contents/Resources/BrowserOpen/shellstar-open.js", nil), (" ", nil), ("", nil)]
         check(fallbacks.allSatisfy { theirs, fallback in
                   let values = BrowserWiring.environment(tool: "codex", setup: opening, base: ["BROWSER": theirs])
                   return values[BrowserWiring.browserVariable] == script.path && values[BrowserWiring.fallbackVariable] == fallback
               },
-              "The BROWSER the chat would have had is handed on as the fallback, unless it is empty or a script of oStar's, which would send the page back")
+              "The BROWSER the chat would have had is handed on as the fallback, unless it is empty or a script of Shellstar's, which would send the page back")
         var relative = opening
-        relative.resources = "oStar.app/Contents/Resources"
+        relative.resources = "Shellstar.app/Contents/Resources"
         var unlined = opening
         unlined.resources += "\n"
         check([relative, unlined].allSatisfy { bad in BrowserWiring.environment(tool: "codex", setup: bad, base: ["BROWSER": "w3m"]).keys
@@ -426,7 +426,7 @@ extension Tests {
               "A Resources path that is not absolute, or breaks a line, gives neither BROWSER nor the fallback")
         // A path a program would cut into words, and a folder where the script should be.
         for (name, isFolder) in [("Opener Spaced", false), ("Opener:Colon", false), ("Opener$Dollar", false), ("Opener'Quote", false), ("OpenerFolder", true)] {
-            let other = root.appendingPathComponent(name + "/oStar.app/Contents/Resources")
+            let other = root.appendingPathComponent(name + "/Shellstar.app/Contents/Resources")
             let file = other.appendingPathComponent(BrowserWiring.opener)
             if isFolder {
                 try fm.createDirectory(at: file, withIntermediateDirectories: true)

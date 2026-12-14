@@ -25,7 +25,7 @@ signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = plistlib.loads((ROOT / "Info.plist").read_bytes())["CFBundleShortVersionString"]
-APP = ROOT / f"build/oStar-{VERSION}.app/Contents"
+APP = ROOT / f"build/Shellstar-{VERSION}.app/Contents"
 HELPER = APP / "MacOS/Launcher"
 assert HELPER.is_file(), "Build the app first"
 ANSI = re.compile(rb"\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\a]*\a)")
@@ -46,22 +46,22 @@ with tempfile.TemporaryDirectory() as temp:
     for directory in (one, two, three, work / "sub dir", many, config, root / "Contents/Resources",
                       root / "Contents/MacOS", root / "bin"):
         directory.mkdir(parents=True)
-    env = dict(os.environ, HOME=temp, TERM="xterm-256color", OCL_CONFIG_DIR=str(config),
-               OCL_OMLX_CLI=str(root / "fake-omlx"), OCL_TEST_HELPER=str(HELPER),
+    env = dict(os.environ, HOME=temp, TERM="xterm-256color", SHELLSTAR_CONFIG_DIR=str(config),
+               SHELLSTAR_OMLX_CLI=str(root / "fake-omlx"), SHELLSTAR_TEST_HELPER=str(HELPER),
                CLAUDE_CONFIG_DIR=str(root / "claude"), PATH=str(root / "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin",
                LC_ALL="en_US.UTF-8", NO_COLOR="1")
     env.pop("TERM_PROGRAM", None)
-    script = root / "Contents/Resources/oStar.command"
-    source = (APP / "Resources/oStar.command").read_bytes()
-    assert source == (ROOT / "oStar.command").read_bytes(), "Stale build"
+    script = root / "Contents/Resources/Shellstar.command"
+    source = (APP / "Resources/Shellstar.command").read_bytes()
+    assert source == (ROOT / "Shellstar.command").read_bytes(), "Stale build"
     script.write_bytes(source)
     script.chmod(0o700)
     # Like the real helper, the stand-in gives no snapshot when the saved models cannot be read.
     executable(root / "Contents/MacOS/Launcher", r'''
-if [ "$1" != --snapshot ]; then exec "$OCL_TEST_HELPER" "$@"; fi
+if [ "$1" != --snapshot ]; then exec "$SHELLSTAR_TEST_HELPER" "$@"; fi
 printf '%s\n' "$2" >> "$HOME/asked"
 # What the real helper says of the harnesses and of each folder's own, whatever the server's state.
-harnesses() { "$OCL_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|uses|opt)' || true; }
+harnesses() { "$SHELLSTAR_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|uses|opt)' || true; }
 if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; harnesses "$2"; exit; fi
 if [ -e "$HOME/offline" ]; then printf 'status\toffline\toMLX offline\n'; harnesses "$2"; exit; fi
 if [ -e "$HOME/refuse" ]; then exit 1; fi
@@ -69,15 +69,15 @@ if [ -e "$HOME/small" ]; then
   printf 'status\tready\tOnline\nissue\tHaiku is set to Tiny (32K) in oMLX settings. Claude Code needs 48K.\n'
   printf 'notice\tSaved models could not be read\nmodel\tQwen4\t1M · Haiku limit\t0\n'; harnesses "$2"; exit
 fi
-if [ -e "$HOME/swap" ]; then mv "$HOME/swap" "$OCL_CONFIG_DIR/project-models.json"; exit 1; fi
-saved=$("$OCL_TEST_HELPER" --snapshot "$2") || exit 1
+if [ -e "$HOME/swap" ]; then mv "$HOME/swap" "$SHELLSTAR_CONFIG_DIR/project-models.json"; exit 1; fi
+saved=$("$SHELLSTAR_TEST_HELPER" --snapshot "$2") || exit 1
 printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'
 # Hermes Agent takes no model under 64K, and the stand-in's second model is one of those for it.
 if [ "$2" = hermes ]; then printf 'model\tQwen3.8\t32K · On disk · Requires 64K\t0\n'
 else printf 'model\tQwen3.8\t256K · On disk · estimated\t1\n'; fi
 printf '%s\n' "$saved" | grep -E '^(saved|tool|uses|opt)' || true
 ''')
-    env["OCL_OMLX_SETTINGS"] = str(root / "fixture")
+    env["SHELLSTAR_OMLX_SETTINGS"] = str(root / "fixture")
     (root / "fixture").write_text('{"server":{"port":99999}}')
     # "slow" outlasts MIN_SESSION, "hang" runs until the file goes, "fail" ends with an error.
     # "deaf" ignores HUP and TERM, "child" leaves a process of its own that does too, "caught" notes
@@ -143,7 +143,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
         # terminal as that session's. Closing the terminal and signalling the group then mean what
         # they mean in the app's window.
         if embedded:
-            more = dict(more, OCL_EMBEDDED="1")
+            more = dict(more, SHELLSTAR_EMBEDDED="1")
         # PWD as a shell would pass it. Without it bash asks the system, which answers /private/var for /var.
         proc = subprocess.Popen([str(run), *args], env=dict(env, PWD=str(cwd), **more), stdin=slave, stdout=slave,
                                 stderr=slave, cwd=cwd, start_new_session=embedded,
@@ -410,7 +410,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     stop()
     (config/"pinned-folders").unlink()
     print("PASS  After a direct launch the menu opens on that folder, pinned ones or not")
-    link = root/"bin/ostar"
+    link = root/"bin/shellstar"
     link.symlink_to(script)
     start(run=link)
     wait_for("settings")
@@ -592,7 +592,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     options.write_text(json.dumps({f"claude:{one}": "--cross-session --permission-mode plan -p 'two words' ''",
                                    f"codex:{one}": "--full-auto", f"claude:{two}": "'never closed"}))
     def probed(*native):
-        start("--native", *native, OCL_OMLX_CLI=str(root/"probe"))
+        start("--native", *native, SHELLSTAR_OMLX_CLI=str(root/"probe"))
         card = wait_for("session ended")
         press("\r")
         stop()
@@ -627,7 +627,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     stop()
     print("PASS  A folder's launch options reach oMLX and the harness word for word, in the app's window and in the menu")
 
-    # In the app's window (--native with OCL_EMBEDDED=1) the chat is the tool and nothing else.
+    # In the app's window (--native with SHELLSTAR_EMBEDDED=1) the chat is the tool and nothing else.
     def chat(*args, tool="claude", **more):
         (root/"pid").unlink(missing_ok=True)
         start("--native", *args[:3], tool, *args[3:], embedded=True, **more)
@@ -811,7 +811,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     chat("new", str(one), "Qwen4")
     refused("Loading models", "Try again when ready")
     (root/"loading").unlink()
-    chat("new", str(one), "Qwen4", OCL_OMLX_CLI=str(root/"nowhere"))
+    chat("new", str(one), "Qwen4", SHELLSTAR_OMLX_CLI=str(root/"nowhere"))
     refused("oMLX's command-line tool isn't at")
     (config/"config").chmod(0o664)
     chat("new", str(one), "Qwen4")
@@ -848,7 +848,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     # The tool finds what it finds in Terminal: arguments, folder, environment, signals and terminal.
     found = []
     for inside in (False, True):
-        start("--native", "continue", str(two), "Qwen3.8", "claude", embedded=inside, OCL_OMLX_CLI=str(root/"probe"))
+        start("--native", "continue", str(two), "Qwen3.8", "claude", embedded=inside, SHELLSTAR_OMLX_CLI=str(root/"probe"))
         if not inside:
             wait_for("session ended")
             press("\r")
@@ -858,7 +858,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     outside, inside = found
     # zsh names the command it starts in "_", as most shells do. bash's exec does not.
     assert inside["environment"].pop("_") == str(root/"probe") and "_" not in outside["environment"]
-    assert "OCL_EMBEDDED" not in inside["environment"]
+    assert "SHELLSTAR_EMBEDDED" not in inside["environment"]
     for key in ("args","folder","environment","ignored","blocked","terminal"):
         assert inside[key] == outside[key], (key, inside[key], outside[key])
     assert inside["args"] == ["launch","claude","--model","Qwen3.8","--","--continue"]
@@ -868,19 +868,19 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     reopened = opened()
     print("PASS  The tool gets the same arguments, folder, environment, signals and terminal as in Terminal")
 
-    # The app tells a chat's harness of the chat's browser with words in OSTAR_BROWSER_WORDS, one a line.
+    # The app tells a chat's harness of the chat's browser with words in SHELLSTAR_BROWSER_WORDS, one a line.
     # In the app's window they follow "--": after the launcher's own words for going on with a chat and
     # before the folder's own. Each line arrives as one argument, whatever is in it, and the tool does not
     # see the variable. The helper's variables reach it as they are.
     odd = str(root / "Brskalnik 'č' \"q\" \\ $HOME 😀")
-    helper, socket = odd + "/Helpers/ostar-browser", odd + "/config/browser.sock"
+    helper, socket = odd + "/Helpers/shellstar-browser", odd + "/config/browser.sock"
     def toml(text):   # what the app writes for Codex: JSON's escapes are TOML's for these characters
         return json.dumps(text, ensure_ascii=False)
     wiring = {
         "claude": ["--mcp-config=" + odd + "/config/browser/claude-mcp.json"],
-        "codex": ["-c", "mcp_servers.ostar_browser.command=" + toml(helper),
-                  "-c", "mcp_servers.ostar_browser.args=[" + ",".join(map(toml, ["--mcp", "--socket", socket])) + "]",
-                  "-c", "mcp_servers.ostar_browser.tool_timeout_sec=210"],
+        "codex": ["-c", "mcp_servers.shellstar_browser.command=" + toml(helper),
+                  "-c", "mcp_servers.shellstar_browser.args=[" + ",".join(map(toml, ["--mcp", "--socket", socket])) + "]",
+                  "-c", "mcp_servers.shellstar_browser.tool_timeout_sec=210"],
         "copilot": ["--additional-mcp-config", "@" + odd + "/config/browser/copilot-mcp.json"],
         "pi": ["--skill", odd + "/Resources/BrowserSkill", "  padded  "],
     }
@@ -891,8 +891,8 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
              "copilot": (["--continue"], ["--resume"]), "pi": (["--continue"], ["--resume"])}
     def wired(mode, name, *more, words=None, inside=True, **variables):
         if words is not None:
-            variables["OSTAR_BROWSER_WORDS"] = words
-        variables.update(OSTAR_BROWSER_SOCKET=socket, OSTAR_BROWSER_HELPER=helper, OCL_OMLX_CLI=str(root/"probe"))
+            variables["SHELLSTAR_BROWSER_WORDS"] = words
+        variables.update(SHELLSTAR_BROWSER_SOCKET=socket, SHELLSTAR_BROWSER_HELPER=helper, SHELLSTAR_OMLX_CLI=str(root/"probe"))
         if inside:
             chat(mode, str(one), "Qwen4", *more, tool=name, **variables)
             stop()
@@ -905,9 +905,9 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
         found = json.loads((root/"probed").read_text())
         (root/"probed").unlink()
         environment = found["environment"]
-        assert "OSTAR_BROWSER_WORDS" not in environment and "OCL_EMBEDDED" not in environment, environment
-        assert "OSTAR_BROWSER_OPENER" not in environment, environment
-        assert environment["OSTAR_BROWSER_SOCKET"] == socket and environment["OSTAR_BROWSER_HELPER"] == helper, environment
+        assert "SHELLSTAR_BROWSER_WORDS" not in environment and "SHELLSTAR_EMBEDDED" not in environment, environment
+        assert "SHELLSTAR_BROWSER_OPENER" not in environment, environment
+        assert environment["SHELLSTAR_BROWSER_SOCKET"] == socket and environment["SHELLSTAR_BROWSER_HELPER"] == helper, environment
         last.clear()
         last.update(environment)
         return found["args"], text
@@ -934,27 +934,27 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     print("PASS  Empty lines are passed over, and a line with a control character in it takes every word away")
     # The app's BROWSER for the chat. The person's shell files run after the app sets it, and may set their own:
     # in the app's window the launcher puts the app's back, with theirs behind it as the fallback.
-    opener = str(root / "Resources/BrowserOpen/ostar-open.js")
+    opener = str(root / "Resources/BrowserOpen/shellstar-open.js")
     assert " " not in opener, opener
-    wired("new", "claude", OSTAR_BROWSER_OPENER=opener, BROWSER="w3m")
-    assert last["BROWSER"] == opener and last["OSTAR_BROWSER_FALLBACK"] == "w3m", last
-    wired("new", "claude", OSTAR_BROWSER_OPENER=opener, BROWSER=opener, OSTAR_BROWSER_FALLBACK="open -a Firefox %s")
-    assert last["BROWSER"] == opener and last["OSTAR_BROWSER_FALLBACK"] == "open -a Firefox %s", last
-    wired("new", "claude", OSTAR_BROWSER_OPENER=opener, BROWSER="/Other/oStar.app/Contents/Resources/BrowserOpen/ostar-open.js")
-    assert last["BROWSER"] == opener and "OSTAR_BROWSER_FALLBACK" not in last, last
-    wired("new", "claude", OSTAR_BROWSER_OPENER=opener)
-    assert last["BROWSER"] == opener and "OSTAR_BROWSER_FALLBACK" not in last, last
-    wired("new", "claude", OSTAR_BROWSER_OPENER=opener + "\nx", BROWSER="w3m")
-    assert last["BROWSER"] == "w3m" and "OSTAR_BROWSER_FALLBACK" not in last, last
-    wired("new", "claude", OSTAR_BROWSER_OPENER=opener, BROWSER="w3m", inside=False)
-    assert last["BROWSER"] == "w3m" and "OSTAR_BROWSER_FALLBACK" not in last, last
+    wired("new", "claude", SHELLSTAR_BROWSER_OPENER=opener, BROWSER="w3m")
+    assert last["BROWSER"] == opener and last["SHELLSTAR_BROWSER_FALLBACK"] == "w3m", last
+    wired("new", "claude", SHELLSTAR_BROWSER_OPENER=opener, BROWSER=opener, SHELLSTAR_BROWSER_FALLBACK="open -a Firefox %s")
+    assert last["BROWSER"] == opener and last["SHELLSTAR_BROWSER_FALLBACK"] == "open -a Firefox %s", last
+    wired("new", "claude", SHELLSTAR_BROWSER_OPENER=opener, BROWSER="/Other/Shellstar.app/Contents/Resources/BrowserOpen/shellstar-open.js")
+    assert last["BROWSER"] == opener and "SHELLSTAR_BROWSER_FALLBACK" not in last, last
+    wired("new", "claude", SHELLSTAR_BROWSER_OPENER=opener)
+    assert last["BROWSER"] == opener and "SHELLSTAR_BROWSER_FALLBACK" not in last, last
+    wired("new", "claude", SHELLSTAR_BROWSER_OPENER=opener + "\nx", BROWSER="w3m")
+    assert last["BROWSER"] == "w3m" and "SHELLSTAR_BROWSER_FALLBACK" not in last, last
+    wired("new", "claude", SHELLSTAR_BROWSER_OPENER=opener, BROWSER="w3m", inside=False)
+    assert last["BROWSER"] == "w3m" and "SHELLSTAR_BROWSER_FALLBACK" not in last, last
     print("PASS  In the app's window a BROWSER the shell files set gives way to the app's and becomes its fallback; in Terminal it stays")
     options.unlink()
-    start(str(one), OCL_EMBEDDED="1", OSTAR_BROWSER_WORDS="\n".join(claude), OCL_OMLX_CLI=str(root/"probe"))
+    start(str(one), SHELLSTAR_EMBEDDED="1", SHELLSTAR_BROWSER_WORDS="\n".join(claude), SHELLSTAR_OMLX_CLI=str(root/"probe"))
     wait_for("session ended")
     found = json.loads((root/"probed").read_text())
     (root/"probed").unlink()
-    assert found["args"] == ["launch", "claude", "--model", "Qwen4"] and "OSTAR_BROWSER_WORDS" not in found["environment"], found["args"]
+    assert found["args"] == ["launch", "claude", "--model", "Qwen4"] and "SHELLSTAR_BROWSER_WORDS" not in found["environment"], found["args"]
     press("\r", "settings")
     press("g")
     stop()
@@ -969,7 +969,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     (root/"deaf").touch()
     for shell in ("/bin/zsh", "/bin/bash"):
         through = ("-l", "-i", "-c", 'exec "$@"', Path(shell).name, str(script), "--native", "new", str(one), "Qwen4", "claude")
-        start(*through, run=shell, embedded=True, OCL_OMLX_CLI=str(root/"probe"))
+        start(*through, run=shell, embedded=True, SHELLSTAR_OMLX_CLI=str(root/"probe"))
         stop()
         probed = json.loads((root/"probed").read_text())
         (root/"probed").unlink()
@@ -992,10 +992,10 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     wait_for("session ended")
     press("\r")
     stop()
-    assert b"\x1b[8;34;120t" in raw and b"\x1b[H\x1b[2J" in raw and "oStar" in printed()
+    assert b"\x1b[8;34;120t" in raw and b"\x1b[H\x1b[2J" in raw and "Shellstar" in printed()
     chat("new", str(one), "Qwen4", TERM_PROGRAM="Apple_Terminal")
     stop()
-    assert b"\x1b[8;" not in raw and b"\x1b[2J" not in raw and b"\x1b[H" not in raw and "oStar" not in printed()
+    assert b"\x1b[8;" not in raw and b"\x1b[2J" not in raw and b"\x1b[H" not in raw and "Shellstar" not in printed()
     assert "Claude Code  ·  Qwen4 · 1M · Loaded  ·  new chat" in printed()
     long = work/"a folder with a rather long name, for a narrow window"
     long.mkdir()
@@ -1013,15 +1013,15 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     print("PASS  There the card clears nothing and fits a narrow window, and the window is not resized")
 
     # The variable alone is not the app's hand-off: without --native everything is as it was.
-    start(str(one), OCL_EMBEDDED="1", OCL_OMLX_CLI=str(root/"probe"))
+    start(str(one), SHELLSTAR_EMBEDDED="1", SHELLSTAR_OMLX_CLI=str(root/"probe"))
     wait_for("session ended")
-    assert json.loads((root/"probed").read_text())["environment"]["OCL_EMBEDDED"] == "1"
+    assert json.loads((root/"probed").read_text())["environment"]["SHELLSTAR_EMBEDDED"] == "1"
     assert b"\x1b[H\x1b[2J" in raw and title + "❯ Project".encode() in raw
     press("\r","settings")
     press("g")
     stop()
     assert opened() == reopened + f"{root} --args --window\n"
-    print("PASS  OCL_EMBEDDED without --native changes nothing")
+    print("PASS  SHELLSTAR_EMBEDDED without --native changes nothing")
 
     # Every way out puts the terminal back: echo and line input, cursor, mouse, wrapping, the main screen.
     (config/"config").write_text(settings.replace("MOUSE=0","MOUSE=1"))
@@ -1167,7 +1167,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     executable(there / "codex", "exit 0\n")
     def really(*asked):
         return subprocess.run([demo, *asked], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10,
-                              env={**os.environ, "OCL_DEMO_REAL": "1", "PATH": f"{there}:/usr/bin:/bin"})
+                              env={**os.environ, "SHELLSTAR_DEMO_REAL": "1", "PATH": f"{there}:/usr/bin:/bin"})
     found = re.findall(r"(?m)^ +([a-z_]+) +(.*) \((installed|not installed)\)$", really("launch", "list").stdout)
     assert ("codex","Codex","installed") in found and ("pi","Pi","not installed") in found and len(found) == 11, found
     assert ("claude","Claude Code","not installed") in found and ("claude_desktop","Claude Desktop","not installed") in found, found
@@ -1196,7 +1196,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     (away / "Demo").write_bytes(demo.read_bytes())
     (away / "Demo").chmod(0o700)
     executable(away / "Stand-in.app/Contents/MacOS/Launcher", f"""
-{{ printf '%s\\n' "$OCL_OMLX_CLI" "$*"; [ /dev/stdin -ef /dev/null ] && echo unread; "$OCL_OMLX_CLI" launch list; }} > '{away}/given'
+{{ printf '%s\\n' "$SHELLSTAR_OMLX_CLI" "$*"; [ /dev/stdin -ef /dev/null ] && echo unread; "$SHELLSTAR_OMLX_CLI" launch list; }} > '{away}/given'
 """)
     subprocess.run(["./Demo", "./Stand-in.app"], cwd=away, env=env, stdin=subprocess.PIPE, capture_output=True, timeout=20, check=True)
     given = (away / "given").read_text().splitlines()
@@ -1330,19 +1330,19 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     # The two together, as in the demo's window: the launcher script starts the pretend chat.
     recents.write_text(original)
     reopened = opened()
-    chat("continue", str(three), "Qwen4", OCL_OMLX_CLI=str(demo))
+    chat("continue", str(three), "Qwen4", SHELLSTAR_OMLX_CLI=str(demo))
     wait_for("╰")
     press("/fail\r")
     stop(3)
     assert recents.read_text() == original and "  Continuing the last pretend chat." in screen(24, 80)[0] and quiet()
-    chat("new", str(three), "Qwen4", OCL_OMLX_CLI=str(demo))
+    chat("new", str(three), "Qwen4", SHELLSTAR_OMLX_CLI=str(demo))
     wait_for("╰")
     press("hello\r", "\x1b]9;")
     press("/exit\r")
     stop()
     assert newest()[1] == str(three) and quiet() and opened() == reopened
     for how in ("close", "group"):
-        chat("new", str(one), "Qwen4", OCL_OMLX_CLI=str(demo))
+        chat("new", str(one), "Qwen4", SHELLSTAR_OMLX_CLI=str(demo))
         wait_for("╰")
         press("/hang\r", "\x1b[1m/hang\x1b[0m")
         began = time.monotonic()
@@ -1363,29 +1363,24 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
             raise AssertionError("A process of the chat is left")
         except ProcessLookupError:
             pass
-    start("--native", "new", str(one), "Qwen4", "claude", OCL_OMLX_CLI=str(demo))
+    start("--native", "new", str(one), "Qwen4", "claude", SHELLSTAR_OMLX_CLI=str(demo))
     wait_for("╰")
     press("/exit\r", "session ended")
     press("q")
     stop()
     print("PASS  Started by the launcher, the pretend chat's status is the chat's status, and one that hangs is ended")
 
-    # What Claude oMLX kept is copied once, whole. The old folder stays, and a folder named in
-    # OCL_CONFIG_DIR is nobody's to fill.
-    former = root / ".config/omlx-claude-launcher"
-    former.mkdir(parents=True, mode=0o700)
-    (former / "recent-folders").write_text("x")
-    plain = {key: value for key, value in env.items() if key != "OCL_CONFIG_DIR"}
-    subprocess.run([str(script), "--version"], env=env, check=True, capture_output=True)
-    assert not (root / ".config/ostar").exists()
+    # The Terminal menu says what it is. Without SHELLSTAR_CONFIG_DIR it keeps its settings in
+    # ~/.config/shellstar, a folder only its owner can open, and makes no other folder there.
+    plain = {key: value for key, value in env.items() if key != "SHELLSTAR_CONFIG_DIR"}
     said = subprocess.run([str(script), "--version"], env=plain, check=True, capture_output=True, text=True).stdout
-    assert said == f"oStar launcher {VERSION}\n", said
-    taken = root / ".config/ostar"
-    assert (taken / "recent-folders").read_text() == "x" and taken.stat().st_mode & 0o777 == 0o700
-    (taken / "recent-folders").write_text("y")
-    (former / "pinned-folders").write_text("z")
-    subprocess.run([str(script), "--version"], env=plain, check=True, capture_output=True)
-    assert (taken / "recent-folders").read_text() == "y" and not (taken / "pinned-folders").exists()
-    assert (former / "recent-folders").read_text() == "x"
-    assert sorted(item.name for item in (root / ".config").iterdir()) == ["omlx-claude-launcher", "ostar"]
-    print("PASS  The Terminal menu takes over the settings of Claude oMLX once, as a copy")
+    assert said == f"Shellstar launcher {VERSION}\n", said
+    own = root / ".config/shellstar"
+    assert not own.exists()
+    start(SHELLSTAR_CONFIG_DIR="")
+    wait_for("settings")
+    press("q")
+    stop()
+    assert (own / "config").is_file() and own.stat().st_mode & 0o777 == 0o700
+    assert sorted(item.name for item in (root / ".config").iterdir()) == ["shellstar"]
+    print("PASS  The Terminal menu says it is Shellstar, and keeps its settings in ~/.config/shellstar")

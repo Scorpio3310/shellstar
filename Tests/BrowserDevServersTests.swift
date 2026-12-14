@@ -438,7 +438,7 @@ extension Tests {
         check(!reply.ok && reply.error == .badRequest, "A program that gives no address is told so")
         hub.policy.devServers = false
         reply = await program("http://localhost:5173/")
-        check(!reply.ok && reply.error == .blocked && reply.text.contains("off in oStar's Settings") && bench.page.opened.count == opened,
+        check(!reply.ok && reply.error == .blocked && reply.text.contains("off in Shellstar's Settings") && bench.page.opened.count == opened,
               "With the setting off, a program's page goes to the person's own browser")
         hub.policy.devServers = true
         hub.policy.enabled = false

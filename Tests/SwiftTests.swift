@@ -206,9 +206,9 @@ struct Tests {
         // they find settings without a key that point at a port nothing listens on, not at the oMLX on this Mac.
         let nowhere = temp.appendingPathComponent("no-omlx.json")
         try Data(#"{"server":{"host":"127.0.0.1","port":1}}"#.utf8).write(to: nowhere)
-        setenv("OCL_OMLX_SETTINGS", nowhere.path, 1)
+        setenv("SHELLSTAR_OMLX_SETTINGS", nowhere.path, 1)
         // "Start oMLX" runs this. A check puts a stand-in there.
-        setenv("OCL_OMLX_CLI", temp.appendingPathComponent("omlx-cli").path, 1)
+        setenv("SHELLSTAR_OMLX_CLI", temp.appendingPathComponent("omlx-cli").path, 1)
         // As in an app started from a shell that has git's variables set.
         setenv("GIT_AUTHOR_NAME", "Leftover", 1)
         if CommandLine.arguments.contains("--render") {
@@ -237,7 +237,7 @@ struct Tests {
         _ = NSApplication.shared
         var services = inert
         // The first project is in a repository with three changes. The others are plain folders.
-        services.repository = { $0.hasSuffix("/ostar") ? Repository(branch: "main") : nil }
+        services.repository = { $0.hasSuffix("/shellstar") ? Repository(branch: "main") : nil }
         services.changes = { _ in 3 }
         // Where a worktree of the first project would go. Nothing of it is on the disk.
         services.plan = { path, branch in
@@ -257,7 +257,7 @@ struct Tests {
         state.catalog = result
         state.speeds = [large: Speed(generation: 42.4, prompt: 510), medium: Speed(generation: 61)]
         let stamp = Int(Date().timeIntervalSince1970)
-        state.projects = ["ostar", "design-system", "coffee-store", "studio-site"].enumerated().map {
+        state.projects = ["shellstar", "design-system", "coffee-store", "studio-site"].enumerated().map {
             Project(path: home + "/Sites/" + $0.element, time: stamp - [120,2040,7200,172800][$0.offset], pinned: $0.offset < 1)
         }
         state.path = state.projects[0].path
@@ -306,7 +306,7 @@ struct Tests {
                     check(list.selectedRow == 1 && list.numberOfRows == 6, "Pinned and recent sections · " + name)
                 }
                 // The title is the selected project, not the app's name.
-                check(toolbar.count >= 5 && window.title == "ostar", "Window titled with its project, and a native toolbar · " + name)
+                check(toolbar.count >= 5 && window.title == "shellstar", "Window titled with its project, and a native toolbar · " + name)
                 check(controls.contains { $0 is NSSplitView } && controls.contains { $0 is NSOutlineView },
                       "Split view and sidebar list · " + name)
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 100 },
@@ -435,7 +435,7 @@ struct Tests {
             try render(LaunchOptionsSheet(state: state), "Options-" + suffix + "-Fault", fitted(LaunchOptionsSheet(state: state)), appearance)
             state.show(.worktree)
             state.worktreeDraft = "fix/login-redirect"
-            check(state.worktreePlan?.folder == home + "/Sites/ostar-worktrees/ostar-fix-login-redirect" && state.worktreeProblem.isEmpty,
+            check(state.worktreePlan?.folder == home + "/Sites/shellstar-worktrees/shellstar-fix-login-redirect" && state.worktreeProblem.isEmpty,
                   "A new branch and where its worktree goes · " + suffix)
             try render(WorktreeSheet(state: state), "Worktree-" + suffix, fitted(WorktreeSheet(state: state)), appearance)
             state.worktreeDraft = "main"
@@ -486,8 +486,8 @@ struct Tests {
 
     /// The item in the menu bar in each of its states, on a light and a dark bar, at six times its size.
     static func renderMenuBar() throws {
-        let states = [(ChatTally(), 0), (ChatTally(running: 1, working: 1), 0), (ChatTally(running: 1, working: 1), 1),
-                      (ChatTally(running: 2, waiting: 2), 0), (ChatTally(running: 3, working: 1, waiting: 12), 2)]
+        let states = [(ChatTally(), 0), (ChatTally(running: 1, working: 1), 2), (ChatTally(running: 1, working: 1), 5),
+                      (ChatTally(running: 2, waiting: 2), 0), (ChatTally(running: 3, working: 1, waiting: 12), 7)]
         let zoom: CGFloat = 6, pad: CGFloat = 12, bar: CGFloat = 24
         func bitmap(_ size: CGSize) -> NSBitmapImageRep {
             let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int((size.width * zoom).rounded(.up)), pixelsHigh: Int((size.height * zoom).rounded(.up)),
@@ -531,7 +531,7 @@ struct Tests {
 
     static func run(_ temp: URL) async throws {
         // Tests/browser.sh runs the browser's checks alone.
-        if ProcessInfo.processInfo.environment["OCL_TEST_ONLY"] == "browser" { try await browser(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browser" { try await browser(temp); return }
         let store = Store(temp)
         // The checks below are about the hand-off to Terminal. A chat opens in the window unless
         // this setting says Terminal. `terminal(_:)` at the end has the checks for chats in the window.
@@ -1090,17 +1090,17 @@ struct Tests {
                     + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "") + item.keyEquivalent.uppercased()
             }
         }
-        check(menus.bar.items.map(\.title) == ["oStar", "File", "Edit", "View", "Project", "Window", "Help"],
+        check(menus.bar.items.map(\.title) == ["Shellstar", "File", "Edit", "View", "Project", "Window", "Help"],
               "Menus in the standard order")
         check(ours.map(\.tag).sorted() == Command.allCases.map(\.rawValue).sorted() && ours.allSatisfy { $0.target === target },
               "Every command is in the menu bar exactly once")
         let keyed = items.filter { !$0.keyEquivalent.isEmpty }.map { "\($0.keyEquivalentModifierMask.rawValue) \($0.keyEquivalent)" }
         check(Set(keyed).count == keyed.count, "No two menu items share a shortcut")
         check(shortcut("Settings…") == "⌘," && shortcut("New Chat") == "⌘N" && shortcut("Open Folder…") == "⌘O"
-              && shortcut("Close Window") == "⌘W" && shortcut("Find") == "⌘F" && shortcut("Quit oStar") == "⌘Q"
+              && shortcut("Close Window") == "⌘W" && shortcut("Find") == "⌘F" && shortcut("Quit Shellstar") == "⌘Q"
               && shortcut("Minimize") == "⌘M" && shortcut("Hide Sidebar") == "⌃⌘S" && shortcut("Undo") == "⌘Z",
               "Standard commands have their standard shortcuts")
-        check(["About oStar", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Change Model…", "Load Model", "Pin",
+        check(["About Shellstar", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Change Model…", "Load Model", "Pin",
                "Show in Finder", "Open in Editor", "Remove from History", "Reload", "Hide Others", "Zoom", "Bring All to Front",
                "Enter Full Screen"]
             .allSatisfy { title in items.contains { $0.title == title } }, "Window commands have menu items")
@@ -1289,10 +1289,10 @@ struct Tests {
               && Harness.known.allSatisfy { $0.update.first == $0.id } && Harness.named("newcomer").update.isEmpty,
               "What each harness is asked for is what its own help says: how it goes on, lists, and updates itself")
 
-        check(HarnessRegistry.source([:]) == "https://registry.npmjs.org" && HarnessRegistry.source(["OCL_HARNESS_REGISTRY": "http://127.0.0.1:8123"]) == "http://127.0.0.1:8123"
-              && HarnessRegistry.source(["OCL_HARNESS_REGISTRY": "http://localhost:9/"]) == "http://localhost:9"
+        check(HarnessRegistry.source([:]) == "https://registry.npmjs.org" && HarnessRegistry.source(["SHELLSTAR_HARNESS_REGISTRY": "http://127.0.0.1:8123"]) == "http://127.0.0.1:8123"
+              && HarnessRegistry.source(["SHELLSTAR_HARNESS_REGISTRY": "http://localhost:9/"]) == "http://localhost:9"
               && ["off", "", "https://127.0.0.1:1", "http://example.com:80", "http://127.0.0.1", "http://127.0.0.1:80/x", "http://u@127.0.0.1:80",
-                  "http://127.0.0.1:80?x=1", "http://127.0.0.1.example.com:80"].allSatisfy { HarnessRegistry.source(["OCL_HARNESS_REGISTRY": $0]) == nil },
+                  "http://127.0.0.1:80?x=1", "http://127.0.0.1.example.com:80"].allSatisfy { HarnessRegistry.source(["SHELLSTAR_HARNESS_REGISTRY": $0]) == nil },
               "The registry is npm's. Only a stand-in on this Mac can be named in its place, and any other word there asks nowhere")
         check(HarnessRegistry.address(of: "@anthropic-ai/claude-code", at: "https://registry.npmjs.org")?.absoluteString
                 == "https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags"
@@ -1325,7 +1325,7 @@ struct Tests {
             [ -f "$state" ] || echo 2.1.332 > "$state"
             case "$1" in
               --version) echo "$(cat "$state") (Claude Code)" ;;
-              update) echo "Checking for updates"; echo 2.1.346 > "$state"; echo "${OCL_EMBEDDED:-unset}|$TERM_PROGRAM|$PWD" > "$HOME/update-ran"; echo "UPDATED to 2.1.346" ;;
+              update) echo "Checking for updates"; echo 2.1.346 > "$state"; echo "${SHELLSTAR_EMBEDDED:-unset}|$TERM_PROGRAM|$PWD" > "$HOME/update-ran"; echo "UPDATED to 2.1.346" ;;
               *) exit 64 ;;
             esac
 
@@ -1335,9 +1335,9 @@ struct Tests {
         for name in ["claude", "codex", "hermes"] { try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path) }
         var setup = ChatSetup()
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.6.1"
-        setup.environment = ["HOME": home.path, "PATH": bin.path + ":/usr/bin:/bin", "OCL_EMBEDDED": "1", "TERM": "dumb", "TERM_PROGRAM": "Apple_Terminal"]
-        let surroundings = ChatEnvironment.make(setup.environment, version: "0.6.1")
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": home.path, "PATH": bin.path + ":/usr/bin:/bin", "SHELLSTAR_EMBEDDED": "1", "TERM": "dumb", "TERM_PROGRAM": "Apple_Terminal"]
+        let surroundings = ChatEnvironment.make(setup.environment, version: "1.0.0")
         func asking(_ program: String) -> [String] { [setup.shell.path] + setup.shell.arguments([program, "--version"]) }
         let read = [await Harness.version(asking("claude"), environment: surroundings), await Harness.version(asking("codex"), environment: surroundings),
                     await Harness.version(asking("hermes"), environment: surroundings), await Harness.version(asking("nosuchprogram"), environment: surroundings),
@@ -1347,7 +1347,7 @@ struct Tests {
 
         let launch = try ChatLaunch.update(Harness.named("claude"), path: folder.path, setup: setup)
         check(launch.executable == "/bin/sh" && launch.arguments == ["-c", "exec \"$@\"", "sh", "claude", "update"] && launch.directory == folder.path
-              && launch.start == home.path && !launch.environment.contains { $0.hasPrefix("OCL_EMBEDDED=") } && launch.environment.contains("TERM_PROGRAM=oStar"),
+              && launch.start == home.path && !launch.environment.contains { $0.hasPrefix("SHELLSTAR_EMBEDDED=") } && launch.environment.contains("TERM_PROGRAM=Shellstar"),
               "An update is the harness's own command in the shell a chat starts in, run in the home folder and listed under the project")
         func refused(_ harness: Harness, _ path: String = folder.path) -> LauncherError? {
             do { _ = try ChatLaunch.update(harness, path: path, setup: setup); return nil } catch { return error as? LauncherError }
@@ -1383,7 +1383,7 @@ struct Tests {
         let questions = Shared<[String]>([]), readings = Shared<[[String]]>([])
         var services = inert
         services.version = { command, environment in
-            readings.update { $0.append(Array(command.suffix(2)) + [environment["OCL_EMBEDDED"] ?? "unset", environment["TERM_PROGRAM"] ?? ""]) }
+            readings.update { $0.append(Array(command.suffix(2)) + [environment["SHELLSTAR_EMBEDDED"] ?? "unset", environment["TERM_PROGRAM"] ?? ""]) }
             return versions.get()[command.dropLast().last ?? ""]
         }
         services.newest = { package in
@@ -1399,7 +1399,7 @@ struct Tests {
               && readings.get().isEmpty && questions.get().isEmpty && window.can(.updateHarness) && window.title(.updateHarness) == "Update Claude Code…",
               "A window that has not begun asks nothing by itself, and knows what the registry said the last time")
         await window.checkVersion(now: day)
-        check(readings.get() == [["claude", "--version", "unset", "oStar"]] && questions.get() == ["@anthropic-ai/claude-code"]
+        check(readings.get() == [["claude", "--version", "unset", "Shellstar"]] && questions.get() == ["@anthropic-ai/claude-code"]
               && window.installedVersions == ["claude": "2.1.332"] && window.newestVersions["claude"] == "2.1.346"
               && window.upgrade == Upgrade(harness: window.harness, installed: "2.1.332", newest: "2.1.346")
               && store.newestVersions()["claude"]?.version == "2.1.346" && store.newestVersions()["claude"]?.asked == Int(day.timeIntervalSince1970),
@@ -1458,7 +1458,7 @@ struct Tests {
         let ended = await until { run.over }
         let wrote = (try? String(contentsOf: home.appendingPathComponent("update-ran"), encoding: .utf8)) ?? ""
         check(ended && run.phase == .ended(0) && screen(run).contains("UPDATED to 2.1.346") && run.outcome == "Claude Code update finished"
-              && run.subtitle == "Claude Code update" && wrote == "unset|oStar|\(String(cString: realpath(home.path, nil)))\n",
+              && run.subtitle == "Claude Code update" && wrote == "unset|Shellstar|\(String(cString: realpath(home.path, nil)))\n",
               "The harness's own command ran in the home folder, in a chat's environment without the launcher's own word, and its end is said in plain words")
         versions.update { $0["claude"] = "2.1.346" }
         let surveyed = readings.get().count
@@ -1595,7 +1595,7 @@ struct Tests {
         var setup = ChatSetup()
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.6.1"
+        setup.release = "1.0.0"
         setup.environment = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
         let running = Shared<String?>(nil), made = Shared<[WorktreePlan]>([]), answer = Shared<String?>(nil), gate = Shared<Bool>(true)
         var services = inert
@@ -1716,9 +1716,9 @@ struct Tests {
         check(await until { second.terminals.chats.first?.title == sample[1].title }, "At the next start the chat is listed again, under the title its harness keeps for it")
         guard let kept = second.terminals.chats.first else { fatalError("FAILED: A kept chat is listed") }
         check(second.terminals.chats.count == 1 && kept.dormant && kept.over && kept.phase == .ended(nil) && kept.subtitle == sample[1].title
-              && kept.outcome == "Open when oStar last quit" && kept.status == "Not running" && kept.session == sample[1].id && kept.tool == "claude"
+              && kept.outcome == "Open when Shellstar last quit" && kept.status == "Not running" && kept.session == sample[1].id && kept.tool == "claude"
               && kept.model == large && second.terminals.shown == nil && second.terminals.quitQuestion == nil && second.resumes(kept)
-              && screen(kept).contains("This chat was open when oStar last quit") && kept.process == nil,
+              && screen(kept).contains("This chat was open when Shellstar last quit") && kept.process == nil,
               "It is a row with nothing running in it: not shown, not asked about when quitting, and it says what it is")
         await second.remember()
         await second.settled()
@@ -2179,7 +2179,7 @@ struct Tests {
         var setup = ChatSetup()
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.6.1"
+        setup.release = "1.0.0"
         setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
         let asks = Shared<[String]>([]), places = Shared<[String?]>([])
         var services = inert
@@ -2360,7 +2360,7 @@ struct Tests {
         exit 3
         """#)
         func leftovers() -> Set<String> {
-            Set(((try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("oStar-harnesses-") })
+            Set(((try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("Shellstar-harnesses-") })
         }
         let before = leftovers()
         let plain = ["PATH": "/usr/bin:/bin", "HOME": tools.path]
@@ -2475,8 +2475,8 @@ struct Tests {
         }
         var setup = ChatSetup()
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.6.1"
-        setup.environment = ["HOME": temp.path, "PATH": "/usr/bin:/bin", "OCL_EMBEDDED": "1", "TERM_PROGRAM": "Apple_Terminal", "OCL_KEEP": "kept"]
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": temp.path, "PATH": "/usr/bin:/bin", "SHELLSTAR_EMBEDDED": "1", "TERM_PROGRAM": "Apple_Terminal", "SHELLSTAR_KEEP": "kept"]
         var commands: [[String]] = []
         let window = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
                                  services: services, setup: setup)
@@ -2489,8 +2489,8 @@ struct Tests {
         await window.survey()
         let question = surveys.withLock { $0.last }
         check(question?.command == ["/bin/sh", "-c", "exec \"$@\"", "sh", temp.appendingPathComponent("omlx-cli").path, "launch", "list"]
-              && question?.environment["OCL_EMBEDDED"] == nil && question?.environment["TERM_PROGRAM"] == "oStar"
-              && question?.environment["OCL_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin",
+              && question?.environment["SHELLSTAR_EMBEDDED"] == nil && question?.environment["TERM_PROGRAM"] == "Shellstar"
+              && question?.environment["SHELLSTAR_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin",
               "oMLX is asked through the shell a chat starts in, with a chat's environment")
         check(window.harnesses.map(\.id) == Harness.known.map(\.id), "When oMLX cannot be asked, the known ones stay")
         let listing = ["  claude  Claude Code (installed)", "  codex  Codex CLI (installed)", "  opencode  OpenCode (not installed)",
@@ -3353,8 +3353,8 @@ struct Tests {
     static func server(_ temp: URL) async throws {
         let note = temp.appendingPathComponent("omlx-cli-ran").path
         try "#!/bin/sh\n{ echo \"$@\"; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
-            .write(to: URL(fileURLWithPath: env["OCL_OMLX_CLI"]!), atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env["OCL_OMLX_CLI"]!)
+            .write(to: URL(fileURLWithPath: env["SHELLSTAR_OMLX_CLI"]!), atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env["SHELLSTAR_OMLX_CLI"]!)
         let window = PickerState(store: Store(temp.appendingPathComponent("server-settings")), handoff: { _ in }, chats: { _ in [] },
                                  fetch: { _ in Catalog(state: .offline) }, services: inert)
         window.startServer()
@@ -3844,7 +3844,7 @@ struct Tests {
 // never put on screen. A terminal that is not on screen draws nothing, so everything is checked as text.
 
 extension Tests {
-    /// The stand-in for oStar.command. It notes what it was started with, then does what the folder's plan says.
+    /// The stand-in for Shellstar.command. It notes what it was started with, then does what the folder's plan says.
     nonisolated static let stub = #"""
     #!/bin/sh
     printf '%s\0' "$@" > "$3/args"
@@ -3938,14 +3938,14 @@ extension Tests {
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
         setup.release = "0.4.0"
         // What an app that was started from another terminal would have, and must not pass on.
-        setup.environment = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "OCL_KEEP": "kept", "TERM": "dumb",
+        setup.environment = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "SHELLSTAR_KEEP": "kept", "TERM": "dumb",
                              "TERM_PROGRAM": "Apple_Terminal", "TERM_PROGRAM_VERSION": "455", "TERM_SESSION_ID": "w0t0p0:1",
-                             "ITERM_SESSION_ID": "w0t1p0", "KITTY_WINDOW_ID": "3", "COLUMNS": "80", "OCL_EMBEDDED": "0"]
+                             "ITERM_SESSION_ID": "w0t1p0", "KITTY_WINDOW_ID": "3", "COLUMNS": "80", "SHELLSTAR_EMBEDDED": "0"]
 
         // MARK: What is decided without a process
 
         let zsh = ChatShell.named("/bin/zsh"), bash = ChatShell.named("/bin/bash")
-        let command = ["/a b/oStar.command", "--native", "new", "/p", "m", "claude"]
+        let command = ["/a b/Shellstar.command", "--native", "new", "/p", "m", "claude"]
         check(zsh.arguments(command) == ["-l", "-i", "-c", "exec \"$@\"", "zsh"] + command
               && bash.path == "/bin/bash" && bash.arguments(command) == ["-l", "-i", "-c", "exec \"$@\"", "bash"] + command,
               "zsh and bash run the script as an interactive login shell, with the command as positional parameters")
@@ -3956,8 +3956,8 @@ extension Tests {
               "Any other shell, and one that is not there, gives way to /bin/zsh")
 
         let made = ChatEnvironment.make(setup.environment, version: "0.4.0", language: "sl_SI.UTF-8")
-        check(made["TERM"] == "xterm-256color" && made["COLORTERM"] == "truecolor" && made["TERM_PROGRAM"] == "oStar"
-              && made["TERM_PROGRAM_VERSION"] == "0.4.0" && made["OCL_EMBEDDED"] == "1" && made["LANG"] == "sl_SI.UTF-8",
+        check(made["TERM"] == "xterm-256color" && made["COLORTERM"] == "truecolor" && made["TERM_PROGRAM"] == "Shellstar"
+              && made["TERM_PROGRAM_VERSION"] == "0.4.0" && made["SHELLSTAR_EMBEDDED"] == "1" && made["LANG"] == "sl_SI.UTF-8",
               "A chat is told which terminal it runs in, and that the app shows the end itself")
         let foreign = ["TERMINFO", "TERMINFO_DIRS", "TERMCAP", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION", "WINDOWID",
                        "TMUX", "TMUX_PANE", "STY", "LINES", "KITTY_PID", "WEZTERM_PANE", "GHOSTTY_BIN_DIR", "ALACRITTY_SOCKET", "WARP_IS_LOCAL_SHELL_SESSION",
@@ -3967,7 +3967,7 @@ extension Tests {
         check(foreign.allSatisfy { dressed[$0] == nil } && dressed["KEEP"] == "1" && dressed["TERMINAL_EMULATOR"] == "kept",
               "tmux, screen, iTerm, kitty, WezTerm, Ghostty, Alacritty, Warp and Konsole leave no trace in a chat's environment")
         check(made["TERM_SESSION_ID"] == nil && made["ITERM_SESSION_ID"] == nil && made["KITTY_WINDOW_ID"] == nil && made["COLUMNS"] == nil
-              && made["OCL_KEEP"] == "kept" && made["HOME"] == throwaway.path && made["PATH"] == "/usr/bin:/bin",
+              && made["SHELLSTAR_KEEP"] == "kept" && made["HOME"] == throwaway.path && made["PATH"] == "/usr/bin:/bin",
               "Another terminal's identity is not passed on, and everything else is")
         check(ChatEnvironment.make(["LANG": "de_DE.UTF-8"], version: "0.4.0", language: "x")["LANG"] == "de_DE.UTF-8"
               && ChatEnvironment.make(["LC_ALL": "C"], version: "0.4.0", language: "x")["LANG"] == nil
@@ -4004,7 +4004,7 @@ extension Tests {
         check(resumed.executable == "/bin/sh" && resumed.directory == plain.path && resumed.start == throwaway.path
               && (try? ChatLaunch.make(mode: .new, path: plain.path, model: large, setup: { var bare = setup; bare.environment["HOME"] = "relative"; return bare }()))?.start == "/"
               && resumed.arguments == ["-c", "exec \"$@\"", "sh", script.path, "--native", "resume", plain.path, large, "claude", session]
-              && resumed.environment.contains("OCL_EMBEDDED=1") && resumed.environment == resumed.environment.sorted(),
+              && resumed.environment.contains("SHELLSTAR_EMBEDDED=1") && resumed.environment == resumed.environment.sorted(),
               "A launch is the shell, the script and its arguments one by one, the folder and the environment")
         func unfit(_ mode: ChatMode, _ tool: String, _ session: String? = nil) -> LauncherError? {
             do { _ = try ChatLaunch.make(mode: mode, path: plain.path, model: large, tool: tool, session: session, setup: setup); return nil }
@@ -4297,8 +4297,8 @@ extension Tests {
         check(given == ["--native", "new", first.path, large, "claude"].map { $0 + "\0" }.joined(),
               "The script gets its arguments byte for byte: spaces, quotes, a dollar, backticks and accents in the folder name")
         let received = Set(((try? String(contentsOf: first.appendingPathComponent("env"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
-        check(received.isSuperset(of: ["TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=oStar", "TERM_PROGRAM_VERSION=0.4.0",
-                                        "OCL_EMBEDDED=1", "OCL_KEEP=kept", "HOME=" + throwaway.path])
+        check(received.isSuperset(of: ["TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Shellstar", "TERM_PROGRAM_VERSION=0.4.0",
+                                        "SHELLSTAR_EMBEDDED=1", "SHELLSTAR_KEEP=kept", "HOME=" + throwaway.path])
               && !received.contains { $0.hasPrefix("TERM_SESSION_ID=") || $0.hasPrefix("ITERM_SESSION_ID=") || $0.hasPrefix("KITTY_") || $0.hasPrefix("COLUMNS=") }
               && received.contains { $0.hasPrefix("LANG=") && $0.hasSuffix(".UTF-8") },
               "The program really has this terminal's environment and the throwaway home, and nothing of another terminal")
@@ -5127,7 +5127,7 @@ extension Tests {
             let passed = (try? Data(contentsOf: odd.appendingPathComponent("args"))).map { String(decoding: $0, as: UTF8.self) }
             let handed = ((try? String(contentsOf: odd.appendingPathComponent("env"), encoding: .utf8)) ?? "").split(separator: "\n")
             check(passed == ["--native", "new", odd.path, model, "claude"].map { $0 + "\0" }.joined() && handed.contains("HOME=\(throwaway.path)")
-                  && handed.contains("OCL_EMBEDDED=1") && handed.contains("TERM=xterm-256color"),
+                  && handed.contains("SHELLSTAR_EMBEDDED=1") && handed.contains("TERM=xterm-256color"),
                   "\(real.shell.name) hands a folder that starts with a dash, quotes, a dollar, backticks and a backslash over byte for byte")
             picker.requestClose(chat)
         }
@@ -5200,7 +5200,7 @@ extension Tests {
 
         // MARK: The launcher script itself, with a pretend chat
         //
-        // Up to here a stand-in played the script. This is the real oStar.command, as the app starts it. It is
+        // Up to here a stand-in played the script. This is the real Shellstar.command, as the app starts it. It is
         // copied into a bundle of its own, whose helper knows one model and asks no server. Its omlx-cli is the demo
         // program, which opens a pretend chat. `open` and `osascript` are stand-ins that only write down that they ran.
         let demo = fm.currentDirectoryPath + "/build/Demo"
@@ -5210,8 +5210,8 @@ extension Tests {
         for folder in [bundle.appendingPathComponent("Resources"), bundle.appendingPathComponent("MacOS"), tools, settings] {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        let genuineScript = bundle.appendingPathComponent("Resources/oStar.command")
-        try fm.copyItem(atPath: "oStar.command", toPath: genuineScript.path)
+        let genuineScript = bundle.appendingPathComponent("Resources/Shellstar.command")
+        try fm.copyItem(atPath: "Shellstar.command", toPath: genuineScript.path)
         func tool(_ url: URL, _ text: String) throws {
             try ("#!/bin/sh\n" + text + "\n").write(to: url, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
@@ -5225,7 +5225,7 @@ extension Tests {
         genuine.shell = ChatShell(path: "/bin/sh", flags: [])
         genuine.release = "0.4.0"
         genuine.environment = ["HOME": throwaway.path, "PATH": tools.path + ":/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "en_US.UTF-8",
-                               "OCL_CONFIG_DIR": settings.path, "OCL_OMLX_CLI": demo, "CLAUDE_CONFIG_DIR": root.appendingPathComponent("claude").path]
+                               "SHELLSTAR_CONFIG_DIR": settings.path, "SHELLSTAR_OMLX_CLI": demo, "CLAUDE_CONFIG_DIR": root.appendingPathComponent("claude").path]
         let tea = try project("Pretend Čaj", "")
         func pretend(_ mode: ChatMode, model: String = "Qwen4", in chat: OpenChat? = nil) throws -> OpenChat {
             let launch = try ChatLaunch.make(mode: mode, path: tea.path, model: model, setup: genuine)
@@ -5387,10 +5387,10 @@ extension Tests {
               && ChatTally(running: 0, waiting: 1).summary == "0 chats running, 1 waiting for you",
               "What the item says about the chats, for the tooltip and VoiceOver")
         check(MenuBarMark.label(0) == "" && MenuBarMark.label(3) == "3" && MenuBarMark.label(12) == "9+"
-              && MenuBarMark.size(ChatTally()) == CGSize(width: 12, height: 16)
-              && MenuBarMark.size(ChatTally(running: 1, working: 1)) == CGSize(width: 12, height: 16)
-              && MenuBarMark.size(ChatTally(running: 1, waiting: 1)) == CGSize(width: 28.5, height: 16)
-              && MenuBarMark.size(ChatTally(running: 2, working: 1, waiting: 1)) == CGSize(width: 28.5, height: 16)
+              && MenuBarMark.size(ChatTally()) == CGSize(width: 16, height: 16)
+              && MenuBarMark.size(ChatTally(running: 1, working: 1)) == CGSize(width: 16, height: 16)
+              && MenuBarMark.size(ChatTally(running: 1, waiting: 1)) == CGSize(width: 33, height: 16)
+              && MenuBarMark.size(ChatTally(running: 2, working: 1, waiting: 1)) == CGSize(width: 33, height: 16)
               && MenuBarMark.size(ChatTally(waiting: 12)).width > MenuBarMark.size(ChatTally(waiting: 1)).width,
               "The item is the mark alone, as wide whether or not a chat works, and grows by a badge for the chats that wait")
         /// The item as a Retina display draws it, two pixels to a point. Row 0 is the top.
@@ -5407,53 +5407,37 @@ extension Tests {
             return { x, y in Int(((rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) * 255).rounded()) }
         }
         let barPlain = barPixels(ChatTally())
-        check(MenuBarMark.image(ChatTally()).isTemplate && barPlain(0, 0) == 0 && barPlain(0, 2) == 0 && barPlain(2, 16) == 0
-              && barPlain(7, 10) == 255 && barPlain(7, 21) == 255 && barPlain(12, 16) == 255 && barPlain(16, 16) == 0 && barPlain(17, 16) == 0
-              && barPlain(18, 10) == 255 && barPlain(20, 14) == 255 && barPlain(23, 21) == 255 && barPlain(20, 6) == 0 && barPlain(20, 24) == 0,
-              "The mark is one colour for macOS to tint: a prompt's chevron, a gap, and a block cursor beside its point")
-        let barWork = barPixels(ChatTally(running: 1, working: 1)), barBlink = barPixels(ChatTally(running: 1, working: 1), frame: 1)
-        let barCalm = barPixels(ChatTally(running: 1, working: 1), frame: 1, still: true)
-        check(barWork(20, 14) == 255 && barWork(12, 16) == 255 && barBlink(20, 14) == 0 && barBlink(18, 10) == 0 && barBlink(12, 16) == 255
-              && barPixels(ChatTally(running: 1, working: 1), frame: 2)(20, 14) == 255 && barPixels(ChatTally(running: 1), frame: 1)(20, 14) == 255
-              && barCalm(18, 16) == 255 && barCalm(23, 16) == 255 && barCalm(20, 10) == 255 && barCalm(20, 16) == 0 && barCalm(21, 14) == 0
-              && barCalm(12, 16) == 255,
-              "While a chat works the cursor blinks, as in a terminal. For whoever wants less motion it stays, hollow")
+        check(MenuBarMark.image(ChatTally()).isTemplate && abs(MenuBarMark.star.x - 12.01) < 0.01 && MenuBarMark.star.y == 8
+              && barPlain(0, 0) == 0 && barPlain(0, 2) == 0 && barPlain(12, 16) == 255 && barPlain(15, 16) == 0 && barPlain(18, 16) == 0
+              && barPlain(24, 16) == 255 && barPlain(24, 9) == 255 && barPlain(24, 7) == 0 && barPlain(28, 13) == 255
+              && barPlain(26, 11) == 0 && barPlain(30, 16) == 0,
+              "The mark is one colour for macOS to tint: a prompt's chevron, a gap, and an upright asterisk of six arms beside its point")
+        let barTurned = barPixels(ChatTally(running: 1, working: 1), frame: 5)
+        // A sixth of a turn brings every arm to where the next one was: the turn has no seam.
+        let starUpright = ShellstarMark.asterisk(height: 11.5, center: .zero), starTurned = ShellstarMark.asterisk(height: 11.5, center: .zero, turn: .pi / 3)
+        let starSeamless = starUpright.count == 18 && starUpright.indices.allSatisfy { index in
+            let other = starUpright[(index + starUpright.count - 3) % starUpright.count]
+            return abs(starTurned[index].x - other.x) < 1e-9 && abs(starTurned[index].y - other.y) < 1e-9
+        }
+        let barWork = barPixels(ChatTally(running: 1, working: 1))
+        let barCalm = barPixels(ChatTally(running: 1, working: 1), frame: 5, still: true)
+        check(barWork(24, 9) == 255 && barWork(30, 16) == 0 && barTurned(24, 9) == 0 && barTurned(28, 13) == 0 && barTurned(30, 16) == 255
+              && barTurned(18, 16) == 255 && barTurned(15, 16) == 0 && barTurned(12, 16) == 255 && barTurned(24, 16) == 255
+              && (1 ... 254).contains(barPixels(ChatTally(running: 1, working: 1), frame: 2)(26, 11)) && starSeamless
+              && barPixels(ChatTally(running: 1), frame: 5)(30, 16) == 0 && barPixels(ChatTally(running: 1), frame: 5)(24, 9) == 255
+              && barCalm(24, 16) == 0 && barCalm(24, 9) == 255 && barCalm(28, 13) == 255 && barCalm(30, 16) == 0 && barCalm(12, 16) == 255
+              && MenuBarMark.frames == 10 && MenuBarMark.pace == 0.1,
+              "While a chat works the asterisk turns, a sixth of a turn a second, clear of the chevron, and after ten steps it looks as it did. For whoever wants less motion it stays upright, with a hole in its middle")
         let barBadge = barPixels(ChatTally(running: 1, waiting: 1))
-        let barNumber = (36 ..< 52).flatMap { x in (8 ..< 24).map { barBadge(x, $0) } }
-        check(barBadge(33, 16) == 255 && barBadge(55, 16) == 255 && barNumber.contains(0) && barNumber.contains(255) && barBadge(44, 1) == 0
-              && barBadge(20, 14) == 255 && barBadge(27, 16) == 0,
+        let barNumber = (45 ..< 61).flatMap { x in (8 ..< 24).map { barBadge(x, $0) } }
+        check(barBadge(41, 16) == 255 && barBadge(64, 16) == 255 && barBadge(38, 16) == 0 && barBadge(67, 16) == 0
+              && barNumber.contains(0) && barNumber.contains(255) && barBadge(53, 1) == 0 && barBadge(24, 16) == 255 && barBadge(36, 16) == 0,
               "The badge is a filled pill, and the number in it is a hole")
-
-        // What Claude oMLX kept is taken over once, as a copy.
-        let formerHome = root.appendingPathComponent("former")
-        let formerOld = formerHome.appendingPathComponent(Formerly.folder), formerNew = formerHome.appendingPathComponent(".config/ostar")
-        func formerText(_ folder: URL, _ name: String) -> String? { try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) }
-        try fm.createDirectory(at: formerOld, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try Data("TOOL=\"claude\"\n".utf8).write(to: formerOld.appendingPathComponent("config"))
-        try Data("/a\t1\n".utf8).write(to: formerOld.appendingPathComponent("recent-folders"))
-        Formerly.adopt(folder: formerOld, as: formerNew)
-        let formerTaken = (try? fm.contentsOfDirectory(atPath: formerNew.path).sorted()) ?? []
-        try Data("changed".utf8).write(to: formerNew.appendingPathComponent("config"))
-        try Data("later".utf8).write(to: formerOld.appendingPathComponent("recent-folders"))
-        Formerly.adopt(folder: formerOld, as: formerNew)
-        check(formerTaken == ["config", "recent-folders"] && formerText(formerNew, "config") == "changed"
-              && formerText(formerNew, "recent-folders") == "/a\t1\n" && formerText(formerOld, "config") == "TOOL=\"claude\"\n"
-              && (try? fm.contentsOfDirectory(atPath: formerNew.deletingLastPathComponent().path).sorted()) == ["omlx-claude-launcher", "ostar"]
-              && (try? fm.attributesOfItem(atPath: formerNew.path)[.posixPermissions] as? Int) == 0o700,
-              "The settings of Claude oMLX are copied once into oStar's folder. The old folder stays, and later changes stay where they were made")
-        let formerNone = formerHome.appendingPathComponent("none/.config/ostar")
-        Formerly.adopt(folder: formerHome.appendingPathComponent("none/" + Formerly.folder), as: formerNone)
-        check(!fm.fileExists(atPath: formerNone.path), "With nothing to take over, no folder is made")
-        let formerPrefs: [String: Any] = ["launcherAppearance": "dark", "ClaudeOMLXMadeRoomForChats": true,
-                                          "NSWindow Frame ClaudeOMLXWindow4": "10 20 900 600 0 0 1512 944 ", "other": 1]
-        let formerAll = Formerly.preferences(from: formerPrefs) { _ in true }
-        let formerSome = Formerly.preferences(from: formerPrefs) { $0 != "launcherAppearance" }
-        check(formerAll.keys.sorted() == ["NSWindow Frame oStarWindow", "launcherAppearance", "madeRoomForChats"]
-              && formerAll["launcherAppearance"] as? String == "dark" && formerAll["madeRoomForChats"] as? Bool == true
-              && formerAll["NSWindow Frame oStarWindow"] as? String == "10 20 900 600 0 0 1512 944 "
-              && formerSome.keys.sorted() == ["NSWindow Frame oStarWindow", "madeRoomForChats"]
-              && Formerly.preferences(from: nil) { _ in true }.isEmpty,
-              "The appearance and the window's place come along under their new names, and what is already chosen here stays")
+        let iconPicture = try? String(contentsOfFile: "AppIcon.icon/Assets/Shellstar Mark.svg", encoding: .utf8)
+        let iconJSON = (try? Data(contentsOf: URL(fileURLWithPath: "AppIcon.icon/icon.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let iconLayer = ((iconJSON?["groups"] as? [[String: Any]])?.first?["layers"] as? [[String: Any]])?.first
+        check(iconPicture == ShellstarMark.svg() && iconLayer?["image-name"] as? String == "Shellstar Mark.svg",
+              "The icon's picture is the mark the menu bar draws, from the same numbers")
 
         let barStore = Store(root.appendingPathComponent("tray"))
         let barState = PickerState(store: barStore, handoff: { commands.append($0) }, chats: { _ in sample },
@@ -5478,7 +5462,7 @@ extension Tests {
             _ = (entry.target as? NSObject)?.perform(action, with: entry)
         }
         check(barState.menuBar && barItem.shown && barItem.tally == ChatTally() && barForward == [true]
-              && barTitles() == ["No Open Chats", "-", "Show oStar", "Open Folder…", "-", "Settings…", "Quit oStar"]
+              && barTitles() == ["No Open Chats", "-", "Show Shellstar", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
               && barItem.entries().first?.isEnabled == false,
               "The app has an item in the menu bar from the start. With no chat open its menu says so and offers the window, a folder, Settings and Quit")
         let barChat = barState.terminals.open(try ChatLaunch.make(mode: .new, path: quiet.path, model: large, setup: setup), mode: .new, model: large)
@@ -5499,7 +5483,7 @@ extension Tests {
         check(await until { barItem.tally == ChatTally(running: 3, working: 1, waiting: 1) },
               "A chat that works and one that waits are counted while the window is closed")
         let barRows = barItem.entries()
-        check(barTitles() == ["Open Chats", barChat.name, barWorking.name, barWaiting.name, "-", "Show oStar", "Open Folder…", "-", "Settings…", "Quit oStar"]
+        check(barTitles() == ["Open Chats", barChat.name, barWorking.name, barWaiting.name, "-", "Show Shellstar", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
               && barRows[1].subtitle?.hasPrefix("Running · ") == true && barRows[2].subtitle == "Working · Refactor the parser"
               && barRows[3].subtitle == "Needs attention · approve Bash: npm test"
               && barRows[1 ... 3].allSatisfy { $0.attributedTitle?.containsAttachments == true && $0.title == "\u{FFFC}\t" + barName($0) && $0.image == nil }
@@ -5520,7 +5504,7 @@ extension Tests {
               "Choosing a chat in the menu brings the window back, whatever app is in front, and shows that chat")
         check(barDelegate.applicationShouldTerminate(app) == .terminateCancel && barQuestions == ["Quit and end 3 running chats?"] && barChat.running,
               "Quit still asks about the chats that run")
-        barChoose("Quit oStar")
+        barChoose("Quit Shellstar")
         check(app.quits == barQuits + 1, "Quit in the menu is the app's Quit")
         for chat in [barWorking, barWaiting, barChat] { barState.terminals.close(chat) }
         check(await until { !barState.terminals.busy && barItem.tally == ChatTally() } && barTitles().first == "No Open Chats",
@@ -5531,7 +5515,7 @@ extension Tests {
         try await Task.sleep(for: .milliseconds(200))
         check(app.quits == barQuits + 1 && !barState.attended, "Escape closes the window and leaves the app in the menu bar")
         let barCalls = barForward.count
-        barChoose("Show oStar")
+        barChoose("Show Shellstar")
         check(barForward.count == barCalls + 1 && barState.attended, "Show brings the window back")
         barDelegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: barWindow))
         let barReturns = barForward.count
@@ -5558,12 +5542,12 @@ extension Tests {
                       "NSRemovableVolumes", "NSNetworkVolumes", "NSLocalNetwork", "NSContacts", "NSCalendarsFullAccess",
                       "NSRemindersFullAccess", "NSPhotoLibrary", "NSBluetoothAlways", "NSLocation"]
         check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
-              && reasons.values.allSatisfy { $0.hasPrefix("A program running in oStar wants to ") && $0.hasSuffix(".") },
+              && reasons.values.allSatisfy { $0.hasPrefix("A program running in Shellstar wants to ") && $0.hasSuffix(".") },
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
-        check(plist["CFBundleShortVersionString"] as? String == "0.6.1" && plist["CFBundleVersion"] as? String == "6", "This is version 0.6.1, build 6")
-        check(plist["CFBundleName"] as? String == "oStar" && plist["CFBundleDisplayName"] as? String == "oStar"
-              && plist["CFBundleIdentifier"] as? String == "io.github.scorpio3310.ostar" && plist["CFBundleIdentifier"] as? String != Formerly.domain,
-              "The app is oStar, and to macOS another app than Claude oMLX was")
+        check(plist["CFBundleShortVersionString"] as? String == "1.0.0" && plist["CFBundleVersion"] as? String == "7", "This is version 1.0.0, build 7")
+        check(plist["CFBundleName"] as? String == "Shellstar" && plist["CFBundleDisplayName"] as? String == "Shellstar"
+              && plist["CFBundleIdentifier"] as? String == "io.github.scorpio3310.shellstar",
+              "The app is Shellstar")
 
         // MARK: Menus
 
@@ -5637,7 +5621,7 @@ extension Tests {
         check(failed.outcome == "Claude Code quit with an error (code 1)" && done.outcome == "Chat ended", "What the bar under an ended chat says · " + suffix)
         try render(window, "OpenChat-Ended-" + suffix)
         state.show(kept)
-        check(kept.outcome == "Open when oStar last quit" && state.resumes(kept), "What the bar under a chat from the last run says · " + suffix)
+        check(kept.outcome == "Open when Shellstar last quit" && state.resumes(kept), "What the bar under a chat from the last run says · " + suffix)
         try render(window, "OpenChat-Kept-" + suffix)
         state.show(done)
         state.notice = "oMLX is offline. Start it, then try again."

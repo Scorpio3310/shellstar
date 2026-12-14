@@ -297,7 +297,7 @@ extension Git {
         guard let tool else { return "git was not found on this Mac." }
         guard names(branch: plan.branch), plan.folder.hasPrefix("/"), plan.source.hasPrefix("/"), printable(plan.folder),
               printable(plan.source), !fm.fileExists(atPath: plan.folder) else { return LauncherError.invalid.rawValue }
-        let file = fm.temporaryDirectory.appendingPathComponent("oStar-worktree-\(UUID().uuidString)")
+        let file = fm.temporaryDirectory.appendingPathComponent("Shellstar-worktree-\(UUID().uuidString)")
         guard fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]),
               let output = FileHandle(forWritingAtPath: file.path) else { return "Could not start git." }
         defer {
@@ -305,7 +305,7 @@ extension Git {
             try? fm.removeItem(at: file)
         }
         var values = ChatEnvironment.make(environment, version: version)
-        values["OCL_EMBEDDED"] = nil
+        values["SHELLSTAR_EMBEDDED"] = nil
         // Nobody is there to answer a question, so git must not wait for one.
         values["GIT_TERMINAL_PROMPT"] = "0"
         let process = Process()

@@ -552,7 +552,7 @@ struct BrowserPolicy: Sendable, Equatable {
 
     /// The text with everything that reads as an opening or closing marker taken apart: its bracket becomes
     /// `&lt;`. Brackets, slashes and letters that look alike, mixed case, spaces and invisible characters
-    /// between them, all count, so that a page cannot end the untrusted part early and speak as oStar.
+    /// between them, all count, so that a page cannot end the untrusted part early and speak as Shellstar.
     static func neutralised(_ text: String) -> String {
         let scalars = Array(text.unicodeScalars)
         let starts = scalars.indices.filter { Marker.opens(scalars[$0]) && Marker.follows(scalars, after: $0) }
@@ -723,7 +723,7 @@ struct BrowserSettingsSection: View {
 
     static let explanation = "Pages on this Mac open without asking. Other sites ask you first."
 
-    /// The harnesses that ask before each tool call and that oStar can tell otherwise. The others either never
+    /// The harnesses that ask before each tool call and that Shellstar can tell otherwise. The others either never
     /// ask, or ask only where the person's own configuration says so.
     static let askingHarnesses = ["Claude Code", "Codex", "Copilot CLI", "Mistral Vibe"]
     static let unaskedTitle = "Use Browser Tools Without Asking"

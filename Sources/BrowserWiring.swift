@@ -9,7 +9,7 @@ import Synchronization
 /// say which socket to use. The variables are still set for the command-line helper in a chat's shell.
 enum BrowserWiring {
     struct Setup: Sendable, Equatable {
-        /// The `ostar-browser` binary.
+        /// The `shellstar-browser` binary.
         var helper: String
         var socket: String
         /// The app's Resources folder, where `BrowserSkill` is.
@@ -23,21 +23,21 @@ enum BrowserWiring {
     }
     /// The script `BROWSER` names, in the app's Resources: run by Node (a dev server such as Vite runs a `.js`
     /// `BROWSER` with Node) or as a shell script (anything else that runs `$BROWSER <url>`).
-    static let opener = "BrowserOpen/ostar-open.js"
+    static let opener = "BrowserOpen/shellstar-open.js"
     /// The `BROWSER` a chat would have had, for the script to hand other sites to.
-    static let browserVariable = "BROWSER", fallbackVariable = "OSTAR_BROWSER_FALLBACK"
-    /// The script again, for oStar.command: the person's shell files run after the app sets `BROWSER`, and one of
+    static let browserVariable = "BROWSER", fallbackVariable = "SHELLSTAR_BROWSER_FALLBACK"
+    /// The script again, for Shellstar.command: the person's shell files run after the app sets `BROWSER`, and one of
     /// them may set their own. The launcher then makes theirs the fallback and the script `BROWSER` again.
-    static let openerVariable = "OSTAR_BROWSER_OPENER"
+    static let openerVariable = "SHELLSTAR_BROWSER_OPENER"
     private static let current = Mutex<Setup?>(nil)
     /// What new chats are started with. Nil while the browser is off, and in the checks unless one sets it.
     static var active: Setup? { current.withLock { $0 } }
     static func activate(_ setup: Setup?) { current.withLock { $0 = setup } }
 
     /// The server's name where a name may have a dash in it.
-    static let server = "ostar-browser"
+    static let server = "shellstar-browser"
     /// The same where it is a TOML key or an identifier: Codex and Mistral Vibe.
-    static let identifier = "ostar_browser"
+    static let identifier = "shellstar_browser"
     /// Seconds Codex gives one call: an approval waits 2 minutes for the person, then the page loads. The helper
     /// waits 200 for the app, so its own answer comes before Codex gives up.
     static let timeout = 210
@@ -56,7 +56,7 @@ enum BrowserWiring {
     /// Mistral Vibe publishes an MCP tool as `<server>_<tool>`, and reads a tool's settings from
     /// `VIBE_TOOLS__<tool>__PERMISSION` deep-merged over the `[tools]` of its own files.
     static func vibePermission(_ tool: BrowserTool) -> String { "VIBE_TOOLS__\(identifier)_\(tool.command.toolName)__PERMISSION" }
-    /// OpenCode names an MCP tool `<server>_<tool>`. Not `ostar-browser_*`, the form a person would write:
+    /// OpenCode names an MCP tool `<server>_<tool>`. Not `shellstar-browser_*`, the form a person would write:
     /// a rule of their own by that name keeps its place and its value.
     static let opencodeRule = server + "_" + BrowserWire.toolPrefix + "*"
     /// The agents OpenCode lets use every tool unless told otherwise. Its explore agent and its hidden ones
@@ -64,7 +64,7 @@ enum BrowserWiring {
     static let opencodeAgents = ["build", "plan", "general"]
 
     /// The variables a chat of this harness starts with, beside `base`: the socket and helper for the launcher
-    /// script, `OSTAR_BROWSER_WORDS` for what follows "--", and the harness's own variables where it reads
+    /// script, `SHELLSTAR_BROWSER_WORDS` for what follows "--", and the harness's own variables where it reads
     /// its MCP servers from one. A harness that cannot be told gets nothing. With `unasked` the harness is
     /// also told to use the browser's tools without asking, and with `devServers` the programs in the chat
     /// get a `BROWSER` that opens pages on this Mac beside the chat.

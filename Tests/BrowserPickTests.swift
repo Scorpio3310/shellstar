@@ -36,8 +36,8 @@ extension Tests {
         let unnamed = pick(PageElement(ref: "e4", role: "paragraph", name: ""), text: "Free shipping today")
         check(BrowserPickLayer.line(unnamed) == "[Browser: paragraph \"Free shipping today\" [e4] · localhost:5173/login] ",
               "Without a name, the words it shows name it")
-        let pictured = BrowserPickLayer.line(signIn, picture: "/Users/someone/.config/ostar/browser/points/A.png")
-        check(pictured == "[Browser: button \"Sign In\" [e7] · #signin · localhost:5173/login · picture /Users/someone/.config/ostar/browser/points/A.png] ",
+        let pictured = BrowserPickLayer.line(signIn, picture: "/Users/someone/.config/shellstar/browser/points/A.png")
+        check(pictured == "[Browser: button \"Sign In\" [e7] · #signin · localhost:5173/login · picture /Users/someone/.config/shellstar/browser/points/A.png] ",
               "Option-click adds the picture's path")
         check(BrowserPickLayer.line(signIn, picture: "/tmp/my points/A.png").contains(#"picture "/tmp/my points/A.png"]"#),
               "A path with a space in it is quoted")

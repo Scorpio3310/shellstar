@@ -9,7 +9,7 @@ enum DevServerSource: Sendable, Equatable {
     case printed
     /// It was in other text in the terminal, such as a file shown or a sentence: only offered, never opened by itself.
     case mentioned
-    /// A program opened it the way it would open a web browser (`BROWSER`, `ostar-browser --browser`).
+    /// A program opened it the way it would open a web browser (`BROWSER`, `shellstar-browser --browser`).
     case program
 }
 

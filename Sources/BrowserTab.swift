@@ -361,7 +361,7 @@ private struct Unchecked: @unchecked Sendable {
     }
 
     /// The engine's own world: the page cannot see it, so it cannot fake what is posted from it.
-    static let engineWorld = WKContentWorld.world(name: "oStar Engine")
+    static let engineWorld = WKContentWorld.world(name: "Shellstar Engine")
     static let consoleLimit = 500
     static let lineLimit = 2000
     /// The page counts as settled once nothing has happened for this long.
@@ -409,7 +409,7 @@ private struct Unchecked: @unchecked Sendable {
         self.project = project
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
-        configuration.applicationNameForUserAgent = "oStar"
+        configuration.applicationNameForUserAgent = "Shellstar"
         // A page in a hidden pane must not start making sound. A trusted click still counts as the person's gesture.
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         let scripts = configuration.userContentController
@@ -430,8 +430,8 @@ private struct Unchecked: @unchecked Sendable {
         super.init()
         let relay = Relay()
         relay.tab = self
-        scripts.add(relay, contentWorld: .page, name: "ostarPage")
-        scripts.add(relay, contentWorld: Self.engineWorld, name: "ostarEngine")
+        scripts.add(relay, contentWorld: .page, name: "shellstarPage")
+        scripts.add(relay, contentWorld: Self.engineWorld, name: "shellstarEngine")
         surface.navigationDelegate = self
         surface.uiDelegate = self
         loads.tab = self
@@ -932,7 +932,7 @@ private struct Unchecked: @unchecked Sendable {
 
     fileprivate func received(_ message: WKScriptMessage) {
         guard !closed else { return }
-        if message.name == "ostarEngine" {
+        if message.name == "shellstarEngine" {
             switch message.body as? String {
             case "keyup": keyups += 1
             case "mouseup": mouseups += 1
@@ -1226,7 +1226,7 @@ extension BrowserTab {
     static let pageHooks = #"""
     (() => {
       const handlers = window.webkit && window.webkit.messageHandlers;
-      const channel = handlers && handlers.ostarPage;
+      const channel = handlers && handlers.shellstarPage;
       if (!channel) return;
       const post = channel.postMessage.bind(channel);
       const report = (message) => { try { post(message) } catch (_) {} };
@@ -1350,7 +1350,7 @@ extension BrowserTab {
     static let engineHooks = #"""
     (() => {
       const handlers = window.webkit && window.webkit.messageHandlers;
-      const channel = handlers && handlers.ostarEngine;
+      const channel = handlers && handlers.shellstarEngine;
       if (!channel) return;
       const post = channel.postMessage.bind(channel);
       addEventListener('keyup', (event) => { if (event.isTrusted) post('keyup') }, true);

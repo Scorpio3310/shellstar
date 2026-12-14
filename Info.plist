@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>oStar</string>
+	<string>Shellstar</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -27,66 +27,66 @@
 	<key>CFBundleIconName</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.scorpio3310.ostar</string>
+	<string>io.github.scorpio3310.shellstar</string>
 	<key>CFBundleName</key>
-	<string>oStar</string>
+	<string>Shellstar</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.6.1</string>
+	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>6</string>
+	<string>7</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>27.0</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>A program running in oStar wants to control another app.</string>
+	<string>A program running in Shellstar wants to control another app.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>A program running in oStar wants to record the sound of this Mac.</string>
+	<string>A program running in Shellstar wants to record the sound of this Mac.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>A program running in oStar wants to use Bluetooth.</string>
+	<string>A program running in Shellstar wants to use Bluetooth.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>A program running in oStar wants to use your calendars.</string>
+	<string>A program running in Shellstar wants to use your calendars.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>A program running in oStar wants to use your calendars.</string>
+	<string>A program running in Shellstar wants to use your calendars.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>A program running in oStar wants to use the camera.</string>
+	<string>A program running in Shellstar wants to use the camera.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>A program running in oStar wants to use your contacts.</string>
+	<string>A program running in Shellstar wants to use your contacts.</string>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>A program running in oStar wants to use files in your Desktop folder.</string>
+	<string>A program running in Shellstar wants to use files in your Desktop folder.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>A program running in oStar wants to use files in your Documents folder.</string>
+	<string>A program running in Shellstar wants to use files in your Documents folder.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>A program running in oStar wants to use files in your Downloads folder.</string>
+	<string>A program running in Shellstar wants to use files in your Downloads folder.</string>
 	<key>NSFileProviderDomainUsageDescription</key>
-	<string>A program running in oStar wants to use files that a file provider keeps, such as iCloud Drive.</string>
+	<string>A program running in Shellstar wants to use files that a file provider keeps, such as iCloud Drive.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Nik Klemenc. MIT License.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>A program running in oStar wants to find and reach devices on your local network.</string>
+	<string>A program running in Shellstar wants to find and reach devices on your local network.</string>
 	<key>NSLocationUsageDescription</key>
-	<string>A program running in oStar wants to use the location of this Mac.</string>
+	<string>A program running in Shellstar wants to use the location of this Mac.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>A program running in oStar wants to use the location of this Mac.</string>
+	<string>A program running in Shellstar wants to use the location of this Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>A program running in oStar wants to use the microphone.</string>
+	<string>A program running in Shellstar wants to use the microphone.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
-	<string>A program running in oStar wants to use files on a network volume.</string>
+	<string>A program running in Shellstar wants to use files on a network volume.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>A program running in oStar wants to use your photo library.</string>
+	<string>A program running in Shellstar wants to use your photo library.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>A program running in oStar wants to use your reminders.</string>
+	<string>A program running in Shellstar wants to use your reminders.</string>
 	<key>NSRemindersUsageDescription</key>
-	<string>A program running in oStar wants to use your reminders.</string>
+	<string>A program running in Shellstar wants to use your reminders.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
-	<string>A program running in oStar wants to use files on a removable volume.</string>
+	<string>A program running in Shellstar wants to use files on a removable volume.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>A program running in oStar wants to use speech recognition.</string>
+	<string>A program running in Shellstar wants to use speech recognition.</string>
 	<key>NSSystemAdministrationUsageDescription</key>
-	<string>A program running in oStar wants to administer this Mac.</string>
+	<string>A program running in Shellstar wants to administer this Mac.</string>
 </dict>
 </plist>

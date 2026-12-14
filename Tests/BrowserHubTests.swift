@@ -302,11 +302,11 @@ extension Tests {
         let bench = HubBench(project)
         var reply = await bench.send(.status, version: BrowserWire.version + 1)
         check(!reply.ok && reply.error == .version && reply.text.contains("version \(BrowserWire.version + 1)")
-              && reply.text.contains("Start the chat again from oStar's window"),
+              && reply.text.contains("Start the chat again from Shellstar's window"),
               "A helper of another version is told to start the chat again, with both versions named")
         bench.hub.policy.enabled = false
         reply = await bench.send(.open, BrowserArguments(url: "localhost:5173"))
-        check(!reply.ok && reply.error == .off && reply.text.contains("switched off in oStar's Settings") && bench.pages.isEmpty,
+        check(!reply.ok && reply.error == .off && reply.text.contains("switched off in Shellstar's Settings") && bench.pages.isEmpty,
               "While the browser is off every command answers off, saying where it is switched on, and no tab is made")
         reply = await bench.send(.status)
         check(reply.error == .off, "Status too answers off while the browser is off")
@@ -317,8 +317,8 @@ extension Tests {
         reply = await bench.send(.snapshot)
         check(!reply.ok && reply.error == .failed && reply.text.contains("Open one first with browser_open"),
               "A command that needs a page says to open one first")
-        reply = await bench.send(.snapshot, client: "ostar-browser")
-        check(reply.text.contains("ostar-browser open") && !reply.text.contains("browser_open"),
+        reply = await bench.send(.snapshot, client: "shellstar-browser")
+        check(reply.text.contains("shellstar-browser open") && !reply.text.contains("browser_open"),
               "On the command line the replies name the commands as it takes them")
     }
 
@@ -619,12 +619,12 @@ extension Tests {
             page.console = [BrowserConsoleLine(level: "error", text: "boom", time: Date())]
             _ = await page.tab?.admit?(URL(string: "https://pay.example/")!)
         }
-        let paying = Task { await bench.send(.click, BrowserArguments(x: 5, y: 5), client: "ostar-browser") }
+        let paying = Task { await bench.send(.click, BrowserArguments(x: 5, y: 5), client: "shellstar-browser") }
         check(await until { bench.hub.approvals[bench.chat.id] != nil }, "A link to another site asks the person")
         bench.hub.decide(bench.chat.id, .deny)
         reply = await paying.value
         check(reply.ok && reply.text.contains("The page tried to open pay.example, and the person did not allow it")
-              && reply.text.contains("1 new console error: read it with ostar-browser console."),
+              && reply.text.contains("1 new console error: read it with shellstar-browser console."),
               "A click whose page went to a site that was not allowed says so, and what to read next on the command line")
         page.onClick = { _ in
             _ = Task { _ = await page.tab?.admit?(URL(string: "https://slowsite.example/")!) }
@@ -905,8 +905,8 @@ extension Tests {
     }
 
     static func hubLifetime(_ project: URL, _ root: URL) async throws {
-        let near = Store(URL(fileURLWithPath: "/Users/someone/.config/ostar"))
-        check(BrowserHub.socket(in: near).path == "/Users/someone/.config/ostar/browser.sock", "The socket is in the configuration folder")
+        let near = Store(URL(fileURLWithPath: "/Users/someone/.config/shellstar"))
+        check(BrowserHub.socket(in: near).path == "/Users/someone/.config/shellstar/browser.sock", "The socket is in the configuration folder")
         let short = Store(root.appendingPathComponent("life"))
         let long = Store(URL(fileURLWithPath: "/" + String(repeating: "deep/", count: 25)))
         let away = BrowserHub.socket(in: long)
@@ -918,13 +918,13 @@ extension Tests {
         let hub = bench.hub
         let other = OpenChat.still(folder: project.path, model: "mini", tool: "claude", phase: .running)
         bench.listed = [bench.chat, other]
-        hub.start(store: short, helper: "/Applications/oStar.app/Contents/Helpers/ostar-browser", resources: "/Applications/oStar.app/Contents/Resources",
+        hub.start(store: short, helper: "/Applications/Shellstar.app/Contents/Helpers/shellstar-browser", resources: "/Applications/Shellstar.app/Contents/Resources",
                   chats: { [bench] in bench.listed })
         let files = BrowserHub.files(in: short)
         let mode = (try? FileManager.default.attributesOfItem(atPath: files.path))?[.posixPermissions] as? Int
         check(hub.problem == nil && BrowserWiring.active == BrowserWiring.Setup(
-            helper: "/Applications/oStar.app/Contents/Helpers/ostar-browser", socket: BrowserHub.socket(in: short).path,
-            resources: "/Applications/oStar.app/Contents/Resources", files: files.path, unasked: false, devServers: true)
+            helper: "/Applications/Shellstar.app/Contents/Helpers/shellstar-browser", socket: BrowserHub.socket(in: short).path,
+            resources: "/Applications/Shellstar.app/Contents/Resources", files: files.path, unasked: false, devServers: true)
               && mode == 0o700,
               "Started with the helper, the hub tells new chats of the browser, its socket and a folder only this user can enter")
         var policy = hub.policy

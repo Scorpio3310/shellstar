@@ -96,7 +96,7 @@ struct PageTarget: Codable, Sendable, Equatable {
 /// The page library: JavaScript installed in every frame of every page, in a world of its own that the
 /// page's scripts cannot see, and the Swift calls into it.
 @MainActor enum PageScripts {
-    static let world = WKContentWorld.world(name: "oStar Agent")
+    static let world = WKContentWorld.world(name: "Shellstar Agent")
     /// Installed at document start in `world`, in all frames.
     static let library = source
 
@@ -210,7 +210,7 @@ struct PageTarget: Codable, Sendable, Equatable {
     }
     /// Calls the library and asks the frame for it again if it is not there, as in a page that was open before
     /// the library was installed.
-    private static let invoke = "const o = globalThis.__ostar; return o ? o.call(request) : null;"
+    private static let invoke = "const o = globalThis.__shellstar; return o ? o.call(request) : null;"
 
     private static func call<Value: Decodable>(_ evaluate: Evaluate, _ method: String, _ arguments: Arguments,
                                                as type: Value.Type) async throws -> Value {

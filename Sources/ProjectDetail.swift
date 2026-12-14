@@ -365,12 +365,14 @@ struct StatusBarSettingsRow: View {
                 .fixedSize()
                 .disabled(!state.statusBar)
                 .help(Self.itemsHelp)
+                // Without it the menu would read as nothing more than a menu button.
+                .accessibilityValue(Self.summary(state.statusItems))
                 Toggle("Show Status Bar Under a Chat", isOn: Binding(get: { state.statusBar }, set: state.setStatusBar))
                     .labelsHidden()
                     .toggleStyle(.switch)
+                    .help(Self.help)
             }
         }
-        .help(Self.help)
     }
 
     /// The menu's title: how much of the bar is chosen.

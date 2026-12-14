@@ -4206,6 +4206,7 @@ extension Tests {
         try "".write(to: config.file("status-bar-items"), atomically: true, encoding: .utf8)
         check(config.statusItems.isEmpty && StatusItem.Kind.read("") == [] && StatusItem.Kind.written([]) == "",
               "An empty file shows nothing")
+        try fm.removeItem(at: config.file("status-bar-items"))
         try fm.createDirectory(at: config.file("status-bar-items"), withIntermediateDirectories: false)
         check(config.statusItems == everything, "A file that cannot be read counts as none")
         try fm.removeItem(at: config.file("status-bar-items"))

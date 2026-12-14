@@ -25,7 +25,8 @@ enum TerminalApp {
             let star = model.id == result.defaultID ? " · default" : ""
             let note = model.note.isEmpty ? "" : " · " + model.note
             let info = model.context + " · " + model.availability + note + star
-            lines.append(["model",model.id,info,model.blocked ? "0":"1",model.alias].joined(separator: "\t"))
+            // The context window in tokens comes before the alias, which is the only field that may be empty.
+            lines.append(["model",model.id,info,model.blocked ? "0":"1",model.limit.map(String.init) ?? "-",model.alias].joined(separator: "\t"))
         }
         for (path, id) in saved ?? [:] where printable(path) && printable(id) { lines.append("saved\t\(path)\t\(id)") }
         // What the menu has to know of each harness: its name, what follows `--` to go on with the
@@ -108,6 +109,14 @@ struct Launcher {
                 Task.detached {
                     for line in TerminalApp.snapshot(await engine.catalog(for: args[1]), store, engine: kind) { print(line) }
                     exit(0)
+                }
+                dispatchMain()
+            // The helper standing in for omlx-cli for another engine: `start`, `launch list`, `launch …`. See `EngineRun`.
+            case "--run" where args.count >= 3:
+                guard let kind = EngineKind(rawValue: args[1]), kind != .omlx else { throw LauncherError.invalid }
+                let engine = Engines.make(kind, store: store), rest = Array(args.dropFirst(2))
+                Task.detached {
+                    EngineRun.perform(await EngineRun.step(rest, engine: engine, store: store, environment: env))
                 }
                 dispatchMain()
             // The model is one of the folder's engine.

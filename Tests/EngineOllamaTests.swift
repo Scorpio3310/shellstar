@@ -1,0 +1,135 @@
+import Foundation
+
+extension Tests {
+    static let ollamaTags = #"""
+    {"models":[
+      {"name":"qwen3:0.6b","size":522653767,"details":{"family":"qwen3","context_length":40960},"capabilities":["completion","tools","thinking"]},
+      {"name":"gemma4:31b","size":19000000000,"details":{"family":"gemma4","context_length":131072},"capabilities":["completion","vision"]},
+      {"name":"nomic-embed-text:latest","size":274302450,"details":{"family":"nomic-bert","context_length":2048},"capabilities":["embedding"]},
+      {"name":"old:latest","size":1000,"details":{"family":"bert"}}
+    ]}
+    """#
+    static let ollamaRunning = #"""
+    {"models":[{"name":"qwen3:0.6b","size":1937778933,"size_vram":1937778933,"context_length":16384,"expires_at":"2026-12-14T14:43:33-08:00"}]}
+    """#
+
+    static func ollama(_ temp: URL) async throws {
+        // MARK: Where Ollama is
+        check(OllamaEngine.address([:]).absoluteString == "http://127.0.0.1:11434"
+              && OllamaEngine.address(["OLLAMA_HOST": "0.0.0.0"]).absoluteString == "http://127.0.0.1:11434"
+              && OllamaEngine.address(["OLLAMA_HOST": "127.0.0.1:12345"]).absoluteString == "http://127.0.0.1:12345"
+              && OllamaEngine.address(["OLLAMA_HOST": "http://localhost:11500"]).absoluteString == "http://localhost:11500"
+              && OllamaEngine.address(["OLLAMA_HOST": "studio.example.com:11434"]).absoluteString == "http://127.0.0.1:11434",
+              "Ollama is asked where OLLAMA_HOST says when that is this Mac, and at its usual port otherwise")
+
+        // MARK: Its models and their context windows
+        let tags = Data(ollamaTags.utf8), running = Data(ollamaRunning.utf8)
+        var list = try OllamaEngine.read(tags: tags, running: running, tool: "opencode", server: nil)
+        check(list.state == .ready && list.engine == "Ollama" && list.models.map(\.id) == ["qwen3:0.6b", "gemma4:31b"],
+              "Ollama's chat models are listed, the loaded one first, and embedding models are left out")
+        let small = list.model("qwen3:0.6b"), large = list.model("gemma4:31b")
+        check(small?.loaded == true && small?.limit == 16384 && small?.estimated == false && small?.footprint == 1937778933
+              && large?.loaded == false && large?.limit == 16384 && large?.estimated == false && large?.size == 19000000000
+              && list.used == 1937778933 && list.ceiling == nil && list.issue.isEmpty,
+              "A loaded model shows the context it was given; that tells the server's window, which the others get too")
+        list = try OllamaEngine.read(tags: tags, running: running, tool: "claude", server: nil)
+        check(list.models.allSatisfy { $0.blocked && $0.reason == "Requires 48K" }
+              && list.issue.contains("Ollama gives a 16K context window, and Claude Code needs 48K")
+              && list.issue.contains("OLLAMA_CONTEXT_LENGTH"), "Claude Code is held to 48K, and the window says why and what to change")
+        list = try OllamaEngine.read(tags: tags, running: Data(#"{"models":[]}"#.utf8), tool: "claude", server: nil, memory: 16 << 30)
+        check(list.model("gemma4:31b")?.limit == 4096 && list.model("gemma4:31b")?.estimated == true
+              && list.issue.contains("most likely a 4K context window"),
+              "With nothing loaded, the window is Ollama's own default for this Mac's memory, and said to be an estimate")
+        list = try OllamaEngine.read(tags: tags, running: Data(#"{"models":[]}"#.utf8), tool: "claude", server: 65536)
+        check(list.model("gemma4:31b")?.limit == 65536 && list.model("gemma4:31b")?.blocked == false
+              && list.model("qwen3:0.6b")?.limit == 40960 && list.model("qwen3:0.6b")?.blocked == true && list.issue.isEmpty,
+              "A server the app started has the window it was given, and a model trained for less keeps its own")
+        check(OllamaEngine.standardContext(memory: 16 << 30) == 4096 && OllamaEngine.standardContext(memory: 48 << 30) == 32768
+              && OllamaEngine.standardContext(memory: 128 << 30) == 262144, "Ollama's default window follows the memory")
+
+        // MARK: The server, as a stand-in on a port of its own
+        let stub = try StubServer()
+        defer { stub.stop() }
+        let dir = temp.appendingPathComponent("ollama")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let engine = OllamaEngine(base: URL(string: "http://127.0.0.1:\(stub.port)")!, helper: "/nowhere/Launcher", folder: dir)
+        check(await engine.catalog(for: "claude").state == .invalid && stub.asked.withLock { $0 } == ["GET /api/version"],
+              "A server that is not Ollama is not taken for one")
+        stub.answers.withLock {
+            $0["GET /api/version"] = (200, #"{"version":"0.40.22"}"#)
+            $0["GET /api/tags"] = (200, ollamaTags)
+            $0["GET /api/ps"] = (200, ollamaRunning)
+            $0["POST /api/generate"] = (200, #"{"model":"gemma4:31b","done":true,"done_reason":"load"}"#)
+        }
+        stub.asked.withLock { $0 = [] }
+        let found = await engine.catalog(for: "opencode")
+        check(found.state == .ready && found.models.count == 2 && found.engine == "Ollama"
+              && stub.asked.withLock { $0 } == ["GET /api/version", "GET /api/tags", "GET /api/ps"],
+              "Ollama is asked for its version, its models and the loaded ones, and for nothing that only oMLX has")
+        try Data("\(getpid()) 65536 \(stub.port)\n".utf8).write(to: dir.appendingPathComponent(OllamaEngine.note))
+        check(engine.started() == 65536, "A server this app started is known by its note while its process runs")
+        try Data("999999 65536 \(stub.port)\n".utf8).write(to: dir.appendingPathComponent(OllamaEngine.note))
+        check(engine.started() == nil, "A note whose process is gone says nothing")
+        stub.asked.withLock { $0 = [] }
+        stub.bodies.withLock { $0 = [] }
+        let loaded = await engine.change(.load, "gemma4:31b"), unloaded = await engine.change(.unload, "gemma4:31b")
+        let bodies = stub.bodies.withLock { $0 }.compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        check(loaded == .done && unloaded == .done && stub.asked.withLock { $0 } == ["POST /api/generate", "POST /api/generate"]
+              && bodies.count == 2 && bodies[0]["model"] as? String == "gemma4:31b" && bodies[0]["keep_alive"] as? Int == -1
+              && bodies[1]["keep_alive"] as? Int == 0, "A load keeps the model until it is unloaded, and an unload keeps it no time")
+        stub.answers.withLock { $0["POST /api/generate"] = (500, #"{"error":"model requires more system memory (24 GiB) than is available (12 GiB)"}"#) }
+        check(await engine.change(.load, "gemma4:31b") == .failed("Ollama: model requires more system memory (24 GiB) than is available (12 GiB)"),
+              "What Ollama says of a load it refuses is shown")
+        stub.answers.withLock { $0["POST /api/generate"] = (404, #"{"error":"model 'x' not found"}"#) }
+        let missing = await engine.change(.load, "x"), spared = await engine.change(.unload, "x")
+        check(missing == .failed("Ollama no longer has this model.") && spared == .done,
+              "A model that is gone cannot be loaded, and needs no unloading")
+        let busy = await engine.activity(), pace = await engine.pace()
+        check(busy == nil && pace == nil && engine.speeds().isEmpty
+              && !engine.has(.livePace) && !engine.has(.busy) && !engine.has(.history) && engine.has(.loadUnload) && engine.has(.start),
+              "Ollama says nothing of the requests in flight or of its speed")
+        let gone = OllamaEngine(base: URL(string: "http://127.0.0.1:1")!, helper: "/nowhere", folder: dir)
+        check(await gone.catalog(for: "claude").message == "Ollama offline", "An Ollama that is not running is offline, by name")
+
+        // MARK: The status bar without what Ollama does not say
+        let items = StatusItem.line(launched: "qwen3:0.6b", facts: nil, catalog: found)
+        check(items.map(\.kind) == [.model, .context, .modelMemory].filter { kind in items.contains { $0.kind == kind } }
+              && items.first { $0.kind == .modelMemory }?.text == "1.8 GB" && !items.contains { $0.kind == .speed || $0.kind == .prefill },
+              "The status bar shows the model and its memory, and leaves out the speeds Ollama does not give")
+
+        // MARK: How a harness starts on it
+        let parsed = EngineRun.Launch.parse(["claude", "--model", "qwen3:0.6b", "--opus", "big", "--", "--resume", "abc"])
+        check(parsed == EngineRun.Launch(tool: "claude", model: "qwen3:0.6b", options: ["--opus", "big"], words: ["--resume", "abc"])
+              && EngineRun.Launch.parse(["claude"]) == nil && EngineRun.Launch.parse(["claude", "--model", "-x"]) == nil,
+              "A launch is read as omlx-cli takes it")
+        let bin = dir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        for name in ["ollama", "claude"] {
+            let file = bin.appendingPathComponent(name)
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        }
+        let values = ["PATH": bin.path + ":/usr/bin:/bin", "HOME": dir.path, "SHELLSTAR_OLLAMA": bin.appendingPathComponent("ollama").path]
+        let listed = Harness.parse(EngineRun.list(.ollama) { EngineRun.find($0, in: values) })
+        check(listed.map(\.id) == ["claude"] && listed[0].installed, "Ollama lists the harnesses it starts, each found on the PATH")
+        check(EngineRun.output(16384) == 4096 && EngineRun.output(49152) == 12288 && EngineRun.output(262144) == 32000
+              && EngineRun.output(2048) == 1024, "A reply may take a quarter of the context window, and no more than 32,000 tokens")
+        try FileManager.default.removeItem(at: dir.appendingPathComponent(OllamaEngine.note))
+        stub.answers.withLock {
+            $0["GET /api/ps"] = (200, #"{"models":[{"name":"gemma4:31b","size":21000000000,"context_length":65536}]}"#)
+        }
+        let step = await EngineRun.step(["launch", "claude", "--model", "gemma4:31b", "--", "--resume", "abc"], engine: engine,
+                                        store: Store(dir), environment: values)
+        guard case .become(let program, let arguments, let environment) = step else { check(false, "A launch on Ollama becomes a program"); return }
+        check(program == bin.appendingPathComponent("ollama").path
+              && arguments == ["launch", "claude", "--model", "gemma4:31b", "--", "--resume", "abc"]
+              && environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384" && environment["API_TIMEOUT_MS"] == "3000000"
+              && environment["OLLAMA_HOST"] == "127.0.0.1:\(stub.port)" && environment["HOME"] == dir.path,
+              "Claude Code starts through Ollama's own launcher, with a reply limit for its context window, and never with --yes")
+        let refused = await EngineRun.step(["launch", "claude", "--model", "qwen3:0.6b"], engine: engine, store: Store(dir), environment: values)
+        check(refused == .say("qwen3:0.6b is unavailable on Ollama: Requires 48K.", 1), "A model too small for the harness is refused")
+        let other = await EngineRun.step(["launch", "codex", "--model", "gemma4:31b"], engine: engine, store: Store(dir), environment: values)
+        if case .say(let text, let status) = other { check(status == 1 && text.contains("Codex"), "A harness Ollama cannot start is refused, by name") }
+        else { check(false, "A harness Ollama cannot start is refused, by name") }
+    }
+}

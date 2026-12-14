@@ -503,7 +503,7 @@ engine_tag() { if [ "$ENGINE" = endpoint ]; then printf 'your endpoint'; else pr
 check_server() {
   local data kind a b c d e was="" sig=""
   SAVED_PATHS=(); SAVED_IDS=()
-  MODEL_IDS=(); MODEL_INFOS=(); MODEL_OK=(); MODEL_ALIASES=()
+  MODEL_IDS=(); MODEL_INFOS=(); MODEL_OK=(); MODEL_LIMITS=(); MODEL_ALIASES=()
   SERVER_STATE="invalid"; STATUS_TEXT="Check launcher settings"; SERVER_UP=0; MODEL_ISSUE=""
   if [ -e "$MODELS_FILE" ]; then was=$(models_id); fi
   # The helper's own complaints go to stderr and would be drawn over the menu.
@@ -530,7 +530,10 @@ check_server() {
       engine) case $a in omlx|ollama|endpoint) ENGINE=$a; ENGINE_NAME=$b ;; esac
               case $c in omlx|ollama|endpoint) DEFAULT_ENGINE=$c ;; esac ;;
       on) ON_PATHS+=("$a"); ON_IDS+=("$b") ;;   # a folder whose chats run on an engine of their own
-      model) MODEL_IDS+=("$a"); MODEL_INFOS+=("$b"); MODEL_OK+=("$c"); MODEL_ALIASES+=("$d") ;;
+      # A model: its id, what to show of it, whether it can be used, its context window in tokens (a
+      # dash when unknown) and its alias. An older helper gives the alias fourth.
+      model) MODEL_IDS+=("$a"); MODEL_INFOS+=("$b"); MODEL_OK+=("$c")
+             if [[ $d =~ ^([0-9]+|-)$ ]]; then MODEL_LIMITS+=("$d"); MODEL_ALIASES+=("$e"); else MODEL_LIMITS+=("-"); MODEL_ALIASES+=("$d"); fi ;;
       saved) SAVED_PATHS+=("$a"); SAVED_IDS+=("$b") ;;
       # A harness: its name, then what follows "--" to go on with the newest conversation and to
       # list the earlier ones, then how it is installed, then what stands before a conversation's
@@ -1573,6 +1576,15 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     MODELS_NOTE=""
     args=(launch "$TOOL" --model "$MODEL")
     ((${#PRE_WORDS[@]})) && args+=("${PRE_WORDS[@]}")
+    # Claude Code keeps room for a reply of its own default size, which a small context window does not
+    # have, and then refuses with "Prompt is too long". oMLX sets no limit, so a reply here may take a
+    # quarter of the window, at most 32,000 tokens, unless the person set one. The helper does the same
+    # on the other engines.
+    RUN_OUT=""
+    if [ "$ENGINE" = omlx ] && [ "$TOOL" = claude ] && [ -z "${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-}" ] && ((MODEL_INDEX >= 0)) \
+       && [[ ${MODEL_LIMITS[MODEL_INDEX]} =~ ^[0-9]+$ ]]; then
+      RUN_OUT=$(( MODEL_LIMITS[MODEL_INDEX] / 4 )); ((RUN_OUT > 32000)) && RUN_OUT=32000; ((RUN_OUT < 1024)) && RUN_OUT=1024
+    fi
     # What follows "--" goes to the harness as it is: first the launcher's own words for going on
     # with a conversation, then the app's for the browser and its hooks, then the folder's.
     words=()
@@ -1589,7 +1601,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
-    ( cd "$dir" && exec "${RUNNER[@]}" "${args[@]}" )
+    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && exec "${RUNNER[@]}" "${args[@]}" )
     rc=$?
     trap on_int INT; trap 'exit 131' QUIT
     set_title "$APP_TITLE"
@@ -1621,7 +1633,8 @@ embedded_chat() {  # DIR ARGS… — does not return
   local rc
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
   TOOL_RUNS=1
-  ( exec /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${RUNNER[@]}" "${@:2}" ) <&0 &
+  ( [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
+    exec /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${RUNNER[@]}" "${@:2}" ) <&0 &
   wait $! 2>/dev/null   # bash would report a tool that a signal ended as an error in this file
   rc=$?
   TOOL_RUNS=0

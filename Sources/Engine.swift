@@ -116,7 +116,8 @@ enum Engines {
     /// The engine of this kind, as the settings folder and the environment describe it.
     static func make(_ kind: EngineKind, store: Store) -> any Engine {
         switch kind {
-        case .omlx, .ollama, .endpoint: OMLXEngine(cli: OMLXEngine.tool(store))
+        case .ollama: OllamaEngine.make(store: store)
+        case .omlx, .endpoint: OMLXEngine(cli: OMLXEngine.tool(store))
         }
     }
     /// This app's own program, which stands in for `omlx-cli` for every engine but oMLX. The checks and

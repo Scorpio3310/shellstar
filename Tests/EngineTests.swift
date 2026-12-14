@@ -38,6 +38,7 @@ extension Tests {
     static func engines(_ temp: URL) async throws {
         try await engineStore(temp)
         try await engineWindow(temp)
+        try await ollama(temp)
     }
 
     // MARK: The settings folder of today, read by a version with engines

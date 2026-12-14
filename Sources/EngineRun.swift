@@ -1,0 +1,205 @@
+import Foundation
+
+/// The helper standing in for `omlx-cli` for every engine but oMLX. The Terminal menu and the window run
+/// `Launcher --run <engine>` with what they would hand `omlx-cli`: `start`, `launch list`, or
+/// `launch <harness> --model <id> [options] [-- words]`. A launch is worked out here, and the helper then
+/// becomes the program that runs the harness, so the chat runs in the process it was started in.
+enum EngineRun {
+    /// What one run of the helper comes to.
+    enum Step: Equatable {
+        /// Text for the terminal and the exit status. Status 0 prints to standard output, any other to standard error.
+        case say(String, Int32)
+        /// The program to become, by its whole path, its arguments after its own name, and the whole environment.
+        case become(String, [String], [String: String])
+    }
+
+    /// A launch as `omlx-cli` takes it.
+    struct Launch: Equatable {
+        var tool: String
+        var model: String
+        /// The launcher's own options, which stand before `--`.
+        var options: [String] = []
+        /// What goes to the harness as it is.
+        var words: [String] = []
+        /// `launch <harness> --model <id> [options] [-- words]`, the words after "launch".
+        static func parse(_ args: [String]) -> Launch? {
+            guard let tool = args.first, Harness.valid(tool) else { return nil }
+            var rest = Array(args.dropFirst()), options: [String] = [], words: [String] = [], model: String?
+            if let cut = rest.firstIndex(of: "--") {
+                words = Array(rest[(cut + 1)...])
+                rest = Array(rest[..<cut])
+            }
+            var index = 0
+            while index < rest.count {
+                if rest[index] == "--model", index + 1 < rest.count { model = rest[index + 1]; index += 2; continue }
+                options.append(rest[index])
+                index += 1
+            }
+            guard let model, !model.isEmpty, printable(model), !model.hasPrefix("-") else { return nil }
+            return Launch(tool: tool, model: model, options: options, words: words)
+        }
+    }
+
+    /// How a harness is started on an engine: the program, its arguments, and the variables it gets beside the chat's.
+    struct Plan: Equatable {
+        var program: String
+        var arguments: [String]
+        var environment: [String: String] = [:]
+        /// Variables the chat has that the harness must not get, because they would send it elsewhere.
+        var removed: [String] = []
+    }
+
+    /// The most a reply may take of the context window, so that a long conversation still has room for one.
+    /// Claude Code's own default is far more than a small window holds, and it then fails with "Prompt is too long".
+    static func output(_ context: Int) -> Int { max(1024, min(context / 4, 32000)) }
+
+    /// The harnesses an engine can start, by its own launcher or by the app's.
+    static func serves(_ kind: EngineKind) -> [String] {
+        switch kind {
+        case .omlx: Harness.known.map(\.id)
+        case .ollama: ["claude"]
+        case .endpoint: []
+        }
+    }
+
+    /// Why a harness cannot run on an engine. Nil when it can.
+    static func refusal(_ tool: String, on kind: EngineKind) -> String? {
+        guard !serves(kind).contains(tool) else { return nil }
+        return "\(Harness.named(tool).name) can't be set up for \(kind.name) yet."
+    }
+
+    /// The plan for one launch. `context` is the model's context window, when it is known.
+    static func plan(_ launch: Launch, on engine: any Engine, context: Int?, environment: [String: String]) -> Result<Plan, Refusal> {
+        if let why = refusal(launch.tool, on: engine.kind) { return .failure(Refusal(why)) }
+        switch (engine.kind, launch.tool) {
+        case (.ollama, "claude"):
+            // Ollama's own launcher sets Claude Code up as oMLX's does and changes no file of Claude Code's.
+            // It gives no reply limit and no patience for a slow first answer, so those come from here.
+            guard let ollama = OllamaEngine.program(environment) else {
+                return .failure(Refusal("Ollama's command-line tool isn't on the PATH. Install Ollama, then try again."))
+            }
+            var values = ["API_TIMEOUT_MS": "3000000", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"]
+            if let context { values["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(output(context)) }
+            if let base = (engine as? OllamaEngine)?.base, let host = base.host, let port = base.port {
+                values["OLLAMA_HOST"] = "\(host.contains(":") ? "[\(host)]" : host):\(port)"
+            }
+            return .success(Plan(program: ollama, arguments: ["launch", "claude", "--model", launch.model]
+                                 + (launch.words.isEmpty ? [] : ["--"] + launch.words), environment: values))
+        default:
+            return .failure(Refusal("\(Harness.named(launch.tool).name) can't be set up for \(engine.name) yet."))
+        }
+    }
+    struct Refusal: Error, Equatable {
+        let text: String
+        init(_ text: String) { self.text = text }
+    }
+
+    /// The list `omlx-cli launch list` prints, for the harnesses this engine can start. Each is installed when
+    /// its program is on the `PATH`, which is the account's shell's: that shell asks.
+    static func list(_ kind: EngineKind, find: (String) -> String?) -> String {
+        var lines = ["Available integrations:"]
+        for harness in Harness.known where serves(kind).contains(harness.id) {
+            lines.append("  \(harness.id.padding(toLength: max(12, harness.id.count), withPad: " ", startingAt: 0)) \(harness.name) "
+                         + (find(harness.id) == nil ? "(not installed)" : "(installed)"))
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// A program on the `PATH`, by its whole path.
+    static func find(_ name: String, in values: [String: String] = env) -> String? {
+        if name.hasPrefix("/") { return fm.isExecutableFile(atPath: name) ? name : nil }
+        for folder in (values["PATH"] ?? "/usr/bin:/bin").split(separator: ":") where folder.hasPrefix("/") {
+            let path = (String(folder) as NSString).appendingPathComponent(name)
+            var directory: ObjCBool = false
+            if fm.fileExists(atPath: path, isDirectory: &directory), !directory.boolValue, fm.isExecutableFile(atPath: path) { return path }
+        }
+        return nil
+    }
+
+    /// What `--run <engine> …` comes to.
+    static func step(_ args: [String], engine: any Engine, store: Store, environment: [String: String]) async -> Step {
+        switch args.first {
+        case "start":
+            return await start(engine, store: store, environment: environment)
+        case "launch" where args.count == 2 && args[1] == "list":
+            return .say(list(engine.kind) { find($0, in: environment) }, 0)
+        case "launch":
+            guard let launch = Launch.parse(Array(args.dropFirst())) else { return .say("Usage: launch <harness> --model <id> [-- arguments]", 2) }
+            let catalog = await engine.catalog(for: launch.tool)
+            guard catalog.state == .ready else { return .say(catalog.message, 1) }
+            let model = catalog.model(launch.model)
+            if let model, model.blocked { return .say("\(launch.model) is unavailable on \(engine.name): \(model.reason).", 1) }
+            switch plan(launch, on: engine, context: model?.limit, environment: environment) {
+            case .failure(let refusal): return .say(refusal.text, 1)
+            case .success(let plan):
+                guard let program = find(plan.program, in: environment) else { return .say("\(plan.program) isn't on the PATH.", 127) }
+                var values = environment
+                for key in plan.removed { values[key] = nil }
+                values.merge(plan.environment) { $1 }
+                return .become(program, plan.arguments, values)
+            }
+        default:
+            return .say("Usage: --run <engine> start | launch list | launch <harness> --model <id> [-- arguments]", 2)
+        }
+    }
+
+    // MARK: Starting a server
+
+    /// Starts the engine's server, unless it answers already, and waits for it to answer.
+    static func start(_ engine: any Engine, store: Store, environment: [String: String]) async -> Step {
+        if await engine.catalog(for: Harness.standard).state != .offline { return .say("", 0) }
+        guard let ollama = engine as? OllamaEngine else { return .say("\(engine.name) is not started by \(appName).", 1) }
+        guard let program = OllamaEngine.program(environment) else { return .say("Ollama is not installed.", 1) }
+        var values = environment
+        values["OLLAMA_HOST"] = "\(ollama.base.host ?? "127.0.0.1"):\(ollama.base.port ?? OllamaEngine.standardPort)"
+        // A context window that a person set themselves stays theirs.
+        let context = Int(values["OLLAMA_CONTEXT_LENGTH"] ?? "") ?? OllamaEngine.context
+        values["OLLAMA_CONTEXT_LENGTH"] = String(context)
+        let logs = homeURL.appendingPathComponent("Library/Logs/\(appName)")
+        try? fm.createDirectory(at: logs, withIntermediateDirectories: true)
+        guard let pid = detach(program, ["serve"], environment: values, log: logs.appendingPathComponent("ollama.log").path) else {
+            return .say("Ollama could not be started.", 1)
+        }
+        try? Data("\(pid) \(context) \(ollama.base.port ?? OllamaEngine.standardPort)\n".utf8)
+            .write(to: store.file(OllamaEngine.note), options: .atomic)
+        for _ in 0 ..< 60 {
+            try? await Task.sleep(for: .milliseconds(250))
+            if await engine.catalog(for: Harness.standard).state != .offline { return .say("", 0) }
+        }
+        return .say("Ollama did not answer after it was started.", 1)
+    }
+
+    /// Starts a program in a session of its own, so that it outlives whoever started it, with its output in `log`.
+    static func detach(_ program: String, _ arguments: [String], environment: [String: String], log: String) -> pid_t? {
+        var attributes: posix_spawnattr_t? = nil
+        var actions: posix_spawn_file_actions_t? = nil
+        posix_spawnattr_init(&attributes)
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawnattr_destroy(&attributes); posix_spawn_file_actions_destroy(&actions) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 1, log, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+        posix_spawn_file_actions_adddup2(&actions, 1, 2)
+        let argv = ([program] + arguments).map { strdup($0) } + [nil]
+        let envp = ChatEnvironment.list(environment).map { strdup($0) } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
+        var pid: pid_t = 0
+        guard posix_spawn(&pid, program, &actions, &attributes, argv, envp) == 0 else { return nil }
+        return pid
+    }
+
+    /// Prints or becomes what a step says. It does not return.
+    static func perform(_ step: Step) -> Never {
+        switch step {
+        case .say(let text, let status):
+            if !text.isEmpty { fputs(text.hasSuffix("\n") ? text : text + "\n", status == 0 ? stdout : stderr) }
+            exit(status)
+        case .become(let program, let arguments, let values):
+            let argv = ([program] + arguments).map { strdup($0) } + [nil]
+            let envp = ChatEnvironment.list(values).map { strdup($0) } + [nil]
+            execve(program, argv, envp)
+            fputs("Could not start \(program): \(String(cString: strerror(errno)))\n", stderr)
+            exit(127)
+        }
+    }
+}

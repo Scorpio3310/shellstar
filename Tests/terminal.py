@@ -48,6 +48,8 @@ with tempfile.TemporaryDirectory() as temp:
         directory.mkdir(parents=True)
     env = dict(os.environ, HOME=temp, TERM="xterm-256color", SHELLSTAR_CONFIG_DIR=str(config),
                SHELLSTAR_OMLX_CLI=str(root / "fake-omlx"), SHELLSTAR_TEST_HELPER=str(HELPER),
+               # The helper asks Ollama for its models when that is the engine: here, a port where nothing listens.
+               SHELLSTAR_OLLAMA_URL="http://127.0.0.1:1",
                CLAUDE_CONFIG_DIR=str(root / "claude"), PATH=str(root / "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin",
                LC_ALL="en_US.UTF-8", NO_COLOR="1")
     env.pop("TERM_PROGRAM", None)
@@ -58,6 +60,9 @@ with tempfile.TemporaryDirectory() as temp:
     script.chmod(0o700)
     # Like the real helper, the stand-in gives no snapshot when the saved models cannot be read.
     executable(root / "Contents/MacOS/Launcher", r'''
+# On an engine other than oMLX the helper stands in for omlx-cli. The stand-in notes the engine and hands
+# the rest to the stand-in for omlx-cli, so that what the harness would be given is checked the same way.
+if [ "$1" = --run ]; then printf '%s\n' "$2" >> "$HOME/engine-run"; shift 2; exec "$SHELLSTAR_OMLX_CLI" "$@"; fi
 if [ "$1" != --snapshot ]; then exec "$SHELLSTAR_TEST_HELPER" "$@"; fi
 printf '%s\n' "$2" >> "$HOME/asked"
 # What the real helper says of the harnesses and of each folder's own, whatever the server's state.
@@ -74,8 +79,8 @@ saved=$("$SHELLSTAR_TEST_HELPER" --snapshot "$2") || exit 1
 printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'
 # Hermes Agent takes no model under 64K, and the stand-in's second model is one of those for it.
 if [ "$2" = hermes ]; then printf 'model\tQwen3.8\t32K · On disk · Requires 64K\t0\n'
-else printf 'model\tQwen3.8\t256K · On disk · estimated\t1\n'; fi
-printf '%s\n' "$saved" | grep -E '^(saved|tool|uses|opt)' || true
+else printf 'model\tQwen3.8\t256K · On disk · estimated\t1\t40000\n'; fi
+printf '%s\n' "$saved" | grep -E '^(engine|on|saved|tool|uses|opt)' || true
 ''')
     env["SHELLSTAR_OMLX_SETTINGS"] = str(root / "fixture")
     (root / "fixture").write_text('{"server":{"port":99999}}')
@@ -626,6 +631,35 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     press("q")
     stop()
     print("PASS  A folder's launch options reach oMLX and the harness word for word, in the app's window and in the menu")
+
+    # On another engine a chat starts through the app's helper, which takes what omlx-cli takes. Back on
+    # oMLX it starts through omlx-cli itself, as before there were engines.
+    # On oMLX, Claude Code gets a reply limit of a quarter of the model's context window; the helper
+    # sets it itself on another engine, and a limit the person set stays.
+    def reply_limit():
+        return json.loads((root/"probed").read_text())["environment"].get("CLAUDE_CODE_MAX_OUTPUT_TOKENS")
+    (config/"engine").write_text("ollama\n")
+    start("--native", "new", str(two), "Qwen3.8", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+    wait_for("session ended")
+    press("\r")
+    stop()
+    given, limit = json.loads((root/"probed").read_text())["args"], reply_limit()
+    assert (root/"engine-run").read_text() == "ollama\n" and given == ["launch", "claude", "--model", "Qwen3.8"] and limit is None, (given, limit)
+    (config/"engine").unlink()
+    (root/"engine-run").unlink()
+    start("--native", "new", str(two), "Qwen3.8", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+    wait_for("session ended")
+    press("\r")
+    stop()
+    given, limit = json.loads((root/"probed").read_text())["args"], reply_limit()
+    assert not (root/"engine-run").exists() and given == ["launch", "claude", "--model", "Qwen3.8"] and limit == "10000", (given, limit)
+    start("--native", "new", str(two), "Qwen3.8", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"), CLAUDE_CODE_MAX_OUTPUT_TOKENS="2000")
+    wait_for("session ended")
+    press("\r")
+    stop()
+    assert reply_limit() == "2000"
+    (root/"probed").unlink()
+    print("PASS  On Ollama the menu starts a chat through the app's helper, and on oMLX through omlx-cli with a reply limit for Claude Code")
 
     # In the app's window (--native with SHELLSTAR_EMBEDDED=1) the chat is the tool and nothing else.
     def chat(*args, tool="claude", **more):

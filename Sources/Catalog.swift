@@ -97,14 +97,25 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// The only way this app talks to oMLX: a loopback address, no proxy, no cache and no redirect.
-/// Every request goes through here, so none of them can relax those rules.
-private struct Link {
-    let settings: LocalSettings
+/// The only way this app talks to an engine: a loopback address, no proxy, no cache and no redirect.
+/// Every request goes through here, so none of them can relax those rules. Only a custom endpoint that
+/// the person has confirmed may be on another machine, and then it is said wherever the endpoint is shown.
+struct ServerLink {
+    /// The address, without a slash at its end: `http://127.0.0.1:8000`.
+    let base: String
+    let token: String
     private let session: URLSession
+    static func loopback(_ host: String) -> Bool { ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host.lowercased()) }
     /// Nil when the settings point anywhere but this Mac.
     init?(_ settings: LocalSettings, wait: TimeInterval = 2, total: TimeInterval = 4) {
-        guard ["127.0.0.1","localhost","::1"].contains(settings.host), (1...65535).contains(settings.port) else { return nil }
+        guard ["127.0.0.1","localhost","::1"].contains(settings.host) else { return nil }
+        self.init(base: URL(string: settings.address), token: settings.token, wait: wait, total: total)
+    }
+    /// Nil for an address that is not http or https with a port in range, and for any but this Mac unless `remote`.
+    init?(base url: URL?, token: String = "", wait: TimeInterval = 2, total: TimeInterval = 4, remote: Bool = false) {
+        guard let url, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), let host = url.host,
+              remote || ServerLink.loopback(host), (1...65535).contains(url.port ?? (scheme == "https" ? 443 : 80)),
+              url.query == nil, url.fragment == nil, url.user == nil else { return nil }
         let config = URLSessionConfiguration.ephemeral
         // No proxy, whatever the system's network settings say. Through one, a request for a server on
         // this Mac, and the key in it, could go to another machine first. No check covers this line:
@@ -114,15 +125,22 @@ private struct Link {
         config.timeoutIntervalForResource = total
         config.urlCache = nil
         session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-        self.settings = settings
+        var text = url.absoluteString
+        while text.hasSuffix("/") { text.removeLast() }
+        base = text
+        self.token = token
     }
     func close() { session.invalidateAndCancel() }
-    func send(_ endpoint: String, method: String = "GET", authenticated: Bool = true) async throws -> (Int, Data) {
-        guard let url = URL(string: settings.address + endpoint) else { throw URLError(.badURL) }
+    func send(_ endpoint: String, method: String = "GET", authenticated: Bool = true, body: Data? = nil) async throws -> (Int, Data) {
+        guard let url = URL(string: base + endpoint) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        if authenticated && !settings.token.isEmpty {
-            request.setValue("Bearer " + settings.token, forHTTPHeaderField: "Authorization")
+        if authenticated && !token.isEmpty {
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let (body, response) = try await session.data(for: request)
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, body)
@@ -334,7 +352,7 @@ struct Catalog {
 
     static func fetch(_ tool: String, settings: LocalSettings? = try? LocalSettings.load()) async -> Catalog {
         guard let settings else { return Catalog(state: .invalid) }
-        guard let link = Link(settings) else { return Catalog(state: .localOnly) }
+        guard let link = ServerLink(settings) else { return Catalog(state: .localOnly) }
         defer { link.close() }
         do {
             let (code, body) = try await link.send("/health", authenticated: false)
@@ -354,7 +372,7 @@ struct Catalog {
     /// the window has not asked lately. It waits longer than the window does, because nobody waits for it.
     static func health(settings: LocalSettings? = try? LocalSettings.load(), wait: TimeInterval = 10) async -> State {
         guard let settings else { return .invalid }
-        guard let link = Link(settings, wait: wait, total: wait) else { return .localOnly }
+        guard let link = ServerLink(settings, wait: wait, total: wait) else { return .localOnly }
         defer { link.close() }
         do {
             let (code, body) = try await link.send("/health", authenticated: false)
@@ -398,7 +416,7 @@ struct Catalog {
         guard let settings else { return .failed(Catalog(state: .invalid).message) }
         let patience: TimeInterval = change == .load ? 1800 : 15
         // The route takes the id as one path segment, so a slash or a question mark in it must not start another.
-        guard let link = Link(settings, wait: patience, total: patience), let name = id.addingPercentEncoding(
+        guard let link = ServerLink(settings, wait: patience, total: patience), let name = id.addingPercentEncoding(
             withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) else {
             return .failed(Catalog(state: .localOnly).message)
         }
@@ -415,7 +433,7 @@ struct Catalog {
         return max(0, active) + max(0, (json["waiting_requests"] as? NSNumber)?.intValue ?? 0)
     }
     static func activity(settings: LocalSettings? = try? LocalSettings.load()) async -> Int? {
-        guard let settings, let link = Link(settings) else { return nil }
+        guard let settings, let link = ServerLink(settings) else { return nil }
         defer { link.close() }
         guard let (code, body) = try? await link.send("/api/status"), code == 200 else { return nil }
         return activity(body)
@@ -442,7 +460,7 @@ struct Catalog {
         return found
     }
     static func pace(settings: LocalSettings? = try? LocalSettings.load()) async -> [String: Pace]? {
-        guard let settings, let link = Link(settings, wait: 1, total: 2) else { return nil }
+        guard let settings, let link = ServerLink(settings, wait: 1, total: 2) else { return nil }
         defer { link.close() }
         guard let (code, body) = try? await link.send("/admin/api/activity"), code == 200 else { return nil }
         return pace(body)

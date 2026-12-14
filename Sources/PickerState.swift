@@ -1076,7 +1076,8 @@ final class PickerState {
         let found = await services.harnesses(command, values)
         guard asked.identity == engine.identity else { return }
         if listed != found { listed = found }
-        let gone = found == nil && !services.present(asked)
+        // oMLX's tool lists the harnesses, so a list says it is there. The helper lists them for any other engine.
+        let gone = !services.present(asked) && (found == nil || asked.kind != .omlx)
         if absent != gone { absent = gone }
         if let asked = installRequest, harness(asked.id).installed { installRequest = nil }
     }
@@ -1549,9 +1550,18 @@ final class PickerState {
     func startServer() {
         guard !starting else { return }
         starting = true
-        let process = Process(), name = engine.name, command = engine.runner + ["start"]
+        let process = Process(), name = engine.name
+        // oMLX's own tool starts it as it always has. The app's helper finds another engine's program on
+        // the PATH, which is the account's shell's, so that shell runs it, as it runs the harnesses.
+        let command = engine.kind == .omlx ? engine.runner + ["start"]
+            : [setup.shell.path] + setup.shell.arguments(engine.runner + ["start"])
         process.executableURL = URL(fileURLWithPath: command[0])
         process.arguments = Array(command.dropFirst())
+        if engine.kind != .omlx {
+            var values = ChatEnvironment.make(setup.environment, version: setup.release)
+            values["SHELLSTAR_EMBEDDED"] = nil
+            process.environment = values
+        }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

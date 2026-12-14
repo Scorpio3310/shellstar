@@ -17,6 +17,8 @@ final class Shared<Value: Sendable>: Sendable {
 /// A stand-in for oMLX on a loopback port of its own. It records what it is asked and answers from a script.
 final class StubServer: Sendable {
     let asked = Mutex<[String]>([])
+    /// What each request carried after its head, in order.
+    let bodies = Mutex<[String]>([])
     let answers = Mutex<[String: (Int, String)]>([:])
     /// Seconds an answer is held back, by request.
     let delays = Mutex<[String: Double]>([:])
@@ -31,7 +33,29 @@ final class StubServer: Sendable {
         listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
         listener.newConnectionHandler = { [unowned self] connection in
             connection.start(queue: .global())
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+            self.read(connection, Data())
+        }
+        listener.start(queue: .global())
+        ready.wait()
+    }
+    /// A request's head, then as much of its body as it says it has.
+    private func read(_ connection: NWConnection, _ had: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { more, _, done, _ in
+            let data = had + (more ?? Data())
+            let text = String(decoding: data, as: UTF8.self)
+            if let cut = text.range(of: "\r\n\r\n") {
+                let head = text[..<cut.lowerBound].lowercased()
+                let length = head.components(separatedBy: "\r\n").first { $0.hasPrefix("content-length:") }
+                    .flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+                let body = String(text[cut.upperBound...])
+                if body.utf8.count < length && !done && more != nil { return self.read(connection, data) }
+                if !body.isEmpty { self.bodies.withLock { $0.append(body) } }
+            } else if !done && more != nil { return self.read(connection, data) }
+            self.answer(connection, data)
+        }
+    }
+    private func answer(_ connection: NWConnection, _ data: Data?) {
+            do {
                 let lines = String(decoding: data ?? Data(), as: UTF8.self).components(separatedBy: "\r\n")
                 let request = lines[0].split(separator: " ").prefix(2).joined(separator: " ")
                 let key = lines.first { $0.lowercased().hasPrefix("authorization:") } ?? ""
@@ -44,9 +68,6 @@ final class StubServer: Sendable {
                     connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
                 }
             }
-        }
-        listener.start(queue: .global())
-        ready.wait()
     }
     func stop() { listener.cancel() }
 }
@@ -681,8 +702,9 @@ struct Tests {
         do { try store.assign("/bad\npath", model: "test"); fatalError() } catch LauncherError.invalid {}
         // What `--snapshot` hands the Terminal menu.
         var told = TerminalApp.snapshot(result, store)
-        check(told.first == "status\tready\tOnline" && told.contains("model\t\(large)\t1M · Loaded · default\t1\t")
-              && told.contains("model\tmini\t16K · On disk · Requires 48K\t0\t") && told.contains("saved\t\(one)\t\(large)")
+        check(told.first == "status\tready\tOnline"
+              && told.contains("model\t\(large)\t1M · Loaded · default\t1\t\(result.model(large)?.limit ?? 0)\t")
+              && told.contains("model\tmini\t16K · On disk · Requires 48K\t0\t16384\t") && told.contains("saved\t\(one)\t\(large)")
               && told.filter { !$0.hasPrefix("tool\t") }.count == 8 && told[1] == "engine\tomlx\toMLX\tomlx"
               && !told.contains { $0.hasPrefix("notice") || $0.hasPrefix("issue") },
               "The snapshot lists the status, the models and the saved choices, one tab-separated line each")

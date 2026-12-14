@@ -1,0 +1,919 @@
+import Foundation
+import Synchronization
+
+// The helper's checks run build/ostar-browser, as Tests/browser.sh builds it, against a stand-in for the app's
+// end of the socket that the checks start themselves. Nothing here can reach a real oStar: every run of the
+// helper gets a HOME of its own and is told a socket in a folder of these checks.
+
+/// What the stand-in for the app does with a request.
+fileprivate enum HelperAnswer: Sendable {
+    case reply(BrowserReply)
+    /// A line as it is, which need not be a reply at all.
+    case raw(String)
+    /// The connection ends without a reply.
+    case hangUp
+    /// The reply after a while, unless the helper stops waiting first.
+    case later(Double, BrowserReply)
+}
+
+/// The app's end of the socket, as far as the helper can tell: a line of JSON in, a line of JSON out.
+fileprivate final class HelperFakeApp: Sendable {
+    let path: String
+    let requests = Mutex<[BrowserRequest]>([])
+    let lines = Mutex<[String]>([])
+    /// Connections the helper closed while a reply was still to come: a cancelled call.
+    let abandoned = Mutex(0)
+    private let script: Mutex<@Sendable (BrowserRequest) -> HelperAnswer>
+    private let listener: Int32
+    private let stopped = Mutex(false)
+
+    init(path: String) throws {
+        self.path = path
+        script = Mutex({ .reply(.success($0.id, "did \($0.command.rawValue)")) })
+        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard descriptor >= 0, bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { throw POSIXError(.ENAMETOOLONG) }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard bound == 0, listen(descriptor, 16) == 0 else {
+            close(descriptor)
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        listener = descriptor
+        Thread.detachNewThread { [self] in accept() }
+    }
+
+    func respond(_ answer: @escaping @Sendable (BrowserRequest) -> HelperAnswer) {
+        script.withLock { $0 = answer }
+    }
+    var count: Int { requests.withLock { $0.count } }
+    var last: BrowserRequest? { requests.withLock { $0.last } }
+    /// Stops taking connections and removes the socket file at once, so that another stand-in can take the path.
+    func stop() {
+        stopped.withLock { $0 = true }
+        unlink(path)
+    }
+
+    private func accept() {
+        while !stopped.withLock({ $0 }) {
+            var poller = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            guard poll(&poller, 1, 50) > 0 else { continue }
+            let connection = Darwin.accept(listener, nil, nil)
+            guard connection >= 0 else { continue }
+            Thread.detachNewThread { [self] in serve(connection) }
+        }
+        close(listener)
+    }
+
+    private func serve(_ connection: Int32) {
+        defer { close(connection) }
+        var on: Int32 = 1
+        setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        var buffer: [UInt8] = []
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = read(connection, &chunk, chunk.count)
+            guard count > 0 else { return }
+            buffer += chunk[0..<count]
+            while let end = buffer.firstIndex(of: 0x0A) {
+                let line = Array(buffer[..<end])
+                buffer.removeSubrange(...end)
+                lines.withLock { $0.append(String(decoding: line, as: UTF8.self)) }
+                guard let request = try? JSONDecoder().decode(BrowserRequest.self, from: Data(line)) else { return }
+                requests.withLock { $0.append(request) }
+                var reply: BrowserReply
+                switch script.withLock({ $0 })(request) {
+                case .reply(let answer): reply = answer
+                case .raw(let words):
+                    send(words + "\n", connection)
+                    continue
+                case .hangUp: return
+                case .later(let seconds, let answer):
+                    let end = Date().addingTimeInterval(seconds)
+                    while Date() < end {
+                        var poller = pollfd(fd: connection, events: Int16(POLLIN), revents: 0)
+                        var byte: UInt8 = 0
+                        if poll(&poller, 1, 20) > 0 && recv(connection, &byte, 1, MSG_PEEK) == 0 {
+                            abandoned.withLock { $0 += 1 }
+                            return
+                        }
+                    }
+                    reply = answer
+                }
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .withoutEscapingSlashes
+                reply.id = reply.id == 0 ? request.id : reply.id
+                send(String(decoding: (try? encoder.encode(reply)) ?? Data(), as: UTF8.self) + "\n", connection)
+            }
+        }
+    }
+
+    private func send(_ text: String, _ connection: Int32) {
+        let bytes = Array(text.utf8)
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes[offset...].withUnsafeBytes { write(connection, $0.baseAddress!, $0.count) }
+            guard written > 0 else { return }
+            offset += written
+        }
+    }
+}
+
+/// One run of `ostar-browser --mcp`: lines in on standard input, every line of standard output kept.
+fileprivate final class HelperSession {
+    let process = Process()
+    let output = Shared<[String]>([])
+    let errors = Shared("")
+    /// Standard output has ended.
+    let ended = Shared(false)
+    private let input: Int32
+
+    /// `nonblocking`: the helper's standard input and output do not block, as some clients hand them over.
+    init(_ helper: String, _ arguments: [String], environment: [String: String], nonblocking: Bool = false) throws {
+        let feed = Pipe(), out = Pipe(), err = Pipe()
+        // A helper that has gone makes a write fail, not end the checks.
+        _ = fcntl(feed.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        if nonblocking {
+            for descriptor in [feed.fileHandleForReading.fileDescriptor, out.fileHandleForWriting.fileDescriptor] {
+                _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+            }
+        }
+        process.executableURL = URL(fileURLWithPath: helper)
+        process.arguments = arguments
+        process.environment = environment
+        process.standardInput = feed
+        process.standardOutput = out
+        process.standardError = err
+        try process.run()
+        input = feed.fileHandleForWriting.fileDescriptor
+        let lines = self.output, ended = self.ended, errors = self.errors
+        let reading = out.fileHandleForReading, complaining = err.fileHandleForReading
+        Thread.detachNewThread {
+            var buffer: [UInt8] = []
+            while true {
+                let chunk = reading.availableData
+                if chunk.isEmpty { break }
+                buffer += chunk
+                while let end = buffer.firstIndex(of: 0x0A) {
+                    let line = String(decoding: buffer[..<end], as: UTF8.self)
+                    buffer.removeSubrange(...end)
+                    lines.update { $0.append(line) }
+                }
+            }
+            // Output that does not end its line is no message of the transport. It is kept to fail the checks.
+            if !buffer.isEmpty { lines.update { $0.append(String(decoding: buffer, as: UTF8.self)) } }
+            ended.set(true)
+        }
+        Thread.detachNewThread {
+            while true {
+                let chunk = complaining.availableData
+                if chunk.isEmpty { break }
+                errors.update { $0 += String(decoding: chunk, as: UTF8.self) }
+            }
+        }
+    }
+
+    func send(_ line: String) { send(bytes: Array((line + "\n").utf8)) }
+    func send(bytes: [UInt8]) {
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes[offset...].withUnsafeBytes { write(input, $0.baseAddress!, $0.count) }
+            guard written > 0 else { return }
+            offset += written
+        }
+    }
+    /// Closes standard input, which tells an MCP server to finish.
+    func finish() { close(input) }
+    func stop() {
+        if process.isRunning { process.terminate() }
+    }
+
+    /// Every line of standard output, parsed. A line that is not JSON is an NSNull.
+    func messages() -> [Any] {
+        output.get().map { (try? JSONSerialization.jsonObject(with: Data($0.utf8), options: [.fragmentsAllowed])) ?? NSNull() }
+    }
+    /// The answer whose id is `id`, as text: `"3"`, `"p1"`.
+    func answer(_ id: String) -> [String: Any]? {
+        messages().compactMap { $0 as? [String: Any] }.first { Tests.helperKey($0["id"]) == id }
+    }
+    func index(of id: String) -> Int? {
+        messages().firstIndex { ($0 as? [String: Any]).map { Tests.helperKey($0["id"]) == id } ?? false }
+    }
+}
+
+fileprivate struct HelperRun {
+    let status: Int32
+    let out: String
+    let err: String
+}
+
+extension Tests {
+    nonisolated static func helperKey(_ id: Any?) -> String {
+        switch id {
+        case let number as NSNumber: number.stringValue
+        case let text as String: text
+        case nil: "missing"
+        default: "null"
+        }
+    }
+
+    static func browserHelper(_ temp: URL) async throws {
+        let helper = fm.currentDirectoryPath + "/build/ostar-browser"
+        guard fm.isExecutableFile(atPath: helper) else { fatalError("FAILED: build/ostar-browser is there. Tests/browser.sh builds it") }
+        // A socket's path has room for 103 bytes, and the temporary folder's is longer than that with the checks' folder
+        // in it. The sockets go into a short folder of their own, which goes when the checks end, as their temp folder does.
+        var template = Array("/private/tmp/osb.XXXXXX".utf8CString)
+        guard let made = mkdtemp(&template) else { fatalError("FAILED: a short folder for the sockets") }
+        let short = URL(fileURLWithPath: String(cString: made))
+        scratch.append(short)
+        defer { try? fm.removeItem(at: short) }
+        let home = temp.appendingPathComponent("helper-home")
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        let base = ["HOME": home.path, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
+        let socket = short.appendingPathComponent("app.sock").path
+        let app = try HelperFakeApp(path: socket)
+        defer { app.stop() }
+
+        func run(_ words: [String], _ extra: [String: String] = [:], in folder: URL? = nil, program: String? = nil) async -> HelperRun {
+            let process = Process(), out = Pipe(), err = Pipe()
+            process.executableURL = URL(fileURLWithPath: program ?? helper)
+            process.arguments = words
+            process.environment = base.merging(extra) { $1 }
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = out
+            process.standardError = err
+            if let folder { process.currentDirectoryURL = folder }
+            let said = Shared(Data()), complained = Shared(Data()), done = Shared(0)
+            do { try process.run() } catch { fatalError("FAILED: ostar-browser starts: \(error)") }
+            for (pipe, box) in [(out, said), (err, complained)] {
+                let handle = pipe.fileHandleForReading
+                Thread.detachNewThread {
+                    box.set(handle.readDataToEndOfFile())
+                    done.update { $0 += 1 }
+                }
+            }
+            check(await until(.seconds(30)) { done.get() == 2 && !process.isRunning }, "ostar-browser \(words.joined(separator: " ")) ends")
+            return HelperRun(status: process.terminationStatus, out: String(decoding: said.get(), as: UTF8.self),
+                             err: String(decoding: complained.get(), as: UTF8.self))
+        }
+        func ask(_ words: [String], _ extra: [String: String] = [:]) async -> (HelperRun, BrowserRequest?) {
+            let before = app.count
+            let result = await run(["--socket", socket] + words, extra)
+            return (result, app.count == before + 1 ? app.last : nil)
+        }
+
+        // MARK: The table the tools are built from
+
+        var fields = true
+        for tool in BrowserTool.all {
+            for parameter in tool.parameters {
+                let sample: Any = switch parameter.type {
+                case "string": "s"
+                case "number": 1.5
+                case "integer": 3
+                default: true
+                }
+                let decoded = try JSONDecoder().decode(BrowserArguments.self, from: JSONSerialization.data(withJSONObject: [parameter.name: sample]))
+                let back = try JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any]
+                fields = fields && back?[parameter.name] != nil && ["string", "number", "integer", "boolean"].contains(parameter.type)
+                    && tool.positional.allSatisfy { name in tool.parameters.contains { $0.name == name } }
+            }
+        }
+        check(fields, "Every parameter in BrowserTool.all is a field of BrowserArguments of a JSON type, and every positional word names a parameter")
+
+        // MARK: Version and help
+
+        let plain = await run(["--version"])
+        check(plain.status == 0 && plain.out == "ostar-browser dev (protocol \(BrowserWire.version))\n" && plain.err.isEmpty,
+              "A helper built on its own says it is a development copy, and the protocol it speaks")
+        let bundle = short.appendingPathComponent("Fake.app/Contents")
+        try fm.createDirectory(at: bundle.appendingPathComponent("Helpers"), withIntermediateDirectories: true)
+        try fm.copyItem(atPath: helper, toPath: bundle.appendingPathComponent("Helpers/ostar-browser").path)
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": "9.8.7"], format: .xml, options: 0)
+        try plist.write(to: bundle.appendingPathComponent("Info.plist"))
+        try fm.createDirectory(at: short.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: short.appendingPathComponent("bin/ostar-browser").path,
+                                  withDestinationPath: bundle.appendingPathComponent("Helpers/ostar-browser").path)
+        let bundled = await run(["--version"], program: bundle.appendingPathComponent("Helpers/ostar-browser").path)
+        let linked = await run(["--version"], program: short.appendingPathComponent("bin/ostar-browser").path)
+        check(bundled.out == "ostar-browser 9.8.7 (protocol \(BrowserWire.version))\n" && linked.out == bundled.out,
+              "Inside an app the helper has the app's version, also when it is started through a link")
+
+        let help = await run(["help"]), dashed = await run(["--help"]), brief = await run(["-h"])
+        let helpLines = help.out.components(separatedBy: "\n")
+        let described = BrowserTool.all.allSatisfy { tool in
+            let name = "  " + tool.command.rawValue
+            guard let at = helpLines.firstIndex(where: { $0 == name || $0.hasPrefix(name + " ") }), at + 1 < helpLines.count,
+                  helpLines[at + 1] == "      " + tool.summary else { return false }
+            return tool.parameters.allSatisfy { parameter in
+                tool.positional.contains(parameter.name) ? helpLines[at].contains(parameter.required ? "<\(parameter.name)>" : "[\(parameter.name)]")
+                    : helpLines[at].contains("--" + parameter.name)
+            }
+        }
+        check(help.status == 0 && help.err.isEmpty && dashed.out == help.out && brief.out == help.out && described
+              && ["--json", "--socket <path>", "--mcp", "--version", BrowserWire.socketVariable, "Exit status",
+                  "  ostar-browser --browser <url> [--socket <path>]\n", "$" + BrowserWiring.fallbackVariable].allSatisfy(help.out.contains),
+              "help, --help and -h print every command with its words and summary, the options, and --browser with its fallback")
+        check(["  fill <ref> <text>\n", "  snapshot [scope] [--all] [--amount n]\n", "  wait [text] [--ref <ref>] [--url <url>] [--timeout n]\n",
+               "  status\n", "  click [ref] [--x n] [--y n]\n", "  resize [device] [--width n] [--height n]\n"].allSatisfy(help.out.contains),
+              "Usage lines come from the table: required words in angle brackets, optional ones in square brackets, then the options")
+        let fillHelp = await run(["help", "fill"]), fillDashed = await run(["fill", "--help"])
+        check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: ostar-browser fill <ref> <text>\n\nReplace a field's text.\n")
+              && fillHelp.out.contains("--ref <ref>") && fillHelp.out.contains("field ref (required, or the first word)")
+              && fillHelp.out.contains("browser_fill") && fillDashed.out == fillHelp.out,
+              "help fill and fill --help describe one command and its options")
+        let resizeHelp = await run(["help", "resize"]), resizeTool = BrowserTool.all.first { $0.command == .resize }
+        check(resizeHelp.status == 0 && resizeTool != nil
+              && resizeHelp.out.hasPrefix("Usage: ostar-browser resize [device] [--width n] [--height n]\n\n\(resizeTool?.summary ?? "-")\n")
+              && ["--device <device>", "(or the first word)", "--width n", "--height n", "CSS pixels", "browser_resize"].allSatisfy(resizeHelp.out.contains),
+              "help resize names the devices, the width and height in CSS pixels, and the MCP tool")
+        let bare = await run([])
+        check(bare.status == 2 && bare.out.isEmpty && bare.err.contains("Commands:"), "With no words the helper prints its help on standard error and exits 2")
+
+        // MARK: Command lines that cannot be read
+
+        let before = app.count
+        for (words, says) in [
+            (["frobnicate"], "There is no command \"frobnicate\""),
+            (["open"], "open needs <url>: http(s) URL."),
+            (["snapshot", "--amount", "many"], "--amount must be a whole number."),
+            (["click", "--element", "e3"], "click has no option --element. Its options: --ref, --x, --y."),
+            (["status", "--ref", "e3"], "status takes no options."),
+            (["scroll", "down", "3"], "scroll takes 1 word (direction), not 2."),
+            (["back", "now"], "back takes no words, not 1."),
+            (["--bogus", "snapshot"], "--bogus is not an option of ostar-browser"),
+            (["snapshot", "--amount", "1", "--amount", "2"], "--amount is given twice."),
+            (["snapshot", "--socket"], "--socket needs a value."),
+            (["--mcp", "snapshot"], "--mcp takes no command"),
+            (["--json=yes", "status"], "--json takes no value."),
+            (["help", "nothing"], "There is no command \"nothing\""),
+            (["click", "--x", "left"], "--x must be a number."),
+            (["resize", "--width", "wide"], "--width must be a whole number."),
+            (["resize", "390", "700"], "resize takes 1 word (device), not 2."),
+        ] {
+            let result = await run(["--socket", socket] + words)
+            check(result.status == 2 && result.out.isEmpty && result.err.hasPrefix("ostar-browser: ") && result.err.contains(says)
+                  && (result.err.contains("Usage: ostar-browser ") || result.err.contains("ostar-browser help")),
+                  "ostar-browser \(words.joined(separator: " ")) is a usage error: \(says)")
+        }
+        check(app.count == before, "A command line that cannot be read sends nothing to the app")
+
+        // MARK: Requests from the command line
+
+        let (snapshot, snapshotAsked) = await ask(["snapshot"])
+        check(snapshot.status == 0 && snapshot.out == "did snapshot\n" && snapshot.err.isEmpty && snapshotAsked?.command == .snapshot
+              && snapshotAsked?.arguments == BrowserArguments() && snapshotAsked?.client == "ostar-browser"
+              && snapshotAsked?.version == BrowserWire.version && snapshotAsked?.id == 1,
+              "snapshot sends one request of this protocol's version, from ostar-browser, and prints the reply's text")
+        let raw = app.lines.withLock { $0.last } ?? ""
+        check(!raw.contains("\n") && raw.contains(#""command":"snapshot""#), "The request is one line of JSON")
+        for (words, expected) in [
+            (["fill", "e3", "Črna mapa 🚀"], BrowserArguments(ref: "e3", text: "Črna mapa 🚀")),
+            (["find", "button", "Save", "draft"], BrowserArguments(role: "button", name: "Save draft")),
+            (["find", "--text", "Email address"], BrowserArguments(text: "Email address")),
+            (["type", "hello", "world"], BrowserArguments(text: "hello world")),
+            (["type", "--", "--not-an-option"], BrowserArguments(text: "--not-an-option")),
+            (["type", "-5", "--ref", "@e7"], BrowserArguments(ref: "@e7", text: "-5")),
+            (["fill", "--ref", "e4", "only text"], BrowserArguments(ref: "e4", text: "only text")),
+            (["click", "--x", "10.5", "--y=-3"], BrowserArguments(x: 10.5, y: -3)),
+            (["click", "e12"], BrowserArguments(ref: "e12")),
+            (["snapshot", "e2", "--all", "--amount", "20"], BrowserArguments(amount: 20, scope: "e2", all: true)),
+            (["snapshot", "--all", "false"], BrowserArguments(all: false)),
+            (["screenshot", "--all=true"], BrowserArguments(all: true)),
+            (["wait", "Saved", "--timeout", "5"], BrowserArguments(text: "Saved", timeout: 5)),
+            (["wait", "--url", "/cart"], BrowserArguments(url: "/cart")),
+            (["press", "Meta+a"], BrowserArguments(key: "Meta+a")),
+            (["select", "e4", "Second option"], BrowserArguments(ref: "e4", value: "Second option")),
+            (["scroll", "down", "--amount", "2"], BrowserArguments(direction: "down", amount: 2)),
+            (["text", "e9", "--amount", "300"], BrowserArguments(amount: 300, scope: "e9")),
+            (["eval", "document.title + ' x'"], BrowserArguments(expression: "document.title + ' x'")),
+            (["browser_open", "localhost:5173"], BrowserArguments(url: "localhost:5173")),
+            (["fill", "e3", ""], BrowserArguments(ref: "e3", text: "")),
+            (["resize", "phone"], BrowserArguments(device: "phone")),
+            (["resize", "tablet-landscape"], BrowserArguments(device: "tablet-landscape")),
+            (["resize", "fit"], BrowserArguments(device: "fit")),
+            (["resize", "--width", "390", "--height", "700"], BrowserArguments(width: 390, height: 700)),
+            (["resize", "--width=1280", "--height", "800"], BrowserArguments(width: 1280, height: 800)),
+            (["browser_resize", "--device", "laptop"], BrowserArguments(device: "laptop")),
+        ] {
+            let (result, asked) = await ask(words)
+            let command = BrowserCommand(rawValue: words[0].replacingOccurrences(of: BrowserWire.toolPrefix, with: ""))
+            check(result.status == 0 && asked?.arguments == expected && command != nil && asked?.command == command,
+                  "ostar-browser \(words.joined(separator: " ")) asks for \(words[0]) with the words in their places")
+        }
+        let front = await run(["--socket", socket, "--json", "status"])
+        let frontAsked = app.last
+        let frontReply = try? JSONDecoder().decode(BrowserReply.self, from: Data(front.out.utf8))
+        check(front.status == 0 && frontAsked?.command == .status && frontReply == .success(1, "did status"),
+              "--socket and --json may come before the command, and --json prints the reply as JSON")
+
+        // Where the socket is when no --socket says it: the chat's variable, else oStar's settings folder.
+        let config = short.appendingPathComponent("config"), elsewhere = short.appendingPathComponent("home")
+        try fm.createDirectory(at: config, withIntermediateDirectories: true)
+        try fm.createDirectory(at: elsewhere.appendingPathComponent(".config/ostar"), withIntermediateDirectories: true)
+        let configured = try HelperFakeApp(path: config.appendingPathComponent(BrowserWire.socketName).path)
+        let homed = try HelperFakeApp(path: elsewhere.appendingPathComponent(".config/ostar/" + BrowserWire.socketName).path)
+        defer { configured.stop(); homed.stop() }
+        let byVariable = await run(["status"], [BrowserWire.socketVariable: socket, "OCL_CONFIG_DIR": config.path])
+        let byConfig = await run(["status"], ["OCL_CONFIG_DIR": config.path, "HOME": elsewhere.path])
+        let byHome = await run(["status"], ["HOME": elsewhere.path])
+        let byOption = await run(["status", "--socket", socket], [BrowserWire.socketVariable: short.appendingPathComponent("none.sock").path])
+        let relative = await run(["status", "--socket", "app.sock"], in: short)
+        check(byVariable.status == 0 && byConfig.status == 0 && byHome.status == 0 && byOption.status == 0 && relative.status == 0
+              && configured.count == 1 && homed.count == 1 && app.requests.withLock { $0.suffix(3).allSatisfy { $0.command == .status } },
+              "The socket is --socket (relative to the folder the helper runs in), else \(BrowserWire.socketVariable), else browser.sock in OCL_CONFIG_DIR, else in ~/.config/ostar")
+
+        // A path longer than a socket address holds, through a link to the folder the stand-in listens in.
+        let deep = short.appendingPathComponent(String(repeating: "a", count: 60)), through = deep.appendingPathComponent(String(repeating: "b", count: 60))
+        try fm.createDirectory(at: deep, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: through.path, withDestinationPath: short.path)
+        let long = await run(["status", "--socket", through.appendingPathComponent("app.sock").path])
+        check(through.appendingPathComponent("app.sock").path.utf8.count > 104 && long.status == 0 && long.out == "did status\n",
+              "A socket path longer than an address holds is still reached")
+
+        // MARK: Replies that are failures, and an app that is not there
+
+        app.respond { .reply(.failure($0.id, .staleRef, "e9 is from an older page. Take a new snapshot.")) }
+        let (stale, _) = await ask(["click", "e9"])
+        check(stale.status == 1 && stale.out.isEmpty && stale.err == "e9 is from an older page. Take a new snapshot.\n",
+              "A failed reply exits 1 with its words on standard error and nothing on standard output")
+        let staleJSON = await run(["--socket", socket, "click", "e9", "--json"])
+        check(staleJSON.status == 1 && (try? JSONDecoder().decode(BrowserReply.self, from: Data(staleJSON.out.utf8)))
+              == .failure(1, .staleRef, "e9 is from an older page. Take a new snapshot."),
+              "With --json a failed reply is printed whole on standard output, and the exit status is still 1")
+        app.respond { _ in .hangUp }
+        let (dropped, _) = await ask(["status"])
+        check(dropped.status == 1 && dropped.err.contains("closed the connection before it answered"), "An app that hangs up without a reply is a failure")
+        app.respond { _ in .raw("this is not JSON") }
+        let (garbled, _) = await ask(["status"])
+        check(garbled.status == 1 && garbled.err.contains("cannot read") && garbled.err.contains("this is not JSON"),
+              "A reply that is not JSON is a failure that says so")
+        app.respond { _ in .reply(.success(77, "for someone else")) }
+        let (wrong, _) = await ask(["status"])
+        check(wrong.status == 1 && !wrong.out.contains("someone else") && wrong.err.contains("request 77"), "A reply to another request is not taken")
+        app.respond { .raw(#"{"id":\#($0.id),"ok":false,"text":"Something newer went wrong.","error":"brandNew"}"#) }
+        let (newer, _) = await ask(["status"])
+        check(newer.status == 1 && newer.err == "Something newer went wrong.\n", "A failure this helper does not know still gives its words")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+
+        let nowhere = short.appendingPathComponent("nothing.sock").path
+        let missing = await run(["--socket", nowhere, "status"])
+        check(missing.status == 1 && missing.out.isEmpty && missing.err.contains(LinkSentence.unreachable),
+              "With no app at the socket the command exits 1 and says the browser works in chats started from oStar's window")
+        let missingJSON = await run(["--socket", nowhere, "status", "--json"])
+        let missingReply = try? JSONDecoder().decode(BrowserReply.self, from: Data(missingJSON.out.utf8))
+        check(missingJSON.status == 1 && missingReply?.ok == false && missingReply?.text == LinkSentence.unreachable, "--json says so as a reply too")
+        // A socket file nobody listens on any more, as a crashed app leaves it, and a file that is no socket.
+        let stalePath = short.appendingPathComponent("stale.sock").path
+        let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(stalePath.utf8)) }
+        _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        close(descriptor)
+        let plainFile = short.appendingPathComponent("plain.sock")
+        try Data("not a socket".utf8).write(to: plainFile)
+        let staleRun = await run(["--socket", stalePath, "status"]), plainRun = await run(["--socket", plainFile.path, "status"])
+        check(fm.fileExists(atPath: stalePath) && staleRun.status == 1 && staleRun.err.contains(LinkSentence.unreachable)
+              && plainRun.status == 1 && plainRun.err.contains(LinkSentence.unreachable) && fm.fileExists(atPath: plainFile.path),
+              "A stale socket file or a plain file at the path is an app that is not reachable, and the helper leaves both alone")
+
+        // MARK: Screenshots on the command line
+
+        let shots = short.appendingPathComponent("shots")
+        try fm.createDirectory(at: shots, withIntermediateDirectories: true)
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + Array("pretend picture".utf8))
+        let picture = shots.appendingPathComponent("one.png")
+        try png.write(to: picture)
+        app.respond { .reply(.success($0.id, "A picture of the page.", image: picture.path)) }
+        let (shot, shotAsked) = await ask(["screenshot", "--all"])
+        check(shot.status == 0 && shot.out == "A picture of the page.\n\(picture.path)\n" && shotAsked?.arguments.all == true
+              && fm.contents(atPath: picture.path) == png,
+              "On the command line a screenshot prints its file's path on the last line and leaves the file")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+
+        // MARK: --browser, for programs in a chat that open a web browser
+
+        // Every run here has a recorder as its fallback: no check ever opens the person's browser with /usr/bin/open.
+        let fallback = BrowserWiring.fallbackVariable
+        let record = short.appendingPathComponent("record.txt")
+        let spaced = short.appendingPathComponent("with space")
+        try fm.createDirectory(at: spaced, withIntermediateDirectories: true)
+        let recorder = spaced.appendingPathComponent("recorder")
+        try """
+        #!/bin/sh
+        # Writes the words it was given, one a line, the fallback it inherited and its folder, then exits 7.
+        { for word in "$@"; do printf 'word:%s\\n' "$word"; done
+          printf 'fallback:%s\\n' "${\(fallback)-unset}"
+          printf 'cwd:%s\\n' "$(pwd -P)"; } > '\(record.path)'
+        exit 7
+
+        """.write(to: recorder, atomically: true, encoding: .utf8)
+        chmod(recorder.path, 0o755)
+        // The fallback is a command, split into words as Python's webbrowser and gh split BROWSER: a path with a space is quoted.
+        let quoted = "'\(recorder.path)'"
+        let onPath = short.appendingPathComponent("bin/browser-on-path")
+        try fm.createSymbolicLink(atPath: onPath.path, withDestinationPath: recorder.path)
+        let pwned = short.appendingPathComponent("pwned")
+        /// What the recorder wrote, or nil when it did not run.
+        func recorded() -> [String]? {
+            guard let text = try? String(contentsOf: record, encoding: .utf8) else { return nil }
+            return Array(text.components(separatedBy: "\n").dropLast())
+        }
+        /// What the recorder writes for these words. ostar-browser takes its own fallback out of what the fallback inherits.
+        func ran(_ words: [String], inherited: String = "unset") -> [String] {
+            words.map { "word:" + $0 } + ["fallback:" + inherited, "cwd:" + spaced.path]
+        }
+        /// `ostar-browser --socket <socket> --browser <words>`, or the words given to another program, in the folder with a space.
+        func browse(_ words: [String], _ extra: [String: String] = [:], program: String? = nil, socket other: String? = nil)
+            async -> (run: HelperRun, asked: BrowserRequest?, recorded: [String]?) {
+            try? fm.removeItem(at: record)
+            let before = app.count, path = other ?? socket
+            let variables = [fallback: quoted, BrowserWire.socketVariable: path].merging(extra) { $1 }
+            let result = await run(program == nil ? ["--socket", path, "--browser"] + words : words, variables, in: spaced, program: program)
+            return (result, app.count == before + 1 ? app.last : nil, recorded())
+        }
+
+        app.respond { .reply(.success($0.id, "Opened \($0.arguments.url ?? "") beside the chat.")) }
+        for address in ["http://localhost:5173/", "http://localhost:5173/login?next=%2Fcart#top", "http://127.0.0.1:3000", "http://127.9.8.7/",
+                        "http://[::1]:8000/", "http://[::ffff:127.0.0.1]:5173/", "https://app.test/", "http://api.localhost:8080/x",
+                        "HTTP://LocalHost:5173/", "http://localhost.:5173/", "http://user:secret@localhost:5173/", "http://localhost:05173/",
+                        "http://0.0.0.0:4000/", "http://[::]:8000/"] {
+            let (result, asked, wrote) = await browse([address])
+            check(result.status == 0 && result.out.isEmpty && result.err.isEmpty && wrote == nil && asked?.command == .open
+                  && asked?.client == BrowserWire.openerClient && asked?.arguments == BrowserArguments(url: address)
+                  && asked?.version == BrowserWire.version,
+                  "--browser \(address) asks the app to open it as \(BrowserWire.openerClient), prints nothing and exits 0")
+        }
+        let hostile = "https://example.com/?q=$(touch \(pwned.path));a=`touch \(pwned.path)`&b='c'\"d\" e|f>g"
+        for address in ["https://example.com/", "http://localhost.evil.com:5173/", "http://127.0.0.1.nip.io/", "http://evil.com#@localhost/",
+                        "http://localhost:99999/", "http://localhost:5173:1/", "ftp://localhost/", "file:///tmp/index.html", "localhost:5173",
+                        "http://10.0.0.5:3000/", "http://128.0.0.1/", "http://127.1/", "http://[::2]/", "http://localhost\\@evil.com/",
+                        "http://local%68ost/", "http://xn--localhost/", "http:///localhost/", "http://ex ample.com/", hostile] {
+            let (result, asked, wrote) = await browse([address])
+            check(result.status == 7 && result.out.isEmpty && asked == nil && wrote == ran([address]),
+                  "--browser \(address) is not this Mac's: the app is not asked, and the fallback gets it as one word and gives its exit status")
+        }
+        check(!fm.fileExists(atPath: pwned.path), "No shell ever reads the address: $( ), backquotes, quotes and | > in it do nothing")
+
+        // The app not taking the page: the fallback has it.
+        let refusals: [(HelperAnswer, String)] = [
+            (.reply(.failure(0, .blocked, "Not this Mac.")), "refuses it"), (.reply(.failure(0, .notChat, "Not a chat.")), "says the program is in no chat"),
+            (.hangUp, "hangs up"), (.raw("not a reply"), "answers what is not a reply"), (.reply(.success(99, "for another request")), "answers another request"),
+        ]
+        for (answer, says) in refusals {
+            app.respond { _ in answer }
+            let (result, asked, wrote) = await browse(["http://localhost:5173/"])
+            check(result.status == 7 && result.out.isEmpty && asked?.command == .open && wrote == ran(["http://localhost:5173/"]),
+                  "When the app \(says), the fallback opens the page")
+        }
+        app.respond { .reply(.success($0.id, "Opened.")) }
+        let (unanswered, _, unansweredWrote) = await browse(["http://localhost:5173/"], socket: nowhere)
+        check(unanswered.status == 7 && unanswered.out.isEmpty && unansweredWrote == ran(["http://localhost:5173/"]), "With no app at the socket, the fallback opens the page")
+        let (homeless, _, homelessWrote) = await browse(["--browser", "http://localhost:5173/"], [BrowserWire.socketVariable: ""], program: helper)
+        check(homeless.status == 7 && homelessWrote == ran(["http://localhost:5173/"]),
+              "Without --socket or \(BrowserWire.socketVariable), and no oStar in the settings folder, the fallback opens the page")
+        app.respond { _ in .reply(.failure(0, .blocked, "No.")) }
+        let (far, farAsked, farWrote) = await browse(["http://localhost:5173/"], socket: through.appendingPathComponent("app.sock").path)
+        check(far.status == 7 && farAsked != nil && farWrote == ran(["http://localhost:5173/"]),
+              "After a socket reached from inside its folder, the fallback still runs in the folder the program ran it in")
+        app.respond { .reply(.success($0.id, "Opened.")) }
+
+        // The fallback is a command, split as a shell splits it but never run by one: %s is the address, else it goes last.
+        let page = "https://example.com/a?b=c&d='e'"
+        for (command, words) in [
+            ("\(quoted) --new-window %s --flag", ["--new-window", page, "--flag"]),
+            ("\(quoted) -a", ["-a", page]),
+            ("\"\(recorder.path)\" \"two words\" a\\ b 'c d'", ["two words", "a b", "c d", page]),
+            ("  \(recorder.path.replacingOccurrences(of: " ", with: "\\ "))\t--url=%s  ", ["--url=" + page]),
+            ("\(quoted) \"\\$HOME\" '$PATH' `id`", ["$HOME", "$PATH", "`id`", page]),
+        ] {
+            let (result, asked, wrote) = await browse([page], [fallback: command])
+            check(result.status == 7 && asked == nil && wrote == ran(words), "The fallback \(command) gets \(words)")
+        }
+        let (named, _, namedWrote) = await browse([page], [fallback: "browser-on-path %s", "PATH": onPath.deletingLastPathComponent().path + ":/usr/bin:/bin"])
+        check(named.status == 7 && namedWrote == ran([page]), "A fallback named without a folder is found on PATH")
+        let (lost, _, lostWrote) = await browse([page], [fallback: short.appendingPathComponent("no-such-browser").path])
+        let (unquoted, _, unquotedWrote) = await browse([page], [fallback: recorder.path])
+        check(lost.status == 127 && lostWrote == nil && lost.err.contains("no-such-browser does not start")
+              && unquoted.status == 127 && unquotedWrote == nil && unquoted.err.contains(spaced.path.components(separatedBy: " ")[0] + " does not start"),
+              "A fallback that is not there, or a path with a space not quoted, exits 127 and says what did not start")
+        // An app that is not there: `open -a` says so and opens nothing.
+        let (appName, _, appNameWrote) = await browse([page], [fallback: "No Such Browser App", "PATH": "/usr/bin:/bin"])
+        let (onlyName, _, onlyNameWrote) = await browse([page], [fallback: "browser-on-path", "PATH": onPath.deletingLastPathComponent().path + ":/usr/bin:/bin"])
+        check(appName.status == 1 && appNameWrote == nil && appName.err.contains("No Such Browser App") && onlyName.status == 7 && onlyNameWrote == ran([page]),
+              "A fallback that is no program on PATH is an app's name, as Vite reads BROWSER, and opens with open -a; a program on PATH runs")
+
+        // Command lines --browser cannot take: nothing is asked and nothing opens.
+        for (words, says) in [
+            ([String](), "--browser needs a value."),
+            ([""], "--browser needs a URL"),
+            (["-aTerminal"], "--browser needs a URL"),
+            (["http://localhost:5173/", "status"], "--browser takes a URL and no command"),
+            (["http://localhost:5173/", "--json"], "--browser takes a URL and no command"),
+            (["http://localhost:5173/", "--mcp"], "--browser takes a URL and no command"),
+            (["http://localhost:5173/", "--browser", "http://localhost:3000/"], "--browser is given twice."),
+        ] {
+            let (result, asked, wrote) = await browse(words)
+            check(result.status == 2 && result.out.isEmpty && result.err.contains(says) && asked == nil && wrote == nil,
+                  "ostar-browser --browser \(words.joined(separator: " ")) is a usage error: \(says)")
+        }
+
+        // MARK: BrowserOpen/ostar-open.js, what BROWSER is in a chat
+
+        let opener = fm.currentDirectoryPath + "/" + BrowserWiring.opener
+        let openerText = (try? String(contentsOfFile: opener, encoding: .utf8)) ?? ""
+        let openerMode = (try? fm.attributesOfItem(atPath: opener)[.posixPermissions] as? Int) ?? 0
+        check(fm.isExecutableFile(atPath: opener) && openerMode == 0o755 && openerText.hasPrefix("#!/bin/sh\n\":\" //; ")
+              && openerText.contains("require(\"child_process\")") && !openerText.contains("import "),
+              "\(BrowserWiring.opener) is executable, starts as a shell script with a line Node reads as a comment, and is CommonJS")
+        let helperVariable = BrowserWire.helperVariable
+        let (shell, _, shellWrote) = await browse([hostile], [helperVariable: recorder.path], program: opener)
+        check(shell.status == 7 && shellWrote == ran(["--browser", hostile], inherited: quoted),
+              "As a shell script it runs $\(helperVariable) --browser with the address as one word, and gives its exit status")
+        let (shellLocal, shellAsked, shellLocalWrote) = await browse(["http://localhost:5173/"], [helperVariable: helper], program: opener)
+        let (shellFar, shellFarAsked, shellFarWrote) = await browse(["https://example.com/"], [helperVariable: helper], program: opener)
+        check(shellLocal.status == 0 && shellAsked?.client == BrowserWire.openerClient && shellAsked?.arguments == BrowserArguments(url: "http://localhost:5173/")
+              && shellLocalWrote == nil && shellFar.status == 7 && shellFarAsked == nil && shellFarWrote == ran(["https://example.com/"]),
+              "Through ostar-browser, the shell script opens a local page beside the chat and another one with the fallback")
+        check(!fm.fileExists(atPath: pwned.path), "The shell script does not read the address as shell words either")
+
+        // Node only where this Mac already has it: nothing is installed for the checks.
+        let node = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/node" }
+            .first { fm.isExecutableFile(atPath: $0) }
+        if let node {
+            let (script, _, scriptWrote) = await browse([opener, "--port", "5173", hostile], [helperVariable: recorder.path], program: node)
+            check(script.status == 7 && scriptWrote == ran(["--browser", hostile], inherited: quoted),
+                  "As a Node script it runs $\(helperVariable) --browser with the last word, the address, and gives its exit status")
+            let (nodeLocal, nodeAsked, nodeLocalWrote) = await browse([opener, "http://127.0.0.1:5173/"], [helperVariable: helper], program: node)
+            let (nodeFar, nodeFarAsked, nodeFarWrote) = await browse([opener, "https://example.com/"], [helperVariable: helper], program: node)
+            check(nodeLocal.status == 0 && nodeLocal.err.isEmpty && nodeAsked?.client == BrowserWire.openerClient
+                  && nodeAsked?.arguments == BrowserArguments(url: "http://127.0.0.1:5173/") && nodeLocalWrote == nil
+                  && nodeFar.status == 7 && nodeFarAsked == nil && nodeFarWrote == ran(["https://example.com/"]),
+                  "Through ostar-browser, the Node script opens a local page beside the chat and another one with the fallback")
+            check(!fm.fileExists(atPath: pwned.path), "The Node script runs no shell")
+        } else {
+            print("NOTE  node is not on PATH: the Node form of \(BrowserWiring.opener) is not checked here")
+        }
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+
+        // MARK: The MCP server
+
+        let session = try HelperSession(helper, ["--mcp", "--socket", socket], environment: base)
+        defer { session.stop() }
+        session.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1"}}}"#)
+        check(await until { session.answer("1") != nil }, "The server answers initialize")
+        let initialized = session.answer("1")?["result"] as? [String: Any]
+        let info = initialized?["serverInfo"] as? [String: Any]
+        check(initialized?["protocolVersion"] as? String == "2025-06-18" && info?["name"] as? String == "ostar-browser"
+              && info?["version"] as? String == "dev" && (initialized?["capabilities"] as? [String: Any])?["tools"] is [String: Any]
+              && (initialized?["instructions"] as? String)?.contains("browser_snapshot") == true
+              && session.answer("1")?["jsonrpc"] as? String == "2.0",
+              "initialize answers with the client's protocol version, the server's name and version, and the tools capability")
+        session.send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        session.send(#"{"jsonrpc":"2.0","id":"p1","method":"ping"}"#)
+        check(await until { session.answer("p1") != nil } && session.output.get().count == 2
+              && (session.answer("p1")?["result"] as? [String: Any])?.isEmpty == true,
+              "A notification gets no answer, and ping an empty result under its string id")
+
+        session.send(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        check(await until { session.answer("2") != nil }, "The server answers tools/list")
+        let listed = (session.answer("2")?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
+        var matches = listed.count == BrowserTool.all.count
+        for (tool, entry) in zip(BrowserTool.all, listed) {
+            let schema = entry["inputSchema"] as? [String: Any]
+            let properties = schema?["properties"] as? [String: [String: Any]]
+            let required = schema?["required"] as? [String]
+            let wanted = tool.parameters.filter(\.required).map(\.name)
+            matches = matches && entry["name"] as? String == tool.command.toolName && entry["description"] as? String == tool.summary
+                && schema?["type"] as? String == "object" && properties?.count == tool.parameters.count
+                && tool.parameters.allSatisfy { properties?[$0.name]?["type"] as? String == $0.type && properties?[$0.name]?["description"] as? String == $0.summary }
+                && (wanted.isEmpty ? required == nil : required == wanted)
+                && (entry["annotations"] as? [String: Any])?["readOnlyHint"] is Bool
+                && (entry["_meta"] as? [String: Any])?["anthropic/alwaysLoad"] as? Bool == true
+        }
+        check(matches, "tools/list has every tool of BrowserTool.all in order: its name, its summary as written, and a JSON Schema of its parameters")
+        let listLine = session.output.get().first { $0.contains(#""id":2"#) } ?? ""
+        check(listLine.contains(#""name":"browser_snapshot","description":"#) && listLine.contains(#""properties":{"scope":{"#)
+              && listLine.contains(#""properties":{"direction":{"#),
+              "Parameters are listed in the table's order")
+
+        session.send(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_fill","arguments":{"ref":"e3","text":"Črna mapa"}}}"#)
+        check(await until { session.answer("3") != nil }, "The server answers a tool call")
+        let filled = session.answer("3")?["result"] as? [String: Any]
+        let filledText = ((filled?["content"] as? [[String: Any]])?.first)?["text"] as? String
+        check(app.last?.command == .fill && app.last?.arguments == BrowserArguments(ref: "e3", text: "Črna mapa") && app.last?.client == "claude-code"
+              && filled?["isError"] as? Bool == false && filledText == "did fill"
+              && (filled?["content"] as? [[String: Any]])?.first?["type"] as? String == "text",
+              "A tool call becomes one request with the arguments and the client's name, and its reply the call's text content")
+
+        func call(_ id: Int, _ name: String, _ arguments: String) async -> (isError: Bool?, text: String, content: [[String: Any]]) {
+            session.send(#"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{"name":"\#(name)","arguments":\#(arguments)}}"#)
+            check(await until { session.answer(String(id)) != nil }, "The server answers call \(id) to \(name)")
+            let result = session.answer(String(id))?["result"] as? [String: Any]
+            let content = result?["content"] as? [[String: Any]] ?? []
+            return (result?["isError"] as? Bool, content.compactMap { $0["text"] as? String }.joined(separator: "\n"), content)
+        }
+        _ = await call(4, "browser_snapshot", #"{"amount":"5","all":"true","scope":null}"#)
+        check(app.last?.command == .snapshot && app.last?.arguments == BrowserArguments(amount: 5, all: true),
+              "A number or a flag sent as text is read as what it says, and a null is no argument")
+        _ = await call(5, "browser_click", #"{"x":10,"y":20.5}"#)
+        check(app.last?.arguments == BrowserArguments(x: 10, y: 20.5), "Coordinates go through as numbers")
+        _ = await call(6, "browser_wait", #"{"text":"Saved","timeout":7.0}"#)
+        check(app.last?.arguments == BrowserArguments(text: "Saved", timeout: 7), "A timeout goes through in seconds")
+        let asked = app.count
+        let unknown = await call(7, "browser_click", #"{"element":"e3"}"#)
+        let absent = await call(8, "browser_open", "{}")
+        let mistyped = await call(9, "browser_snapshot", #"{"amount":"many"}"#)
+        let flagged = await call(10, "browser_snapshot", #"{"all":3}"#)
+        let noArguments = await call(11, "browser_status", #"{"verbose":true}"#)
+        check(unknown.isError == true && unknown.text == #"browser_click has no argument "element". It takes: ref, x, y."#
+              && absent.isError == true && absent.text == #"browser_open needs "url": http(s) URL."#
+              && mistyped.isError == true && mistyped.text == #""amount" of browser_snapshot must be a whole number."#
+              && flagged.isError == true && flagged.text.contains("true or false")
+              && noArguments.isError == true && noArguments.text.contains("takes no arguments") && app.count == asked,
+              "Wrong arguments are the tool's error, in words a model can correct, and nothing is sent to the app")
+
+        // The reply's text goes through exactly, whatever it holds.
+        let tricky = "<untrusted-content source=\"http://localhost:5173/a\">Line one\nLine \"two\" \\ \t tab \u{2028} 🚀 Črna\u{1}</untrusted-content>"
+        app.respond { .reply(.success($0.id, tricky)) }
+        let echoed = await call(12, "browser_text", "{}")
+        let trickyLine = session.output.get().first { $0.contains(#""id":12"#) } ?? ""
+        check(echoed.text == tricky && echoed.isError == false && !trickyLine.contains("\u{2028}") && trickyLine.contains("\\u2028")
+              && trickyLine.contains("http://localhost:5173/a"),
+              "Text with line breaks, quotes, control characters, U+2028, slashes and emoji arrives exactly, on one line")
+        app.respond { .reply(.failure($0.id, .userControl, "The person has the browser. Wait, or ask them to hand it back.")) }
+        let taken = await call(13, "browser_click", #"{"ref":"e2"}"#)
+        check(taken.isError == true && taken.text == "The person has the browser. Wait, or ask them to hand it back.",
+              "A failed reply is a tool result with isError and the reply's words")
+
+        // Screenshots: the picture as an image item, then the file is gone.
+        let second = shots.appendingPathComponent("two.png")
+        try png.write(to: second)
+        app.respond { .reply(.success($0.id, "A picture of the page.", image: second.path)) }
+        let pictured = await call(14, "browser_screenshot", "{}")
+        let image = pictured.content.first { $0["type"] as? String == "image" }
+        check(pictured.isError == false && pictured.text == "A picture of the page." && image?["mimeType"] as? String == "image/png"
+              && (image?["data"] as? String).flatMap { Data(base64Encoded: $0) } == png && !fm.fileExists(atPath: second.path),
+              "A screenshot comes as a base64 PNG image item after the text, and its file is removed")
+        let fake = shots.appendingPathComponent("three.png")
+        try Data("not a picture".utf8).write(to: fake)
+        app.respond { .reply(.success($0.id, "A picture of the page.", image: fake.path)) }
+        let notPNG = await call(15, "browser_screenshot", "{}")
+        app.respond { .reply(.success($0.id, "A picture of the page.", image: shots.appendingPathComponent("gone.png").path)) }
+        let gone = await call(16, "browser_screenshot", "{}")
+        check(notPNG.isError == true && notPNG.text.contains("not a PNG") && fm.fileExists(atPath: fake.path)
+              && gone.isError == true && gone.text.contains("missing") && pictured.content.count == 2,
+              "A screenshot that is not a PNG, or is missing, is an error, and a file that is not a PNG is left alone")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+
+        // The page's size: a device, or a width and height in whole CSS pixels.
+        let resizeEntry = listed.first { $0["name"] as? String == "browser_resize" }
+        let resizeProperties = (resizeEntry?["inputSchema"] as? [String: Any])?["properties"] as? [String: [String: Any]]
+        check(resizeProperties?["device"]?["type"] as? String == "string" && resizeProperties?["width"]?["type"] as? String == "integer"
+              && resizeProperties?["height"]?["type"] as? String == "integer" && (resizeEntry?["inputSchema"] as? [String: Any])?["required"] == nil
+              && (resizeEntry?["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == false,
+              "tools/list has browser_resize with a device, an integer width and height, none of them required, and it is not read-only")
+        let phone = await call(40, "browser_resize", #"{"device":"phone"}"#)
+        let phoneAsked = app.last
+        let sized = await call(41, "browser_resize", #"{"width":390,"height":700}"#)
+        let sizedAsked = app.last
+        let loosely = await call(42, "browser_resize", #"{"width":390.0,"height":"700","device":null}"#)
+        let looselyAsked = app.last
+        check(phone.isError == false && phone.text == "did resize" && phoneAsked?.command == .resize && phoneAsked?.arguments == BrowserArguments(device: "phone")
+              && sized.isError == false && sizedAsked?.command == .resize && sizedAsked?.arguments == BrowserArguments(width: 390, height: 700)
+              && loosely.isError == false && looselyAsked?.arguments == BrowserArguments(width: 390, height: 700),
+              "browser_resize sends a device, or a width and height as whole numbers, also when they come as 390.0 or \"700\"")
+        let resizeAsked = app.count
+        let fraction = await call(43, "browser_resize", #"{"width":390.5,"height":700}"#)
+        let worded = await call(44, "browser_resize", #"{"width":"wide"}"#)
+        let stranger = await call(45, "browser_resize", #"{"size":"390x700"}"#)
+        check(fraction.isError == true && fraction.text == #""width" of browser_resize must be a whole number."#
+              && worded.isError == true && worded.text.contains("whole number")
+              && stranger.isError == true && stranger.text == #"browser_resize has no argument "size". It takes: device, width, height."#
+              && app.count == resizeAsked,
+              "A width that is not a whole number, or an argument resize does not have, is the tool's error and sends nothing")
+        app.respond { .reply(.failure($0.id, .badRequest, "Name a device (phone, tablet…), or a width and height from 200 to 4000.")) }
+        let refused = await call(46, "browser_resize", #"{"width":390}"#)
+        check(refused.isError == true && refused.text.hasPrefix("Name a device") && app.last?.arguments == BrowserArguments(width: 390),
+              "What the app does not take is its own words, as an error of the tool: the helper leaves sizes to the app")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+
+        // Protocol errors.
+        session.send("this is not json")
+        session.send(#"42"#)
+        session.send(#"{"id":20,"method":"ping"}"#)
+        session.send(#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#)
+        session.send(#"{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}"#)
+        session.send(#"{"jsonrpc":"2.0","id":21,"method":"resources/list"}"#)
+        session.send(#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"browser_fly","arguments":{}}}"#)
+        session.send(#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"browser_status","arguments":[1]}}"#)
+        session.send(#"{"jsonrpc":"2.0","id":24,"method":"tools/call","params":[1,2]}"#)
+        session.send(#"{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{}}"#)
+        session.send(#"{"jsonrpc":"2.0","id":26,"result":{}}"#)
+        session.send(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":999}}"#)
+        session.send(bytes: [0x7B, 0xC3, 0x28, 0x7D, 0x0A])
+        session.send("   ")
+        session.send(#"[{"jsonrpc":"2.0","id":27,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"browser_status"}}]"#)
+        session.send("[]")
+        session.send(#"{"jsonrpc":"2.0","id":29,"method":"ping"}"#)
+        check(await until { session.answer("29") != nil }, "The server keeps answering after bad input")
+        func code(_ id: String) -> Int? { (session.answer(id)?["error"] as? [String: Any])?["code"] as? Int }
+        let nulls = session.messages().compactMap { $0 as? [String: Any] }.filter { $0["id"] is NSNull }
+            .compactMap { ($0["error"] as? [String: Any])?["code"] as? Int }
+        check(nulls == [-32700, -32600, -32600, -32600, -32700, -32600] && code("20") == -32600 && code("21") == -32601
+              && code("22") == -32602 && code("23") == -32602 && code("24") == -32602 && code("25") == -32602 && session.answer("26") == nil,
+              "Bad JSON is -32700, a message that is no request -32600, an unknown method -32601 and bad parameters -32602; replies are not answered")
+        check(((session.answer("22")?["error"] as? [String: Any])?["message"] as? String)?.contains("Unknown tool: browser_fly") == true,
+              "An unknown tool is named in its error")
+        let batch = session.messages().compactMap { $0 as? [Any] }.first { $0.count == 2 } as? [[String: Any]]
+        check(batch.map { $0.map { helperKey($0["id"]) }.sorted() } == ["27", "28"]
+              && batch?.first { helperKey($0["id"]) == "28" }.flatMap { $0["result"] as? [String: Any] }?["isError"] as? Bool == false,
+              "A batch is answered with one list of the answers to its requests")
+
+        // Calls run side by side: a ping is answered while a slow call waits, and a cancelled call gets no answer.
+        app.respond { $0.command == .wait ? .later(1.5, .success($0.id, "Saw Saved")) : .reply(.success($0.id, "did \($0.command.rawValue)")) }
+        session.send(#"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"browser_wait","arguments":{"text":"Saved"}}}"#)
+        session.send(#"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"browser_status","arguments":{}}}"#)
+        session.send(#"{"jsonrpc":"2.0","id":32,"method":"ping"}"#)
+        check(await until { session.answer("30") != nil }, "The slow call is answered in the end")
+        check((session.index(of: "32") ?? .max) < (session.index(of: "30") ?? -1) && (session.index(of: "31") ?? .max) < (session.index(of: "30") ?? -1),
+              "A ping and a quick call are answered while a slow call still waits for the app")
+        app.respond { $0.command == .text ? .later(3, .success($0.id, "too late")) : .reply(.success($0.id, "did \($0.command.rawValue)")) }
+        session.send(#"{"jsonrpc":"2.0","id":"slow","method":"tools/call","params":{"name":"browser_text","arguments":{}}}"#)
+        check(await until { app.last?.command == .text }, "The call that will be cancelled reaches the app")
+        session.send(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"slow","reason":"The user pressed Escape"}}"#)
+        check(await until { app.abandoned.withLock { $0 } == 1 }, "A cancelled call stops waiting for the app")
+        try await Task.sleep(for: .milliseconds(500))
+        session.send(#"{"jsonrpc":"2.0","id":33,"method":"ping"}"#)
+        check(await until { session.answer("33") != nil } && session.answer("slow") == nil, "A cancelled call gets no answer")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+
+        // A line longer than a message may be is one parse error, and the server goes on.
+        session.send(String(repeating: "x", count: BrowserWire.lineLimit + 1000))
+        session.send(#"{"jsonrpc":"2.0","id":34,"method":"ping"}"#)
+        check(await until { session.answer("34") != nil }
+              && session.messages().compactMap { $0 as? [String: Any] }.filter { $0["id"] is NSNull }.count == nulls.count + 1,
+              "A line over the limit is answered as a parse error once, and the server goes on")
+        check(session.messages().allSatisfy { message in
+            let items = (message as? [Any]) ?? [message]
+            return !items.isEmpty && items.allSatisfy { ($0 as? [String: Any])?["jsonrpc"] as? String == "2.0" }
+        } && session.ended.get() == false, "Everything on standard output is a JSON-RPC message on a line of its own")
+
+        // Standard input closing: what is still running is answered, then the server exits.
+        app.respond { $0.command == .status ? .later(0.8, .success($0.id, "Still here")) : .reply(.success($0.id, "did \($0.command.rawValue)")) }
+        session.send(#"{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"browser_status","arguments":{}}}"#)
+        session.send(bytes: Array(#"{"jsonrpc":"2.0","id":36,"method":"ping"}"#.utf8))
+        check(await until { app.last?.command == .status && app.count > asked }, "The last call reaches the app")
+        session.finish()
+        check(await until { !session.process.isRunning && session.ended.get() }, "The server exits when standard input closes")
+        check(session.process.terminationStatus == 0 && session.answer("35") != nil && session.answer("36") != nil,
+              "A call still running and a last message without a line end are answered before the server exits with 0")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+
+        // Without the app: the server still starts and lists its tools, and every call says where the browser works.
+        let alone = try HelperSession(helper, ["--mcp"], environment: base.merging([BrowserWire.socketVariable: nowhere]) { $1 })
+        defer { alone.stop() }
+        alone.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01","capabilities":{},"clientInfo":{"name":"codex-mcp-client","version":"1"}}}"#)
+        alone.send(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#)
+        alone.send(#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#)
+        alone.send(#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":null}"#)
+        alone.send(#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"browser_snapshot","arguments":{}}}"#)
+        check(await until { alone.answer("5") != nil }, "The server without an app answers a call")
+        func version(_ id: String) -> String? { (alone.answer(id)?["result"] as? [String: Any])?["protocolVersion"] as? String }
+        let lonely = (alone.answer("5")?["result"] as? [String: Any])
+        check(version("1") == "2025-06-18" && version("2") == "2024-11-05" && version("3") == "2025-11-25"
+              && ((alone.answer("4")?["result"] as? [String: Any])?["tools"] as? [Any])?.count == BrowserTool.all.count
+              && lonely?["isError"] as? Bool == true
+              && ((lonely?["content"] as? [[String: Any]])?.first?["text"] as? String) == LinkSentence.unreachable
+              && alone.errors.get().contains("nothing.sock"),
+              "Without the app, initialize and tools/list work, an unknown protocol version gets 2025-06-18, and a call says the browser is not reachable")
+        alone.finish()
+        check(await until { !alone.process.isRunning } && alone.process.terminationStatus == 0, "The server without an app exits when its input closes")
+
+        // Standard input and output that do not block: the server waits for input instead of taking it for the end,
+        // and a reply larger than a pipe holds still arrives whole.
+        let large = String(repeating: "Črna mapa 0123456789 ", count: 50_000)
+        app.respond { .reply(.success($0.id, large)) }
+        let loose = try HelperSession(helper, ["--mcp", "--socket", socket], environment: base, nonblocking: true)
+        defer { loose.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        check(loose.process.isRunning, "With input that does not block, the server waits for the first message")
+        loose.send(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_text"}}"#)
+        check(await until { loose.answer("1") != nil }, "The server with input and output that do not block answers")
+        let whole = ((loose.answer("1")?["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String
+        check(whole == large && large.utf8.count > 1 << 20, "A reply of more than a megabyte arrives whole through output that does not block")
+        loose.finish()
+        check(await until { !loose.process.isRunning } && loose.process.terminationStatus == 0, "That server too exits when its input closes")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+    }
+}
+
+/// The words the helper uses when the app is not there, as the spec has them.
+fileprivate enum LinkSentence {
+    static let unreachable = "oStar's browser is not reachable. It works in chats started from oStar's window."
+}

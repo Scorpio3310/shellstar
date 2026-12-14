@@ -226,6 +226,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if !TESTING
+        // The checks start the browser themselves, in folders of their own.
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ostar-browser").path
+        state.browsers.start(store: state.store, helper: fm.isExecutableFile(atPath: helper) ? helper : nil,
+                             resources: Bundle.main.resourcePath, chats: { [state] in state.terminals.chats })
+        // Read when a chat prints an address, so that a port changed in oMLX counts. Only the port is kept.
+        state.browsers.modelPort = { (try? LocalSettings.load())?.port }
+        #endif
         if !opened { present() }
     }
     /// The Terminal menu opens the app again when a session ends. A copy that is still running gets this
@@ -480,5 +488,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !lingers }
     /// The chats are gone with the app, and so is what was said about them.
-    func applicationWillTerminate(_ notification: Notification) { notifier?.clear() }
+    func applicationWillTerminate(_ notification: Notification) {
+        notifier?.clear()
+        state.browsers.stop()
+    }
 }

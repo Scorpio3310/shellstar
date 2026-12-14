@@ -1,0 +1,485 @@
+import SwiftUI
+import AppKit
+import WebKit
+
+extension Tests {
+    static func browserPane(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("pane")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // MARK: The width the terminal and the page share
+
+        let standard = BrowserSplit.widths(1001, share: BrowserSplit.standard)
+        check(standard == (550, 450), "The pane takes 45 % of the detail area at first, the divider aside")
+        check(BrowserSplit.widths(1001, share: 0.95) == (360, 640) && BrowserSplit.widths(1001, share: 0.05) == (680, 320),
+              "The divider stops where the terminal keeps 360 points and the pane 320")
+        let narrow = BrowserSplit.widths(501, share: 0.45)
+        check(narrow.terminal + narrow.pane == 500 && narrow.terminal > narrow.pane && narrow.pane > 200,
+              "Too narrow for both, each gives up its part and neither vanishes")
+        check(BrowserSplit.widths(1001, share: .nan) == standard && BrowserSplit.widths(0, share: 0.45) == (0, 0),
+              "A share that is no number counts as the standard one, and no width gives no widths")
+        let screen = CGRect(x: 0, y: 25, width: 1512, height: 919)
+        check(LauncherLayout.widened(CGRect(x: 100, y: 200, width: 1000, height: 680), to: 1360, within: screen)
+              == CGRect(x: 100, y: 200, width: 1360, height: 680)
+              && LauncherLayout.widened(CGRect(x: 400, y: 200, width: 1000, height: 680), to: 1360, within: screen)
+              == CGRect(x: 152, y: 200, width: 1360, height: 680),
+              "The window grows to the right, and moves left only as far as it takes to stay on the screen")
+        check(LauncherLayout.widened(CGRect(x: 0, y: 25, width: 1000, height: 680), to: 1700, within: screen).width == 1512
+              && LauncherLayout.widened(CGRect(x: 0, y: 25, width: 1400, height: 680), to: 1360, within: screen).width == 1400,
+              "It never grows wider than the screen, nor shrinks")
+
+        // MARK: What the person types into the address field
+
+        let addresses: [(String, String?)] = [
+            ("localhost:5173", "http://localhost:5173"), ("localhost:5173/cart?id=3#top", "http://localhost:5173/cart?id=3#top"),
+            ("localhost", "http://localhost"), ("LOCALHOST:3000", "http://LOCALHOST:3000"), ("127.0.0.1:8080/a", "http://127.0.0.1:8080/a"),
+            ("[::1]:3000", "http://[::1]:3000"), ("shop.localhost", "http://shop.localhost"), ("app.test/login", "http://app.test/login"),
+            ("192.168.1.20:4000", "http://192.168.1.20:4000"), ("example.com", "https://example.com"),
+            ("example.com/docs/a b", nil), ("devbox:8080", "http://devbox:8080"), ("https://example.com/x", "https://example.com/x"),
+            ("http://localhost:5173/", "http://localhost:5173/"), ("  example.org  ", "https://example.org"), ("about:blank", "about:blank"),
+            ("file:///tmp/x.html", "file:///tmp/x.html"), ("/tmp/Črna mapa/index.html", URL(fileURLWithPath: "/tmp/Črna mapa/index.html").absoluteString),
+            ("~/Sites/a.html", URL(fileURLWithPath: home + "/Sites/a.html").absoluteString),
+            ("javascript:alert(1)", nil), ("data:text/html,hi", nil), ("ftp://example.com", nil), ("https://", nil),
+            ("what is a cart", nil), ("cart", nil), ("", nil), ("localhost:99999", nil), ("localhost:port", nil), ("[::1", nil),
+            (":3000", nil),
+        ]
+        for (typed, expected) in addresses {
+            check(BrowserPane.address(typed)?.absoluteString == expected,
+                  "Typed “\(typed)” opens \(expected ?? "nothing: it is no address")")
+        }
+        let shown: [(String, String)] = [
+            ("http://localhost:5173/", "localhost:5173"), ("http://localhost:5173/cart/", "localhost:5173/cart/"),
+            ("https://example.com/?q=1", "example.com/?q=1"), ("https://example.com/%C4%8Crna", "example.com/Črna"),
+            ("about:blank", "about:blank"), ("file:///tmp/%C4%8Crna%20mapa/a.html", "/tmp/Črna mapa/a.html"),
+        ]
+        for (url, text) in shown {
+            check(BrowserPane.display(URL(string: url)) == text, "The field shows \(url) as “\(text)” while it is not edited")
+        }
+        check(BrowserPane.display(nil) == "", "No page, no address")
+
+        // MARK: Words
+
+        check(BrowserPane.emptyLine(Harness.named("codex")) == "Codex opens pages here with browser_open, or type an address above."
+              && BrowserPane.emptyLine(Harness.named("pi")).contains("ostar-browser open")
+              && BrowserPane.emptyLine(Harness.named("hermes")).hasPrefix("Hermes Agent cannot use the browser")
+              && BrowserPane.emptyLine(Harness.named("openclaw")).hasPrefix("OpenClaw cannot use the browser"),
+              "Before any page the pane says how pages are opened, in words for the harness at hand")
+        check(BrowserPane.words(BrowserError.navigation("Could not connect to the server")) == "Could not connect to the server."
+              && BrowserPane.words(BrowserError.timeout("open")) == nil && BrowserPane.words(CancellationError()) == nil,
+              "A failed navigation is said in the engine's words. A slow page goes on loading and says so itself")
+        let symbols = BrowserCommand.allCases.map(BrowserStepRow.symbol)
+        check(Set(symbols).count == symbols.count && symbols.allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil },
+              "Every command has a symbol of its own in the step list")
+
+        // MARK: What the pane is made of
+
+        let chat = OpenChat.still(folder: root.path, model: large, tool: "codex", phase: .running, title: "Check the cart")
+        let hub = BrowserHub(persistent: false)
+        let steps = (1 ... 8).map { BrowserStep(time: now, command: .click, summary: "Clicked \"Item \($0)\"", ok: $0 != 7) }
+        let approval = BrowserApproval(url: URL(string: "https://example.com/")!, site: "example.com")
+        let none = BrowserPane.parts(tab: nil, started: false, approval: nil, steps: [])
+        check(none == BrowserPane.Parts(bar: false, page: false, approval: false, steps: []),
+              "Before the chat has a tab: no control strip, the line about how pages open, no approval and no steps")
+        let tab = hub.tab(for: chat)
+        check(BrowserPane.parts(tab: tab, started: false, approval: approval, steps: []) == BrowserPane.Parts(bar: true, page: false, approval: true, steps: [])
+              && BrowserPane.parts(tab: tab, started: true, approval: nil, steps: steps) == BrowserPane.Parts(bar: true, page: true, approval: false, steps: Array(steps.suffix(5))),
+              "With a tab: the control strip; the page once it has one; the approval while there is one; the latest five steps, the newest last")
+
+        // MARK: Show Browser and Hide Browser
+
+        let state = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in fatalError("Unexpected launch") },
+                                chats: { _ in [] }, fetch: { _ in fatalError("Unexpected request") }, services: inert)
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
+        let target = Target()
+        let menus = MainMenu.make(target: target, action: #selector(Target.run(_:)), browser: { state })
+        let viewMenu = menus.bar.items.first { $0.title == "View" }?.submenu
+        let item = viewMenu?.items.first { $0.action == #selector(BrowserMenu.toggle(_:)) }
+        let titles = viewMenu?.items.map(\.title) ?? []
+        check(item != nil && titles.firstIndex(of: "Show Browser") == titles.firstIndex(of: "Hide Status Bar").map { $0 + 1 }
+              && item?.keyEquivalent == "b" && item?.keyEquivalentModifierMask == [.command, .option],
+              "Show Browser is in the View menu after Hide Status Bar, with Option-Command-B")
+        func leaves(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { $0.submenu.map(leaves) ?? ($0.isSeparatorItem ? [] : [$0]) } }
+        let keyed = leaves(menus.bar).filter { !$0.keyEquivalent.isEmpty }.map { "\($0.keyEquivalentModifierMask.rawValue) \($0.keyEquivalent)" }
+        check(Set(keyed).count == keyed.count, "No other menu item has Option-Command-B")
+        func offered() -> Bool { (item?.target as? NSMenuItemValidation)?.validateMenuItem(item!) == true }
+        func choose() { (item?.target as? BrowserMenu)?.toggle(item!) }
+        check(item?.target is BrowserMenu && !offered() && item?.title == "Show Browser" && !state.canToggleBrowser && !state.browserShown,
+              "With no chat shown there is no browser to show")
+        state.terminals.add(chat)
+        state.show(chat)
+        check(offered() && item?.title == "Show Browser" && state.canToggleBrowser && !state.browserShown,
+              "With a chat shown, Show Browser is offered")
+        choose()
+        check(state.browsers.shown == [chat.id] && state.browserShown && offered() && item?.title == "Hide Browser",
+              "Show Browser opens the pane of the chat shown, and the item becomes Hide Browser")
+        let other = OpenChat.still(folder: root.path, model: large, phase: .running)
+        state.terminals.add(other)
+        state.show(other)
+        check(!state.browserShown && offered() && item?.title == "Show Browser", "Each chat has a pane of its own: another chat's is not open")
+        state.show(chat)
+        // As a sheet would. `show(.models)` without a project would ask for a folder in a panel.
+        state.screen = .models
+        check(!offered() && item?.title == "Hide Browser", "A sheet leaves the item disabled, as it does the other commands")
+        choose()
+        check(state.browserShown, "And a disabled item does nothing")
+        state.screen = .projects
+        state.browsers.policy.enabled = false
+        check(!offered() && !state.canToggleBrowser && !state.browserShown && item?.title == "Show Browser",
+              "With the browser off in Settings there is nothing to show or hide")
+        state.toggleBrowser()
+        check(state.browsers.shown == [chat.id], "Nor does the toggle change anything then")
+        state.browsers.policy.enabled = true
+        choose()
+        check(state.browsers.shown.isEmpty && !state.browserShown && item?.title == "Show Browser", "Hide Browser closes it again")
+        check(BrowserMenu.window() == nil || NSApp.windows.contains { $0.contentViewController is NSHostingController<PickerView> },
+              "The menu finds the window's state through the window that shows it, and none without one")
+
+        // MARK: The pane beside the terminal
+
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        func find<T: NSView>(_ type: T.Type, in view: NSView) -> [T] { all(view).compactMap { $0 as? T } }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1001, height: 640), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let detail = NSHostingView(rootView: ChatDetail(state: state, chat: chat)
+            .environment(\.terminalStandIn, AnyView(Color.gray))
+            .environment(\.browserHub, hub))
+        window.contentView = detail
+        detail.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        check(find(BrowserAddressField.self, in: detail).isEmpty && find(BrowserPageContainer.self, in: detail).isEmpty,
+              "While the browser is hidden, the terminal side is all there is")
+        hub.shown.insert(chat.id)
+        check(await until { !find(BrowserAddressField.self, in: detail).isEmpty }, "Shown, the pane is beside the terminal")
+        let field = find(BrowserAddressField.self, in: detail)[0]
+        let place = field.convert(field.bounds, to: detail)
+        // The field shares its row with Back, Forward, Reload, Point at Element and Page Size.
+        check(place.minX > 550 && place.maxX <= 1001 && place.width > 240, "The pane is on the right, at 45 % of the width: \(place)")
+        check(find(BrowserPageContainer.self, in: detail).isEmpty && field.stringValue.isEmpty && field.placeholderString?.contains("localhost") == true,
+              "Before any page: no page, an empty address field that says what to type")
+
+        // A page, as the agent's first `open` would bring it. Nothing is asked of the network.
+        tab.webView.loadHTMLString("<title>Cart</title><h1>Cart</h1><button>Pay</button>", baseURL: URL(string: "http://localhost:5173/cart")!)
+        check(await until { !find(BrowserPageContainer.self, in: detail).isEmpty }, "Once the tab has a page, the pane shows it")
+        let container = find(BrowserPageContainer.self, in: detail)[0]
+        // Fitting the pane, the stage that holds the page fills it at its own scale.
+        let stage = container.stage
+        check(container.tab === tab && tab.webView.superview === stage && stage.frame == container.bounds && stage.bounds == container.bounds
+              && tab.webView.frame == stage.bounds
+              && stage.subviews.last.map { $0 === container.pickLayer && $0.frame == stage.bounds } == true
+              && stage.subviews.dropLast().last === container.cursor && container.cursor?.frame == stage.bounds
+              && tab.pointer === container.cursor && container.cursor?.label == "Codex",
+              "The page takes the web view in, with the agent's pointer over it and the pick layer over that, all of its size, the pointer carrying the harness's name")
+        check(await until { field.stringValue == "localhost:5173/cart" }, "The address field shows the page's address")
+        check(BrowserPane.keepsKeys(tab.webView) && !BrowserPane.keepsKeys(detail) && !BrowserPane.keepsKeys(nil) && !BrowserPane.keepsKeys(window),
+              "The page's keys are its own, and only the page's and the field's are")
+        check(window.makeFirstResponder(field), "The field takes the keyboard")
+        let editor = window.firstResponder as? NSTextView
+        check(editor?.string == "http://localhost:5173/cart" && editor?.selectedRange == NSRange(location: 0, length: 26) && BrowserPane.keepsKeys(editor),
+              "Editing, the field has the whole address, chosen to be typed over, and keeps its keys")
+        editor?.string = "what is this"
+        _ = (field.delegate as? BrowserAddress.Coordinator)?.control(field, textView: editor!, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        check(window.firstResponder !== editor && field.stringValue == "localhost:5173/cart" && tab.webView.url?.absoluteString == "http://localhost:5173/cart",
+              "Return with words that are no address leaves the field, which shows the page's address again, and opens nothing")
+        check(window.makeFirstResponder(field), "The field takes the keyboard again")
+        (window.firstResponder as? NSTextView)?.string = "example.com"
+        _ = (field.delegate as? BrowserAddress.Coordinator)?.control(field, textView: window.firstResponder as! NSTextView,
+                                                                    doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        check(window.firstResponder !== editor && field.stringValue == "localhost:5173/cart", "Escape gives up what was typed")
+
+        // Back, Forward, Reload and a typed address are the person's: allowed whatever the policy says.
+        hub.judge = { _, _ in .deny }
+        let site = URL(string: "https://example.com/")!
+        try await hub.steer(chat) { tab in
+            check(await tab.admit?(site) == true, "While the person's own step runs, every page it leads to opens")
+            try await hub.steer(chat) { tab in check(await tab.admit?(site) == true, "Also with two of them at once") }
+            check(await tab.admit?(site) == true, "Until the last of them is done")
+        }
+        check(await tab.admit?(site) == false, "Then the hub's own rules are back")
+        struct Refused: Error {}
+        do {
+            try await hub.steer(chat) { _ in throw Refused() }
+            check(false, "A failed step says so")
+        } catch {
+            check(error is Refused && hub.tabs[chat.id] === tab, "A failed step says why, and the chat keeps its one tab")
+        }
+        check(await tab.admit?(site) == false, "And the hub's rules are back after a failure too")
+        hub.judge = nil
+
+        // The pane goes: the web view goes back to its tab.
+        hub.shown.remove(chat.id)
+        check(await until { find(BrowserPageContainer.self, in: detail).isEmpty }, "Hidden, the pane is gone")
+        check(tab.webView.window !== window && tab.webView.superview !== container.stage && tab.pointer == nil && container.tab == nil,
+              "Hidden, the pane lets the web view go, and the pointer with it")
+        hub.shown.insert(chat.id)
+        check(await until { find(BrowserPageContainer.self, in: detail).first?.tab === tab }, "Shown again, the page is back")
+        check(tab.webView.window === window && tab.pointer != nil, "With its web view and a pointer")
+
+        // A container on its own: taking a tab in, another, and letting go.
+        let second = OpenChat.still(folder: root.path, model: large, phase: .running)
+        let next = hub.tab(for: second)
+        let alone = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        alone.isReleasedWhenClosed = false
+        let box = BrowserPageContainer(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        alone.contentView = box
+        box.show(next, label: "Claude Code")
+        let first = box.cursor
+        box.show(next, label: "Pi")
+        check(next.webView.superview === box.stage && box.cursor === first && first?.label == "Pi" && next.pointer === first,
+              "Shown again, the same tab keeps its pointer, which takes the new name")
+        let masks = tab.webView.autoresizingMask
+        box.show(tab, label: "Codex")
+        check(tab.webView.superview === box.stage && next.webView.superview !== box.stage && next.pointer == nil && tab.pointer === box.cursor
+              && box.cursor !== first && box.stage.subviews.count == 2,
+              "Another tab takes the first one's place, and the first gets no pointer")
+        check(find(BrowserPageContainer.self, in: detail).first.map { $0.tab == nil || tab.webView.superview !== $0.stage } == true,
+              "The pane that showed it before has it no longer")
+        box.release()
+        check(tab.webView.superview !== box.stage && tab.pointer == nil && box.stage.subviews.isEmpty && box.tab == nil && tab.webView.autoresizingMask == masks,
+              "Let go, the container keeps nothing, and the web view resizes as it did")
+        box.release()
+        check(box.stage.subviews.isEmpty, "Letting go twice is harmless")
+        alone.close()
+
+        // The step list: folded it says the newest, open it lists them.
+        var open = false
+        let list = NSHostingView(rootView: BrowserSteps(steps: Array(steps.suffix(5)), expanded: Binding(get: { open }, set: { open = $0 })))
+        let folded = list.fittingSize
+        open = true
+        list.rootView = BrowserSteps(steps: Array(steps.suffix(5)), expanded: Binding(get: { open }, set: { open = $0 }))
+        let unfolded = list.fittingSize
+        check(folded.height > 20 && folded.height < 40 && unfolded.height > folded.height + 5 * 14,
+              "The step list is one line folded, and a line for each step open")
+
+        hub.shown.removeAll()
+        window.contentView = nil
+        window.close()
+        hub.close(chat.id)
+        hub.close(second.id)
+        for each in state.terminals.chats { state.terminals.close(each) }
+        check(hub.tabs.isEmpty && state.terminals.chats.isEmpty, "The checks leave no tab or chat behind")
+
+        if ProcessInfo.processInfo.environment["OCL_BROWSER_PICTURES"] == "1" {
+            // The pictures turn the run loop themselves. Inside this task, or any block of the main queue, the
+            // main queue would wait for them, and WebKit's answers come that way.
+            let store = Store(root.appendingPathComponent("pictures"))
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated { do { try renderBrowser(store) } catch { fatalError("FAILED: \(error)") } }
+                    done.resume()
+                }
+            }
+        }
+    }
+
+    // MARK: Pictures
+
+    /// The browser beside a chat, light and dark, with a page and the agent's pointer; the pane before any page;
+    /// and the step list, open and folded.
+    static func renderBrowser(_ store: Store) throws {
+        _ = NSApplication.shared
+        @MainActor final class Shot { var image: NSImage?; var done = false }
+        func turn(_ seconds: Double) { RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds)) }
+        func wait(_ limit: Double = 5, _ done: () -> Bool) {
+            let end = Date(timeIntervalSinceNow: limit)
+            while !done() && Date() < end { turn(0.02) }
+        }
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+
+        let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
+                                chats: { _ in sample }, fetch: { _ in fatalError("Unexpected request during render") }, services: inert)
+        state.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let stamp = Int(Date().timeIntervalSince1970)
+        state.projects = ["ostar", "design-system", "coffee-store", "studio-site"].enumerated().map {
+            Project(path: home + "/Sites/" + $0.element, time: stamp - [120, 2040, 7200, 172800][$0.offset], pinned: $0.offset < 1)
+        }
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: state.projects[2].path, model: large, phase: .running, title: "Check the cart page")
+        let fresh = OpenChat.still(folder: state.projects[0].path, model: medium, tool: "codex", phase: .running, title: "Add a login form")
+        for each in [chat, fresh] { state.terminals.add(each) }
+        state.chatFacts[chat.id] = ChatFacts(model: large, effort: "high", tokens: 38 * 1024)
+        let hub = BrowserHub(persistent: false)
+        hub.shown = [chat.id, fresh.id]
+        let tab = hub.tab(for: chat)
+        // The page is a string: the pictures ask nothing of the network.
+        tab.webView.loadHTMLString(BrowserFixture.shop, baseURL: URL(string: "http://localhost:5173/cart")!)
+        wait { tab.webView.url != nil && !tab.webView.isLoading }
+        // The agent's reading commands leave steps in the list and the control strip awake. They change nothing
+        // and ask nothing of the network. The hub's stand-in leaves no steps: the list is also drawn by itself below.
+        @MainActor final class Count { var done = 0 }
+        let count = Count()
+        for (id, command) in [(1, BrowserCommand.status), (2, .snapshot)] {
+            Task {
+                _ = await hub.perform(BrowserRequest(id: id, command: command, client: chat.harness.name), for: chat)
+                count.done += 1
+            }
+        }
+        wait { count.done == 2 }
+
+        func picture(_ name: String, _ size: CGSize, _ appearance: NSAppearance?, chat shown: OpenChat) throws {
+            state.show(shown)
+            let root = PickerView(state: state)
+                .environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
+                .environment(\.browserHub, hub)
+            let window = LauncherWindow.make(root: root, size: size, appearance: appearance)
+            defer { window.contentViewController = nil; window.close() }
+            let view = window.contentView!
+            view.layoutSubtreeIfNeeded()
+            turn(0.25)
+            window.displayIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            let output = view.superview ?? view, bounds = output.bounds
+            let page = all(output).compactMap { $0 as? BrowserPageContainer }.first
+            if let pointer = page?.cursor {
+                // Where the agent would click next: the button that pays.
+                Task { await pointer.glide(to: CGPoint(x: 100, y: 375)) }
+                turn(0.7)
+            }
+            var shot: NSImage?
+            if let webView = page?.tab?.webView {
+                let box = Shot()
+                webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
+                wait { box.done }
+                shot = box.image
+            }
+            guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds) else { fatalError("FAILED: No picture of the window") }
+            appearance?.performAsCurrentDrawingAppearance { output.cacheDisplay(in: bounds, to: rep) }
+            guard let graphics = NSGraphicsContext(bitmapImageRep: rep) else { fatalError("FAILED: No picture of the window") }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = graphics
+            func place(_ part: NSView) -> NSRect {
+                var rect = part.convert(part.bounds, to: output)
+                if output.isFlipped { rect.origin.y = bounds.height - rect.maxY }
+                return rect
+            }
+            appearance?.performAsCurrentDrawingAppearance {
+                // Off screen the sidebar's glass leaves its rows out. They are drawn by themselves, as the other pictures do.
+                if let list = all(output).compactMap({ $0 as? NSOutlineView }).first,
+                   let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds) {
+                    let selected = list.selectedRow >= 0 ? list.rowView(atRow: list.selectedRow, makeIfNecessary: false) : nil
+                    selected?.isSelected = false
+                    list.cacheDisplay(in: list.bounds, to: rows)
+                    if let selected, let under = NSGraphicsContext(bitmapImageRep: rows) {
+                        if appearance?.name == .darkAqua { relighted(rows) }
+                        var row = selected.convert(selected.bounds, to: list).insetBy(dx: 10, dy: 0)
+                        if list.isFlipped { row.origin.y = list.bounds.height - row.maxY }
+                        NSGraphicsContext.current = under
+                        under.compositingOperation = .destinationOver
+                        NSColor.unemphasizedSelectedContentBackgroundColor.setFill()
+                        NSBezierPath(roundedRect: row, xRadius: 8, yRadius: 8).fill()
+                        NSGraphicsContext.current = graphics
+                    }
+                    rows.draw(in: place(list))
+                    selected?.isSelected = true
+                }
+                // The page is drawn by WebKit's own process, which a picture of the window does not reach.
+                if let page, let shot, let webView = page.tab?.webView {
+                    shot.draw(in: place(webView))
+                    if let cursor = page.cursor, let layer = cursor.layer {
+                        cursor.displayIfNeeded()
+                        let rect = place(cursor), context = graphics.cgContext
+                        context.saveGState()
+                        context.translateBy(x: rect.minX, y: rect.minY)
+                        if cursor.isFlipped != layer.isGeometryFlipped {
+                            context.translateBy(x: 0, y: rect.height)
+                            context.scaleBy(x: 1, y: -1)
+                        }
+                        layer.render(in: context)
+                        context.restoreGState()
+                    }
+                }
+                NSColor.windowBackgroundColor.setFill()
+                bounds.fill(using: .destinationOver)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            let data = rep.representation(using: .png, properties: [:])!
+            precondition(data.count > 9000, "Blank preview")
+            try data.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
+        }
+
+        /// A part of the pane by itself, as wide as the pane in the window's picture.
+        func part<Content: View>(_ root: Content, _ name: String, _ appearance: NSAppearance?) throws {
+            let view = NSHostingView(rootView: root.frame(width: 503))
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: view.fittingSize), styleMask: .borderless,
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = appearance
+            window.contentView = view
+            defer { window.contentView = nil; window.close() }
+            view.layoutSubtreeIfNeeded()
+            turn(0.1)
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds), let graphics = NSGraphicsContext(bitmapImageRep: rep)
+            else { fatalError("FAILED: No picture of " + name) }
+            appearance?.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = graphics
+            appearance?.performAsCurrentDrawingAppearance {
+                NSColor.windowBackgroundColor.setFill()
+                view.bounds.fill(using: .destinationOver)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
+        }
+        let start = Date(timeIntervalSinceNow: -40)
+        let steps = [
+            BrowserStep(time: start, command: .open, summary: "Opened localhost:5173/cart", ok: true),
+            BrowserStep(time: start.addingTimeInterval(4), command: .snapshot, summary: "Read the page: 9 elements", ok: true),
+            BrowserStep(time: start.addingTimeInterval(11), command: .fill, summary: "Filled \"Email for the receipt\"", ok: true),
+            BrowserStep(time: start.addingTimeInterval(13), command: .click, summary: "Clicked \"Pay €46.50\"", ok: true),
+            BrowserStep(time: start.addingTimeInterval(24), command: .wait, summary: "Waited 10 s for \"Thank you\": it did not show", ok: false),
+        ]
+
+        for dark in [false, true] {
+            let suffix = dark ? "Dark" : "Light", appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            NSApp.appearance = appearance
+            try picture("Browser-" + suffix, LauncherLayout.browsing, appearance, chat: chat)
+            try picture("Browser-Empty-" + suffix, LauncherLayout.chat, appearance, chat: fresh)
+            try part(BrowserSteps(steps: steps, expanded: .constant(true)), "Browser-Steps-" + suffix, appearance)
+            try part(BrowserSteps(steps: steps, expanded: .constant(false)), "Browser-Steps-Folded-" + suffix, appearance)
+        }
+        hub.close(chat.id)
+        hub.close(fresh.id)
+        for each in state.terminals.chats { state.terminals.close(each) }
+    }
+
+    /// Turns black into white and grey into its opposite, and leaves coloured pixels alone, as `render(_:)` does
+    /// for the sidebar of a dark window, whose text is lit by a material that is not there off screen.
+    static func relighted(_ rep: NSBitmapImageRep) {
+        guard rep.bitsPerSample == 8, rep.samplesPerPixel == 4, !rep.isPlanar, let data = rep.bitmapData else { return }
+        let alpha = rep.bitmapFormat.contains(.alphaFirst) ? 0 : 3, first = alpha == 0 ? 1 : 0
+        for y in 0 ..< rep.pixelsHigh {
+            for x in 0 ..< rep.pixelsWide {
+                let pixel = data + y * rep.bytesPerRow + x * 4
+                let colour = [pixel[first], pixel[first + 1], pixel[first + 2]]
+                guard colour.max()! - colour.min()! < 24 else { continue }
+                for i in 0 ..< 3 { pixel[first + i] = pixel[alpha] - min(pixel[alpha], colour[i]) }
+            }
+        }
+    }
+}
+
+/// The page in the pictures: a small shop's cart, as a project's dev server would serve it.
+enum BrowserFixture {
+    static let shop = """
+    <!doctype html><html><head><meta charset="utf-8"><title>Cart · Coffee Store</title>
+    <style>
+    body { font: 15px -apple-system, sans-serif; margin: 0; color: #1d1d1f; background: #fbfaf8; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; background: #3b2a20; color: #fff; }
+    header b { font-size: 17px; } header span { opacity: .8; font-size: 13px; }
+    main { padding: 20px 24px; } h1 { font-size: 22px; margin: 0 0 14px; }
+    .item { display: flex; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid #e6e1da; }
+    .item small { color: #6e6e73; display: block; margin-top: 2px; }
+    .total { display: flex; justify-content: space-between; font-weight: 600; margin: 16px 0 18px; }
+    button { font: inherit; font-weight: 600; color: #fff; background: #b4532a; border: 0; border-radius: 8px; padding: 10px 18px; }
+    label { display: block; font-size: 13px; color: #6e6e73; margin: 0 0 6px; }
+    input { font: inherit; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #d2ccc4; border-radius: 6px; margin-bottom: 16px; }
+    </style></head><body>
+    <header><b>Coffee Store</b><span>Cart (2)</span></header>
+    <main><h1>Your cart</h1>
+    <div class="item"><div>Ethiopia Yirgacheffe<small>250 g · whole beans</small></div><div>€14.50</div></div>
+    <div class="item"><div>House Espresso<small>1 kg · ground</small></div><div>€32.00</div></div>
+    <div class="total"><span>Total</span><span>€46.50</span></div>
+    <label for="email">Email for the receipt</label><input id="email" type="email" value="ana@example.com">
+    <button>Pay €46.50</button></main></body></html>
+    """
+}

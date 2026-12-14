@@ -1,0 +1,314 @@
+import Foundation
+import WebKit
+
+/// An element of the page as the model sees it.
+struct PageElement: Codable, Sendable, Equatable {
+    /// `e12`: valid until the page navigates, or the element leaves the page.
+    var ref: String
+    /// The ARIA role, given or implicit: `button`, `link`, `textbox`, `checkbox`, `combobox`, `heading`…
+    var role: String
+    /// The accessible name, shortened.
+    var name: String
+    var value: String?
+    /// `disabled`, `checked`, `mixed`, `pressed`, `expanded`, `collapsed`, `selected`, `current`, `required`,
+    /// `readonly`, `invalid`, `focused`.
+    var states: [String] = []
+    /// The box in the viewport, CSS pixels from its top left.
+    var x: Double = 0
+    var y: Double = 0
+    var width: Double = 0
+    var height: Double = 0
+    /// A word after the states: the kind of field when it says how to fill it (`date`, `time`, `color`, `file`…),
+    /// or `not readable` for a frame from another site.
+    var note: String? = nil
+
+    enum CodingKeys: String, CodingKey { case ref, role, name, value, states, x, y, width, height, note }
+}
+
+struct PageSnapshot: Codable, Sendable, Equatable {
+    var url: String
+    var title: String
+    var elements: [PageElement]
+    /// With `all`: headings and short text around the controls, in page order, as plain lines.
+    var context: [String] = []
+    /// More elements matched than were returned.
+    var truncated = false
+    /// For each line of `context`, how many elements come before it on the page.
+    var anchors: [Int] = []
+    /// How many elements matched beyond those returned.
+    var omitted = 0
+
+    enum CodingKeys: String, CodingKey { case url, title, elements, context, truncated, anchors, omitted }
+
+    /// The lines the model reads: `- button "Save" [e3]`, `- textbox "Email" = "a@b.c" [e4] required`.
+    func render() -> String {
+        var lines = ["Page: \(title.isEmpty ? "(untitled)" : PageElement.shorten(title, to: 100)) — \(PageElement.shorten(url, to: 200))"]
+        // Lines a hand-made snapshot has no places for go first.
+        let places = anchors.count == context.count ? anchors : Array(repeating: 0, count: context.count)
+        var next = 0
+        for (index, element) in elements.enumerated() {
+            while next < context.count, places[next] <= index { lines.append(context[next]); next += 1 }
+            lines.append(element.line)
+        }
+        lines += context[next...]
+        if elements.isEmpty, context.isEmpty { lines.append("(nothing to act on: try all, text or a screenshot)") }
+        if truncated { lines.append(omitted > 0 ? "… \(omitted) more: use scope or find" : "… more: use scope or find") }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// What the person points at in the pane, to tell the agent about.
+struct PagePick: Codable, Sendable, Equatable {
+    /// As a snapshot shows it. `ref` is empty unless it was kept.
+    var element: PageElement
+    /// A few words of the element's own text, when its name does not already say them.
+    var text: String?
+    /// A CSS selector that finds it again, short and as stable as the page allows: an id, a test id, a name. It is
+    /// unique in the element's own document or shadow root, and there only when the element was kept.
+    var selector: String?
+    /// The page it is on.
+    var url: String
+    var title: String
+}
+
+/// Where to act on an element, worked out right before acting: the element has been scrolled into view.
+struct PageTarget: Codable, Sendable, Equatable {
+    /// Its middle, in the viewport.
+    var x: Double
+    var y: Double
+    var visible: Bool
+    var enabled: Bool
+    var editable: Bool
+    /// Another element would get the click, such as an overlay.
+    var covered: Bool
+    var tag: String
+    /// An input's type, lowercased: `text`, `date`, `checkbox`… Empty for other elements.
+    var type = ""
+    var role = ""
+    /// The accessible name, for the step list and the reply: `Clicked "Add to cart"`.
+    var name = ""
+    /// What would get the click instead, when `covered`: `dialog "Sign in" [e31]`, `div#cookies "We use cookies…"`.
+    var cover: String? = nil
+
+    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, role, name, cover }
+}
+
+/// The page library: JavaScript installed in every frame of every page, in a world of its own that the
+/// page's scripts cannot see, and the Swift calls into it.
+@MainActor enum PageScripts {
+    static let world = WKContentWorld.world(name: "oStar Agent")
+    /// Installed at document start in `world`, in all frames.
+    static let library = source
+
+    /// Runs a function body with arguments in `world`, in the main frame: `BrowserTab.evaluate`, or in the checks
+    /// a web view of their own.
+    typealias Evaluate = @MainActor (String, [String: Any]) async throws -> Any?
+
+    static func snapshot(_ tab: BrowserTab, scope: String? = nil, all: Bool = false, limit: Int = 200) async throws -> PageSnapshot {
+        try await snapshot(evaluator(tab), scope: scope, all: all, limit: limit)
+    }
+    static func find(_ tab: BrowserTab, role: String?, name: String?, text: String?, limit: Int = 20) async throws -> [PageElement] {
+        try await find(evaluator(tab), role: role, name: name, text: text, limit: limit)
+    }
+    /// Scrolls the element into view and says where it is. Throws `staleRef` for a ref the page no longer has.
+    static func target(_ tab: BrowserTab, ref: String) async throws -> PageTarget { try await target(evaluator(tab), ref: ref) }
+    /// Sets a field's value the way a page's framework notices: for fields that keys cannot fill, such as dates.
+    static func setValue(_ tab: BrowserTab, ref: String, text: String) async throws {
+        try await setValue(evaluator(tab), ref: ref, text: text)
+    }
+    /// Chooses an option by value or label, and says the label chosen.
+    static func select(_ tab: BrowserTab, ref: String, value: String) async throws -> String {
+        try await select(evaluator(tab), ref: ref, value: value)
+    }
+    /// The readable text of the page or of one part, at most `limit` characters.
+    static func text(_ tab: BrowserTab, scope: String? = nil, limit: Int = 6000) async throws -> String {
+        try await text(evaluator(tab), scope: scope, limit: limit)
+    }
+    /// Whether the page shows this text now.
+    static func contains(_ tab: BrowserTab, text: String) async throws -> Bool { try await contains(evaluator(tab), text: text) }
+    /// The element that has the focus.
+    static func focused(_ tab: BrowserTab) async throws -> PageElement? { try await focused(evaluator(tab)) }
+    /// One element as a snapshot shows it now, such as a field's value after `fill`.
+    static func element(_ tab: BrowserTab, ref: String) async throws -> PageElement { try await element(evaluator(tab), ref: ref) }
+    /// Whether the element is on the page and visible now, without scrolling to it: for `wait`.
+    static func shows(_ tab: BrowserTab, ref: String) async throws -> Bool { try await shows(evaluator(tab), ref: ref) }
+
+    static func evaluator(_ tab: BrowserTab) -> Evaluate {
+        { body, arguments in try await tab.evaluate(body, arguments: arguments, in: world) }
+    }
+
+    /// The element under a point of the viewport (CSS pixels from its top left), as the person points at it in the
+    /// pane: the nearest one a snapshot would list, else the nearest that says what it is (a heading, a picture, a
+    /// short block of text), else the one under the point. `keep`: give it a ref from the snapshots' own map, so
+    /// that a later snapshot shows the same ref, and a selector; without, only say what it is, as the pointer
+    /// moves. Nil where there is no element, or only the page's background, such as outside the page.
+    static func inspect(_ tab: BrowserTab, at point: CGPoint, keep: Bool) async throws -> PagePick? {
+        try await inspect(evaluator(tab), at: point, keep: keep)
+    }
+    static func inspect(_ evaluate: Evaluate, at point: CGPoint, keep: Bool) async throws -> PagePick? {
+        guard point.x.isFinite, point.y.isFinite else { return nil }
+        return try await answer(evaluate, "inspect", Arguments(x: Double(point.x), y: Double(point.y), keep: keep), as: PagePick.self)
+    }
+
+    // The same calls through any evaluator, so that the checks can run the library in a web view of their own.
+
+    static func snapshot(_ evaluate: Evaluate, scope: String? = nil, all: Bool = false, limit: Int = 200) async throws -> PageSnapshot {
+        try await call(evaluate, "snapshot", Arguments(scope: scope, all: all, limit: limit), as: PageSnapshot.self)
+    }
+    static func find(_ evaluate: Evaluate, role: String?, name: String?, text: String?, limit: Int = 20) async throws -> [PageElement] {
+        try await call(evaluate, "find", Arguments(role: role, name: name, text: text, limit: limit), as: [PageElement].self)
+    }
+    static func target(_ evaluate: Evaluate, ref: String) async throws -> PageTarget {
+        try await call(evaluate, "target", Arguments(ref: ref), as: PageTarget.self)
+    }
+    static func setValue(_ evaluate: Evaluate, ref: String, text: String) async throws {
+        _ = try await call(evaluate, "setValue", Arguments(ref: ref, text: text), as: String.self)
+    }
+    static func select(_ evaluate: Evaluate, ref: String, value: String) async throws -> String {
+        try await call(evaluate, "select", Arguments(ref: ref, value: value), as: String.self)
+    }
+    static func text(_ evaluate: Evaluate, scope: String? = nil, limit: Int = 6000) async throws -> String {
+        try await call(evaluate, "text", Arguments(scope: scope, text: nil, limit: limit), as: String.self)
+    }
+    static func contains(_ evaluate: Evaluate, text: String) async throws -> Bool {
+        try await call(evaluate, "contains", Arguments(text: text), as: Bool.self)
+    }
+    static func focused(_ evaluate: Evaluate) async throws -> PageElement? {
+        try await answer(evaluate, "focused", Arguments(), as: PageElement.self)
+    }
+    static func element(_ evaluate: Evaluate, ref: String) async throws -> PageElement {
+        try await call(evaluate, "element", Arguments(ref: ref), as: PageElement.self)
+    }
+    static func shows(_ evaluate: Evaluate, ref: String) async throws -> Bool {
+        try await call(evaluate, "showing", Arguments(ref: ref), as: Bool.self)
+    }
+
+    /// What a call sends: every field the library may read, absent when nil.
+    struct Arguments: Encodable {
+        var ref: String? = nil
+        var scope: String? = nil
+        var role: String? = nil
+        var name: String? = nil
+        var text: String? = nil
+        var value: String? = nil
+        var all: Bool? = nil
+        var limit: Int? = nil
+        /// A point of the viewport, for `inspect`.
+        var x: Double? = nil
+        var y: Double? = nil
+        var keep: Bool? = nil
+    }
+    private struct Request: Encodable {
+        let method: String
+        let args: Arguments
+    }
+    private struct Answer<Value: Decodable>: Decodable {
+        let ok: Bool
+        let value: Value?
+        let error: String?
+        let message: String?
+    }
+    /// Calls the library and asks the frame for it again if it is not there, as in a page that was open before
+    /// the library was installed.
+    private static let invoke = "const o = globalThis.__ostar; return o ? o.call(request) : null;"
+
+    private static func call<Value: Decodable>(_ evaluate: Evaluate, _ method: String, _ arguments: Arguments,
+                                               as type: Value.Type) async throws -> Value {
+        guard let value = try await answer(evaluate, method, arguments, as: type) else {
+            throw BrowserError.script("The page library gave no answer to \(method).")
+        }
+        return value
+    }
+    private static func answer<Value: Decodable>(_ evaluate: Evaluate, _ method: String, _ arguments: Arguments,
+                                                 as type: Value.Type) async throws -> Value? {
+        let request = String(decoding: try JSONEncoder().encode(Request(method: method, args: arguments)), as: UTF8.self)
+        var result = try await evaluate(invoke, ["request": request])
+        if result == nil || result is NSNull {
+            _ = try await evaluate(library, [:])
+            result = try await evaluate(invoke, ["request": request])
+        }
+        guard let reply = result as? String else { throw BrowserError.script("The page library is not in this page.") }
+        let answer: Answer<Value>
+        do { answer = try JSONDecoder().decode(Answer<Value>.self, from: Data(reply.utf8)) } catch {
+            throw BrowserError.script("The page library's answer to \(method) could not be read.")
+        }
+        guard answer.ok else { throw failure(answer.error, answer.message ?? "") }
+        return answer.value
+    }
+    static func failure(_ kind: String?, _ message: String) -> BrowserError {
+        switch kind {
+        case "staleRef": .staleRef(message)
+        case "noElement": .noElement(message)
+        case "unsupported": .unsupported(message)
+        default: .script(message)
+        }
+    }
+}
+
+extension PageElement {
+    /// One line of a snapshot or of `find`: `- textbox "Email" = "a@b.c" [e4] required`.
+    var line: String {
+        var line = "- \(role)"
+        if !name.isEmpty { line += " \"\(Self.quoted(name))\"" }
+        if let value, !value.isEmpty { line += " = \"\(Self.quoted(value))\"" }
+        line += " [\(ref)]"
+        if !states.isEmpty { line += " " + states.joined(separator: " ") }
+        if let note, !note.isEmpty { line += " (\(note))" }
+        return line
+    }
+    /// Quotes inside a name cannot end it early, and a name never runs onto another line.
+    static func quoted(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+    }
+    static func shorten(_ text: String, to limit: Int) -> String {
+        text.count <= limit ? text : String(text.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ref = try c.decode(String.self, forKey: .ref)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        value = try c.decodeIfPresent(String.self, forKey: .value)
+        states = try c.decodeIfPresent([String].self, forKey: .states) ?? []
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? 0
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? 0
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0
+        height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 0
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+    }
+}
+
+extension PageSnapshot {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        elements = try c.decodeIfPresent([PageElement].self, forKey: .elements) ?? []
+        context = try c.decodeIfPresent([String].self, forKey: .context) ?? []
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        anchors = try c.decodeIfPresent([Int].self, forKey: .anchors) ?? []
+        omitted = try c.decodeIfPresent(Int.self, forKey: .omitted) ?? 0
+    }
+}
+
+extension PageTarget {
+    /// A field that keys cannot fill, such as a date, a time, a colour or a range: `fill` sets it with `setValue`.
+    var keyless: Bool { tag == "input" && ["date", "time", "datetime-local", "month", "week", "color", "range"].contains(type) }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? 0
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? 0
+        visible = try c.decodeIfPresent(Bool.self, forKey: .visible) ?? false
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        editable = try c.decodeIfPresent(Bool.self, forKey: .editable) ?? false
+        covered = try c.decodeIfPresent(Bool.self, forKey: .covered) ?? false
+        tag = try c.decodeIfPresent(String.self, forKey: .tag) ?? ""
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        cover = try c.decodeIfPresent(String.self, forKey: .cover)
+    }
+}

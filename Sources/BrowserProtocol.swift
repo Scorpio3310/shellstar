@@ -1,0 +1,234 @@
+import Foundation
+
+// The built-in browser's wire format. The app and the `ostar-browser` helper both compile this file,
+// so it uses Foundation only and none of the app's own globals.
+//
+// The helper is how a harness reaches the browser pane of the chat it runs in: as a stdio MCP server
+// (`ostar-browser --mcp`) or as a plain command (`ostar-browser click e3`). Either way it sends one
+// request per line of JSON over the app's Unix socket and reads one reply per line. The app works out
+// which chat is asking from the process that connected, never from what the request says.
+
+enum BrowserWire {
+    /// Raised when a request or reply changes in a way an older helper or app would misread.
+    static let version = 1
+    /// The socket's path. The app sets it in a chat's environment; `--socket` overrides it.
+    static let socketVariable = "OSTAR_BROWSER_SOCKET"
+    /// The helper's own path, for the launcher script.
+    static let helperVariable = "OSTAR_BROWSER_HELPER"
+    /// Words the launcher script adds after "--" for the harness, one per line.
+    static let wordsVariable = "OSTAR_BROWSER_WORDS"
+    /// The socket file in the app's configuration folder.
+    static let socketName = "browser.sock"
+    /// No request or reply line is longer. A screenshot travels as a file path, not as bytes.
+    static let lineLimit = 4 << 20
+    /// The prefix of every MCP tool name.
+    static let toolPrefix = "browser_"
+    /// The `client` of an `open` that comes from a program in the chat opening its page the way it would open a web
+    /// browser (`BROWSER`, `ostar-browser --browser <url>`), such as a dev server that starts. Not the agent's own step.
+    static let openerClient = "ostar-open"
+}
+
+enum BrowserCommand: String, Codable, CaseIterable, Sendable {
+    /// The chat, the page, and who has the browser: the agent or the person.
+    case status
+    case open, back, forward, reload
+    /// The page's interactive elements, each with a ref such as `e12`.
+    case snapshot
+    /// Elements by role and accessible name, by text, label or placeholder.
+    case find
+    case click, fill, type, press, select, scroll
+    /// Until text, an element or a URL shows up, or for a time.
+    case wait
+    /// The page's readable text.
+    case text
+    /// Console messages and page errors since the last time they were read.
+    case console
+    /// A PNG of the page, as a file path. For models that take pictures.
+    case screenshot
+    /// JavaScript in the page. Off unless the person allowed it.
+    case eval
+    /// The size the page is laid out at: a device such as a phone, or a width and height, or the pane's own.
+    case resize
+    /// Shows the browser pane to the person.
+    case show
+
+    var toolName: String { BrowserWire.toolPrefix + rawValue }
+}
+
+struct BrowserArguments: Codable, Sendable, Equatable {
+    var url: String?
+    /// An element from the latest snapshot or find: `e12` (a leading `@` is allowed and dropped).
+    var ref: String?
+    /// A point in the page's viewport, in CSS pixels from its top left, when there is no ref.
+    var x: Double?
+    var y: Double?
+    var text: String?
+    /// A key or combination: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Meta+a`, `Shift+Tab`.
+    var key: String?
+    /// An option's value or label, for `select`.
+    var value: String?
+    /// `up`, `down`, `left` or `right`, for `scroll`.
+    var direction: String?
+    /// Screens to scroll, or the most lines or elements to return.
+    var amount: Int?
+    /// Seconds. Every command has a default and a ceiling of its own.
+    var timeout: Double?
+    var role: String?
+    var name: String?
+    /// A ref whose part of the page a snapshot or text is limited to.
+    var scope: String?
+    /// `snapshot`: also the text and headings around the controls. `screenshot`: the whole page.
+    var all: Bool?
+    var expression: String?
+    /// `resize`: a device by name (`phone`, `tablet`, `laptop`… or `fit` for the pane's own size).
+    var device: String?
+    /// `resize`: the viewport in CSS pixels, when no device is named.
+    var width: Int?
+    var height: Int?
+
+    init(url: String? = nil, ref: String? = nil, x: Double? = nil, y: Double? = nil, text: String? = nil, key: String? = nil,
+         value: String? = nil, direction: String? = nil, amount: Int? = nil, timeout: Double? = nil, role: String? = nil,
+         name: String? = nil, scope: String? = nil, all: Bool? = nil, expression: String? = nil, device: String? = nil,
+         width: Int? = nil, height: Int? = nil) {
+        self.url = url; self.ref = ref; self.x = x; self.y = y; self.text = text; self.key = key; self.value = value
+        self.direction = direction; self.amount = amount; self.timeout = timeout; self.role = role; self.name = name
+        self.scope = scope; self.all = all; self.expression = expression; self.device = device; self.width = width
+        self.height = height
+    }
+    /// The ref without a leading `@`, or nil.
+    var element: String? {
+        guard var ref = ref?.trimmingCharacters(in: .whitespaces), !ref.isEmpty else { return nil }
+        if ref.hasPrefix("@") { ref.removeFirst() }
+        return ref
+    }
+}
+
+struct BrowserRequest: Codable, Sendable, Equatable {
+    var version = BrowserWire.version
+    var id: Int
+    var command: BrowserCommand
+    var arguments = BrowserArguments()
+    /// Who asks, for the pane's step list and the agent's pointer: `Claude Code`, `Codex`, or `ostar-browser`.
+    var client: String?
+}
+
+enum BrowserFailure: String, Codable, Sendable {
+    /// The process that asked does not belong to a chat in the oStar window.
+    case notChat
+    /// The browser is switched off in Settings.
+    case off
+    /// The person has taken the browser over. The agent waits until it is handed back.
+    case userControl
+    /// The person did not allow the site, or the policy does not.
+    case blocked
+    /// The ref is from a page that has changed since. Take a new snapshot.
+    case staleRef
+    case noElement
+    case timeout
+    case badRequest
+    /// A helper or app of another version.
+    case version
+    case failed
+}
+
+struct BrowserReply: Codable, Sendable, Equatable {
+    var id: Int
+    var ok: Bool
+    /// What the model reads: plain text, short, and for page content inside untrusted-content markers.
+    var text: String
+    /// A PNG file the app wrote, for `screenshot`. The helper reads it and removes it.
+    var image: String?
+    var error: BrowserFailure?
+
+    static func success(_ id: Int, _ text: String, image: String? = nil) -> BrowserReply {
+        BrowserReply(id: id, ok: true, text: text, image: image, error: nil)
+    }
+    static func failure(_ id: Int, _ error: BrowserFailure, _ text: String) -> BrowserReply {
+        BrowserReply(id: id, ok: false, text: text, image: nil, error: error)
+    }
+}
+
+/// One tool as the MCP server lists it and as the command line takes it. The helper builds both from this
+/// table, and the documentation names the same tools, so they cannot drift apart.
+struct BrowserTool: Sendable {
+    struct Parameter: Sendable {
+        /// The JSON field in `BrowserArguments`.
+        let name: String
+        /// `string`, `number`, `integer` or `boolean`.
+        let type: String
+        let required: Bool
+        let summary: String
+    }
+    let command: BrowserCommand
+    let summary: String
+    let parameters: [Parameter]
+    /// Positional words on the command line, in order, mapped to parameters: `ostar-browser fill e3 "text"`.
+    let positional: [String]
+
+    static let all: [BrowserTool] = [
+        BrowserTool(command: .status, summary: "Which page the chat's browser shows, and whether you or the person has it.",
+                    parameters: [], positional: []),
+        BrowserTool(command: .open, summary: "Open a URL in the chat's browser, usually the project's dev server.",
+                    parameters: [.init(name: "url", type: "string", required: true, summary: "http(s) URL")], positional: ["url"]),
+        BrowserTool(command: .back, summary: "Go back one page.", parameters: [], positional: []),
+        BrowserTool(command: .forward, summary: "Go forward one page.", parameters: [], positional: []),
+        BrowserTool(command: .reload, summary: "Reload the page.", parameters: [], positional: []),
+        BrowserTool(command: .snapshot, summary: "List the page's interactive elements, each with a ref like e12 for the other tools. Take a new one after the page changes.",
+                    parameters: [.init(name: "scope", type: "string", required: false, summary: "ref of a part of the page"),
+                                 .init(name: "all", type: "boolean", required: false, summary: "also headings and text"),
+                                 .init(name: "amount", type: "integer", required: false, summary: "most elements")],
+                    positional: ["scope"]),
+        BrowserTool(command: .find, summary: "Find elements by role and name, or by visible text, label or placeholder.",
+                    parameters: [.init(name: "role", type: "string", required: false, summary: "button, link, textbox, checkbox…"),
+                                 .init(name: "name", type: "string", required: false, summary: "accessible name, part of it"),
+                                 .init(name: "text", type: "string", required: false, summary: "visible text, label or placeholder")],
+                    positional: ["role", "name"]),
+        BrowserTool(command: .click, summary: "Click an element by ref, or a point.",
+                    parameters: [.init(name: "ref", type: "string", required: false, summary: "element ref"),
+                                 .init(name: "x", type: "number", required: false, summary: "viewport x"),
+                                 .init(name: "y", type: "number", required: false, summary: "viewport y")],
+                    positional: ["ref"]),
+        BrowserTool(command: .fill, summary: "Replace a field's text.",
+                    parameters: [.init(name: "ref", type: "string", required: true, summary: "field ref"),
+                                 .init(name: "text", type: "string", required: true, summary: "new text")],
+                    positional: ["ref", "text"]),
+        BrowserTool(command: .type, summary: "Type text where the focus is, or into a ref first clicked.",
+                    parameters: [.init(name: "text", type: "string", required: true, summary: "text"),
+                                 .init(name: "ref", type: "string", required: false, summary: "element ref")],
+                    positional: ["text"]),
+        BrowserTool(command: .press, summary: "Press a key or combination: Enter, Tab, Escape, ArrowDown, Meta+a.",
+                    parameters: [.init(name: "key", type: "string", required: true, summary: "key")], positional: ["key"]),
+        BrowserTool(command: .select, summary: "Choose an option in a select element.",
+                    parameters: [.init(name: "ref", type: "string", required: true, summary: "select ref"),
+                                 .init(name: "value", type: "string", required: true, summary: "option value or label")],
+                    positional: ["ref", "value"]),
+        BrowserTool(command: .scroll, summary: "Scroll the page, or an element into view.",
+                    parameters: [.init(name: "direction", type: "string", required: false, summary: "up, down, left, right"),
+                                 .init(name: "amount", type: "integer", required: false, summary: "screens"),
+                                 .init(name: "ref", type: "string", required: false, summary: "element to bring into view")],
+                    positional: ["direction"]),
+        BrowserTool(command: .wait, summary: "Wait until text or an element shows, or the URL contains something.",
+                    parameters: [.init(name: "text", type: "string", required: false, summary: "text to wait for"),
+                                 .init(name: "ref", type: "string", required: false, summary: "element to wait for"),
+                                 .init(name: "url", type: "string", required: false, summary: "part of the URL"),
+                                 .init(name: "timeout", type: "number", required: false, summary: "seconds")],
+                    positional: ["text"]),
+        BrowserTool(command: .text, summary: "The page's readable text.",
+                    parameters: [.init(name: "scope", type: "string", required: false, summary: "ref of a part of the page"),
+                                 .init(name: "amount", type: "integer", required: false, summary: "most characters")],
+                    positional: ["scope"]),
+        BrowserTool(command: .console, summary: "Console messages and page errors since the last call.",
+                    parameters: [], positional: []),
+        BrowserTool(command: .screenshot, summary: "A picture of the page. Only for models that read images.",
+                    parameters: [.init(name: "all", type: "boolean", required: false, summary: "whole page")], positional: []),
+        BrowserTool(command: .eval, summary: "Run a JavaScript expression in the page and return its value, if the person allowed it.",
+                    parameters: [.init(name: "expression", type: "string", required: true, summary: "expression")],
+                    positional: ["expression"]),
+        BrowserTool(command: .resize, summary: "Lay the page out at another size, to check a phone or tablet layout: a device, or a width and height. fit goes back to the pane's size.",
+                    parameters: [.init(name: "device", type: "string", required: false, summary: "phone, phone-small, phone-large, tablet, tablet-landscape, laptop, desktop or fit"),
+                                 .init(name: "width", type: "integer", required: false, summary: "CSS pixels"),
+                                 .init(name: "height", type: "integer", required: false, summary: "CSS pixels")],
+                    positional: ["device"]),
+        BrowserTool(command: .show, summary: "Show the browser to the person beside the chat.", parameters: [], positional: []),
+    ]
+}

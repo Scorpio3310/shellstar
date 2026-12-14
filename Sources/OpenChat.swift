@@ -59,6 +59,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var calmed: (OpenChat) -> Void = { _ in }
     @ObservationIgnored var ended: (OpenChat) -> Void = { _ in }
     @ObservationIgnored var bell: (LocalProcessTerminalView) -> Void = { $0.playDefaultBell() }
+    /// A page on this Mac that the chat's program printed, or that the person clicked in the terminal.
+    @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
+    /// The addresses this chat's terminal has shown already, so that each is offered once.
+    @ObservationIgnored let servers = DevServerWatch()
 
     private init(folder: String, launch: ChatLaunch?, mode: ChatMode, model: String, tool: String, font: NSFont, theme: TerminalTheme) {
         self.folder = folder
@@ -175,6 +179,17 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // Left to itself, SwiftTerm lets whatever is printed read and replace the clipboard.
         gate = TerminalGate(view)
         view.terminalDelegate = gate
+        gate?.opensLink = { [weak self] url in
+            guard let self else { return false }
+            return self.devServer(self, url, .link)
+        }
+        gate?.printed = { [weak self] view, start, end in
+            guard let self, view === self.view else { return }
+            self.servers.watch(view, from: start, to: end) { [weak self] url, announced in
+                guard let self else { return }
+                _ = self.devServer(self, url, announced ? .printed : .mentioned)
+            }
+        }
         theme.apply(to: view)
         // OSC 9 and 777 arrive as `notificationPosted`. OSC 99 has no callback of its own.
         // The handler runs on a queue of SwiftTerm's, so it only passes the word on.
@@ -264,6 +279,13 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Types dropped files and folders as paths, through the paste path and its safety rules.
     func drop(_ urls: [URL]) -> Bool {
         let text = DroppedPaths.text(urls)
+        guard !text.isEmpty, running else { return false }
+        view.pasteText(text)
+        return true
+    }
+    /// Types text into the chat's input as a paste does, for the person to send or change: what they pointed at in
+    /// the browser. False when the chat has no program to take it.
+    func insert(_ text: String) -> Bool {
         guard !text.isEmpty, running else { return false }
         view.pasteText(text)
         return true

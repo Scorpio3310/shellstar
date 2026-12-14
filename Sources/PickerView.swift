@@ -54,6 +54,10 @@ struct PickerView: View {
                         Button("Open Terminal Menu", systemImage: "terminal") { state.openTerminal() }
                             .help("Open Terminal Menu")
                     }
+                    // At the trailing end, as the pane it opens is.
+                    if state.terminals.shown != nil {
+                        ToolbarItem(placement: .primaryAction) { BrowserToggle(state: state) }
+                    }
                 }
         }
         .modifier(NativeSearch(text: $state.search, focused: $state.searching,

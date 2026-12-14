@@ -369,7 +369,7 @@ struct SettingsView: View {
                         Text("Project Window").tag(false)
                         Text("Terminal Menu").tag(true)
                     }
-                    .help("What opens when the app starts: this window, or the same list as a menu in Terminal.")
+                    .help("What opens when the app starts: this window, or the same list as a menu in Terminal. The two share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.")
                     Picker("Appearance", selection: Binding(get: { state.appearance }, set: state.setAppearance)) {
                         ForEach(Appearance.allCases, id: \.self) { item in
                             Text(item.name).tag(item)
@@ -398,9 +398,8 @@ struct SettingsView: View {
                         .help("Once a day, asks the npm registry which version of your project's harness is the newest, and says so in the project when yours is older. The request names the package and nothing else. Nothing is installed until you choose Update.")
                     Toggle("Show Status Bar Under a Chat", isOn: Binding(get: { state.statusBar }, set: state.setStatusBar))
                         .help("One line under a running chat: the model that answers, its reasoning effort, the context in use, how fast oMLX generates and reads, and the model's memory.")
-                } footer: {
-                    Text("The window and the Terminal menu share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.")
                 }
+                BrowserSettingsSection(state: state)
                 Section("Context Window") {
                     Text("oMLX manages context automatically. Claude Code uses the smallest limit across the selected models. An estimate can change after loading.")
                         .fixedSize(horizontal: false, vertical: true)

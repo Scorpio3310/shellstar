@@ -72,12 +72,17 @@ OCL_SIGN_IDENTITY="$identity" OCL_SIGN_TIMESTAMP=1 ./build-app.sh > "$work/build
 built="build/oStar-$version.app"
 
 # What notarization asks of a signature, checked here so that a refusal is not the first to say it.
+# Apple asks the same of the helper inside the app as of the app.
 codesign --verify --deep --strict "$built" || die "the app's signature is not valid"
-signature=$(codesign -dvv "$built" 2>&1)
-grep -q '^Authority=Developer ID Application: ' <<<"$signature" || die "the app is not signed with a Developer ID"
-grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$signature" || die "the app does not use the hardened runtime"
-grep -q '^Timestamp=' <<<"$signature" || die "the signature has no timestamp from Apple"
-if codesign -d --entitlements - "$built" 2>/dev/null | grep -q get-task-allow; then die "the app can be debugged (get-task-allow)"; fi
+for code in "$built" "$built/Contents/Helpers/ostar-browser"; do
+    if [[ "$code" == "$built" ]]; then what="the app"; else what="the helper ostar-browser"; fi
+    [[ -e "$code" ]] || die "$what is not in the build"
+    signature=$(codesign -dvv "$code" 2>&1)
+    grep -q '^Authority=Developer ID Application: ' <<<"$signature" || die "$what is not signed with a Developer ID"
+    grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$signature" || die "$what does not use the hardened runtime"
+    grep -q '^Timestamp=' <<<"$signature" || die "the signature of $what has no timestamp from Apple"
+    if codesign -d --entitlements - "$code" 2>/dev/null | grep -q get-task-allow; then die "$what can be debugged (get-task-allow)"; fi
+done
 
 # In the disk image the app has its plain name, as it will in Applications.
 stage="$work/stage"

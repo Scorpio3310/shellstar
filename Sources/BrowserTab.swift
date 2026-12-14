@@ -1,0 +1,1261 @@
+import AppKit
+import WebKit
+
+/// What goes wrong in the browser, before the hub turns it into a `BrowserFailure` and words for the model.
+enum BrowserError: Error, Equatable {
+    case timeout(String)
+    case navigation(String)
+    case script(String)
+    case noElement(String)
+    case staleRef(String)
+    case unsupported(String)
+}
+
+/// The agent's pointer over the page. The engine moves it before every click and keystroke, so that the
+/// person sees where the agent acts. `AgentCursorView` is the one in the window; the checks use a recorder.
+@MainActor protocol BrowserPointer: AnyObject {
+    /// Moves to a point in the web view, top-left origin, in the page's viewport CSS pixels.
+    func glide(to point: CGPoint) async
+    /// Shows a press where the pointer is.
+    func press() async
+    /// Shows that keys are being typed.
+    func typing()
+    /// Lets the pointer fade after a while without commands.
+    func rest()
+}
+
+/// The pane's view that holds the tab's web view. The tab tells it when the page is to be laid out at another size.
+@MainActor protocol BrowserPageHolder: AnyObject {
+    func layoutChanged()
+}
+
+/// A line of the page's console, or an uncaught error.
+struct BrowserConsoleLine: Codable, Sendable, Equatable {
+    /// `log`, `info`, `warn`, `error`, `exception` for an uncaught error or rejected promise, or `dialog` for
+    /// what the browser answered or refused on the page's behalf: alerts, confirms, prompts, file choosers, downloads.
+    var level: String
+    var text: String
+    var time: Date
+}
+
+/// The web view of a tab. It tells the person's own clicks, scrolls and keys from the engine's, so that the
+/// person taking the page into their own hands hands the browser to them, and the agent's events never do.
+final class BrowserWebView: WKWebView {
+    /// The person clicked, scrolled or typed in the page.
+    var personActed: (() -> Void)?
+    /// Above zero while the engine hands the view an event of its own.
+    fileprivate var sending = 0
+    /// The tab's own window, which nobody sees: there the web view may have the focus whenever WebKit asks.
+    fileprivate weak var home: NSWindow?
+
+    private func noticed(_ event: NSEvent) {
+        guard sending == 0, !SyntheticInput.made(event) else { return }
+        personActed?()
+    }
+    override func mouseDown(with event: NSEvent) { noticed(event); super.mouseDown(with: event) }
+    override func rightMouseDown(with event: NSEvent) { noticed(event); super.rightMouseDown(with: event) }
+    override func otherMouseDown(with event: NSEvent) { noticed(event); super.otherMouseDown(with: event) }
+    override func scrollWheel(with event: NSEvent) {
+        // The tail of a flick goes on by itself, and may come after the person's pointing at an element has ended.
+        if event.momentumPhase.isEmpty { noticed(event) }
+        super.scrollWheel(with: event)
+    }
+    override func keyDown(with event: NSEvent) { noticed(event); super.keyDown(with: event) }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Point at Element's shortcut is the menu's, and pointing is no step in the page: the agent keeps the browser.
+        // When the menu has no use for it, it is a key like any other.
+        if event.type == .keyDown, BrowserPickMenu.matches(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
+        // The window offers every shortcut to every view. Only one typed into the page is the person's doing.
+        if event.type == .keyDown, window?.firstResponder === self { noticed(event) }
+        return super.performKeyEquivalent(with: event)
+    }
+    // A Tab past the page's last field makes WebKit move the window's focus to the view after the web view.
+    // While the web view does not have the focus that is the agent's Tab, and the person's focus stays put.
+    override var nextValidKeyView: NSView? { window?.firstResponder === self ? super.nextValidKeyView : nil }
+    override var previousValidKeyView: NSView? { window?.firstResponder === self ? super.previousValidKeyView : nil }
+
+    /// Whether WebKit's own requests for the window's focus are turned away.
+    private(set) var keepsFocusAway = false
+
+    // A click in the page, the agent's too, makes WebKit ask the window to make the web view the first
+    // responder. In the person's window that would take their keys from the terminal, so there only the
+    // person's own click (which AppKit handles itself) or Tab gives the page the focus. The page still gets
+    // every key the engine hands the view. In the tab's own window nobody types, and WebKit may have its way.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let away = window != nil && window !== home
+        let selector = NSSelectorFromString("_setShouldSuppressFirstResponderChanges:")
+        guard away != keepsFocusAway, responds(to: selector) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(method(for: selector), to: Setter.self)(self, selector, away)
+        keepsFocusAway = away
+    }
+}
+
+/// The events the engine made. WebKit hands a key the page did not handle back to the application, which
+/// would give it to whatever has the focus in the key window, such as the chat's terminal: those are stopped here.
+@MainActor enum SyntheticInput {
+    private struct Made {
+        let event: NSEvent
+        weak var view: BrowserWebView?
+    }
+    private static var recent: [Made] = []
+    private static var monitor: Any?
+    /// Keys that came back unhandled and went no further. For the checks.
+    private(set) static var stopped = 0
+
+    static func made(_ event: NSEvent) -> Bool { recent.contains { $0.event === event } }
+
+    static func note(_ event: NSEvent, from view: BrowserWebView) {
+        if monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
+                MainActor.assumeIsolated { SyntheticInput.returned(event) } ? nil : event
+            }
+        }
+        recent.append(Made(event: event, view: view))
+        if recent.count > 256 { recent.removeFirst(recent.count - 256) }
+    }
+
+    private static func returned(_ event: NSEvent) -> Bool {
+        guard let made = recent.first(where: { $0.event === event }) else { return false }
+        stopped += 1
+        // In Safari the menu's Select All answers ⌘A the page left alone. Here the menu would select in the
+        // terminal, so the page's own view does it. Copy, cut and paste stop here: the person's clipboard is theirs.
+        if event.type == .keyDown, event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "a" {
+            made.view?.selectAll(nil)
+        }
+        return true
+    }
+}
+
+/// Keys by the names the DOM gives them, as the agent writes them, and characters by where they are on a US keyboard.
+private enum Keys {
+    struct Stroke {
+        var code: UInt16
+        var characters: String
+        var ignoring: String
+        var flags: NSEvent.ModifierFlags = []
+    }
+    struct Modifier: Equatable {
+        let flag: NSEvent.ModifierFlags.RawValue
+        let code: UInt16
+        var flags: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: flag) }
+    }
+    struct Chord {
+        var modifiers: [Modifier]
+        var stroke: Stroke?
+    }
+
+    static let command = Modifier(flag: NSEvent.ModifierFlags.command.rawValue, code: 55)
+    static let shift = Modifier(flag: NSEvent.ModifierFlags.shift.rawValue, code: 56)
+    static let option = Modifier(flag: NSEvent.ModifierFlags.option.rawValue, code: 58)
+    static let control = Modifier(flag: NSEvent.ModifierFlags.control.rawValue, code: 59)
+    static let modifiers: [String: Modifier] = [
+        "meta": command, "cmd": command, "command": command, "⌘": command, "controlormeta": command, "super": command,
+        "shift": shift, "⇧": shift,
+        "alt": option, "option": option, "opt": option, "⌥": option,
+        "control": control, "ctrl": control, "⌃": control,
+    ]
+
+    /// Key code, the characters AppKit gives the key, and whether it is a function key.
+    static let named: [String: (UInt16, String, Bool)] = {
+        func function(_ value: Int) -> String { String(UnicodeScalar(UInt16(value)).map(Character.init) ?? " ") }
+        var keys: [String: (UInt16, String, Bool)] = [
+            "enter": (36, "\r", false), "return": (36, "\r", false), "tab": (48, "\t", false),
+            "escape": (53, "\u{1b}", false), "esc": (53, "\u{1b}", false), "backspace": (51, "\u{7f}", false),
+            "delete": (117, function(0xF728), true), "del": (117, function(0xF728), true),
+            "space": (49, " ", false), "spacebar": (49, " ", false), "plus": (24, "+", false),
+            "arrowup": (126, function(0xF700), true), "up": (126, function(0xF700), true),
+            "arrowdown": (125, function(0xF701), true), "down": (125, function(0xF701), true),
+            "arrowleft": (123, function(0xF702), true), "left": (123, function(0xF702), true),
+            "arrowright": (124, function(0xF703), true), "right": (124, function(0xF703), true),
+            "home": (115, function(0xF729), true), "end": (119, function(0xF72B), true),
+            "pageup": (116, function(0xF72C), true), "pagedown": (121, function(0xF72D), true),
+            "insert": (114, function(0xF727), true), "help": (114, function(0xF746), true),
+        ]
+        let codes: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+        for (index, code) in codes.enumerated() { keys["f\(index + 1)"] = (code, function(0xF704 + index), true) }
+        return keys
+    }()
+
+    /// Where each character is on a US keyboard, and whether it takes Shift.
+    static let layout: [Character: (UInt16, Bool)] = {
+        let plain: [(Character, UInt16)] = [
+            ("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4), ("g", 5), ("z", 6), ("x", 7), ("c", 8), ("v", 9), ("b", 11),
+            ("q", 12), ("w", 13), ("e", 14), ("r", 15), ("y", 16), ("t", 17), ("1", 18), ("2", 19), ("3", 20), ("4", 21),
+            ("6", 22), ("5", 23), ("=", 24), ("9", 25), ("7", 26), ("-", 27), ("8", 28), ("0", 29), ("]", 30), ("o", 31),
+            ("u", 32), ("[", 33), ("i", 34), ("p", 35), ("l", 37), ("j", 38), ("'", 39), ("k", 40), (";", 41), ("\\", 42),
+            (",", 43), ("/", 44), ("n", 45), ("m", 46), (".", 47), ("`", 50), (" ", 49),
+        ]
+        var keys: [Character: (UInt16, Bool)] = [:]
+        for (character, code) in plain {
+            keys[character] = (code, false)
+            if character.isLetter, let upper = character.uppercased().first { keys[upper] = (code, true) }
+        }
+        for (shifted, base) in zip("!@#$%^&*()_+{}|:\"<>?~", "1234567890-=[]\\;',./`") { keys[shifted] = (keys[base]!.0, true) }
+        return keys
+    }()
+    static let shifted: [Character: Character] = Dictionary(uniqueKeysWithValues: zip("1234567890-=[]\\;',./`", "!@#$%^&*()_+{}|:\"<>?~"))
+
+    /// A character of typed text as a keystroke, or nil when only inserting it as text can carry it.
+    static func stroke(typing character: Character) -> Stroke? {
+        if character == "\n" || character == "\r" || character == "\r\n" { return Stroke(code: 36, characters: "\r", ignoring: "\r") }
+        if character == "\t" { return Stroke(code: 48, characters: "\t", ignoring: "\t") }
+        let text = String(character)
+        if let place = layout[character] {
+            return Stroke(code: place.0, characters: text, ignoring: text, flags: place.1 ? .shift : [])
+        }
+        // Control characters and the private range AppKit keeps for function keys would be read as commands.
+        if character.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F || (0xF700 ... 0xF8FF).contains($0.value) }) {
+            return nil
+        }
+        return Stroke(code: 0, characters: text, ignoring: text)
+    }
+
+    static func chord(_ text: String) throws -> Chord {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        var words = trimmed.components(separatedBy: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+        // A plus sign can be the key itself: "+", "Shift++".
+        if trimmed == "+" { words = ["+"] } else if trimmed.hasSuffix("++") { words = Array(words.dropLast(2)) + ["+"] }
+        guard let name = words.last, !name.isEmpty, !trimmed.isEmpty else { throw unknown(text) }
+        var chord = Chord(modifiers: [], stroke: nil)
+        for word in words.dropLast() {
+            guard let modifier = modifiers[word.lowercased()] else { throw unknown(text) }
+            if !chord.modifiers.contains(modifier) { chord.modifiers.append(modifier) }
+        }
+        if let modifier = modifiers[name.lowercased()] {
+            if !chord.modifiers.contains(modifier) { chord.modifiers.append(modifier) }
+            return chord
+        }
+        var flags = chord.modifiers.reduce(into: NSEvent.ModifierFlags()) { $0.insert($1.flags) }
+        if name.count > 1, let key = named[name.lowercased()] {
+            var characters = key.1, ignoring = key.1
+            if key.0 == 48, flags.contains(.shift) { characters = "\u{19}"; ignoring = "\u{19}" }
+            if key.2 { flags.insert(.function) }
+            if (123 ... 126).contains(key.0) { flags.insert(.numericPad) }
+            chord.stroke = Stroke(code: key.0, characters: characters, ignoring: ignoring, flags: flags)
+            return chord
+        }
+        guard name.count == 1, let character = name.first else { throw unknown(text) }
+        guard let place = layout[character] else {
+            chord.stroke = Stroke(code: 0, characters: name, ignoring: name, flags: flags)
+            return chord
+        }
+        let code = place.0
+        if place.1, !chord.modifiers.contains(Keys.shift) {
+            chord.modifiers.append(Keys.shift)
+            flags.insert(.shift)
+        }
+        // What the key gives with Shift on a US keyboard: "Shift+a" is "A", "Shift+1" is "!".
+        let base = character.lowercased().first ?? character
+        var typed = base
+        if flags.contains(.shift) { typed = base.isLetter ? (base.uppercased().first ?? base) : (shifted[base] ?? base) }
+        var characters = String(typed)
+        if flags.contains(.control), let ascii = typed.uppercased().unicodeScalars.first?.value, (64 ... 95).contains(ascii) {
+            characters = String(UnicodeScalar(UInt8(ascii - 64)))
+        }
+        chord.stroke = Stroke(code: code, characters: characters, ignoring: String(typed), flags: flags)
+        return chord
+    }
+
+    static func unknown(_ text: String) -> BrowserError {
+        .unsupported("\"\(text)\" is not a key this browser knows. Name keys as the DOM does, such as Enter, Tab, Escape, Backspace, "
+                     + "Delete, ArrowDown, PageUp, Home, F5, a or 1, with modifiers before them: Meta+a, Shift+Tab, Control+Enter.")
+    }
+}
+
+/// Hands the page's messages to the tab without holding on to it: the content controller keeps its handlers.
+@MainActor private final class Relay: NSObject, WKScriptMessageHandler {
+    weak var tab: BrowserTab?
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        tab?.received(message)
+    }
+}
+
+/// One wait for a navigation the tab started: open, back, forward or reload.
+@MainActor private final class Watch {
+    var target: WKNavigation?
+    var started = false
+    var committed = false
+    var finished = false
+    /// The navigation was cancelled. Another one that starts next is followed in its place.
+    var superseded = false
+    var failure: BrowserError?
+    /// Why a main-frame navigation was refused while this one waited.
+    var refusal: String?
+    var download: String?
+    let begun = ContinuousClock.now
+    init(_ target: WKNavigation?) { self.target = target }
+}
+
+/// A value from the page, which WebKit gives on the main actor and the tab reads there.
+private struct Unchecked: @unchecked Sendable {
+    let value: Any?
+}
+
+/// The answer of one script call, given once: by WebKit, or by the clock when the page does not answer.
+@MainActor private final class Answer {
+    var continuation: CheckedContinuation<Unchecked, Error>?
+    var timer: Task<Void, Never>?
+    func give(_ result: Result<Unchecked, Error>) {
+        guard let continuation else { return }
+        self.continuation = nil
+        timer?.cancel()
+        continuation.resume(with: result)
+    }
+}
+
+/// One chat's tab: a web view with its own history, in its project's website data store.
+@MainActor final class BrowserTab: NSObject {
+    let chat: UUID
+    let project: String
+    let webView: WKWebView
+    weak var pointer: BrowserPointer?
+    /// Called after the URL, title or loading state changes.
+    var changed: (() -> Void)?
+    /// Asked before every main-frame navigation, the page's own links too. False stops it.
+    var admit: ((URL) async -> Bool)?
+    /// The person clicked, scrolled or typed in the page: the hub hands the browser to them.
+    var userActed: (() -> Void)?
+    private(set) var url: URL?
+    private(set) var title = ""
+    private(set) var loading = false
+    /// Raised by every main-frame commit. Refs from an older snapshot are stale.
+    private(set) var generation = 0
+    /// Every error and exception the page has reported, so that a reply can say how many are new.
+    private(set) var errorCount = 0
+    /// Console lines let go since `takeConsole` because more than the limit came in.
+    private(set) var droppedLines = 0
+    /// Set by `close`. Nothing is done afterwards.
+    private(set) var closed = false
+    /// The size the page is laid out at. The pane honours it, and so does the tab's own window.
+    private(set) var layout = BrowserViewport.fit
+    /// The pane's view while it holds the web view.
+    weak var holder: (any BrowserPageHolder)?
+    /// The size the page last had while it fitted the pane, which it gets back when it fits again away from the pane.
+    private(set) var fitted: NSSize?
+
+    /// Lays the page out at another size: the pane that holds the web view places it again, and while no pane
+    /// does, the tab's own window takes the size.
+    func resize(_ layout: BrowserViewport) {
+        guard !closed, layout != self.layout else { return }
+        if self.layout.size == nil, let size = Self.usable(webView.frame.size) { fitted = size }
+        self.layout = layout
+        if webView.superview === parking {
+            window.setContentSize(parkingSize)
+            webView.frame = parking.bounds
+        } else if webView.superview == nil {
+            webView.setFrameSize(parkingSize)
+        } else {
+            holder?.layoutChanged()
+        }
+        // The page lays itself out again and may run its own code for it: settling waits for that.
+        activity()
+        changed?()
+    }
+
+    /// The engine's own world: the page cannot see it, so it cannot fake what is posted from it.
+    static let engineWorld = WKContentWorld.world(name: "oStar Engine")
+    static let consoleLimit = 500
+    static let lineLimit = 2000
+    /// The page counts as settled once nothing has happened for this long.
+    static let quiet = Duration.milliseconds(300)
+    /// A request open longer than this, such as a long poll, no longer holds up settling.
+    static let longRequest = Duration.seconds(3)
+    /// A script that has not answered by then has gone wrong.
+    static let scriptLimit = Duration.seconds(30)
+    /// The viewport the agent gets while no pane holds the web view.
+    static let standardSize = NSSize(width: 1280, height: 800)
+
+    private let surface: BrowserWebView
+    /// The tab's own window, never shown: events need one, and the agent goes on while the pane is closed.
+    private let window: NSWindow
+    private let parking: NSView
+    private var observations: [NSKeyValueObservation] = []
+    private var lines: [BrowserConsoleLine] = []
+    private var watches: [Watch] = []
+    /// The main-frame navigation in progress.
+    private var current: WKNavigation?
+    /// Navigations waiting for `admit`: the person may be asked, and that is not loading time.
+    private var deciding = 0
+    private var lastActivity = ContinuousClock.now
+    /// Fetch and XHR requests in flight in the page, by id, with the time they started.
+    private var requests: [String: ContinuousClock.Instant] = [:]
+    /// Trusted keyup and mouseup events the page saw, counted in the engine's world.
+    private var keyups = 0
+    private var mouseups = 0
+    /// The document in which keyups did not come back, so that keys there do not wait for them again.
+    private var keylessGeneration: Int?
+    private var eventNumber = 0
+    private var lastCrash: ContinuousClock.Instant?
+    private var acceptedCertificates: Set<String> = []
+
+    init(chat: UUID, project: String, store: WKWebsiteDataStore) {
+        self.chat = chat
+        self.project = project
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = store
+        configuration.applicationNameForUserAgent = "oStar"
+        // A page in a hidden pane must not start making sound. A trusted click still counts as the person's gesture.
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        let scripts = configuration.userContentController
+        if !PageScripts.library.isEmpty {
+            scripts.addUserScript(WKUserScript(source: PageScripts.library, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: PageScripts.world))
+        }
+        scripts.addUserScript(WKUserScript(source: Self.pageHooks, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        scripts.addUserScript(WKUserScript(source: Self.engineHooks, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.engineWorld))
+        let frame = NSRect(origin: .zero, size: Self.standardSize)
+        surface = BrowserWebView(frame: frame, configuration: configuration)
+        surface.isInspectable = true
+        webView = surface
+        window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        surface.home = window
+        parking = NSView(frame: frame)
+        window.contentView = parking
+        super.init()
+        let relay = Relay()
+        relay.tab = self
+        scripts.add(relay, contentWorld: .page, name: "ostarPage")
+        scripts.add(relay, contentWorld: Self.engineWorld, name: "ostarEngine")
+        surface.navigationDelegate = self
+        surface.uiDelegate = self
+        surface.personActed = { [weak self] in self?.userActed?() }
+        observations = [
+            surface.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
+            surface.observe(\.title) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
+            surface.observe(\.isLoading) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
+        ]
+        park()
+    }
+
+    // MARK: Navigation
+
+    /// Loads the URL and waits for the page to settle, at most `timeout`. Time spent waiting for `admit`, which
+    /// may ask the person, does not count: the hub has a limit of its own for that.
+    func open(_ url: URL, timeout: Duration = .seconds(20)) async throws {
+        try usable()
+        guard let scheme = url.scheme?.lowercased(), Self.mainSchemes.contains(scheme) else {
+            throw BrowserError.navigation(Self.schemeWords(url))
+        }
+        let navigation: WKNavigation?
+        if url.isFileURL {
+            let folder = URL(fileURLWithPath: project, isDirectory: true).standardizedFileURL
+            let inside = url.standardizedFileURL.path.hasPrefix(folder.path + "/")
+            navigation = webView.loadFileURL(url, allowingReadAccessTo: inside ? folder : url.deletingLastPathComponent())
+        } else {
+            navigation = webView.load(URLRequest(url: url))
+        }
+        try await follow(navigation, timeout: timeout)
+    }
+    func back(timeout: Duration = .seconds(10)) async throws {
+        try usable()
+        guard webView.canGoBack else { throw BrowserError.navigation("There is no earlier page to go back to.") }
+        try await follow(webView.goBack(), timeout: timeout)
+    }
+    func forward(timeout: Duration = .seconds(10)) async throws {
+        try usable()
+        guard webView.canGoForward else { throw BrowserError.navigation("There is no later page to go forward to.") }
+        try await follow(webView.goForward(), timeout: timeout)
+    }
+    func reload(timeout: Duration = .seconds(20)) async throws {
+        try usable()
+        guard webView.url != nil else { throw BrowserError.navigation("There is no page to reload.") }
+        try await follow(webView.reload(), timeout: timeout)
+    }
+
+    /// Waits until the page has loaded and its network has been quiet for a moment, at most `timeout`.
+    /// A click is part of what happens, so a navigation it starts a moment later is waited for too.
+    func settle(timeout: Duration = .seconds(5)) async {
+        let clock = ContinuousClock(), deadline = clock.now + timeout
+        while !closed, clock.now < deadline {
+            if quiet(at: clock.now) { return }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    // MARK: Scripts
+
+    /// Runs a function body (`callAsyncJavaScript`) with arguments in the given world, main frame.
+    /// A thrown exception becomes `script` with the page's own words, such as "Error: staleRef e5".
+    func evaluate(_ body: String, arguments: [String: Any] = [:], in world: WKContentWorld) async throws -> Any? {
+        guard !closed else { throw BrowserError.script("The browser tab is closed.") }
+        let answer = Answer()
+        let result = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Unchecked, Error>) in
+            answer.continuation = continuation
+            webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: world) { result in
+                MainActor.assumeIsolated {
+                    switch result {
+                    case .success(let value): answer.give(.success(Unchecked(value: Self.plain(value))))
+                    case .failure(let error): answer.give(.failure(BrowserError.script(Self.words(of: error))))
+                    }
+                }
+            }
+            answer.timer = Task { @MainActor in
+                try? await Task.sleep(for: Self.scriptLimit)
+                guard !Task.isCancelled else { return }
+                answer.give(.failure(BrowserError.timeout("The page's script did not answer within \(Self.span(Self.scriptLimit)).")))
+            }
+        }
+        return result.value
+    }
+
+    // MARK: Input
+
+    /// A trusted click: the pointer glides there, then mouse events go to the web view.
+    func click(at point: CGPoint) async {
+        guard !closed else { return }
+        ensureWindow()
+        if let pointer {
+            await pointer.glide(to: point)
+            await pointer.press()
+        }
+        guard !closed else { return }
+        let location = webView.convert(viewPoint(point), to: nil), seen = mouseups
+        deliver(mouse(.mouseMoved, at: location))
+        try? await Task.sleep(for: .milliseconds(10))
+        deliver(mouse(.leftMouseDown, at: location))
+        try? await Task.sleep(for: .milliseconds(40))
+        deliver(mouse(.leftMouseUp, at: location))
+        activity()
+        // WebKit queues events for the page and sends scripts at once: a snapshot right after must see the click.
+        await until(.milliseconds(600)) { self.mouseups > seen }
+        activity()
+        pointer?.rest()
+    }
+
+    /// Trusted key events for every character, into what has the focus. A character no key can carry is
+    /// inserted as text, the way the character palette does.
+    func type(_ text: String) async {
+        guard !closed, !text.isEmpty else { return }
+        ensureWindow()
+        pointer?.typing()
+        let seen = keyups
+        var sent = 0
+        for character in text {
+            guard !closed else { return }
+            if let stroke = Keys.stroke(typing: character),
+               let down = key(.keyDown, stroke, flags: stroke.flags), let up = key(.keyUp, stroke, flags: stroke.flags) {
+                deliver(down)
+                deliver(up)
+                sent += 1
+                // Now and then, wait for the page to catch up, so that long text does not hold the main thread.
+                if sent % 24 == 0 { await caughtUp(seen + sent) }
+            } else {
+                // Inserted text goes to the page at once, ahead of keys that still wait in WebKit's queue.
+                await caughtUp(seen + sent)
+                surface.insertText(String(character))
+            }
+            activity()
+        }
+        await caughtUp(seen + sent)
+        NSCursor.setHiddenUntilMouseMoves(false)
+        activity()
+        pointer?.rest()
+    }
+
+    /// One key or combination such as `Enter`, `Shift+Tab`, `Meta+a`.
+    func press(_ key: String) async throws {
+        try usable()
+        let chord = try Keys.chord(key)
+        ensureWindow()
+        pointer?.typing()
+        let seen = keyups
+        var flags = NSEvent.ModifierFlags()
+        for modifier in chord.modifiers {
+            flags.insert(modifier.flags)
+            if let event = modifierEvent(modifier, flags: flags) { deliver(event) }
+        }
+        if let stroke = chord.stroke, let down = self.key(.keyDown, stroke, flags: stroke.flags.union(flags)),
+           let up = self.key(.keyUp, stroke, flags: stroke.flags.union(flags)) {
+            deliver(down)
+            deliver(up)
+        }
+        for modifier in chord.modifiers.reversed() {
+            flags.remove(modifier.flags)
+            if let event = modifierEvent(modifier, flags: flags) { deliver(event) }
+        }
+        // Every key let go, modifiers too, comes back as a keyup.
+        await caughtUp(seen + (chord.stroke == nil ? 0 : 1) + chord.modifiers.count)
+        NSCursor.setHiddenUntilMouseMoves(false)
+        activity()
+        pointer?.rest()
+    }
+
+    /// Scrolls by points, at a point of the viewport or its middle. Positive values scroll toward the end of
+    /// the page, as `window.scrollBy` does. A page that keeps the wheel to itself is scrolled by script.
+    func scroll(by delta: CGVector, at point: CGPoint? = nil) async {
+        guard !closed else { return }
+        ensureWindow()
+        let size = viewport
+        let at = point ?? CGPoint(x: size.width / 2, y: size.height / 2)
+        let before = await scrollState(at: at)
+        if let event = wheel(delta, at: at) { deliver(event) }
+        activity()
+        // Without a reading from before, there is no telling whether the wheel moved anything.
+        guard let before else { return }
+        let clock = ContinuousClock(), deadline = clock.now + .milliseconds(400)
+        var moved = false
+        while !closed, !moved, clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(30))
+            if let now = await scrollState(at: at) { moved = now != before }
+        }
+        if !moved, !closed {
+            _ = try? await evaluate(Self.scrollByScript, arguments: ["x": at.x, "y": at.y, "dx": delta.dx, "dy": delta.dy], in: Self.engineWorld)
+        }
+        activity()
+    }
+
+    // MARK: Pictures and console
+
+    /// PNG of the viewport, or of the whole page, one pixel for each CSS pixel.
+    func screenshot(full: Bool) async throws -> Data {
+        guard !closed else { throw BrowserError.unsupported("The browser tab is closed.") }
+        ensureWindow()
+        if full { return try await pagePicture() }
+        let size = viewport
+        let width = max(1, Int(size.width.rounded())), height = max(1, Int(size.height.rounded()))
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = true
+        configuration.snapshotWidth = NSNumber(value: width)
+        let image: NSImage
+        do { image = try await webView.takeSnapshot(configuration: configuration) } catch {
+            throw BrowserError.unsupported("The page could not be pictured: \(Self.words(of: error))")
+        }
+        let data = Self.png(width: width, height: height) {
+            image.draw(in: NSRect(x: 0, y: 0, width: width, height: height), from: .zero, operation: .copy, fraction: 1)
+        }
+        guard let data else { throw BrowserError.unsupported("The picture of the page could not be made into a PNG.") }
+        return data
+    }
+
+    /// The whole page. A snapshot paints only what is in view, so WebKit draws the page as one PDF page,
+    /// at the viewport's size for `vh` and with the scroll left alone, and that is made into pixels.
+    /// A page beyond 4,096 by 16,384 CSS pixels is pictured from its top left as far as that.
+    private func pagePicture() async throws -> Data {
+        let document: Data
+        do { document = try await webView.pdf(configuration: WKPDFConfiguration()) } catch {
+            throw BrowserError.unsupported("The page could not be pictured: \(Self.words(of: error))")
+        }
+        guard let page = NSPDFImageRep(data: document), page.bounds.width >= 1, page.bounds.height >= 1 else {
+            throw BrowserError.unsupported("The page could not be pictured: WebKit drew nothing.")
+        }
+        let zoom = self.zoom
+        let whole = CGSize(width: page.bounds.width / zoom, height: page.bounds.height / zoom)
+        let width = max(1, min(Int(whole.width.rounded()), 4096)), height = max(1, min(Int(whole.height.rounded()), 16384))
+        let data = Self.png(width: width, height: height) {
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            // The picture's origin is its bottom left: the page's top goes to the picture's top.
+            page.draw(in: NSRect(x: 0, y: CGFloat(height) - whole.height, width: whole.width, height: whole.height))
+        }
+        guard let data else { throw BrowserError.unsupported("The picture of the page could not be made into a PNG.") }
+        return data
+    }
+
+    /// The console lines and page errors since the last call.
+    func takeConsole() -> [BrowserConsoleLine] {
+        defer { lines = []; droppedLines = 0 }
+        return lines
+    }
+
+    // MARK: The web view's place
+
+    /// Takes the web view back into the tab's own window, which is never shown, when the pane lets it go.
+    /// Events need a window, so the agent can go on while the pane is closed.
+    func park() {
+        guard !closed, webView.superview !== parking else { return }
+        // A page that fits the pane keeps the size the person last saw, so that it does not lay itself out again.
+        // One laid out at a size of its own keeps that.
+        if layout.size == nil { fitted = Self.usable(webView.frame.size) ?? fitted }
+        window.setContentSize(parkingSize)
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = true
+        webView.frame = parking.bounds
+        webView.autoresizingMask = [.width, .height]
+        parking.addSubview(webView)
+    }
+
+    /// Stops loading and lets the web view go. The tab is not used afterwards.
+    func close() {
+        guard !closed else { return }
+        closed = true
+        webView.stopLoading()
+        observations.removeAll()
+        surface.navigationDelegate = nil
+        surface.uiDelegate = nil
+        surface.personActed = nil
+        let scripts = webView.configuration.userContentController
+        scripts.removeAllScriptMessageHandlers()
+        scripts.removeAllUserScripts()
+        webView.removeFromSuperview()
+        window.contentView = nil
+        window.close()
+        for watch in watches where watch.failure == nil { watch.failure = .navigation("The browser tab was closed.") }
+        requests.removeAll()
+        pointer = nil
+        holder = nil
+    }
+
+    // MARK: Inner workings
+
+    /// What `open` takes, and what the person is asked about.
+    private static let mainSchemes: Set<String> = ["http", "https", "file", "about"]
+    /// A page's own links may also run its script.
+    private static let pageSchemes = mainSchemes.union(["javascript"])
+    /// Frames inside a page also load what the page makes itself.
+    private static let frameSchemes = pageSchemes.union(["data", "blob"])
+
+    private func usable() throws {
+        if closed { throw BrowserError.navigation("The browser tab is closed.") }
+    }
+    /// The size of the tab's own window: the layout's, or else the one the page last had while it fitted the pane.
+    private var parkingSize: NSSize { layout.size ?? fitted ?? Self.standardSize }
+    /// A size a page can be read at. A web view squeezed smaller than that, or not laid out yet, is not one.
+    private static func usable(_ size: NSSize) -> NSSize? {
+        size.width >= 200 && size.height >= 150 ? size : nil
+    }
+    private func ensureWindow() {
+        if webView.window == nil { park() }
+    }
+    private func activity() { lastActivity = ContinuousClock.now }
+
+    private func quiet(at now: ContinuousClock.Instant) -> Bool {
+        // A page waiting for the person's answer is as settled as it gets for now.
+        if deciding > 0 { return true }
+        if webView.isLoading || now - lastActivity < Self.quiet { return false }
+        return !requests.values.contains { now - $0 < Self.longRequest }
+    }
+
+    private func refresh() {
+        guard !closed else { return }
+        let address = webView.url, name = webView.title ?? "", busy = webView.isLoading
+        guard address != url || name != title || busy != loading else { return }
+        url = address
+        title = name
+        loading = busy
+        activity()
+        changed?()
+    }
+
+    private func follow(_ navigation: WKNavigation?, timeout: Duration) async throws {
+        let watch = Watch(navigation)
+        watches.append(watch)
+        defer { watches.removeAll { $0 === watch } }
+        let clock = ContinuousClock()
+        var deadline = clock.now + timeout, last = clock.now
+        while true {
+            let now = clock.now
+            if deciding > 0 { deadline += now - last }
+            last = now
+            if watch.finished { break }
+            if let failure = watch.failure { throw failure }
+            // Nothing in progress any more: a refusal before the load began, or a move within the same document.
+            let idle = current == nil && deciding == 0 && now - watch.begun > .milliseconds(100)
+            if idle, let words = watch.download ?? watch.refusal { throw BrowserError.navigation(words) }
+            if idle, !webView.isLoading, !(watch.started && watch.target != nil) {
+                if watch.superseded, !watch.committed { throw BrowserError.navigation("Loading stopped before the page opened.") }
+                break
+            }
+            if now >= deadline {
+                if watch.committed { break }
+                webView.stopLoading()
+                throw BrowserError.timeout("The page did not open within \(Self.span(timeout)).")
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let left = deadline - clock.now
+        if left > .zero { await settle(timeout: left) }
+    }
+
+    private func until(_ limit: Duration, _ done: () -> Bool) async {
+        let clock = ContinuousClock(), deadline = clock.now + limit
+        while !closed, !done(), clock.now < deadline { try? await Task.sleep(for: .milliseconds(4)) }
+    }
+
+    /// Waits until the page has seen the keys sent so far. A document that sends no keyups back, such as a
+    /// picture shown on its own, is not waited on again.
+    private func caughtUp(_ count: Int) async {
+        guard keyups < count, keylessGeneration != generation else { return }
+        let before = keyups
+        await until(.seconds(2)) { self.keyups >= count }
+        if keyups == before, keyups < count { keylessGeneration = generation }
+    }
+
+    private var zoom: CGFloat { max(0.05, webView.pageZoom * webView.magnification) }
+    /// The viewport in CSS pixels.
+    private var viewport: CGSize { CGSize(width: webView.bounds.width / zoom, height: webView.bounds.height / zoom) }
+    private func viewPoint(_ point: CGPoint) -> NSPoint {
+        let x = point.x * zoom, y = point.y * zoom
+        return NSPoint(x: x, y: webView.isFlipped ? y : webView.bounds.height - y)
+    }
+
+    private func nextEventNumber() -> Int {
+        eventNumber += 1
+        return eventNumber
+    }
+    private func mouse(_ type: NSEvent.EventType, at location: NSPoint) -> NSEvent? {
+        NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                           windowNumber: webView.window?.windowNumber ?? 0, context: nil, eventNumber: nextEventNumber(),
+                           clickCount: type == .mouseMoved ? 0 : 1, pressure: type == .leftMouseDown ? 1 : 0)
+    }
+    private func key(_ type: NSEvent.EventType, _ stroke: Keys.Stroke, flags: NSEvent.ModifierFlags) -> NSEvent? {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                         windowNumber: webView.window?.windowNumber ?? 0, context: nil, characters: stroke.characters,
+                         charactersIgnoringModifiers: stroke.ignoring, isARepeat: false, keyCode: stroke.code)
+    }
+    private func modifierEvent(_ modifier: Keys.Modifier, flags: NSEvent.ModifierFlags) -> NSEvent? {
+        NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                         windowNumber: webView.window?.windowNumber ?? 0, context: nil, characters: "",
+                         charactersIgnoringModifiers: "", isARepeat: false, keyCode: modifier.code)
+    }
+    /// A scroll-wheel event over a point of the viewport. AppKit has no constructor for one, Core Graphics does.
+    private func wheel(_ delta: CGVector, at point: CGPoint) -> NSEvent? {
+        guard let window = webView.window else { return nil }
+        let up = Int32(clamping: Int((-delta.dy * zoom).rounded())), left = Int32(clamping: Int((-delta.dx * zoom).rounded()))
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: up, wheel2: left, wheel3: 0) else { return nil }
+        let onScreen = window.convertPoint(toScreen: webView.convert(viewPoint(point), to: nil))
+        // Core Graphics counts from the top of the main display, AppKit from its bottom.
+        event.location = CGPoint(x: onScreen.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - onScreen.y)
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
+        return NSEvent(cgEvent: event)
+    }
+
+    private func deliver(_ event: NSEvent?) {
+        guard let event, !closed else { return }
+        SyntheticInput.note(event, from: surface)
+        surface.sending += 1
+        defer { surface.sending -= 1 }
+        switch event.type {
+        case .keyDown:
+            // As AppKit does: a combination with Command is offered as a shortcut first.
+            if event.modifierFlags.contains(.command), surface.performKeyEquivalent(with: event) { return }
+            surface.keyDown(with: event)
+        case .keyUp: surface.keyUp(with: event)
+        case .flagsChanged: surface.flagsChanged(with: event)
+        case .mouseMoved: surface.mouseMoved(with: event)
+        case .leftMouseDown: surface.mouseDown(with: event)
+        case .leftMouseUp: surface.mouseUp(with: event)
+        case .scrollWheel: surface.scrollWheel(with: event)
+        default: break
+        }
+    }
+
+    private func scrollState(at point: CGPoint) async -> String? {
+        try? await evaluate(Self.scrollStateScript, arguments: ["x": point.x, "y": point.y], in: Self.engineWorld) as? String
+    }
+
+    fileprivate func received(_ message: WKScriptMessage) {
+        guard !closed else { return }
+        if message.name == "ostarEngine" {
+            switch message.body as? String {
+            case "keyup": keyups += 1
+            case "mouseup": mouseups += 1
+            default: break
+            }
+            return
+        }
+        guard let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
+        switch kind {
+        case "console":
+            var level = body["level"] as? String ?? "log"
+            if !["log", "info", "warn", "error", "exception"].contains(level) { level = "log" }
+            var text = body["text"] as? String ?? ""
+            if !message.frameInfo.isMainFrame {
+                let origin = message.frameInfo.securityOrigin
+                text = "[frame \(origin.host.isEmpty ? origin.protocol : origin.host)] " + text
+            }
+            record(level, text)
+        case "net":
+            guard let id = body["id"] as? String else { return }
+            if body["busy"] as? Bool == true { requests[id] = ContinuousClock.now } else { requests[id] = nil }
+            activity()
+        case "gone":
+            guard let document = body["document"] as? String else { return }
+            requests = requests.filter { !$0.key.hasPrefix(document + ":") }
+        default: break
+        }
+    }
+
+    private func record(_ level: String, _ text: String) {
+        let text = text.count > Self.lineLimit ? String(text.prefix(Self.lineLimit - 1)) + "…" : text
+        lines.append(BrowserConsoleLine(level: level, text: text, time: Date()))
+        if lines.count > Self.consoleLimit {
+            droppedLines += lines.count - Self.consoleLimit
+            lines.removeFirst(lines.count - Self.consoleLimit)
+        }
+        if level == "error" || level == "exception" { errorCount += 1 }
+    }
+
+    private static func words(of error: Error) -> String {
+        if let error = error as? BrowserError {
+            switch error {
+            case .timeout(let words), .navigation(let words), .script(let words), .noElement(let words), .staleRef(let words), .unsupported(let words):
+                return words
+            }
+        }
+        let error = error as NSError
+        return error.userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+    }
+    private static func cancelled(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
+    }
+    /// "1 second", "20 seconds", "0.8 seconds".
+    private static func span(_ duration: Duration) -> String {
+        let value = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+        let number = value == value.rounded() ? String(Int(value)) : String(format: "%.1f", value)
+        return number + (number == "1" ? " second" : " seconds")
+    }
+    private static func short(_ url: URL?) -> String {
+        guard let url else { return "the page" }
+        let text = url.absoluteString
+        return text.count > 200 ? String(text.prefix(199)) + "…" : text
+    }
+    private static func schemeWords(_ url: URL) -> String {
+        "This browser opens http, https and file pages only, not \(url.scheme.map { $0 + ":" } ?? "addresses without a scheme") (\(short(url)))."
+    }
+    private static func loopback(_ host: String) -> Bool {
+        let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host == "localhost" || host.hasSuffix(".localhost") || host == "::1" { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts[0] == "127" && parts.allSatisfy { UInt8($0) != nil }
+    }
+    /// A script's value as the hub expects it: `undefined` and `null` are nil, whichever way WebKit wraps them.
+    private static func plain(_ value: Any) -> Any? {
+        if value is NSNull { return nil }
+        let mirror = Mirror(reflecting: value)
+        guard mirror.displayStyle == .optional else { return value }
+        guard let inner = mirror.children.first?.value else { return nil }
+        return plain(inner)
+    }
+
+    private static func png(width: Int, height: Int, draw: () -> Void) -> Data? {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        rep.size = NSSize(width: width, height: height)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        draw()
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
+    }
+}
+
+// MARK: - WebKit's questions
+
+extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard !closed, let url = action.request.url else { return .cancel }
+        if action.shouldPerformDownload {
+            refuseDownload(url.lastPathComponent, main: action.targetFrame?.isMainFrame ?? true)
+            return .cancel
+        }
+        // A link that opens a new window comes here without a frame, then to `createWebViewWith`.
+        let main = action.targetFrame?.isMainFrame ?? true
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard (main ? Self.pageSchemes : Self.frameSchemes).contains(scheme) else {
+            record("warn", "Refused to open \(Self.short(url)): this browser opens http, https and file pages only.")
+            if main { for watch in watches { watch.refusal = Self.schemeWords(url) } }
+            return .cancel
+        }
+        guard action.targetFrame?.isMainFrame == true, scheme != "javascript", let admit else { return .allow }
+        deciding += 1
+        let allowed = await admit(url)
+        deciding -= 1
+        guard !closed else { return .cancel }
+        if !allowed { for watch in watches { watch.refusal = "Not allowed to open \(Self.short(url))." } }
+        return allowed ? .allow : .cancel
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
+        guard !response.canShowMIMEType || disposition.lowercased().hasPrefix("attachment") else { return .allow }
+        refuseDownload(response.response.suggestedFilename ?? response.response.url?.lastPathComponent ?? "a file", main: response.isForMainFrame)
+        return .cancel
+    }
+
+    private func refuseDownload(_ name: String, main: Bool) {
+        record("dialog", "Download of \(name) cancelled: this browser does not download files.")
+        if main { for watch in watches { watch.download = "\(name) is a download, and this browser does not download files." } }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        current = navigation
+        for watch in watches where watch.target == nil || (watch.superseded && watch.target !== navigation) {
+            watch.target = navigation
+            watch.superseded = false
+        }
+        for watch in watches where watch.target === navigation { watch.started = true }
+        activity()
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        generation += 1
+        // The documents that had requests in flight are gone.
+        requests.removeAll()
+        for watch in watches where watch.target === navigation { watch.committed = true }
+        activity()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if current === navigation { current = nil }
+        for watch in watches where watch.target === navigation { watch.finished = true }
+        activity()
+        refresh()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if current === navigation { current = nil }
+        // The page was there already: it shows what it got, and the console says what went wrong.
+        for watch in watches where watch.target === navigation { watch.finished = true }
+        if !Self.cancelled(error) { record("error", "The page did not finish loading: \(Self.words(of: error))") }
+        activity()
+        refresh()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if current === navigation { current = nil }
+        var followed = false
+        for watch in watches where watch.target === navigation {
+            followed = true
+            if let words = watch.download ?? watch.refusal {
+                watch.failure = .navigation(words)
+            } else if Self.cancelled(error) {
+                // Another navigation took its place, or loading was stopped.
+                watch.superseded = true
+                watch.target = current
+                watch.started = current != nil
+            } else {
+                watch.failure = .navigation(Self.words(of: error))
+            }
+        }
+        let failing = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
+        if !followed, !Self.cancelled(error), (error as NSError).domain != "WebKitErrorDomain" {
+            record("error", "Could not open \(Self.short(failing)): \(Self.words(of: error))")
+        }
+        activity()
+        refresh()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        generation += 1
+        current = nil
+        requests.removeAll()
+        for watch in watches where watch.failure == nil { watch.failure = .navigation("The page stopped working (its web process ended). Reload it to try again.") }
+        // One reload brings a page back from a crash; a page that keeps crashing is left for the person to see.
+        let now = ContinuousClock.now
+        if lastCrash.map({ now - $0 > .seconds(30) }) ?? true, webView.url != nil {
+            lastCrash = now
+            record("error", "The page's web process ended. It was reloaded.")
+            webView.reload()
+        } else {
+            record("error", "The page's web process ended again. Reload it to try again.")
+        }
+        refresh()
+    }
+
+    func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        let space = challenge.protectionSpace
+        // A dev server on this Mac often has a certificate of its own making. Its traffic never leaves the Mac.
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust, Self.loopback(space.host), let trust = space.serverTrust {
+            let site = space.port == 443 ? space.host : "\(space.host):\(space.port)"
+            if acceptedCertificates.insert(site).inserted {
+                record("warn", "Accepted the certificate of \(site), a server on this Mac, without checking it.")
+            }
+            return (.useCredential, URLCredential(trust: trust))
+        }
+        if [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM].contains(space.authenticationMethod) {
+            record("dialog", "\(space.host) asked for a user name and password: cancelled.")
+            return (.cancelAuthenticationChallenge, nil)
+        }
+        return (.performDefaultHandling, nil)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // One tab per chat: a link to a new window, or `window.open`, opens here.
+        if let url = action.request.url, url.absoluteString != "about:blank", !url.absoluteString.isEmpty {
+            webView.load(action.request)
+        }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
+        record("dialog", "alert \(Self.quoted(message)) answered OK")
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        record("dialog", "confirm \(Self.quoted(message)) answered OK")
+        return true
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo) async -> String? {
+        record("dialog", "prompt \(Self.quoted(prompt)) answered \(Self.quoted(defaultText ?? ""))")
+        return defaultText ?? ""
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+        record("dialog", "File chooser cancelled: this browser does not upload files.")
+        return nil
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        record("dialog", "The page asked to close its window: it stays open.")
+    }
+
+    private static func quoted(_ text: String) -> String {
+        let text = text.count > 300 ? String(text.prefix(299)) + "…" : text
+        return "\"" + text + "\""
+    }
+}
+
+// MARK: - Scripts of the engine
+
+extension BrowserTab {
+    /// In the page's own world: its console, its uncaught errors, and its fetch and XHR requests, which settling waits for.
+    static let pageHooks = #"""
+    (() => {
+      const handlers = window.webkit && window.webkit.messageHandlers;
+      const channel = handlers && handlers.ostarPage;
+      if (!channel) return;
+      const post = channel.postMessage.bind(channel);
+      const report = (message) => { try { post(message) } catch (_) {} };
+      const P = Promise, then = P.prototype.then, stringify = JSON.stringify, limit = 2000;
+      const node = (value) => typeof Node !== 'undefined' && value instanceof Node;
+      const describe = (value) => {
+        try {
+          if (typeof value === 'string') return value;
+          if (value instanceof Error) return (value.name || 'Error') + ': ' + value.message;
+          if (typeof value === 'function') return 'function ' + (value.name || '(anonymous)');
+          if (value === undefined) return 'undefined';
+          if (value === null || typeof value !== 'object') return String(value);
+          if (node(value)) return '<' + String(value.nodeName).toLowerCase() + (value.id ? '#' + value.id : '') + '>';
+          const seen = new WeakSet();
+          const text = stringify(value, (key, item) => {
+            if (typeof item === 'bigint') return String(item);
+            if (typeof item === 'function') return 'function ' + (item.name || '(anonymous)');
+            if (item instanceof Error) return (item.name || 'Error') + ': ' + item.message;
+            if (node(item)) return '<' + String(item.nodeName).toLowerCase() + '>';
+            if (item && typeof item === 'object') { if (seen.has(item)) return '[Circular]'; seen.add(item) }
+            return item;
+          });
+          return text === undefined ? String(value) : text;
+        } catch (_) {
+          try { return String(value) } catch (_) { return '[object]' }
+        }
+      };
+      const format = (items) => {
+        let parts = Array.prototype.slice.call(items), text = '';
+        if (typeof parts[0] === 'string' && /%[sdifoOc]/.test(parts[0])) {
+          const rest = parts.slice(1);
+          const head = parts[0].replace(/%([sdifoOc%])/g, (all, kind) => {
+            if (kind === '%') return '%';
+            if (!rest.length) return all;
+            const item = rest.shift();
+            if (kind === 'c') return '';
+            if (kind === 'd' || kind === 'i') return String(parseInt(item, 10));
+            if (kind === 'f') return String(parseFloat(item));
+            return describe(item);
+          });
+          parts = rest;
+          text = head;
+        }
+        for (const part of parts) {
+          text += (text ? ' ' : '') + describe(part);
+          if (text.length > limit) break;
+        }
+        return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
+      };
+      for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+        const original = console[level];
+        if (typeof original !== 'function') continue;
+        console[level] = function () {
+          report({ kind: 'console', level: level === 'debug' ? 'log' : level, text: format(arguments) });
+          return original.apply(this, arguments);
+        };
+      }
+      addEventListener('error', (event) => {
+        if (event instanceof ErrorEvent) {
+          const where = event.filename ? ' (' + event.filename + ':' + event.lineno + ':' + event.colno + ')' : '';
+          report({ kind: 'console', level: 'exception', text: String(event.message || 'Error').slice(0, limit) + where });
+          return;
+        }
+        const target = event.target;
+        const source = target && target !== window && (target.currentSrc || target.src || target.href);
+        if (source) report({ kind: 'console', level: 'error', text: 'Failed to load ' + String(target.nodeName).toLowerCase() + ': ' + source });
+      }, true);
+      addEventListener('unhandledrejection', (event) => {
+        report({ kind: 'console', level: 'exception', text: 'Unhandled promise rejection: ' + describe(event.reason).slice(0, limit) });
+      });
+      const documentID = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      let serial = 0;
+      const begin = () => { const id = documentID + ':' + (++serial); report({ kind: 'net', id: id, busy: true }); return id };
+      const end = (id) => report({ kind: 'net', id: id, busy: false });
+      const fetchOriginal = window.fetch;
+      if (typeof fetchOriginal === 'function') {
+        window.fetch = function fetch() {
+          const id = begin();
+          let promise;
+          try { promise = fetchOriginal.apply(this, arguments) } catch (error) { end(id); throw error }
+          // A new promise, so that the page's own unhandled rejections stay unhandled.
+          return new P((resolve, reject) => {
+            then.call(promise, (value) => { end(id); resolve(value) }, (error) => { end(id); reject(error) });
+          });
+        };
+      }
+      const request = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+      if (request && typeof request.send === 'function') {
+        const sendOriginal = request.send;
+        request.send = function send() {
+          const id = begin();
+          this.addEventListener('loadend', () => end(id), { once: true });
+          try { return sendOriginal.apply(this, arguments) } catch (error) { end(id); throw error }
+        };
+      }
+      addEventListener('pagehide', () => report({ kind: 'gone', document: documentID }));
+    })();
+    """#
+
+    /// In the engine's world: the trusted keyups and mouseups the page saw, so that input is known to have arrived.
+    static let engineHooks = #"""
+    (() => {
+      const handlers = window.webkit && window.webkit.messageHandlers;
+      const channel = handlers && handlers.ostarEngine;
+      if (!channel) return;
+      const post = channel.postMessage.bind(channel);
+      addEventListener('keyup', (event) => { if (event.isTrusted) post('keyup') }, true);
+      addEventListener('mouseup', (event) => { if (event.isTrusted) post('mouseup') }, true);
+    })();
+    """#
+
+    /// Where the window and the boxes under a point are scrolled to, to tell whether a wheel moved anything.
+    static let scrollStateScript = #"""
+    const parts = [scrollX, scrollY];
+    for (let element = document.elementFromPoint(x, y); element; element = element.parentElement) parts.push(element.scrollLeft, element.scrollTop);
+    return parts.join(',');
+    """#
+
+    /// Scrolls the innermost box under the point that can move that way, else the page.
+    static let scrollByScript = #"""
+    const root = document.scrollingElement || document.documentElement;
+    const can = (element) => {
+      const style = getComputedStyle(element), open = (value) => /(auto|scroll|overlay)/.test(value);
+      const down = dy > 0 ? element.scrollTop + element.clientHeight < element.scrollHeight - 1 : element.scrollTop > 0;
+      const right = dx > 0 ? element.scrollLeft + element.clientWidth < element.scrollWidth - 1 : element.scrollLeft > 0;
+      return (dy !== 0 && open(style.overflowY) && down) || (dx !== 0 && open(style.overflowX) && right);
+    };
+    for (let element = document.elementFromPoint(x, y); element && element !== root && element !== document.body; element = element.parentElement) {
+      if (can(element)) { element.scrollBy({ left: dx, top: dy, behavior: 'instant' }); return 'element' }
+    }
+    window.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+    return 'page';
+    """#
+}

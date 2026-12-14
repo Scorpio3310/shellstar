@@ -54,6 +54,9 @@ final class OpenChats {
     @ObservationIgnored private(set) var notifies = true
     /// Called before the first chat is shown, so that the window can make room for a terminal.
     @ObservationIgnored var makeRoom: () -> Void = {}
+    /// A page on this Mac that a chat's program printed, or that the person clicked in the terminal. True: it
+    /// opened in the chat's browser, and the terminal does nothing more with it.
+    @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
     /// Processes of closed chats that are still being ended. Quitting waits for them.
     @ObservationIgnored private var ending: [Task<Void, Never>] = []
 
@@ -88,6 +91,7 @@ final class OpenChats {
         chat.calmed = { [weak self] in self?.calmed($0) }
         chat.ended = { [weak self] _ in self?.report() }
         chat.bell = effects.bell
+        chat.devServer = { [weak self] in self?.devServer($0, $1, $2) ?? false }
         if chats.isEmpty { makeRoom() }
         chats.append(chat)
         // A row from the last run has nothing to wait for yet.

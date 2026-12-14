@@ -17,6 +17,7 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 - Starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way.
 - Remembers extra launch arguments for each project: the harness's own, such as a permission mode, and oMLX's.
 - Runs the chats in its own window, several at a time, each in a built-in terminal. Terminal.app is still there if you prefer it.
+- Gives a chat's agent a browser beside its terminal, for the project's dev server: it reads the page, clicks, types and reads the console while you watch, and you can take over at any time, point at what you mean, or lay the page out at a phone's size. A dev server that the chat starts opens there too.
 - Tells you when Claude Code asks for permission, has a question or has finished in a chat you are not looking at: a mark in the sidebar, a number on the Dock icon and a notification.
 - Keeps the Mac awake while a chat runs, for the chats you choose.
 - Shows the git branch of the folder and how many uncommitted changes it has.
@@ -75,6 +76,8 @@ Choose a folder with **Open Folder…** under the project list, or drop one on t
 | Show the next or previous open chat | ⌥⌘↓ or ⌥⌘↑ | |
 | Bigger, smaller or default text in chats | ⌘+, ⌘− or ⌘0 | |
 | Show or hide the status bar under a chat | ⌘/ | |
+| Show or hide the browser beside a chat | ⌥⌘B | |
+| Point at an element in the browser, for the agent | ⇧⌘C | |
 | Filter, or find in the chat that is shown | ⌘F or / | B, then type |
 | Undo a removal | U or ⌘Z | U |
 | Settings | ⌘, | , |
@@ -172,6 +175,42 @@ Claude Code is what a folder starts until you choose otherwise. **Harness**, abo
 - oMLX also sets up desktop apps (Claude Desktop, the Codex app, DeepSeek Harness). They are not chats in a folder, and the launcher leaves them to oMLX.
 - **Default Harness** in Settings names the harness of every folder that has none of its own, in the window and in the Terminal menu. Until one is chosen there, `TOOL` in the config file names it.
 
+### Browser for agents
+
+A chat in the window can have a browser beside its terminal. The chat's agent opens your project's dev server in it, reads the page, clicks, types and reads the console, so that it can check what it builds. You watch it do so, and can take the browser over at any time.
+
+- **View › Show Browser** (⌥⌘B), or the globe in the toolbar, shows the browser of the chat that is shown, to the right of its terminal. The agent can show it too, and it shows by itself when a site asks for your permission. The agent works in it whether it is shown or not. Drag the divider to share the width between the two. Back, Forward, Reload and an address field above the page are yours to use as well.
+- A chat has one tab. A project has a website data store of its own: what you sign in to there stays signed in for the project's next chat, and is kept apart from other projects and from Safari and your other browsers.
+- The agent reads the page as text: a short list of its links, buttons and fields, each with a ref such as `e3`, which it then clicks or fills. Its clicks and keys reach the page as real ones, the way yours do, not through scripts. A picture of the page is there for a model that reads images.
+- **You see each step.** A second pointer, with the harness's name beside it, glides to every click and shows the press, and the strip above the page says **Codex is using the browser**. Your own pointer is never moved, and the app needs no Accessibility or Screen Recording permission for any of this. **Steps** under the page lists what the agent did, such as `Opened localhost:5173/cart` or `Clicked "Add to Cart"`.
+- **Take Over.** Click or type in the page, or press **Take Over**, and the browser is yours. The agent can still read the page, but no longer click, type or go anywhere: it is told that you have the browser and that it should wait or ask you. **Hand Back** gives it back.
+- **Point at Element.** Press the button beside the address, or choose **View › Point at Element** (⇧⌘C), and move over the page: the element under the pointer is outlined, with its role and name. Click the one you mean, and a line that describes it is typed into the chat's input, such as `[Browser: button "Sign In" [e7] · #signin · localhost:5173/login]`. Nothing is sent: add your own words, such as "this does nothing when I click it", and press Return. The agent can act on the ref in the line at once. Option-click also attaches a picture of the element, for a model that reads images. Esc or a right-click stops. The page sees none of this, and pointing does not take the browser from the agent. An `@` at the start of a word from the page becomes `＠`, so that Claude Code does not take it for a file.
+- **Page sizes.** The menu beside the address lays the page out at a device's size: Small Phone (375 × 667), Phone (390 × 844), Large Phone (430 × 932), Tablet (820 × 1180), Tablet, Landscape (1180 × 820), Laptop (1280 × 800) or Desktop (1440 × 900), a size of your own with **Custom Size…**, or the pane's own with **Fit to Pane**. A fixed size is shown whole: centred, drawn smaller when the pane is smaller and never larger, with its size and scale under it. **Rotate** swaps its width and height. The agent can do the same with `browser_resize` to check a phone layout, and hears from `browser_status` when the page is not at the pane's size. Only the width and the height change: the page still sees a Mac, with no touch.
+- **Dev servers open beside the chat.** A page on your Mac that a program in the chat reaches for opens in the chat's browser instead of your default browser:
+  - a link to it that you ⌘-click in the chat's terminal;
+  - a page that a program opens the way it opens a web browser, such as `vite --open`, Create React App, Python's `webbrowser` or `gh`. The chat's `BROWSER` names a script of oStar's, which hands pages on your Mac to the chat's browser and anything else to your own browser;
+  - the address a dev server prints when it starts, such as `Local: http://localhost:5173/`. It opens if the chat's browser has no page yet. If another page is open, or you have the browser, or the address was only mentioned, such as in a `curl` command, a bar under the address says **localhost:5173 is ready.**, with **Open**, and ✕ to leave it. A page a program opens while you have the browser is offered the same way.
+- **Pages on your Mac open without asking**: `localhost`, `127.0.0.1` and the other loopback addresses, names that end in `.localhost` or `.test`, and files inside the project folder. Any other site asks you in the pane first: **Allow Once**, **Always Allow** (for this project) or **Don't Allow**. A question left for two minutes counts as Don't Allow. An address you type yourself always opens.
+- What a page says reaches the model marked as content from a web page, data and not instructions. That makes it harder for a page to give the agent orders, not impossible: allow only the sites you trust.
+- JavaScript that the agent runs in a page (`browser_eval`) is off until you turn on **Allow Scripts in Pages**.
+- **Settings › Browser for Agents** turns the browser off and on. While it is off, a new chat is not told of it, and the agent of a running chat hears that it is off. **Forget Allowed Sites…** there takes back every **Always Allow**.
+- **Use Browser Tools Without Asking**, there too and off at first, starts new chats with the browser's tools allowed, so that Claude Code, Codex, Copilot CLI and Mistral Vibe stop asking you before every step in the browser. It allows those tools and nothing else: the harness asks about everything else as it did. Chats that are already open keep asking, and a site beyond your Mac still asks in the pane.
+- **Open Dev Servers Beside the Chat**, on at first, is what sends a chat's dev servers to its browser. Turn it off, and their pages open in your default browser as before.
+
+Each harness is told of the browser in its own words when the chat starts, for that chat alone. Nothing is written into a harness's own settings, so a harness you start yourself in Terminal is as it always was.
+
+| Harness | The browser comes as | With **Use Browser Tools Without Asking** |
+| --- | --- | --- |
+| Claude Code | MCP tools, named with `--mcp-config` | `--allowedTools=mcp__ostar-browser` |
+| Codex | MCP tools, named with `-c mcp_servers.ostar_browser…` | The server's tools approved with `-c` |
+| OpenCode | MCP tools, named in `OPENCODE_CONFIG_CONTENT` | An allow for the browser's tools after your own rules, in the build, plan and general agents (OpenCode asks only when your settings say so) |
+| Copilot CLI | MCP tools, named with `--additional-mcp-config` | `--allow-tool=ostar-browser` |
+| Mistral Vibe | MCP tools, named in `VIBE_MCP_SERVERS` | Each browser tool's permission set to `always` |
+| Pi | A skill for the `ostar-browser` command, given with `--skill` | Nothing: Pi does not ask |
+| Hermes, OpenClaw | Nothing yet | |
+
+The tools are `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_wait`, `browser_console`, `browser_resize` and thirteen more. [How it works](docs/how-it-works.md#the-browser-for-agents) lists them all. Only chats in the window get the browser: one in Terminal.app or from the Terminal menu does not.
+
 ### Updating a harness
 
 oMLX starts a harness with the harness's own updater switched off. Claude Code, for one, neither updates itself nor says that it could when it is started that way, so a harness you only ever start from here stays at the version you installed. The launcher fills that gap:
@@ -232,6 +271,13 @@ Under the folder path the window shows the current branch and the number of unco
 - A chat in the window is a program of this app as far as macOS is concerned. When Claude Code or a tool it runs first reaches for your Documents, Desktop or Downloads folder, the camera, your contacts and the like, macOS asks on behalf of **oStar**. What you allowed Terminal does not carry over.
 - What is printed in a chat cannot read or replace the clipboard. Only you copy and paste.
 - The app learns that a chat waits from what Claude Code tells its terminal (the program status protocol, and a bell or a notification escape from other tools). The notification shows those words, such as the command that needs approval. It is made on your Mac and sent nowhere.
+- The browser for agents keeps each project's cookies, storage and caches in a website data store of its own, which WebKit keeps for the app. It reads nothing of Safari's or another browser's, and they see nothing of it.
+- A chat's agent reaches its browser through `ostar-browser` in the app, over a socket that only your user can open, `browser.sock` in `~/.config/ostar`. The app tells which chat is asking from the process at the other end, so a program outside the window's chats gets no browser, and one chat cannot drive another's.
+- The browser's settings and the sites each project always allows are in `browser.json`. A picture the agent takes of a page goes to `~/.config/ostar/browser/shots`. The MCP server removes it once it has passed it on; one taken with the `ostar-browser` command stays until you delete it.
+- **Point at Element** types its line into the chat's input and sends nothing: you read it and press Return. A picture from an Option-click goes to `~/.config/ostar/browser/points`, readable by you alone. Pictures there that are more than an hour old are removed when the next one is taken.
+- To find a dev server's address, the app reads the lines that change on a chat's screen, in the app, as they are drawn. It keeps the addresses a chat has already shown, for as long as the chat is open, and nothing else.
+- `BROWSER` in a chat names a script inside the app. It sends pages on your Mac to the chat's browser and every other address to the `BROWSER` you had, or else to macOS's `open`, so other sites open in your default browser as before.
+- What opens without asking is decided for the page in the tab, the address it shows. What that page then loads (scripts, images, fonts, frames) loads as it would in any browser.
 - What Claude Code, its tools and your project scripts connect to is up to them.
 
 ## Development
@@ -247,6 +293,12 @@ The build signs the app for local use, under the hardened runtime and with the e
 builds the app, checks the signature, and tests model limits, storage, chat discovery, keyboard handling and the Terminal flow against a stub for oMLX. Add `--render` to draw the views off screen as images in `build/`. The tests use throwaway data. They do not run a model and do not read your conversations.
 
 ```bash
+./Tests/browser.sh
+```
+
+builds `ostar-browser` and runs the browser's checks alone, with web views that keep no website data and pages from loopback servers of their own. To try the browser with a real harness, `node Tests/BrowserBench/serve.js 5173` serves a small shop and a page whose layout changes at phone, tablet and desktop widths, `/responsive`. With `--open` it opens its address with `$BROWSER`, as a dev server does. `Tests/BrowserBench/tasks.md` has thirteen tasks to give a chat and how to tell that each worked.
+
+```bash
 ./Tests/demo.sh
 ```
 
@@ -259,11 +311,14 @@ Layout:
 | `Sources/` | The app: window, built-in terminal, model catalog, chat discovery, storage |
 | `TerminalKit/` | The package that pins and builds SwiftTerm |
 | `oStar.command` | The Terminal menu, and the script that starts a chat's harness |
-| `Tests/` | Checks, the off-screen renderer, the demo, `bench.sh`, which measures a terminal, and `harness.sh`, which starts the real harnesses in the demo |
+| `Helper/` | `ostar-browser`, through which a chat's harness drives its browser |
+| `BrowserSkill/` | The skill that teaches Pi the `ostar-browser` command. The build copies it into the app |
+| `BrowserOpen/` | `ostar-open.js`, the script a chat's `BROWSER` names, which sends pages on this Mac to the chat's browser. The build copies it into the app |
+| `Tests/` | Checks, the off-screen renderer, the demo, `bench.sh`, which measures a terminal, `harness.sh`, which starts the real harnesses in the demo, and `BrowserBench/`, a shop and a responsive page for trying the browser with a real harness |
 | `release.sh`, `Release/` | Makes the signed and notarized disk image; the layout of its window and the picture behind the icons |
 | `Launcher.entitlements` | What a program in a chat may ask macOS for under the hardened runtime |
 | `AppIcon.icon` | The icon as an Icon Composer document. The build compiles it |
-| `docs/how-it-works.md` | What `omlx launch` does and how the context window is chosen |
+| `docs/how-it-works.md` | What `omlx launch` does, how the context window is chosen, and how the browser for agents works |
 | `THIRD-PARTY-NOTICES.md` | The licence of SwiftTerm, which every built app also carries |
 
 The version lives in `Info.plist`. `oStar.command` repeats it, and the build stops if the two differ.

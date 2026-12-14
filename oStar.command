@@ -17,7 +17,7 @@
 
 shopt -s extglob
 
-VERSION="0.5.1"
+VERSION="0.6.0"
 APP_TITLE="oStar"
 
 # ── paths ───────────────────────────────────────────────────────────────────
@@ -54,6 +54,8 @@ USES_PATHS=(); USES_IDS=()
 # The extra words a folder starts a harness with, one word each: o for oMLX's own, h for the harness's.
 OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=()
 PRE_WORDS=(); POST_WORDS=()
+# What tells the harness of the chat's browser, from the app: only a chat in its window has one.
+BROWSER_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
 # and from a helper that says nothing of it, Claude Code is the one that is known.
 TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-); TOOL_OPENS=(--resume)
@@ -589,6 +591,34 @@ launch_words() {  # DIR TOOL → PRE_WORDS POST_WORDS
     [ "${OPT_PATHS[i]}" = "$1" ] && [ "${OPT_TOOLS[i]}" = "$2" ] || continue
     if [ "${OPT_KINDS[i]}" = o ]; then PRE_WORDS+=("${OPT_WORDS[i]}"); else POST_WORDS+=("${OPT_WORDS[i]}"); fi
   done
+}
+
+# The app's words for the harness that let it use the chat's browser, one a line, as they go after "--".
+# Like OCL_EMBEDDED they are the app's word to this script, which the tool has no use for. A line that
+# could stand for something else, or for two words, is no word of the app's: then none of them is taken.
+browser_words() {  # → BROWSER_WORDS
+  local line
+  BROWSER_WORDS=()
+  if ((EMBEDDED)) && [ -n "${OSTAR_BROWSER_WORDS:-}" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      if [[ $line == *[[:cntrl:]]* ]]; then BROWSER_WORDS=(); break; fi
+      BROWSER_WORDS+=("$line")
+    done <<< "$OSTAR_BROWSER_WORDS"
+  fi
+  unset OSTAR_BROWSER_WORDS
+}
+
+# The app's BROWSER for the chat, which opens pages on this Mac beside it. The person's shell files ran after the
+# app set it, and may have set a BROWSER of their own: theirs is then where every other page goes.
+browser_opener() {
+  if ((EMBEDDED)) && [ -n "${OSTAR_BROWSER_OPENER:-}" ] && [[ $OSTAR_BROWSER_OPENER != *[[:space:][:cntrl:]]* ]]; then
+    if [ -n "${BROWSER:-}" ] && [ "$BROWSER" != "$OSTAR_BROWSER_OPENER" ] && [[ $BROWSER != */BrowserOpen/ostar-open.js ]]; then
+      export OSTAR_BROWSER_FALLBACK="$BROWSER"
+    fi
+    export BROWSER="$OSTAR_BROWSER_OPENER"
+  fi
+  unset OSTAR_BROWSER_OPENER
 }
 
 # What the launcher knows of a harness: its name, what follows "--" when oMLX starts it to go on with
@@ -1494,12 +1524,13 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     args=(launch "$TOOL" --model "$MODEL")
     ((${#PRE_WORDS[@]})) && args+=("${PRE_WORDS[@]}")
     # What follows "--" goes to the harness as it is: first the launcher's own words for going on
-    # with a conversation, then the folder's.
+    # with a conversation, then the app's for the browser, then the folder's.
     words=()
     case $mode in
       continue) read -r -a words <<< "$RUN_CONT" ;;
       resume)   if [ -n "$session" ]; then read -r -a words <<< "$RUN_OPEN"; words+=("$session"); else read -r -a words <<< "$RUN_RES"; fi ;;
     esac
+    ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
     ((${#words[@]})) && args+=(-- "${words[@]}")
     session=""  # Resuming again from the end-of-session menu opens the harness's own list.
@@ -1727,7 +1758,8 @@ resize_window() {
 # With OCL_EMBEDDED=1 in the environment the chat runs in the app's own window instead of Terminal:
 # nothing is resized or reopened, the script ends with the tool and with the tool's exit status, and
 # when nothing can be started it says why and ends with status 78 (a tool's own failure is never
-# mistaken for that), without waiting for a key.
+# mistaken for that), without waiting for a key. There OSTAR_BROWSER_WORDS, one word a line, tells the
+# harness of the chat's browser (see browser_words).
 check_native() {
   (( $# == 5 || $# == 6 )) || return 1
   case $2 in new|resume|continue) ;; *) return 1 ;; esac
@@ -1757,6 +1789,8 @@ main() {
       # The app's word to this script. The tool, and what the tool starts, has no use for it.
       if [ "${OCL_EMBEDDED:-}" = 1 ]; then EMBEDDED=1; unset OCL_EMBEDDED; fi ;;
   esac
+  browser_words
+  browser_opener
   if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
 
   # From here on every way out, signals included, puts the terminal back as it was.

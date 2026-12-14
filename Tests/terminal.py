@@ -868,6 +868,99 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     reopened = opened()
     print("PASS  The tool gets the same arguments, folder, environment, signals and terminal as in Terminal")
 
+    # The app tells a chat's harness of the chat's browser with words in OSTAR_BROWSER_WORDS, one a line.
+    # In the app's window they follow "--": after the launcher's own words for going on with a chat and
+    # before the folder's own. Each line arrives as one argument, whatever is in it, and the tool does not
+    # see the variable. The helper's variables reach it as they are.
+    odd = str(root / "Brskalnik 'č' \"q\" \\ $HOME 😀")
+    helper, socket = odd + "/Helpers/ostar-browser", odd + "/config/browser.sock"
+    def toml(text):   # what the app writes for Codex: JSON's escapes are TOML's for these characters
+        return json.dumps(text, ensure_ascii=False)
+    wiring = {
+        "claude": ["--mcp-config=" + odd + "/config/browser/claude-mcp.json"],
+        "codex": ["-c", "mcp_servers.ostar_browser.command=" + toml(helper),
+                  "-c", "mcp_servers.ostar_browser.args=[" + ",".join(map(toml, ["--mcp", "--socket", socket])) + "]",
+                  "-c", "mcp_servers.ostar_browser.tool_timeout_sec=210"],
+        "copilot": ["--additional-mcp-config", "@" + odd + "/config/browser/copilot-mcp.json"],
+        "pi": ["--skill", odd + "/Resources/BrowserSkill", "  padded  "],
+    }
+    options.write_text(json.dumps({**{f"{name}:{one}": "--verbose 'two words' ''" for name in wiring},
+                                   f"claude:{one}": "--cross-session --verbose 'two words' ''"}))
+    own = ["--verbose", "two words", ""]
+    going = {"claude": (["--continue"], ["--resume", session]), "codex": (["resume", "--last"], ["resume", session]),
+             "copilot": (["--continue"], ["--resume"]), "pi": (["--continue"], ["--resume"])}
+    def wired(mode, name, *more, words=None, inside=True, **variables):
+        if words is not None:
+            variables["OSTAR_BROWSER_WORDS"] = words
+        variables.update(OSTAR_BROWSER_SOCKET=socket, OSTAR_BROWSER_HELPER=helper, OCL_OMLX_CLI=str(root/"probe"))
+        if inside:
+            chat(mode, str(one), "Qwen4", *more, tool=name, **variables)
+            stop()
+            text = quiet()
+        else:
+            start("--native", mode, str(one), "Qwen4", name, *more, **variables)
+            text = wait_for("session ended")
+            press("\r")
+            stop()
+        found = json.loads((root/"probed").read_text())
+        (root/"probed").unlink()
+        environment = found["environment"]
+        assert "OSTAR_BROWSER_WORDS" not in environment and "OCL_EMBEDDED" not in environment, environment
+        assert "OSTAR_BROWSER_OPENER" not in environment, environment
+        assert environment["OSTAR_BROWSER_SOCKET"] == socket and environment["OSTAR_BROWSER_HELPER"] == helper, environment
+        last.clear()
+        last.update(environment)
+        return found["args"], text
+    last = {}
+    for name, words in wiring.items():
+        before = ["launch", name, "--model", "Qwen4"] + (["--cross-session"] if name == "claude" else []) + ["--"]
+        cont, res = going[name]
+        ids = res[1:]   # one chat by its id, for a harness that can be asked for one
+        for mode, more, lead in (("new", [], []), ("continue", [], cont), ("resume", ids, res)):
+            given, text = wired(mode, name, *more, words="\n".join(words))
+            assert given == before + lead + words + own, (name, mode, given)
+            assert "browser" not in text.lower() and "--verbose" in text, text   # the card names the folder's words, not these
+    print("PASS  In the app's window the browser's words reach Claude Code, Codex, Copilot and Pi after the launcher's own and before the folder's, word for word")
+    claude = wiring["claude"]
+    plain = ["launch", "claude", "--model", "Qwen4", "--cross-session", "--"]
+    assert wired("new", "claude")[0] == plain + own
+    assert wired("continue", "claude", words="")[0] == plain + ["--continue"] + own
+    assert wired("new", "claude", words="\n".join(claude), inside=False)[0] == plain + own
+    assert wired("continue", "claude", words="\n".join(claude), inside=False)[0] == plain + ["--continue"] + own
+    print("PASS  Without the variable, or in a chat Terminal runs, no word is added")
+    assert wired("new", "claude", words="\n\n" + "\n".join(claude) + "\n\n")[0] == plain + claude + own
+    for broken in ("--a\n--b\x1b[2J", "--a\r\n--b", "--a\t--b", "--a\n\x07"):
+        assert wired("new", "claude", words=broken)[0] == plain + own, broken
+    print("PASS  Empty lines are passed over, and a line with a control character in it takes every word away")
+    # The app's BROWSER for the chat. The person's shell files run after the app sets it, and may set their own:
+    # in the app's window the launcher puts the app's back, with theirs behind it as the fallback.
+    opener = str(root / "Resources/BrowserOpen/ostar-open.js")
+    assert " " not in opener, opener
+    wired("new", "claude", OSTAR_BROWSER_OPENER=opener, BROWSER="w3m")
+    assert last["BROWSER"] == opener and last["OSTAR_BROWSER_FALLBACK"] == "w3m", last
+    wired("new", "claude", OSTAR_BROWSER_OPENER=opener, BROWSER=opener, OSTAR_BROWSER_FALLBACK="open -a Firefox %s")
+    assert last["BROWSER"] == opener and last["OSTAR_BROWSER_FALLBACK"] == "open -a Firefox %s", last
+    wired("new", "claude", OSTAR_BROWSER_OPENER=opener, BROWSER="/Other/oStar.app/Contents/Resources/BrowserOpen/ostar-open.js")
+    assert last["BROWSER"] == opener and "OSTAR_BROWSER_FALLBACK" not in last, last
+    wired("new", "claude", OSTAR_BROWSER_OPENER=opener)
+    assert last["BROWSER"] == opener and "OSTAR_BROWSER_FALLBACK" not in last, last
+    wired("new", "claude", OSTAR_BROWSER_OPENER=opener + "\nx", BROWSER="w3m")
+    assert last["BROWSER"] == "w3m" and "OSTAR_BROWSER_FALLBACK" not in last, last
+    wired("new", "claude", OSTAR_BROWSER_OPENER=opener, BROWSER="w3m", inside=False)
+    assert last["BROWSER"] == "w3m" and "OSTAR_BROWSER_FALLBACK" not in last, last
+    print("PASS  In the app's window a BROWSER the shell files set gives way to the app's and becomes its fallback; in Terminal it stays")
+    options.unlink()
+    start(str(one), OCL_EMBEDDED="1", OSTAR_BROWSER_WORDS="\n".join(claude), OCL_OMLX_CLI=str(root/"probe"))
+    wait_for("session ended")
+    found = json.loads((root/"probed").read_text())
+    (root/"probed").unlink()
+    assert found["args"] == ["launch", "claude", "--model", "Qwen4"] and "OSTAR_BROWSER_WORDS" not in found["environment"], found["args"]
+    press("\r", "settings")
+    press("g")
+    stop()
+    reopened = opened()
+    print("PASS  The Terminal menu takes no word from the variable either, and does not pass it on")
+
     # The app starts the script through the user's login shell, which then becomes the script. A shell
     # that reads commands from a keyboard ignores TERM for itself, and a signal ignored at its start
     # is one that bash can never trap: the script must not begin that way. (The home folder here is
@@ -985,7 +1078,8 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     # model. It is the demo program itself, started as omlx-cli is, and Tests/demo.sh builds it the same way.
     demo = ROOT / "build/Demo"
     if not demo.exists() or demo.stat().st_mtime < (ROOT / "Tests/Demo.swift").stat().st_mtime:
-        cache = str(ROOT / "build/ModuleCache")
+        # The real path: a worktree may link the folder, and clang takes two spellings of one cache for two caches.
+        cache = os.path.realpath(ROOT / "build/ModuleCache")
         subprocess.run(["swiftc", "-swift-version", "6", "-O", "-module-cache-path", cache, "Tests/Demo.swift", "-o", str(demo)],
                        cwd=ROOT, env=dict(os.environ, CLANG_MODULE_CACHE_PATH=cache), check=True, timeout=600,
                        stdin=subprocess.DEVNULL)

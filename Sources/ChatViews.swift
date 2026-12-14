@@ -116,14 +116,27 @@ extension EnvironmentValues {
 }
 
 /// The detail area while an open chat is shown: its terminal, and under it whatever there is to say.
+/// Beside it, when it is open, the chat's browser.
 struct ChatDetail: View {
     let state: PickerState
     let chat: OpenChat
     @Environment(\.terminalStandIn) private var standIn
+    @Environment(\.browserHub) private var browsers
 
     var body: some View {
+        let hub = browsers ?? state.browsers
+        BrowserSplitView(open: hub.policy.enabled && hub.shown.contains(chat.id)) {
+            terminal
+        } pane: {
+            // A pane of its own for each chat: what one chat's page said is not shown beside another.
+            BrowserPane(state: state, chat: chat).id(chat.id)
+        }
+    }
+
+    /// The terminal and the bars under it. The browser's pane does not reach under them.
+    private var terminal: some View {
         let terminals = state.terminals
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if let standIn { standIn } else {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,
                              focusRequests: terminals.focusRequests)

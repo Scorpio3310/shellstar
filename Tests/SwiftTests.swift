@@ -481,6 +481,7 @@ struct Tests {
             state.path = kept.1
         }
         try renderMenuBar()
+        try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures")))
     }
 
     /// The item in the menu bar in each of its states, on a light and a dark bar, at six times its size.
@@ -529,6 +530,8 @@ struct Tests {
     }
 
     static func run(_ temp: URL) async throws {
+        // Tests/browser.sh runs the browser's checks alone.
+        if ProcessInfo.processInfo.environment["OCL_TEST_ONLY"] == "browser" { try await browser(temp); return }
         let store = Store(temp)
         // The checks below are about the hand-off to Terminal. A chat opens in the window unless
         // this setting says Terminal. `terminal(_:)` at the end has the checks for chats in the window.
@@ -1243,6 +1246,7 @@ struct Tests {
         try await histories(temp, catalog: result)
         try await application(temp, catalog: result)
         try await terminal(temp)
+        try await browser(temp)
     }
 
     // MARK: Which version a harness is, and its update
@@ -1331,9 +1335,9 @@ struct Tests {
         for name in ["claude", "codex", "hermes"] { try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path) }
         var setup = ChatSetup()
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.5.1"
+        setup.release = "0.6.0"
         setup.environment = ["HOME": home.path, "PATH": bin.path + ":/usr/bin:/bin", "OCL_EMBEDDED": "1", "TERM": "dumb", "TERM_PROGRAM": "Apple_Terminal"]
-        let surroundings = ChatEnvironment.make(setup.environment, version: "0.5.1")
+        let surroundings = ChatEnvironment.make(setup.environment, version: "0.6.0")
         func asking(_ program: String) -> [String] { [setup.shell.path] + setup.shell.arguments([program, "--version"]) }
         let read = [await Harness.version(asking("claude"), environment: surroundings), await Harness.version(asking("codex"), environment: surroundings),
                     await Harness.version(asking("hermes"), environment: surroundings), await Harness.version(asking("nosuchprogram"), environment: surroundings),
@@ -1591,7 +1595,7 @@ struct Tests {
         var setup = ChatSetup()
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.5.1"
+        setup.release = "0.6.0"
         setup.environment = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
         let running = Shared<String?>(nil), made = Shared<[WorktreePlan]>([]), answer = Shared<String?>(nil), gate = Shared<Bool>(true)
         var services = inert
@@ -2175,7 +2179,7 @@ struct Tests {
         var setup = ChatSetup()
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.5.1"
+        setup.release = "0.6.0"
         setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
         let asks = Shared<[String]>([]), places = Shared<[String?]>([])
         var services = inert
@@ -2471,7 +2475,7 @@ struct Tests {
         }
         var setup = ChatSetup()
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "0.5.1"
+        setup.release = "0.6.0"
         setup.environment = ["HOME": temp.path, "PATH": "/usr/bin:/bin", "OCL_EMBEDDED": "1", "TERM_PROGRAM": "Apple_Terminal", "OCL_KEEP": "kept"]
         var commands: [[String]] = []
         let window = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
@@ -5556,7 +5560,7 @@ extension Tests {
         check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
               && reasons.values.allSatisfy { $0.hasPrefix("A program running in oStar wants to ") && $0.hasSuffix(".") },
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
-        check(plist["CFBundleShortVersionString"] as? String == "0.5.1" && plist["CFBundleVersion"] as? String == "4", "This is version 0.5.1, build 4")
+        check(plist["CFBundleShortVersionString"] as? String == "0.6.0" && plist["CFBundleVersion"] as? String == "5", "This is version 0.6.0, build 5")
         check(plist["CFBundleName"] as? String == "oStar" && plist["CFBundleDisplayName"] as? String == "oStar"
               && plist["CFBundleIdentifier"] as? String == "io.github.scorpio3310.ostar" && plist["CFBundleIdentifier"] as? String != Formerly.domain,
               "The app is oStar, and to macOS another app than Claude oMLX was")

@@ -6,12 +6,36 @@ import SwiftTerm
 /// or a file that is shown, could read what was copied last and replace it with a command to paste.
 /// Here neither happens, as in Terminal. Copy and paste with the keyboard and the menu are untouched,
 /// and so is everything else, which goes on to the terminal as before.
+///
+/// It also lets the chat's browser see two things: a web link the person clicks, which `opensLink` may open
+/// beside the chat instead of in the person's browser, and the rows of the screen that changed, in which
+/// `printed` looks for a dev server's address.
 @MainActor
 final class TerminalGate: TerminalViewDelegate {
     private weak var view: LocalProcessTerminalView?
+    /// A link the person clicked in the terminal. True: it was opened here, and the terminal does nothing more.
+    var opensLink: ((URL) -> Bool)?
+    /// Lines of the screen that changed, from `start` to `end`, to look for addresses a program printed.
+    var printed: ((LocalProcessTerminalView, Int, Int) -> Void)?
+    /// Takes the terminal's place behind the gate in the checks, so that a link they let through opens nothing.
+    private weak var standIn: TerminalViewDelegate?
     /// The terminal as SwiftTerm's delegate, which is what it would be without this.
-    private var inner: TerminalViewDelegate? { view }
-    init(_ view: LocalProcessTerminalView) { self.view = view }
+    private var inner: TerminalViewDelegate? { standIn ?? view }
+    init(_ view: LocalProcessTerminalView, passingOn standIn: TerminalViewDelegate? = nil) {
+        self.view = view
+        self.standIn = standIn
+        // SwiftTerm tells its delegate which rows changed only when asked to.
+        view.notifyUpdateChanges = true
+    }
+
+    /// A link as the browser takes it: an http or https address with a host. Paths, `mailto:` and the rest stay
+    /// the terminal's to open.
+    nonisolated static func web(_ link: String) -> URL? {
+        let text = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf8.count <= 8192, let url = URL(string: text),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host(percentEncoded: true)?.isEmpty == false else { return nil }
+        return url
+    }
 
     func clipboardCopy(source: TerminalView, content: Data) {}
     func clipboardRead(source: TerminalView) -> Data? { nil }
@@ -26,10 +50,13 @@ final class TerminalGate: TerminalViewDelegate {
     func send(source: TerminalView, data: ArraySlice<UInt8>) { inner?.send(source: source, data: data) }
     func scrolled(source: TerminalView, position: Double) { inner?.scrolled(source: source, position: position) }
     func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        // The browser decides which links are its own: pages on this Mac, while it is on. The rest opens as before.
+        if let url = Self.web(request.link), opensLink?(url) == true { return }
         inner?.requestOpenLink(source: source, request: request)
     }
     @available(*, deprecated, message: "SwiftTerm still asks for it.")
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        if let url = Self.web(link), opensLink?(url) == true { return }
         inner?.requestOpenLink(source: source, link: link, params: params)
     }
     func bell(source: TerminalView) { inner?.bell(source: source) }
@@ -53,6 +80,7 @@ final class TerminalGate: TerminalViewDelegate {
     }
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) { inner?.iTermContent(source: source, content: content) }
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
+        if let view, source === view { printed?(view, startY, endY) }
         inner?.rangeChanged(source: source, startY: startY, endY: endY)
     }
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {

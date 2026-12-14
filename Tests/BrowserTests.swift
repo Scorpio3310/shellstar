@@ -1,0 +1,23 @@
+import Foundation
+
+// The built-in browser's checks. Each part of the browser has its own file of checks beside this one;
+// Tests/browser.sh runs only these.
+extension Tests {
+    static func browser(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("browser")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try await browserScripts(root)
+        try await browserEngine(root)
+        try await browserCursor(root)
+        try await browserPolicy(root)
+        try await browserHub(root)
+        try await browserControl(root)
+        try await browserHelper(root)
+        try await browserWiring(root)
+        try await browserPane(root)
+        try await browserPick(root)
+        try await browserViewport(root)
+        try await browserDevServers(root)
+        try await browserTogether(root)
+    }
+}

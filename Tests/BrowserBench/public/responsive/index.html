@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sizes · BenchBuy</title>
+    <link rel="icon" href="data:,">
+    <style>
+        /* Three layouts, phone first. --layout says which one shows, and the script reads it from here, so that
+           the words on the page always agree with the layout. */
+        :root {
+            --layout: phone;
+            color-scheme: light dark;
+            --bg: #f6f6f4;
+            --fg: #1d1d1f;
+            --muted: #6e6e73;
+            --card: #ffffff;
+            --line: #d8d8dc;
+            --accent: #0a66d8;
+            --phone: #b35400;
+            --tablet: #1f7a3a;
+            --desktop: #0a66d8;
+            font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+        }
+        @media (min-width: 600px) { :root { --layout: tablet; } }
+        @media (min-width: 1200px) { :root { --layout: desktop; } }
+        @media (prefers-color-scheme: dark) {
+            :root { --bg: #161618; --fg: #f2f2f4; --muted: #a1a1a6; --card: #222225; --line: #3a3a3f; --accent: #4c9bff; }
+        }
+
+        * { box-sizing: border-box; }
+        body { margin: 0; background: var(--bg); color: var(--fg); }
+        a { color: var(--accent); }
+        .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px;
+            background: var(--card); border-bottom: 1px solid var(--line); }
+        .brand { font-weight: 700; font-size: 1.15rem; color: var(--fg); text-decoration: none; }
+        .links a { color: var(--fg); text-decoration: none; }
+        .links a[aria-current="page"] { font-weight: 600; color: var(--accent); }
+        button { font: inherit; padding: 7px 16px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+        .menu { background: none; color: var(--fg); border: 1px solid var(--line); }
+        .menu-list { display: none; padding: 8px 16px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
+        .menu-list.open { display: grid; gap: 6px; }
+        .top-nav, .side, .extra { display: none; }
+
+        main { padding: 16px; min-width: 0; }
+        .badge { padding: 16px 20px; border-radius: 14px; background: var(--phone); color: #fff; }
+        .badge h1 { margin: 0; font-size: 1.6rem; }
+        .badge p { margin: 4px 0 0; }
+        .rules { color: var(--muted); }
+        .cards { list-style: none; padding: 0; margin: 16px 0 0; display: grid; grid-template-columns: 1fr; gap: 12px; }
+        .card { padding: 14px 16px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }
+        .card h2 { margin: 0 0 4px; font-size: 1.05rem; }
+        .card p { margin: 0; color: var(--muted); }
+        .panel { padding: 16px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }
+        .panel h2 { margin: 0 0 6px; font-size: 1.05rem; }
+
+        @media (min-width: 600px) {
+            .menu, .menu-list, .menu-list.open { display: none; }
+            .top-nav { display: flex; gap: 18px; }
+            main { padding: 24px; }
+            .badge { background: var(--tablet); }
+            .cards { grid-template-columns: repeat(2, 1fr); }
+        }
+        @media (min-width: 1200px) {
+            .top-nav { display: none; }
+            .frame { display: grid; grid-template-columns: 220px minmax(0, 1fr) 280px; align-items: start; }
+            .side { display: grid; gap: 8px; padding: 24px; border-right: 1px solid var(--line); min-height: 100vh; }
+            .extra { display: block; padding: 24px 24px 24px 0; }
+            .badge { background: var(--desktop); }
+            .cards { grid-template-columns: repeat(3, 1fr); }
+        }
+    </style>
+</head>
+<body>
+    <header class="bar">
+        <a class="brand" href="/">BenchBuy</a>
+        <nav class="links top-nav" aria-label="Sections">
+            <a href="/">Shop</a>
+            <a href="/products">Products</a>
+            <a href="/lab">Lab</a>
+            <a href="/responsive" aria-current="page">Sizes</a>
+        </nav>
+        <button type="button" class="menu" id="menu" aria-expanded="false" aria-controls="menu-list">Menu</button>
+    </header>
+    <nav class="links menu-list" id="menu-list" aria-label="Menu">
+        <a href="/">Shop</a>
+        <a href="/products">Products</a>
+        <a href="/lab">Lab</a>
+        <a href="/responsive" aria-current="page">Sizes</a>
+    </nav>
+    <div class="frame">
+        <nav class="links side" aria-label="Sections">
+            <a href="/">Shop</a>
+            <a href="/products">Products</a>
+            <a href="/lab">Lab</a>
+            <a href="/responsive" aria-current="page">Sizes</a>
+        </nav>
+        <main>
+            <section class="badge" aria-labelledby="layout">
+                <h1 id="layout">Phone layout</h1>
+                <p id="size">The page is laid out for a phone.</p>
+            </section>
+            <p class="rules">This page has three layouts. Phone: narrower than 600 pixels, with the links behind Menu and
+                one column. Tablet: 600 to 1199 pixels, with the links in the bar and two columns. Desktop: 1200 pixels
+                and wider, with the links in a sidebar, three columns and a Compare panel.</p>
+            <ul class="cards">
+                <li class="card"><h2><a href="/products/lamp">Desk Lamp</a></h2><p>An adjustable lamp with a warm white light.</p></li>
+                <li class="card"><h2><a href="/products/mug">Mug</a></h2><p>A stoneware mug that holds 350 ml.</p></li>
+                <li class="card"><h2><a href="/products/notebook">Notebook</a></h2><p>A5, dotted pages, lies flat when open.</p></li>
+                <li class="card"><h2><a href="/products/chair">Office Chair</a></h2><p>Lumbar support and armrests that fold away.</p></li>
+                <li class="card"><h2><a href="/products/plant">Desk Plant</a></h2><p>A small pothos in a ceramic pot.</p></li>
+                <li class="card"><h2><a href="/products/cable">USB-C Cable</a></h2><p>Two metres, braided, 100 W.</p></li>
+            </ul>
+        </main>
+        <aside class="extra" aria-labelledby="compare-title">
+            <section class="panel">
+                <h2 id="compare-title">Compare</h2>
+                <p>Only the desktop layout has room for this panel.</p>
+                <button type="button" id="compare">Compare All</button>
+                <p id="compared" role="status"></p>
+            </section>
+        </aside>
+    </div>
+    <script>
+        'use strict';
+        const names = { phone: 'Phone', tablet: 'Tablet', desktop: 'Desktop' };
+        const heading = document.getElementById('layout');
+        const size = document.getElementById('size');
+        const menu = document.getElementById('menu');
+        const list = document.getElementById('menu-list');
+        let reported = '';
+        let timer = 0;
+
+        // Tells the bench's server what happened here, for its log.
+        function report(name, detail = '') {
+            fetch('/__bench/event', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, detail }),
+                keepalive: true,
+            }).catch(() => {});
+        }
+        function layout() {
+            const value = getComputedStyle(document.documentElement).getPropertyValue('--layout').trim();
+            return names[value] ? value : 'phone';
+        }
+        // The heading and the title say the layout, so a snapshot's first line names it, and the line under the
+        // heading gives the size the media queries see.
+        function update() {
+            const which = layout();
+            const width = window.innerWidth;
+            const height = window.innerHeight;
+            heading.textContent = `${names[which]} layout`;
+            size.textContent = `The page is ${width} × ${height} CSS pixels.`;
+            document.title = `${names[which]} layout · BenchBuy`;
+            // One event once the size has settled, not one for every step of a drag.
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                const now = `${which} ${width}x${height}`;
+                if (now !== reported) {
+                    reported = now;
+                    report('layout', now);
+                }
+            }, 300);
+        }
+        menu.addEventListener('click', () => {
+            const open = menu.getAttribute('aria-expanded') !== 'true';
+            menu.setAttribute('aria-expanded', String(open));
+            list.classList.toggle('open', open);
+            report('menu', open ? 'open' : 'closed');
+        });
+        document.getElementById('compare').addEventListener('click', () => {
+            document.getElementById('compared').textContent = 'Compared all six: the Office Chair costs the most.';
+            report('compare', layout());
+        });
+        window.addEventListener('resize', update);
+        update();
+    </script>
+</body>
+</html>

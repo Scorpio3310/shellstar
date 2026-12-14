@@ -59,6 +59,8 @@ enum ChatEnvironment {
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "OCL_EMBEDDED",
+        // A chat gets the browser's values from this app's own browser, or none while it is off.
+        "OSTAR_BROWSER_SOCKET", "OSTAR_BROWSER_HELPER", "OSTAR_BROWSER_WORDS",
     ]
     static let foreignPrefixes = ["KITTY_", "WEZTERM_", "GHOSTTY_", "ALACRITTY_", "WARP_", "KONSOLE_"]
 
@@ -100,6 +102,8 @@ struct ChatSetup: Sendable {
     var environment = env
     /// What the chat is told the terminal's version is: the app's.
     var release = version
+    /// Where the built-in browser is, read as each chat starts: nil while it is off.
+    var browser: @Sendable () -> BrowserWiring.Setup? = { BrowserWiring.active }
 }
 
 /// Everything that is needed to start one chat, checked before anything runs.
@@ -123,7 +127,10 @@ struct ChatLaunch: Equatable, Sendable {
               Harness.named(tool).arguments(mode, session: session) != nil else { throw LauncherError.invalid }
         guard folder(path) else { throw LauncherError.missing }
         let command = [script, "--native", mode.rawValue, path, model, tool] + (session.map { [$0] } ?? [])
-        let values = ChatEnvironment.make(setup.environment, version: setup.release)
+        var values = ChatEnvironment.make(setup.environment, version: setup.release)
+        if let browser = setup.browser() {
+            values.merge(BrowserWiring.environment(tool: tool, setup: browser, base: values)) { $1 }
+        }
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
                           environment: ChatEnvironment.list(values), directory: path, start: home)

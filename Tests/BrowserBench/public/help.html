@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Help Center</title>
+    <link rel="icon" href="data:,">
+    <style>
+        :root { color-scheme: light dark; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+        body { margin: 12px 16px; }
+        h1 { font-size: 1rem; margin: 0 0 8px; }
+        .topics { display: flex; gap: 8px; flex-wrap: wrap; }
+        button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid #8884; background: none; color: inherit; cursor: pointer; }
+        button[aria-pressed="true"] { background: #0a66d8; border-color: #0a66d8; color: #fff; }
+        #answer { margin-top: 12px; min-height: 3em; }
+    </style>
+</head>
+<body>
+    <h1>Help Center</h1>
+    <p>Choose a topic.</p>
+    <div class="topics">
+        <button type="button" data-topic="shipping" aria-pressed="false">Shipping</button>
+        <button type="button" data-topic="returns" aria-pressed="false">Returns</button>
+        <button type="button" data-topic="payments" aria-pressed="false">Payments</button>
+    </div>
+    <div id="answer" aria-live="polite"></div>
+    <script>
+        'use strict';
+        // The answers are not in the page until a topic is chosen.
+        const answers = {
+            shipping: 'Standard shipping takes 5 working days. Express shipping takes 2 working days. An order to pick up in store is ready the next working day.',
+            returns: 'Return anything within 30 days, unused and in its box.',
+            payments: 'Cards and bank transfers. Nothing on this bench is ever charged.',
+        };
+        const buttons = document.querySelectorAll('[data-topic]');
+        for (const button of buttons) {
+            button.addEventListener('click', () => {
+                document.getElementById('answer').textContent = answers[button.dataset.topic];
+                for (const other of buttons) other.setAttribute('aria-pressed', String(other === button));
+                fetch('/__bench/event', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: 'help-topic', detail: button.dataset.topic }),
+                    keepalive: true,
+                }).catch(() => {});
+            });
+        }
+    </script>
+</body>
+</html>

@@ -28,6 +28,12 @@ terminal_kit
 target="arm64-apple-macosx$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)"
 swiftc -swift-version 6 -parse-as-library -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     "${TERMINAL_KIT[@]}" Sources/*.swift -o "$app/Contents/MacOS/Launcher"
+# ostar-browser is what a chat's harness runs to reach the browser beside the chat: an MCP server or a command.
+# It is the app's wire format and Foundation, nothing else, and it reads its version from the app's Info.plist.
+helper="$app/Contents/Helpers/ostar-browser"
+mkdir -p "$app/Contents/Helpers"
+swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+    Helper/*.swift Sources/BrowserProtocol.swift -o "$helper"
 cp Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
 # Every path is absolute. actool hands the work to a daemon that outlives it, and that daemon reads
@@ -45,6 +51,16 @@ for key in CFBundleIconFile CFBundleIconName; do
 done
 cp oStar.command "$resources/"
 chmod +x "$resources/oStar.command"
+# The skill teaches harnesses without MCP the helper's commands. Finder's files are not part of it.
+if [[ -d BrowserSkill ]]; then
+    cp -R BrowserSkill "$resources/BrowserSkill"
+    find "$resources/BrowserSkill" -name .DS_Store -delete
+fi
+# BROWSER in a chat: programs run the script to open a page, so it keeps its executable bit. Without extended
+# attributes, as a signature allows none of Finder's.
+cp -RX BrowserOpen "$resources/BrowserOpen"
+find "$resources/BrowserOpen" -name .DS_Store -delete
+chmod 755 "$resources/BrowserOpen/ostar-open.js"
 # The MIT licence asks that its notice travels with every copy. The app carries the text of the
 # SwiftTerm that was built, and THIRD-PARTY-NOTICES.md has to say the same.
 if grep -vxFf THIRD-PARTY-NOTICES.md "$TERMINAL_KIT_LICENSE" | grep -q .; then
@@ -61,8 +77,16 @@ cp "$TERMINAL_KIT_LICENSE" "$resources/Licenses/SwiftTerm.txt"
 stamp=(--timestamp=none)
 if [[ "${OCL_SIGN_TIMESTAMP:-}" == 1 ]]; then stamp=(--timestamp); fi
 plutil -lint Launcher.entitlements > /dev/null
+# Nested code is signed first: the app's signature records the helper's. The helper needs none of the app's
+# entitlements, and a name of its own keeps the two apart.
+identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Info.plist)
+codesign --force --sign "${OCL_SIGN_IDENTITY:--}" --options runtime "${stamp[@]}" --identifier "$identifier.ostar-browser" "$helper"
 codesign --force --sign "${OCL_SIGN_IDENTITY:--}" --options runtime "${stamp[@]}" --entitlements Launcher.entitlements "$app"
-codesign --verify --strict "$app"
+codesign --verify --strict "$helper"
+codesign --verify --deep --strict "$app"
+# Signed as it ships, the helper must still start and find the app around it.
+[[ "$("$helper" --version)" == "ostar-browser $version (protocol "* ]] \
+    || { echo "The helper in the app does not start or does not say version $version" >&2; exit 1; }
 dest="$PWD/build/oStar-$version.app"
 if [[ -e "$dest" ]]; then mv "$dest" "$work/previous.app"; fi
 mv "$app" "$dest" || { mv "$work/previous.app" "$dest"; exit 1; }

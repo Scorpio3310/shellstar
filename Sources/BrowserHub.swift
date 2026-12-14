@@ -1,0 +1,1564 @@
+import AppKit
+import WebKit
+import CryptoKit
+
+/// Who uses a chat's browser right now.
+enum BrowserOwner: String, Sendable {
+    /// The agent's commands run. The person can take over at any time.
+    case agent
+    /// The person took over. The agent's commands answer `userControl` until it is handed back.
+    case user
+}
+
+/// One command the agent ran, for the pane's step list.
+struct BrowserStep: Identifiable, Sendable, Equatable {
+    let id = UUID()
+    let time: Date
+    let command: BrowserCommand
+    /// `Clicked "Save"`, `Opened localhost:5173/cart`, `Blocked example.com`.
+    let summary: String
+    let ok: Bool
+}
+
+/// The browsers of the window's chats: one tab per chat, made the first time the agent or the person
+/// asks for it, in its project's website data store, and gone when the chat is closed.
+@MainActor @Observable final class BrowserHub {
+    private(set) var tabs: [UUID: BrowserTab] = [:]
+    /// The chats whose browser pane shows.
+    var shown: Set<UUID> = []
+    private(set) var owners: [UUID: BrowserOwner] = [:]
+    /// The latest steps per chat, newest last, a few dozen at most.
+    private(set) var steps: [UUID: [BrowserStep]] = [:]
+    /// A site the agent wants to open that the person has to allow first, per chat.
+    private(set) var approvals: [UUID: BrowserApproval] = [:]
+    /// What may be opened, and whether the browser is on at all. Loaded by `start`.
+    var policy = BrowserPolicy()
+    /// The chat that currently gets a URL, title or loading change: the pane reads `tabs` through this.
+    private(set) var revision = 0
+    /// Why the control socket could not start, when it could not. New chats are then not told of the browser.
+    private(set) var problem: String?
+    /// A page on this Mac that a chat's program started, offered in the pane because another page is open there.
+    var offers: [UUID: URL] = [:]
+    /// The chats whose pane waits for the person to point at an element, to tell the agent about it.
+    var picking: Set<UUID> = []
+    /// The port of the model server on this Mac that the harnesses talk to. Their own banners show its address
+    /// (Claude Code's "API Base URL"), and it is no page to open beside the chat. Nil when it is not known.
+    @ObservationIgnored var modelPort: () -> Int? = { nil }
+
+    /// False in the checks: every project then gets a store that keeps nothing on disk.
+    let persistent: Bool
+    init(persistent: Bool = true) { self.persistent = persistent }
+
+    /// What the hub works through for each tab: the engine and the page library. The checks hand in stand-ins.
+    @ObservationIgnored var makePage: @MainActor (BrowserTab) -> any Page = { TabPage($0) }
+    /// Decides in the checks what may be opened, in place of the policy's own rules.
+    @ObservationIgnored var judge: (@MainActor (URL, String) -> BrowserVerdict)?
+    /// How long a question about a site waits for the person. Then it counts as Don't Allow.
+    @ObservationIgnored var patience: Duration = .seconds(120)
+
+    @ObservationIgnored private var config: Store?
+    @ObservationIgnored private var helper: String?
+    @ObservationIgnored private var resources: String?
+    @ObservationIgnored private var chats: (@MainActor () -> [OpenChat])?
+    @ObservationIgnored private var control: BrowserControl?
+    @ObservationIgnored private var socket: URL?
+    /// A folder of the temporary directory made for the socket, when the configuration folder's path is too long for one.
+    @ObservationIgnored private var madeFolder: URL?
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var stores: [String: WKWebsiteDataStore] = [:]
+    /// What the hub works through for each chat's tab. The feature files beside this one use it too.
+    @ObservationIgnored var pages: [UUID: any Page] = [:]
+    /// The commands of each chat, the running one first. Each waits for the one before: one browser does one thing at a time.
+    @ObservationIgnored private var lanes: [UUID: [Lane]] = [:]
+    @ObservationIgnored private var waiters: [UUID: [CheckedContinuation<(BrowserApproval.Answer, Refusal.Reason), Never>]] = [:]
+    @ObservationIgnored private var expiry: [UUID: Task<Void, Never>] = [:]
+    /// A site allowed once, per chat: it stays allowed while the tab stays on it.
+    @ObservationIgnored private var visits: [UUID: String] = [:]
+    /// Navigations the person started from the address field, per chat, still on their way.
+    @ObservationIgnored private var personal: [UUID: Int] = [:]
+    @ObservationIgnored private var refusals: [UUID: [Refusal]] = [:]
+    @ObservationIgnored private var serial = 0
+    @ObservationIgnored private var consoles: [UUID: Console] = [:]
+    @ObservationIgnored private var known: [UUID: Known] = [:]
+
+    /// Commands that change the page or what is in it. They wait while the person has the browser.
+    static let changing: Set<BrowserCommand> = [.open, .back, .forward, .reload, .click, .fill, .type, .press, .select, .scroll, .eval, .resize]
+    static let mostSteps = 50
+    static let mostConsole = 500
+    /// A socket's path has to fit `sockaddr_un.sun_path` with its terminating zero.
+    nonisolated static let longestSocket = 103
+    /// Fields whose value keys cannot type, and the form the page library sets instead.
+    nonisolated static let keyless: [String: String] = [
+        "date": "a date such as 2026-12-14", "time": "a time such as 14:30", "datetime-local": "a date and time such as 2026-12-14T14:30",
+        "month": "a month such as 2026-12", "week": "a week such as 2026-W51", "color": "a colour such as #ff8800",
+        "range": "a number within the slider's range",
+    ]
+
+    // MARK: Starting and stopping
+
+    /// Loads the policy, starts the control socket in `store`'s folder and tells new chats where it is.
+    /// The chats are read again for every request. `helper` is the `ostar-browser` binary in the app.
+    func start(store: Store, helper: String?, resources: String?, chats: @escaping @MainActor () -> [OpenChat]) {
+        if started { stop() }
+        started = true
+        config = store
+        self.helper = helper
+        self.resources = resources
+        self.chats = chats
+        policy = BrowserPolicy.load(from: store)
+        problem = nil
+        do {
+            try Self.guarded(store.dir)
+            try Self.guarded(Self.files(in: store))
+            let path = try socketPath(for: store)
+            // The socket runs while the browser is off too, so that a chat started before gets a clear answer.
+            let control = BrowserControl(socket: path, chats: chats) { [weak self] request, chat in
+                guard let self else { return .failure(request.id, .off, "oStar's browser has stopped. Go on without it.") }
+                return await self.perform(request, for: chat)
+            }
+            try control.start()
+            self.control = control
+            socket = path
+        } catch {
+            problem = "The browser for agents could not start: \(error.localizedDescription)"
+        }
+        wire()
+    }
+    /// Stops the socket, closes every tab and tells new chats there is no browser.
+    func stop() {
+        control?.stop()
+        control = nil
+        if started { BrowserWiring.activate(nil) }
+        for id in Set(tabs.keys).union(approvals.keys) { close(id) }
+        for lane in lanes.values.joined() { lane.task.cancel() }
+        lanes = [:]
+        if let madeFolder { try? fm.removeItem(at: madeFolder) }
+        madeFolder = nil
+        socket = nil
+        chats = nil
+        started = false
+    }
+    /// The socket's path: in the configuration folder, or in a short folder of the temporary directory
+    /// when that path is too long for a socket.
+    private func socketPath(for store: Store) throws -> URL {
+        let path = Self.socket(in: store)
+        if Self.standard(path.deletingLastPathComponent().path) != Self.standard(store.dir.path) {
+            let folder = path.deletingLastPathComponent()
+            try Self.guarded(folder)
+            madeFolder = folder
+        }
+        return path
+    }
+    nonisolated static func socket(in store: Store) -> URL {
+        let standard = store.file(BrowserWire.socketName)
+        if standard.path.utf8.count <= longestSocket { return standard }
+        let digest = SHA256.hash(data: Data(store.dir.standardizedFileURL.path.utf8))
+        let tag = digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+        let short = FileManager.default.temporaryDirectory.appendingPathComponent("ostar-\(tag)", isDirectory: true)
+            .appendingPathComponent(BrowserWire.socketName)
+        if short.path.utf8.count <= longestSocket { return short }
+        return URL(fileURLWithPath: "/tmp/ostar-\(getuid())-\(tag)", isDirectory: true).appendingPathComponent(BrowserWire.socketName)
+    }
+    /// Where the harnesses' configuration files and the screenshots go.
+    nonisolated static func files(in store: Store) -> URL { store.file("browser") }
+    /// That folder for this hub, once it has started.
+    var filesFolder: URL? { config.map(Self.files(in:)) }
+    /// Makes a folder that only this user can enter, or makes an existing one so. One that belongs to someone else is refused.
+    nonisolated static func guarded(_ folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var info = stat()
+        guard lstat(folder.path, &info) == 0, info.st_mode & 0o170000 == 0o040000, info.st_uid == getuid() else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: folder.path])
+        }
+        if info.st_mode & 0o777 != 0o700 { chmod(folder.path, 0o700) }
+    }
+    /// New chats are told of the browser while it is on and its socket listens.
+    private func wire() {
+        guard started else { return }
+        guard policy.enabled, let config, let helper, control != nil, let socket else {
+            BrowserWiring.activate(nil)
+            return
+        }
+        BrowserWiring.activate(BrowserWiring.Setup(helper: helper, socket: socket.path, resources: resources ?? "",
+                                                   files: Self.files(in: config).path, unasked: policy.unasked,
+                                                   devServers: policy.devServers))
+    }
+
+    // MARK: Tabs
+
+    /// The chat's tab, made if it has none.
+    func tab(for chat: OpenChat) -> BrowserTab {
+        if let tab = tabs[chat.id] { return tab }
+        let id = chat.id, project = chat.folder
+        let tab = BrowserTab(chat: id, project: project, store: store(for: project))
+        tab.admit = { [weak self] url in await self?.admit(url, chat: id, project: project) ?? false }
+        tab.userActed = { [weak self] in self?.takeOver(id) }
+        // An offer goes once its server's page is open in the tab anyway.
+        tab.changed = { [weak self] in
+            self?.revision += 1
+            self?.withdraw(id)
+        }
+        tabs[id] = tab
+        pages[id] = makePage(tab)
+        return tab
+    }
+    /// Closes the chat's tab, if it has one, and forgets its steps.
+    func close(_ chat: UUID) {
+        for lane in lanes.removeValue(forKey: chat) ?? [] { lane.task.cancel() }
+        conclude(chat, .deny, .closed)
+        tabs.removeValue(forKey: chat)?.close()
+        pages[chat] = nil
+        steps[chat] = nil
+        owners[chat] = nil
+        shown.remove(chat)
+        offers[chat] = nil
+        picking.remove(chat)
+        visits[chat] = nil
+        personal[chat] = nil
+        refusals[chat] = nil
+        consoles[chat] = nil
+        known[chat] = nil
+    }
+    /// Tabs of chats that left the window without `close`, such as all of them when the window went.
+    private func prune() {
+        guard let chats else { return }
+        let alive = Set(chats().map(\.id))
+        for id in tabs.keys where !alive.contains(id) { close(id) }
+    }
+    func owner(of chat: UUID) -> BrowserOwner { owners[chat] ?? .agent }
+    func takeOver(_ chat: UUID) {
+        guard owner(of: chat) == .agent else { return }
+        owners[chat] = .user
+        // What the agent was changing stops: its keys must not mix with the person's. Reading goes on.
+        for lane in lanes[chat] ?? [] where Self.changing.contains(lane.command) { lane.task.cancel() }
+    }
+    func handBack(_ chat: UUID) { owners[chat] = nil }
+
+    /// The person typed an address into the pane. It opens without a question: the person chose it.
+    /// Returns why it did not open, in a sentence for the pane, or nil.
+    @discardableResult
+    func navigate(_ chat: OpenChat, to address: String) async -> String? {
+        prune()
+        _ = tab(for: chat)
+        guard let page = pages[chat.id] else { return "The browser is not ready." }
+        guard let url = Self.address(address, relativeTo: page.url) else { return "Type an address such as localhost:5173 or example.com." }
+        guard Self.openable(url) else { return "Only web pages and files can be opened here." }
+        personal[chat.id, default: 0] += 1
+        defer { personal[chat.id] = max(0, (personal[chat.id] ?? 1) - 1) }
+        do {
+            try await page.open(url, timeout: .seconds(30))
+            return nil
+        } catch {
+            return Self.reason(error)
+        }
+    }
+
+    /// The person's own step from the pane: an address they typed, Back, Forward or Reload. Like `navigate`, it
+    /// opens without a question, and so does wherever the page sends them on the way, such as a sign-in.
+    func steer(_ chat: OpenChat, _ step: @MainActor (BrowserTab) async throws -> Void) async throws {
+        prune()
+        let tab = tab(for: chat)
+        personal[chat.id, default: 0] += 1
+        defer { personal[chat.id] = max(0, (personal[chat.id] ?? 1) - 1) }
+        try await step(tab)
+    }
+
+    /// Saves a changed policy (Settings) and tells new chats whether there is a browser.
+    func update(_ policy: BrowserPolicy) {
+        self.policy = policy
+        if let config {
+            do { try policy.save(to: config) } catch { problem = "The browser's settings could not be saved: \(error.localizedDescription)" }
+        }
+        if !policy.enabled { for chat in Array(approvals.keys) { conclude(chat, .deny, .off) } }
+        wire()
+    }
+
+    // MARK: Approvals
+
+    /// The person's answer to an approval.
+    func decide(_ chat: UUID, _ answer: BrowserApproval.Answer) { conclude(chat, answer, .person) }
+
+    private func verdict(_ url: URL, _ project: String) -> BrowserVerdict {
+        judge?(url, project) ?? policy.verdict(for: url, project: project)
+    }
+    /// Asked by the tab before every main-frame navigation, the page's own ones too.
+    private func admit(_ url: URL, chat: UUID, project: String) async -> Bool {
+        // The person drives: what they open is their choice.
+        if owner(of: chat) == .user || personal[chat, default: 0] > 0 { return true }
+        let site = Self.site(url)
+        if Self.web(url), visits[chat] == site { return true }
+        switch verdict(url, project) {
+        case .allow:
+            if Self.web(url) { visits[chat] = nil }
+            return true
+        case .deny:
+            refuse(chat, url, .policy, project: project)
+            return false
+        case .ask:
+            let (answer, reason) = await ask(chat, url)
+            switch answer {
+            case .once: visits[chat] = site; return true
+            case .always: return true
+            case .deny: refuse(chat, url, reason, project: project); return false
+            }
+        }
+    }
+    /// Shows the question in the chat's pane and waits for the answer. A question about another site takes
+    /// the place of one that is still open, which then counts as Don't Allow.
+    private func ask(_ chat: UUID, _ url: URL) async -> (BrowserApproval.Answer, Refusal.Reason) {
+        let site = Self.site(url)
+        if let open = approvals[chat], open.site != site { conclude(chat, .deny, .superseded) }
+        if approvals[chat] == nil {
+            let approval = BrowserApproval(url: url, site: site)
+            approvals[chat] = approval
+            shown.insert(chat)
+            let patience = patience
+            expiry[chat] = Task { [weak self] in
+                try? await Task.sleep(for: patience)
+                guard !Task.isCancelled, let self, self.approvals[chat]?.id == approval.id else { return }
+                self.conclude(chat, .deny, .unanswered)
+            }
+        }
+        return await withCheckedContinuation { waiters[chat, default: []].append($0) }
+    }
+    private func conclude(_ chat: UUID, _ answer: BrowserApproval.Answer, _ reason: Refusal.Reason) {
+        expiry.removeValue(forKey: chat)?.cancel()
+        guard let approval = approvals.removeValue(forKey: chat) else { return }
+        if answer == .always, let project = tabs[chat]?.project {
+            var next = policy
+            next.allow(approval.url, project: project)
+            update(next)
+        }
+        for waiter in waiters.removeValue(forKey: chat) ?? [] { waiter.resume(returning: (answer, reason)) }
+    }
+    /// The agent's own `open`: a site that has to be asked about is asked about before the tab navigates,
+    /// so that the person's time to answer does not count against the page's time to load.
+    private func clear(_ url: URL, _ chat: OpenChat, _ say: Speech) async throws {
+        let id = chat.id
+        let site = Self.site(url)
+        if Self.web(url), visits[id] == site { return }
+        switch verdict(url, chat.folder) {
+        case .allow: return
+        case .deny:
+            throw Stop(.blocked, refuse(id, url, .policy, project: chat.folder).words(say, own: true), logged: true)
+        case .ask:
+            let (answer, reason) = await ask(id, url)
+            switch answer {
+            // Always too: what the tab asks next is answered here, whatever the policy makes of the site meanwhile.
+            case .once, .always: visits[id] = site
+            case .deny: throw Stop(.blocked, refuse(id, url, reason, project: chat.folder).words(say, own: true), logged: true)
+            }
+        }
+    }
+    @discardableResult
+    private func refuse(_ chat: UUID, _ url: URL, _ reason: Refusal.Reason, project: String) -> Refusal {
+        serial += 1
+        let refusal = Refusal(serial: serial, url: url, site: Self.web(url) ? Self.site(url) : Self.display(url), reason: reason,
+                              project: project, patience: patience)
+        // A closed chat keeps nothing.
+        guard reason != .closed else { return refusal }
+        var list = refusals[chat] ?? []
+        list.append(refusal)
+        refusals[chat] = Array(list.suffix(10))
+        if ![.closed, .off].contains(reason) { step(chat, .open, "Blocked \(Self.clip(refusal.site, 60))", ok: false) }
+        return refusal
+    }
+
+    // MARK: Commands
+
+    /// Runs one command for a chat, and says in words what happened. Never throws: every failure is a reply.
+    func perform(_ request: BrowserRequest, for chat: OpenChat) async -> BrowserReply {
+        guard request.version == BrowserWire.version else {
+            return .failure(request.id, .version,
+                            "This ostar-browser speaks version \(request.version) of the browser protocol and oStar speaks version "
+                            + "\(BrowserWire.version). Start the chat again from oStar's window, so that it uses the helper that comes with this oStar.")
+        }
+        prune()
+        // Questions about the browser itself never wait for a command that runs, such as a site the person is asked about.
+        if request.command == .status || request.command == .show { return await run(request, chat) }
+        let previous = lanes[chat.id]?.last?.task, arrived = ContinuousClock.now
+        let work = Task { @MainActor [weak self] () -> BrowserReply in
+            _ = await previous?.value
+            guard let self else { return .failure(request.id, .off, "oStar's browser has stopped. Go on without it.") }
+            return await self.run(request, chat, since: arrived)
+        }
+        lanes[chat.id, default: []].append(Lane(task: work, command: request.command))
+        let reply = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        lanes[chat.id]?.removeAll { $0.task == work }
+        if lanes[chat.id]?.isEmpty == true { lanes[chat.id] = nil }
+        return reply
+    }
+    /// `since`: when the request came, before it waited in the chat's lane.
+    private func run(_ request: BrowserRequest, _ chat: OpenChat, since: ContinuousClock.Instant = .now) async -> BrowserReply {
+        let say = Speech(request.client)
+        guard policy.enabled else { return .failure(request.id, .off, say.off) }
+        // A program opening its page while the person has the browser is not the agent: the dev-server part decides.
+        // Only `open`: any other command is the agent's, whatever client it says it comes from.
+        let opener = request.command == .open && request.client == BrowserWire.openerClient
+        if Self.changing.contains(request.command), owner(of: chat.id) == .user, !opener {
+            return .failure(request.id, .userControl, say.userControl)
+        }
+        if Task.isCancelled { return .failure(request.id, .failed, "The command was stopped before it began. Try it again.") }
+        let page = pages[chat.id]
+        do {
+            let outcome = try await execute(request, chat, say, since: since)
+            // The person took over while it ran: it may not have done all it was asked.
+            if Task.isCancelled, Self.changing.contains(request.command), owner(of: chat.id) == .user {
+                return .failure(request.id, .userControl, say.takenDuring)
+            }
+            if let summary = outcome.step, isOpen(chat.id, page ?? pages[chat.id]) { step(chat.id, request.command, summary, ok: true) }
+            return .success(request.id, outcome.text, image: outcome.image)
+        } catch {
+            if owner(of: chat.id) == .user, error is CancellationError || Task.isCancelled {
+                return .failure(request.id, .userControl, say.takenDuring)
+            }
+            let (failure, text) = explain(error, request, say)
+            // A program's own `open` that did not happen is not the agent's step: the helper hands it on.
+            let logged = (error as? Stop)?.logged ?? false || opener
+            if !logged, isOpen(chat.id, page ?? pages[chat.id]), let summary = attempt(request, chat.id) {
+                step(chat.id, request.command, summary, ok: false)
+            }
+            return .failure(request.id, failure, text)
+        }
+    }
+    private func isOpen(_ chat: UUID, _ page: (any Page)?) -> Bool {
+        guard let page, let now = pages[chat] else { return false }
+        return now === page
+    }
+    private func execute(_ request: BrowserRequest, _ chat: OpenChat, _ say: Speech, since: ContinuousClock.Instant) async throws -> Outcome {
+        let arguments = request.arguments
+        switch request.command {
+        case .status: return status(chat, say)
+        case .show:
+            _ = tab(for: chat)
+            shown.insert(chat.id)
+            return Outcome("The browser shows beside the chat now. The person can watch, and take it over.")
+        // A program in the chat opening its page, as it would open a web browser: not the agent's step.
+        case .open where request.client == BrowserWire.openerClient: return try await openForProgram(arguments, chat, say, since: since)
+        case .open: return try await openPage(arguments, chat, say)
+        // Before a page too: the agent may choose the size first.
+        case .resize: return try await resize(arguments, chat, say)
+        case .wait where arguments.text == nil && arguments.element == nil && arguments.url == nil:
+            return try await pause(arguments)
+        default: break
+        }
+        guard let page = pages[chat.id], page.url != nil else { throw Stop(.failed, say.noPage) }
+        switch request.command {
+        case .back, .forward, .reload: return try await history(request.command, arguments, chat, page, say)
+        case .snapshot: return try await snapshot(arguments, chat, page, say)
+        case .find: return try await look(arguments, chat, page, say)
+        case .click: return try await click(arguments, chat, page, say)
+        case .fill: return try await fill(arguments, chat, page, say)
+        case .type: return try await typeText(arguments, chat, page, say)
+        case .press: return try await press(arguments, chat, page, say)
+        case .select: return try await choose(arguments, chat, page, say)
+        case .scroll: return try await scroll(arguments, chat, page, say)
+        case .wait: return try await waitFor(arguments, chat, page, say)
+        case .text: return try await readText(arguments, page, say)
+        case .console: return readConsole(chat.id, page)
+        case .screenshot: return try await screenshot(arguments, page)
+        case .eval: return try await runScript(arguments, chat, page, say)
+        case .status, .show, .open, .resize: throw Stop(.failed, "That command was handled already.")
+        }
+    }
+
+    private func status(_ chat: OpenChat, _ say: Speech) -> Outcome {
+        var lines: [String] = []
+        if let page = pages[chat.id], let url = page.url {
+            lines.append(BrowserPolicy.untrusted(Self.pageLine(title: page.title, url: url), source: Self.display(url)))
+            if page.loading { lines.append("It is still loading.") }
+        } else {
+            lines.append("No page is open yet. Open one with \(say.tool(.open)), for example the project's dev server.")
+        }
+        lines.append(owner(of: chat.id) == .user
+                     ? "The person has the browser now: wait until they hand it back, or ask them in the chat."
+                     : "You have the browser. The person can watch, and take it over.")
+        if let line = viewportLine(chat) { lines.append(line) }
+        lines.append(shown.contains(chat.id) ? "The browser shows beside the chat." : "The browser is hidden: \(say.tool(.show)) shows it to the person.")
+        if let approval = approvals[chat.id] { lines.append("Waiting for the person to allow \(approval.site).") }
+        return Outcome(lines.joined(separator: "\n"))
+    }
+
+    private func openPage(_ arguments: BrowserArguments, _ chat: OpenChat, _ say: Speech) async throws -> Outcome {
+        guard let raw = arguments.url?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            throw Stop(.badRequest, "\(say.tool(.open)) needs a url, for example http://localhost:5173.")
+        }
+        guard let url = Self.address(raw, relativeTo: pages[chat.id]?.url) else {
+            throw Stop(.badRequest, "\"\(Self.clip(Self.line(raw), 80))\" is not an address the browser can open. Give one like http://localhost:5173 or https://example.com.")
+        }
+        let fresh = tabs[chat.id] == nil
+        _ = tab(for: chat)
+        guard let page = pages[chat.id] else { throw Stop(.failed, "The browser is not ready. Try again in a moment.") }
+        // The person sees the agent's browser from its first page on.
+        if fresh { shown.insert(chat.id) }
+        try await clear(url, chat, say)
+        let mark = mark(chat.id, page)
+        let limit = Self.seconds(arguments.timeout, standard: 20, ceiling: 60)
+        do {
+            try await page.open(url, timeout: .seconds(limit))
+        } catch {
+            if let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: url, say) }
+            throw Self.opening(error, url, seconds: limit, say)
+        }
+        // Once a page has come, a site it went on to that was refused is the page's doing, and `finish` says so.
+        if page.generation == mark.generation, let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: url, say) }
+        let text = await finish(chat.id, page, mark, settle: nil, done: "Opened \(Self.display(url)).", showing: true, say: say,
+                                next: "Take a snapshot to see what is on it.")
+        return Outcome(text, step: "Opened \(Self.clip(Self.display(page.url ?? url), 80))")
+    }
+    private func history(_ command: BrowserCommand, _ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page,
+                         _ say: Speech) async throws -> Outcome {
+        let mark = mark(chat.id, page)
+        let limit = Self.seconds(arguments.timeout, standard: command == .reload ? 20 : 10, ceiling: 60)
+        do {
+            switch command {
+            case .back: try await page.back(timeout: .seconds(limit))
+            case .forward: try await page.forward(timeout: .seconds(limit))
+            default: try await page.reload(timeout: .seconds(limit))
+            }
+        } catch {
+            if let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: nil, say) }
+            throw error
+        }
+        if page.generation == mark.generation, let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: nil, say) }
+        let moved = page.generation != mark.generation || page.url != mark.url
+        let (done, summary): (String, String) = switch command {
+        case .back: (moved ? "Went back." : "Nothing changed: there is no earlier page to go back to.", "Went back")
+        case .forward: (moved ? "Went forward." : "Nothing changed: there is no later page to go forward to.", "Went forward")
+        default: ("Reloaded the page.", "Reloaded")
+        }
+        let text = await finish(chat.id, page, mark, settle: nil, done: done, showing: moved, say: say,
+                                next: moved ? "Take a snapshot to see what is on it." : nil)
+        return Outcome(text, step: summary)
+    }
+
+    private func snapshot(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        let scope = try Self.ref(arguments.scope, say)
+        let limit = Self.clamp(arguments.amount, standard: 200, 1 ... 1000)
+        let snapshot = try await page.snapshot(scope: scope, all: arguments.all ?? false, limit: limit)
+        remember(chat.id, page, snapshot.elements)
+        var text = BrowserPolicy.untrusted(snapshot.render(), source: Self.display(page.url))
+        if snapshot.elements.isEmpty {
+            text += "\nNo controls were found\(scope == nil ? "" : " in \(scope!)"). Read the page with \(say.tool(.text)), or wait for it to load with \(say.tool(.wait))."
+        }
+        return Outcome(text, step: scope.map { "Read the controls in \($0)" } ?? "Read the page's controls")
+    }
+    private func look(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        let role = Self.word(arguments.role), name = Self.word(arguments.name), text = Self.word(arguments.text)
+        guard role != nil || name != nil || text != nil else {
+            throw Stop(.badRequest, "Say what to find: a role (button, link, textbox…), a name, or a text, for example role button and name Save.")
+        }
+        let limit = Self.clamp(arguments.amount, standard: 20, 1 ... 200)
+        let found = try await page.find(role: role, name: name, text: text, limit: limit)
+        let what = Self.sought(role: role, name: name, text: text)
+        guard !found.isEmpty else {
+            throw Stop(.noElement, "Nothing on the page matches \(what). Take a snapshot to see what is there, or wait for it with \(say.tool(.wait)).")
+        }
+        remember(chat.id, page, found)
+        let lines = PageSnapshot(url: page.url?.absoluteString ?? "", title: page.title, elements: found).render()
+        return Outcome(BrowserPolicy.untrusted(lines, source: Self.display(page.url)), step: "Looked for \(Self.clip(what, 60))")
+    }
+
+    private func click(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        let mark = mark(chat.id, page)
+        if let ref = try Self.ref(arguments.ref, say) {
+            let target = try await page.target(ref)
+            try await obstacle(target, ref, chat.id, page, say, acting: "clicked")
+            let element = recalled(chat.id, page, ref)
+            await page.click(at: CGPoint(x: target.x, y: target.y))
+            let text = await finish(chat.id, page, mark, settle: Self.long, done: "Clicked \(ref).",
+                                    facts: element.map { ["Clicked: " + Self.describe($0)] } ?? [], say: say)
+            return Outcome(text, step: "Clicked " + Self.called(element, ref))
+        }
+        guard let x = arguments.x, let y = arguments.y else {
+            throw Stop(.badRequest, "Say what to click: a ref from the latest snapshot (like e3), or x and y.")
+        }
+        guard x.isFinite, y.isFinite, x >= 0, y >= 0, x < 100_000, y < 100_000 else {
+            throw Stop(.badRequest, "x and y are a point in the page's visible part, in CSS pixels from its top left, such as 120 and 340.")
+        }
+        let size = page.viewport
+        if size.width > 0, size.height > 0, x > size.width || y > size.height {
+            throw Stop(.badRequest, "\(Self.number(x)), \(Self.number(y)) is outside the visible part of the page, which is \(Self.number(size.width))×\(Self.number(size.height)). Scroll first, or click by ref.")
+        }
+        await page.click(at: CGPoint(x: x, y: y))
+        let point = "\(Self.number(x)), \(Self.number(y))"
+        let text = await finish(chat.id, page, mark, settle: Self.long, done: "Clicked at \(point).", say: say)
+        return Outcome(text, step: "Clicked at \(point)")
+    }
+    /// Why an element cannot be acted on as a person would, or nothing.
+    private func obstacle(_ target: PageTarget, _ ref: String, _ chat: UUID, _ page: any Page, _ say: Speech, acting: String,
+                          covering: Bool = true) async throws {
+        guard target.visible else {
+            throw Stop(.failed, "\(ref) is on the page but not visible, so it cannot be \(acting). It may be in a closed menu, tab or dialog: open that first, then take a new snapshot.")
+        }
+        guard target.enabled else {
+            throw Stop(.failed, "\(ref) is disabled. The page may want something else first, such as a required field: take a new snapshot to see.")
+        }
+        guard covering, target.covered else { return }
+        var text = "\(ref) is covered by something else, so a click would land on that instead."
+        if let top = await probe(page, at: CGPoint(x: target.x, y: target.y)) {
+            text += "\n" + BrowserPolicy.untrusted("On top of it: " + top.description, source: Self.display(page.url))
+        }
+        text += "\nClose what is in the way first (a dialog often closes with Escape or its close button), then take a new snapshot."
+        throw Stop(.failed, text)
+    }
+
+    private func fill(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        guard let ref = try Self.ref(arguments.ref, say) else {
+            throw Stop(.badRequest, "\(say.tool(.fill)) needs the ref of a field from the latest snapshot (like e4) and the text to put in it.")
+        }
+        guard let text = arguments.text else {
+            throw Stop(.badRequest, "\(say.tool(.fill)) needs the text to put in \(ref). Give an empty text to clear the field.")
+        }
+        let mark = mark(chat.id, page)
+        let target = try await page.target(ref)
+        try await obstacle(target, ref, chat.id, page, say, acting: "filled", covering: false)
+        let point = CGPoint(x: target.x, y: target.y)
+        let element = recalled(chat.id, page, ref)
+        var kind = ""
+        if target.tag.lowercased() == "input" { kind = await probe(page, at: point)?.type ?? "" }
+        switch kind {
+        case "file":
+            throw Stop(.failed, "\(ref) chooses a file, and the browser cannot upload files. Ask the person to choose it: they can take over the browser.")
+        case "checkbox", "radio":
+            throw Stop(.failed, "\(ref) is a \(kind), not a text field. Click it with \(say.tool(.click)) to change it.")
+        case "submit", "button", "reset", "image":
+            throw Stop(.failed, "\(ref) is a button, not a text field. Click it with \(say.tool(.click)), or fill a textbox from the snapshot.")
+        case _ where Self.keyless[kind] != nil:
+            return try await setting(kind, ref, text, point, chat.id, page, mark, element, say)
+        default: break
+        }
+        if target.tag.lowercased() == "select" {
+            throw Stop(.failed, "\(ref) is a select. Choose one of its options with \(say.tool(.select)).")
+        }
+        guard target.editable else {
+            if element?.states.contains("readonly") == true { throw Stop(.failed, "\(ref) is read-only: the page does not let it be changed.") }
+            throw Stop(.failed, "\(ref) is not a field that takes text. Pick a textbox or another field from the snapshot.")
+        }
+        try await obstacle(target, ref, chat.id, page, say, acting: "filled")
+        let tag = target.tag.lowercased()
+        // A one-line field keeps no line breaks, and typing one would press Enter, which may send the form.
+        let wanted = tag == "input" ? text.filter { !$0.isNewline } : text
+        await page.click(at: point)
+        try await page.press("Meta+a")
+        if wanted.isEmpty { try await page.press("Backspace") } else { await page.type(wanted) }
+        // Only a text field has a value to compare. An editable element of another kind holds markup.
+        var now: String?
+        if ["input", "textarea"].contains(tag) { now = await value(of: ref, page) }
+        if let current = now, !Self.masked(current), current != wanted {
+            // Keys did not get there, or not all of them: the page library sets it the way the page's framework notices.
+            try? await page.setValue(ref, text: wanted)
+            now = await value(of: ref, page)
+        }
+        let done: String
+        var facts: [String] = []
+        switch now {
+        case let current? where Self.masked(current) && !wanted.isEmpty: done = "Filled \(ref). It is a password field, so its text is not shown."
+        case let current? where current == wanted: done = wanted.isEmpty ? "Cleared \(ref)." : "Filled \(ref) with \(Self.quoted(wanted))."
+        case let current?:
+            done = "Filled \(ref), but the field now holds something else. The page may change or limit what it takes: check that it is what you want."
+            facts.append("Value now: " + Self.quoted(current, 200))
+        case nil: done = wanted.isEmpty ? "Cleared \(ref)." : "Filled \(ref)."
+        }
+        let reply = await finish(chat.id, page, mark, settle: Self.short, done: done, facts: facts, say: say)
+        return Outcome(reply, step: (wanted.isEmpty ? "Cleared " : "Filled ") + Self.called(element, ref))
+    }
+    /// A field keys cannot fill, such as a date: the page library sets its value instead.
+    private func setting(_ kind: String, _ ref: String, _ text: String, _ point: CGPoint, _ chat: UUID, _ page: any Page, _ mark: Mark,
+                         _ element: PageElement?, _ say: Speech) async throws -> Outcome {
+        await page.point(at: point)
+        try await page.setValue(ref, text: text)
+        let now = await value(of: ref, page)
+        let form = Self.keyless[kind] ?? "the form the field wants"
+        if let now, now.isEmpty, !text.isEmpty {
+            throw Stop(.failed, "\(ref) is a \(kind) field and did not take \(Self.quoted(text)). Give it as \(form).")
+        }
+        var facts: [String] = []
+        let done: String
+        if let now, now.lowercased() != text.lowercased() {
+            done = "Set \(ref), a \(kind) field. It now holds something else than was given."
+            facts.append("Value now: " + Self.quoted(now, 200))
+        } else {
+            done = text.isEmpty ? "Cleared \(ref), a \(kind) field." : "Set \(ref), a \(kind) field, to \(Self.quoted(text))."
+        }
+        let reply = await finish(chat, page, mark, settle: Self.short, done: done, facts: facts, say: say)
+        return Outcome(reply, step: "Filled " + Self.called(element, ref))
+    }
+    /// The value a field holds now: the focused element's, else what a snapshot of it says.
+    private func value(of ref: String, _ page: any Page) async -> String? {
+        if let focused = try? await page.focused(), focused.ref == ref { return focused.value ?? "" }
+        if let part = try? await page.snapshot(scope: ref, all: false, limit: 5), let element = part.elements.first(where: { $0.ref == ref }) {
+            return element.value ?? ""
+        }
+        return nil
+    }
+
+    private func typeText(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        guard let text = arguments.text, !text.isEmpty else {
+            throw Stop(.badRequest, "\(say.tool(.type)) needs the text to type. To press a single key such as Enter, use \(say.tool(.press)).")
+        }
+        let mark = mark(chat.id, page)
+        var place = ""
+        var element: PageElement?
+        if let ref = try Self.ref(arguments.ref, say) {
+            let target = try await page.target(ref)
+            try await obstacle(target, ref, chat.id, page, say, acting: "typed into")
+            element = recalled(chat.id, page, ref)
+            await page.click(at: CGPoint(x: target.x, y: target.y))
+            place = " into \(ref)"
+        }
+        var before: PageElement?
+        if place.isEmpty { before = try? await page.focused() }
+        await page.type(text)
+        var facts: [String] = []
+        var warning: String?
+        if let focused = try? await page.focused() {
+            facts.append("Focus: " + Self.describe(focused))
+        } else if place.isEmpty, before == nil {
+            warning = "Nothing on the page had the focus, so the keys may have gone nowhere. Click a field first, or use \(say.tool(.fill))."
+        }
+        let count = text.count == 1 ? "1 character" : "\(text.count) characters"
+        var reply = await finish(chat.id, page, mark, settle: Self.short, done: "Typed \(count)\(place).", facts: facts, say: say)
+        if let warning { reply += "\n" + warning }
+        return Outcome(reply, step: "Typed \(count)" + (element.map { " into " + Self.called($0, $0.ref) } ?? ""))
+    }
+    private func press(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        guard let key = Self.word(arguments.key), key.count <= 40, printable(key) else {
+            throw Stop(.badRequest, "\(say.tool(.press)) needs a key such as Enter, Tab, Escape or ArrowDown, or a combination such as Meta+a or Shift+Tab.")
+        }
+        let mark = mark(chat.id, page)
+        do {
+            try await page.press(key)
+        } catch BrowserError.unsupported {
+            throw Stop(.badRequest, "The browser does not know the key \(Self.quoted(key)). Use names such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown or F5, and combinations such as Meta+a or Shift+Tab.")
+        }
+        let text = await finish(chat.id, page, mark, settle: Self.long, done: "Pressed \(key).", say: say)
+        return Outcome(text, step: "Pressed \(key)")
+    }
+    private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        guard let ref = try Self.ref(arguments.ref, say), let value = arguments.value, !value.isEmpty else {
+            throw Stop(.badRequest, "\(say.tool(.select)) needs the ref of a select from the latest snapshot and the value or label of the option to choose.")
+        }
+        let mark = mark(chat.id, page)
+        let target = try await page.target(ref)
+        guard target.enabled else {
+            throw Stop(.failed, "\(ref) is disabled. The page may want something else first: take a new snapshot to see.")
+        }
+        guard target.tag.lowercased() == "select" else {
+            throw Stop(.failed, "\(ref) is not a select element. If it is a list that opens, click it, take a snapshot, then click the option you want.")
+        }
+        await page.point(at: CGPoint(x: target.x, y: target.y))
+        let label: String
+        do {
+            label = try await page.select(ref, value: value)
+        } catch BrowserError.noElement {
+            throw Stop(.noElement, "\(ref) has no option with the value or label \(Self.quoted(value)). See its options with \(say.tool(.text)) and scope \(ref).")
+        }
+        let element = recalled(chat.id, page, ref)
+        let same = label.lowercased() == value.lowercased()
+        let text = await finish(chat.id, page, mark, settle: Self.long, done: same ? "Chose \(Self.quoted(value)) in \(ref)." : "Chose an option in \(ref).",
+                                facts: same ? [] : ["Chosen: " + Self.quoted(label, 120)], say: say)
+        return Outcome(text, step: "Chose \(Self.quoted(Self.clip(label, 40)))" + (element.map { " in " + Self.called($0, $0.ref) } ?? ""))
+    }
+    private func scroll(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        let mark = mark(chat.id, page)
+        if let ref = try Self.ref(arguments.ref, say) {
+            let target = try await page.target(ref)
+            guard target.visible else {
+                throw Stop(.failed, "\(ref) is on the page but not visible, so it cannot be scrolled to. It may be in a closed menu, tab or dialog.")
+            }
+            let element = recalled(chat.id, page, ref)
+            await page.point(at: CGPoint(x: target.x, y: target.y))
+            let text = await finish(chat.id, page, mark, settle: Self.short, done: "Scrolled \(ref) into view.", say: say)
+            return Outcome(text, step: "Scrolled to " + Self.called(element, ref))
+        }
+        let direction = Self.word(arguments.direction)?.lowercased() ?? "down"
+        guard ["up", "down", "left", "right"].contains(direction) else {
+            throw Stop(.badRequest, "direction is up, down, left or right. To bring an element into view, give its ref instead.")
+        }
+        let screens = Self.clamp(arguments.amount, standard: 1, 1 ... 20)
+        let size = page.viewport
+        let along = (direction == "up" || direction == "down" ? size.height : size.width) * 0.85 * Double(screens)
+        let delta: CGVector = switch direction {
+        case "up": CGVector(dx: 0, dy: -along)
+        case "down": CGVector(dx: 0, dy: along)
+        case "left": CGVector(dx: -along, dy: 0)
+        default: CGVector(dx: along, dy: 0)
+        }
+        let before = await position(page)
+        await page.scroll(by: delta, at: nil)
+        let after = await position(page)
+        let amount = screens == 1 ? "1 screen" : "\(screens) screens"
+        var done = "Scrolled \(direction) \(amount)."
+        if let before, let after {
+            let vertical = direction == "up" || direction == "down"
+            let moved = vertical ? abs(after.y - before.y) >= 1 : abs(after.x - before.x) >= 1
+            if !moved {
+                done = "The page itself did not move. It may be at its end already, or what scrolls is a part of the page: scroll with the ref of something inside that part."
+            } else if vertical {
+                done += " " + after.place
+            }
+        }
+        let text = await finish(chat.id, page, mark, settle: Self.short, done: done, say: say)
+        return Outcome(text, step: "Scrolled \(direction)")
+    }
+
+    private func pause(_ arguments: BrowserArguments) async throws -> Outcome {
+        guard arguments.timeout != nil else {
+            throw Stop(.badRequest, "Say what to wait for: text, ref or url. Or give timeout alone to wait that many seconds.")
+        }
+        let limit = Self.seconds(arguments.timeout, standard: 1, ceiling: 60)
+        let clock = ContinuousClock(), deadline = clock.now + .seconds(limit)
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            try await Task.sleep(for: min(.milliseconds(200), deadline - clock.now))
+        }
+        let words = "Waited \(Self.span(.seconds(limit)))"
+        return Outcome(words + ".", step: words)
+    }
+    private func waitFor(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        let text = arguments.text.flatMap { $0.isEmpty ? nil : $0 }
+        let ref = try Self.ref(arguments.ref, say)
+        let part = Self.word(arguments.url)
+        guard text != nil || ref != nil || part != nil else {
+            throw Stop(.badRequest, "Say what to wait for: text, ref or url. Or give timeout alone to wait that many seconds.")
+        }
+        let limit = Self.seconds(arguments.timeout, standard: 10, ceiling: 60)
+        let what = [text.map { "the text \(Self.quoted($0, 60))" }, ref, part.map { "a URL with \(Self.quoted($0, 60))" }]
+            .compactMap { $0 }.joined(separator: " and ")
+        let mark = mark(chat.id, page)
+        let clock = ContinuousClock(), begun = clock.now, deadline = begun + .seconds(limit)
+        while true {
+            try Task.checkCancellation()
+            guard isOpen(chat.id, page) else { throw Stop(.failed, "The chat's browser closed while waiting.") }
+            var met = true
+            if let text { met = (try? await page.contains(text)) ?? false }
+            if met, let ref {
+                do { met = try await page.target(ref).visible } catch BrowserError.staleRef { throw BrowserError.staleRef(ref) } catch { met = false }
+            }
+            if met, let part { met = Self.matches(page.url, part) }
+            if met { break }
+            let now = clock.now
+            guard now < deadline else {
+                throw Stop(.timeout, "Waited \(Self.span(.seconds(limit))), and the page does not show \(what) yet. Take a snapshot to see what it shows, or wait longer with a timeout of up to 60 seconds.")
+            }
+            try await Task.sleep(for: min(.milliseconds(200), deadline - now))
+        }
+        let took = (clock.now - begun) / .milliseconds(100)
+        let done = "The page shows \(what) (after \(Self.number((took).rounded() / 10)) s)."
+        let reply = await finish(chat.id, page, mark, settle: nil, done: done, say: say)
+        return Outcome(reply, step: "Waited for \(Self.clip(what, 60))")
+    }
+    private func readText(_ arguments: BrowserArguments, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        let scope = try Self.ref(arguments.scope, say)
+        let limit = Self.clamp(arguments.amount, standard: 6000, 1 ... 100_000)
+        let text = try await page.text(scope: scope, limit: limit)
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return Outcome("The \(scope == nil ? "page" : "part \(scope!)") has no readable text yet. Wait for it with \(say.tool(.wait)), or take a snapshot.",
+                           step: "Read the text")
+        }
+        return Outcome(BrowserPolicy.untrusted(text, source: Self.display(page.url)), step: "Read the text")
+    }
+    private func readConsole(_ chat: UUID, _ page: any Page) -> Outcome {
+        absorb(chat, page)
+        let box = consoles[chat] ?? Console()
+        consoles[chat] = Console()
+        guard !box.lines.isEmpty else {
+            return Outcome(box.dropped > 0 ? "\(box.dropped) console lines came in, too many to keep. Reload to see new ones from the start."
+                                           : "No console messages or page errors since the last time.", step: "Read the console")
+        }
+        let shown = box.lines.suffix(50)
+        let older = box.lines.count - shown.count + box.dropped
+        let errors = box.lines.filter(\.fault).count
+        var lines = shown.map { "\($0.level): " + Self.clip(Self.line($0.text), 400) }
+        // Fifty long lines are still more than a small model wants at once.
+        while lines.count > 1 && lines.reduce(0, { $0 + $1.count }) > 12_000 { lines.removeFirst() }
+        let hidden = older + shown.count - lines.count
+        var text = errors == 0 ? "No errors." : errors == 1 ? "1 error." : "\(errors) errors."
+        text += "\n" + BrowserPolicy.untrusted(lines.joined(separator: "\n"), source: Self.display(page.url))
+        if hidden > 0 { text += "\n\(hidden) older line\(hidden == 1 ? " is" : "s are") not shown." }
+        return Outcome(text, step: "Read the console")
+    }
+    private func screenshot(_ arguments: BrowserArguments, _ page: any Page) async throws -> Outcome {
+        guard let config else { throw Stop(.failed, "The browser has not started. Start the chat again from oStar's window.") }
+        let whole = arguments.all ?? false
+        let data = try await page.screenshot(full: whole)
+        guard !data.isEmpty else { throw Stop(.failed, "The page gave no picture. Take a snapshot to read it instead.") }
+        let folder = Self.files(in: config).appendingPathComponent("shots", isDirectory: true)
+        try Self.guarded(folder)
+        Self.sweep(folder)
+        let file = folder.appendingPathComponent(UUID().uuidString + ".png")
+        guard fm.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw Stop(.failed, "The picture could not be saved. Take a snapshot to read the page instead.")
+        }
+        let size = Self.pixels(data).map { " (\($0.width)×\($0.height) pixels)" } ?? ""
+        return Outcome("A picture of \(whole ? "the whole page" : "the visible part of the page")\(size).", image: file.path, step: "Took a screenshot")
+    }
+    private func runScript(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+        guard policy.scripts else {
+            throw Stop(.blocked, "Running JavaScript in pages is switched off. The person can allow it in oStar's Settings › Browser for Agents (Allow Scripts in Pages); until then use snapshot, click, fill and text.")
+        }
+        guard let expression = arguments.expression, !expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Stop(.badRequest, "\(say.tool(.eval)) needs a JavaScript expression, such as document.title.")
+        }
+        let mark = mark(chat.id, page)
+        let result: Any?
+        do {
+            do {
+                result = try await page.evaluate(Self.script(expression, statements: false), arguments: [:], in: .page)
+            } catch let error where Self.unparsed(error) {
+                // Statements rather than an expression: they run as a function body, where `return` gives the value.
+                result = try await page.evaluate(Self.script(expression, statements: true), arguments: [:], in: .page)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw Stop(.failed, "The expression threw an error:\n"
+                       + BrowserPolicy.untrusted(Self.clip(Self.message(error), 1000), source: Self.display(page.url))
+                       + "\nFix the expression and try again.")
+        }
+        var json = (result as? String) ?? (result == nil ? "undefined" : String(describing: result!))
+        if json.count > 4000 { json = String(json.prefix(4000)) + " … (cut at 4,000 characters)" }
+        let text = await finish(chat.id, page, mark, settle: Self.short, done: "The expression returned:", facts: [json], say: say)
+        return Outcome(text, step: "Ran a script")
+    }
+
+    // MARK: Replies
+
+    /// How long a command waits for what it set off: a click or a key may load something, typing seldom does.
+    static let long: Duration = .seconds(3)
+    static let short: Duration = .milliseconds(1500)
+
+    func mark(_ chat: UUID, _ page: any Page) -> Mark {
+        Mark(generation: page.generation, url: page.url, title: page.title, time: Date(), serial: serial)
+    }
+    /// The one short reply after a changing command: what was done, the page if it moved, and what to do next.
+    func finish(_ chat: UUID, _ page: any Page, _ mark: Mark, settle: Duration?, done: String, facts: [String] = [],
+                        showing always: Bool = false, say: Speech, next: String? = nil) async -> String {
+        if let settle { await page.settle(timeout: settle) }
+        page.rest()
+        var facts = facts
+        if let url = page.url, always || url != mark.url || page.title != mark.title {
+            facts.append(Self.pageLine(title: page.title, url: url))
+        }
+        var lines = [done]
+        if !facts.isEmpty { lines.append(BrowserPolicy.untrusted(facts.joined(separator: "\n"), source: Self.display(page.url ?? mark.url))) }
+        for refusal in refusals[chat] ?? [] where refusal.serial > mark.serial { lines.append(refusal.words(say, own: false)) }
+        if let approval = approvals[chat] {
+            lines.append("The page wants to open \(approval.site), which the person has to allow first. Wait a moment, then take a new snapshot.")
+        } else if let next {
+            lines.append(next)
+        } else if page.generation != mark.generation {
+            lines.append("The page changed: take a new snapshot.")
+        }
+        let errors = absorb(chat, page).filter { $0.fault && $0.time >= mark.time }.count
+        if errors == 1 { lines.append("1 new console error: read it with \(say.tool(.console)).") }
+        if errors > 1 { lines.append("\(errors) new console errors: read them with \(say.tool(.console)).") }
+        return lines.joined(separator: "\n")
+    }
+    /// Moves the page's new console lines into the chat's own list, which `console` reads, and returns them.
+    @discardableResult
+    private func absorb(_ chat: UUID, _ page: any Page) -> [BrowserConsoleLine] {
+        let fresh = page.takeConsole()
+        guard !fresh.isEmpty else { return [] }
+        var box = consoles[chat] ?? Console()
+        box.lines += fresh
+        if box.lines.count > Self.mostConsole {
+            box.dropped += box.lines.count - Self.mostConsole
+            box.lines.removeFirst(box.lines.count - Self.mostConsole)
+        }
+        consoles[chat] = box
+        return fresh
+    }
+    private func refused(_ chat: UUID, since mark: Mark) -> Refusal? {
+        refusals[chat]?.last { $0.serial > mark.serial }
+    }
+    /// A navigation the agent asked for that did not happen: its own site, or one the page went on to.
+    private func blocked(_ refusal: Refusal, asked url: URL?, _ say: Speech) -> Stop {
+        let own = url.map { Self.site($0) == Self.site(refusal.url) } ?? true
+        return Stop(.blocked, refusal.words(say, own: own), logged: true)
+    }
+    func step(_ chat: UUID, _ command: BrowserCommand, _ summary: String, ok: Bool) {
+        var list = steps[chat] ?? []
+        list.append(BrowserStep(time: Date(), command: command, summary: summary, ok: ok))
+        if list.count > Self.mostSteps { list.removeFirst(list.count - Self.mostSteps) }
+        steps[chat] = list
+    }
+    /// The step for a command that failed: what it tried.
+    private func attempt(_ request: BrowserRequest, _ chat: UUID) -> String? {
+        let arguments = request.arguments
+        let ref = arguments.element.map { Self.clip(Self.line($0), 20) }
+        let page = pages[chat]
+        let name = ref.flatMap { ref in page.flatMap { recalled(chat, $0, ref) }.map { Self.called($0, ref) } } ?? ref
+        switch request.command {
+        case .status, .show: return nil
+        case .open: return "Could not open " + Self.clip(Self.line(arguments.url ?? "a page"), 60)
+        case .back: return "Could not go back"
+        case .forward: return "Could not go forward"
+        case .reload: return "Could not reload"
+        case .snapshot: return "Could not read the page's controls"
+        case .find: return "Found nothing"
+        case .click: return "Could not click " + (name ?? "the point")
+        case .fill: return "Could not fill " + (name ?? "a field")
+        case .type: return "Could not type"
+        case .press: return "Could not press " + Self.clip(Self.line(Self.word(arguments.key) ?? "a key"), 30)
+        case .select: return "Could not choose in " + (name ?? "a select")
+        case .scroll: return "Could not scroll"
+        case .wait: return "Gave up waiting"
+        case .text: return "Could not read the text"
+        case .console: return "Could not read the console"
+        case .screenshot: return "Could not take a screenshot"
+        case .eval: return "Script failed"
+        case .resize: return "Could not change the page's size"
+        }
+    }
+    /// A failure in words a small model can act on.
+    private func explain(_ error: Error, _ request: BrowserRequest, _ say: Speech) -> (BrowserFailure, String) {
+        let scope = request.arguments.scope.map { $0.hasPrefix("@") ? String($0.dropFirst()) : $0 }
+        let subject = (request.arguments.element ?? scope).map { Self.clip(Self.line($0), 20) }
+        if let stop = error as? Stop { return (stop.failure, stop.text) }
+        if error is CancellationError {
+            return (.failed, "The command was stopped before it finished. Take a new snapshot to see where the page is.")
+        }
+        guard let error = error as? BrowserError else {
+            return (.failed, "Something went wrong (\(Self.clip(Self.line(error.localizedDescription), 200))). Take a new snapshot and try again.")
+        }
+        switch error {
+        case .staleRef:
+            return (.staleRef, "\(subject ?? "That ref") is from an older snapshot, and the page has changed since. Take a new snapshot with \(say.tool(.snapshot)) and use a ref from it.")
+        case .noElement:
+            return (.noElement, "\(subject ?? "That element") is not on the page. Take a new snapshot with \(say.tool(.snapshot)) and use a ref from it.")
+        case .timeout(let words):
+            return (.timeout, "The page did not finish in time\(Self.aside(words)). It may still be loading: wait for what you expect with \(say.tool(.wait)), or take a snapshot to see where it is.")
+        case .navigation(let words):
+            return (.failed, "The page could not be loaded\(Self.aside(words)). Check the address; a dev server has to be running first.")
+        case .script(let words):
+            return (.failed, "The page did not answer as expected\(Self.aside(words)). It may be changing: take a new snapshot and try again.")
+        case .unsupported(let words):
+            return (.failed, "The browser cannot do that here\(Self.aside(words)). Try another way, such as \(say.tool(.click)) or \(say.tool(.fill)).")
+        }
+    }
+    /// Why `open` did not get there, with the address.
+    private static func opening(_ error: Error, _ url: URL, seconds: Double, _ say: Speech) -> Error {
+        switch error as? BrowserError {
+        case .navigation(let words)?:
+            return Stop(.failed, "Could not open \(display(url))\(aside(words)). If it is the project's dev server, check that it runs (start it in the terminal) and that the port is right.")
+        case .timeout?:
+            return Stop(.timeout, "\(display(url)) did not finish loading within \(number(seconds)) seconds. It may still be usable: take a snapshot to see it, or wait for something on it with \(say.tool(.wait)).")
+        default: return error
+        }
+    }
+    /// For the pane: why the person's address did not open.
+    private static func reason(_ error: Error) -> String {
+        switch error as? BrowserError {
+        case .navigation(let words)?, .timeout(let words)?, .script(let words)?, .unsupported(let words)?,
+             .noElement(let words)?, .staleRef(let words)?:
+            return words.isEmpty ? "The page could not be opened." : clip(line(words), 200)
+        case nil: return clip(line(error.localizedDescription), 200)
+        }
+    }
+
+    // MARK: Page helpers
+
+    func remember(_ chat: UUID, _ page: any Page, _ elements: [PageElement]) {
+        var list = known[chat].flatMap { $0.generation == page.generation ? $0 : nil } ?? Known(generation: page.generation)
+        for element in elements { list.elements[element.ref] = element }
+        known[chat] = list
+    }
+    /// What the latest snapshot or find said of a ref, while the page is still the one it came from.
+    func recalled(_ chat: UUID, _ page: any Page, _ ref: String) -> PageElement? {
+        guard let list = known[chat], list.generation == page.generation else { return nil }
+        return list.elements[ref]
+    }
+    /// What is at a point of the page, through shadow roots and same-origin frames.
+    private func probe(_ page: any Page, at point: CGPoint) async -> Probe? {
+        guard let found = try? await page.evaluate(Self.probing, arguments: ["x": Double(point.x), "y": Double(point.y)],
+                                                   in: PageScripts.world) as? [String: Any] else { return nil }
+        func text(_ key: String) -> String { (found[key] as? String).map { Self.clip(Self.line($0), 80) } ?? "" }
+        return Probe(tag: text("tag"), type: text("type"), role: text("role"), name: text("name"), mark: text("mark"))
+    }
+    private func position(_ page: any Page) async -> Position? {
+        guard let numbers = try? await page.evaluate(Self.positioning, arguments: [:], in: PageScripts.world) as? [Any] else { return nil }
+        let values = numbers.compactMap { ($0 as? NSNumber)?.doubleValue }
+        guard values.count == 6 else { return nil }
+        return Position(x: values[0], y: values[1], width: values[2], height: values[3], viewWidth: values[4], viewHeight: values[5])
+    }
+
+    // MARK: Website data
+
+    /// The persistent website data store of a project: its sign-ins stay, apart from other projects and from
+    /// the person's own browsers. The same folder always gets the same store.
+    func store(for project: String) -> WKWebsiteDataStore {
+        let key = Self.standard(project)
+        if let store = stores[key] { return store }
+        let store = persistent ? WKWebsiteDataStore(forIdentifier: Self.identifier(for: key)) : .nonPersistent()
+        stores[key] = store
+        return store
+    }
+    /// The project's store's name: a UUID made from the SHA-256 of its standardized path.
+    nonisolated static func identifier(for project: String) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data(standard(project).utf8)).prefix(16))
+        // The form of a random UUID, which every reader of UUIDs takes.
+        bytes[6] = bytes[6] & 0x0F | 0x40
+        bytes[8] = bytes[8] & 0x3F | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+    nonisolated static func standard(_ path: String) -> String {
+        var standard = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path
+        while standard.count > 1 && standard.hasSuffix("/") { standard.removeLast() }
+        return standard
+    }
+}
+
+// MARK: - The page the hub works through
+
+extension BrowserHub {
+    /// What the hub does with a chat's tab: the engine's calls and the page library's, in one place, so that
+    /// the checks can stand in for a page. The app's is `TabPage`.
+    @MainActor protocol Page: AnyObject {
+        var url: URL? { get }
+        var title: String { get }
+        var loading: Bool { get }
+        var generation: Int { get }
+        /// The visible part of the page, in CSS pixels: how far a screen of scrolling goes.
+        var viewport: CGSize { get }
+        func open(_ url: URL, timeout: Duration) async throws
+        func back(timeout: Duration) async throws
+        func forward(timeout: Duration) async throws
+        func reload(timeout: Duration) async throws
+        func settle(timeout: Duration) async
+        func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any?
+        func click(at point: CGPoint) async
+        func type(_ text: String) async
+        func press(_ key: String) async throws
+        func scroll(by delta: CGVector, at point: CGPoint?) async
+        func screenshot(full: Bool) async throws -> Data
+        func takeConsole() -> [BrowserConsoleLine]
+        /// The agent's pointer goes to where the page library acts, without a click, so that the person sees where.
+        func point(at point: CGPoint) async
+        func rest()
+        func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot
+        func find(role: String?, name: String?, text: String?, limit: Int) async throws -> [PageElement]
+        func target(_ ref: String) async throws -> PageTarget
+        func setValue(_ ref: String, text: String) async throws
+        func select(_ ref: String, value: String) async throws -> String
+        func text(scope: String?, limit: Int) async throws -> String
+        func contains(_ text: String) async throws -> Bool
+        func focused() async throws -> PageElement?
+    }
+
+    /// A tab as the engine and the page library make it.
+    @MainActor final class TabPage: Page {
+        let tab: BrowserTab
+        init(_ tab: BrowserTab) { self.tab = tab }
+        var url: URL? { tab.url }
+        var title: String { tab.title }
+        var loading: Bool { tab.loading }
+        var generation: Int { tab.generation }
+        var viewport: CGSize { tab.webView.bounds.size }
+        func open(_ url: URL, timeout: Duration) async throws { try await tab.open(url, timeout: timeout) }
+        func back(timeout: Duration) async throws { try await tab.back(timeout: timeout) }
+        func forward(timeout: Duration) async throws { try await tab.forward(timeout: timeout) }
+        func reload(timeout: Duration) async throws { try await tab.reload(timeout: timeout) }
+        func settle(timeout: Duration) async { await tab.settle(timeout: timeout) }
+        func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
+            try await tab.evaluate(body, arguments: arguments, in: world)
+        }
+        func click(at point: CGPoint) async { await tab.click(at: point) }
+        func type(_ text: String) async { await tab.type(text) }
+        func press(_ key: String) async throws { try await tab.press(key) }
+        func scroll(by delta: CGVector, at point: CGPoint?) async { await tab.scroll(by: delta, at: point) }
+        func screenshot(full: Bool) async throws -> Data { try await tab.screenshot(full: full) }
+        func takeConsole() -> [BrowserConsoleLine] { tab.takeConsole() }
+        func point(at point: CGPoint) async { await tab.pointer?.glide(to: point) }
+        func rest() { tab.pointer?.rest() }
+        func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
+            try await PageScripts.snapshot(tab, scope: scope, all: all, limit: limit)
+        }
+        func find(role: String?, name: String?, text: String?, limit: Int) async throws -> [PageElement] {
+            try await PageScripts.find(tab, role: role, name: name, text: text, limit: limit)
+        }
+        func target(_ ref: String) async throws -> PageTarget { try await PageScripts.target(tab, ref: ref) }
+        func setValue(_ ref: String, text: String) async throws { try await PageScripts.setValue(tab, ref: ref, text: text) }
+        func select(_ ref: String, value: String) async throws -> String { try await PageScripts.select(tab, ref: ref, value: value) }
+        func text(scope: String?, limit: Int) async throws -> String { try await PageScripts.text(tab, scope: scope, limit: limit) }
+        func contains(_ text: String) async throws -> Bool { try await PageScripts.contains(tab, text: text) }
+        func focused() async throws -> PageElement? { try await PageScripts.focused(tab) }
+    }
+}
+
+// MARK: - What the hub keeps and says
+
+extension BrowserHub {
+    /// A failure with its words, thrown from inside a command.
+    struct Stop: Error {
+        let failure: BrowserFailure
+        let text: String
+        /// The step list has it already, such as a blocked site.
+        var logged = false
+        init(_ failure: BrowserFailure, _ text: String, logged: Bool = false) {
+            self.failure = failure
+            self.text = text
+            self.logged = logged
+        }
+    }
+    /// A command waiting for its chat's browser, or running in it.
+    struct Lane {
+        let task: Task<BrowserReply, Never>
+        let command: BrowserCommand
+    }
+    struct Outcome {
+        var text: String
+        var image: String?
+        var step: String?
+        init(_ text: String, image: String? = nil, step: String? = nil) {
+            self.text = text
+            self.image = image
+            self.step = step
+        }
+    }
+    /// The page before a command, to tell what the command changed.
+    struct Mark {
+        let generation: Int
+        let url: URL?
+        let title: String
+        let time: Date
+        /// The newest refusal before the command.
+        let serial: Int
+    }
+    /// A navigation that was not let through.
+    struct Refusal {
+        enum Reason: Sendable { case policy, person, unanswered, superseded, off, closed }
+        let serial: Int
+        let url: URL
+        /// The site, or for a file its path.
+        let site: String
+        let reason: Reason
+        let project: String
+        let patience: Duration
+
+        /// For the agent: `own` when it asked for the page itself, else the page went there on its own.
+        func words(_ say: Speech, own: Bool) -> String {
+            let scheme = url.scheme?.lowercased() ?? ""
+            switch reason {
+            case .policy where scheme == "file":
+                return (own ? "The browser opens files only inside the project folder." : "The page tried to open a file outside the project folder, and stayed where it was.")
+                    + " Open the project's dev server, or a file inside the project."
+            case .policy where !["http", "https", "about"].contains(scheme):
+                let name = scheme.isEmpty ? "that kind of" : "\(BrowserHub.clip(scheme, 20)):"
+                return own ? "The browser does not open \(name) addresses. Open an http or https page, such as the project's dev server."
+                           : "The page tried to open a \(name) address, which is not allowed, and stayed where it was."
+            case .policy:
+                return own ? "The browser's settings do not allow \(site). Ask the person in the chat if you need it."
+                           : "The page tried to open \(site), which is not allowed, and stayed where it was."
+            case .person:
+                return own ? "The person did not allow \(site). Do not try it again; if you need it, ask the person in the chat."
+                           : "The page tried to open \(site), and the person did not allow it. It stayed where it was."
+            case .unanswered, .superseded:
+                return own ? "Nobody answered the question to allow \(site) within \(BrowserHub.span(patience)), so it was not opened. Ask the person in the chat to allow it, then try again."
+                           : "The page tried to open \(site), but nobody allowed it in time. It stayed where it was."
+            case .off: return "The browser was switched off in oStar's Settings before \(site) could open. Go on without the browser."
+            case .closed: return "The chat's browser closed before \(site) could open."
+            }
+        }
+    }
+    struct Console {
+        var lines: [BrowserConsoleLine] = []
+        /// Lines that came in while too many were waiting to be read.
+        var dropped = 0
+    }
+    /// The elements the latest snapshots and finds named, for the step list and the replies.
+    struct Known {
+        let generation: Int
+        var elements: [String: PageElement] = [:]
+    }
+    /// What is at a point of the page.
+    struct Probe {
+        let tag: String
+        /// An input's type, such as `date` or `file`.
+        let type: String
+        let role: String
+        let name: String
+        /// `div#overlay` or `div.modal.open`.
+        let mark: String
+        var description: String {
+            let kind = role.isEmpty ? (mark.isEmpty ? tag : mark) : "\(role) (\(mark.isEmpty ? tag : mark))"
+            return name.isEmpty ? kind : "\(kind) \(BrowserHub.quoted(name, 60))"
+        }
+    }
+    struct Position {
+        let x, y, width, height, viewWidth, viewHeight: Double
+        /// How far down the page is, in words.
+        var place: String {
+            if height <= viewHeight + 1 { return "The whole page fits on the screen." }
+            if y + viewHeight >= height - 2 { return "This is the bottom of the page." }
+            if y <= 1 { return "This is the top of the page." }
+            return "Now about \(Int((y / (height - viewHeight) * 100).rounded()))% down the page."
+        }
+    }
+    /// How the replies name the tools: as MCP tools, or as the command line's words.
+    struct Speech {
+        let cli: Bool
+        init(_ client: String?) { cli = client.map { $0 == "ostar-browser" || $0.hasPrefix("ostar-browser ") } ?? true }
+        func tool(_ command: BrowserCommand) -> String { cli ? "ostar-browser \(command.rawValue)" : command.toolName }
+        var off: String {
+            "The browser is switched off in oStar's Settings › Browser for Agents. Go on without it, or ask the person to switch it on."
+        }
+        var userControl: String {
+            "The person is using the browser now, so nothing was done. Wait until they hand it back (\(tool(.status)) says when), or ask them in the chat what to do; reading the page with \(tool(.snapshot)) or \(tool(.text)) still works."
+        }
+        var takenDuring: String {
+            "The person took over the browser while this ran, so it stopped. Wait until they hand it back, or ask them in the chat what to do."
+        }
+        var noPage: String {
+            "No page is open yet. Open one first with \(tool(.open)), for example the project's dev server (http://localhost:5173, or the port it prints)."
+        }
+    }
+}
+
+// MARK: - Words and addresses
+
+extension BrowserHub {
+    /// What the agent typed as an address, as a URL: `localhost:5173` gets `http://`, `example.com` gets `https://`,
+    /// and a path starting with `/` stays on the page's own server.
+    nonisolated static func address(_ text: String, relativeTo current: URL? = nil) -> URL? {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, raw.count <= 8192, raw.rangeOfCharacter(from: .newlines) == nil else { return nil }
+        let lower = raw.lowercased()
+        if lower.range(of: #"^[a-z][a-z0-9+.\-]*://"#, options: .regularExpression) != nil {
+            guard let url = URL(string: raw), url.scheme != nil else { return nil }
+            return url
+        }
+        // Schemes without a host, so that the policy can say no to them in words.
+        if lower.range(of: #"^(about|javascript|data|blob|file|mailto|tel|view-source|vbscript):"#, options: .regularExpression) != nil {
+            return URL(string: raw)
+        }
+        if raw == "~" || raw.hasPrefix("~/") { return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath) }
+        // A file that is there is a file, whatever page is open. Any other path is one on the page's own server.
+        if raw.hasPrefix("/"), raw.count > 1, FileManager.default.fileExists(atPath: raw) { return URL(fileURLWithPath: raw) }
+        if raw.hasPrefix("/") || raw.hasPrefix("?") || raw.hasPrefix("#") {
+            if let current, web(current) { return URL(string: raw, relativeTo: current)?.absoluteURL }
+            return raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : nil
+        }
+        var host = String(raw.prefix { !"/?#".contains($0) })
+        if host.hasPrefix("[") {
+            guard let end = host.firstIndex(of: "]") else { return nil }
+            host = String(host[...end])
+        } else if let colon = host.firstIndex(of: ":") {
+            host = String(host[..<colon])
+        }
+        guard !host.isEmpty, host.rangeOfCharacter(from: .whitespaces) == nil else { return nil }
+        guard let url = URL(string: (nearby(host) ? "http://" : "https://") + raw), url.host() != nil else { return nil }
+        return url
+    }
+    /// A host that is likely a server on this Mac or the local network, which seldom has TLS.
+    nonisolated static func nearby(_ host: String) -> Bool {
+        let host = host.lowercased()
+        if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".test") || host.hasSuffix(".local") { return true }
+        if host.hasPrefix("[") || !host.contains(".") { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isNumber) }
+    }
+    nonisolated static func web(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased() ?? "") }
+    nonisolated static func openable(_ url: URL) -> Bool { ["http", "https", "file", "about"].contains(url.scheme?.lowercased() ?? "") }
+    /// `example.com`, `localhost:5173`: the host in lower case, and the port when it is not the scheme's own.
+    nonisolated static func site(_ url: URL) -> String {
+        guard var host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return display(url) }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if host.contains(":") { host = "[\(host)]" }
+        let scheme = url.scheme?.lowercased()
+        if let port = url.port, !(scheme == "http" && port == 80), !(scheme == "https" && port == 443) { host += ":\(port)" }
+        return host
+    }
+    /// A URL as a person reads it: `localhost:5173/cart`, a file's path, or the URL itself.
+    nonisolated static func display(_ url: URL?) -> String {
+        guard let url else { return "the page" }
+        if web(url) {
+            var text = site(url)
+            let path = url.path(percentEncoded: false)
+            if !path.isEmpty, path != "/" { text += path }
+            if let query = url.query(percentEncoded: false), !query.isEmpty { text += "?" + query }
+            return clip(line(text), 120)
+        }
+        if url.isFileURL { return clip(line(url.path), 160) }
+        return clip(line(url.absoluteString), 120)
+    }
+    nonisolated static func pageLine(title: String, url: URL) -> String {
+        let title = clip(line(title), 100), address = clip(line(url.absoluteString), 200)
+        return title.isEmpty ? "Page: \(address)" : "Page: \(title) — \(address)"
+    }
+    nonisolated static func matches(_ url: URL?, _ part: String) -> Bool {
+        guard let url else { return false }
+        let text = url.absoluteString
+        return text.contains(part) || (text.removingPercentEncoding ?? text).contains(part)
+    }
+    /// A ref as the agent gave it, checked: `e12`, with a leading `@` dropped.
+    nonisolated static func ref(_ given: String?, _ say: Speech) throws -> String? {
+        guard var ref = given?.trimmingCharacters(in: .whitespacesAndNewlines), !ref.isEmpty else { return nil }
+        if ref.hasPrefix("@") { ref.removeFirst() }
+        if ref.hasPrefix("[") && ref.hasSuffix("]") { ref = String(ref.dropFirst().dropLast()) }
+        guard !ref.isEmpty, ref.count <= 32, ref.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_:.".contains($0)) }) else {
+            throw Stop(.badRequest, "\(quoted(clip(line(given ?? ""), 32))) is not a ref. Refs look like e12: take one from the latest snapshot (\(say.tool(.snapshot))).")
+        }
+        return ref
+    }
+    nonisolated static func word(_ text: String?) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+    nonisolated static func sought(role: String?, name: String?, text: String?) -> String {
+        var parts: [String] = []
+        if let role { parts.append("role \(quoted(role, 30))") }
+        if let name { parts.append("name \(quoted(name, 60))") }
+        if let text { parts.append("text \(quoted(text, 60))") }
+        return parts.joined(separator: " and ")
+    }
+    nonisolated static func describe(_ element: PageElement) -> String {
+        var text = "\(clip(line(element.role), 30)) \(quoted(element.name, 80)) [\(element.ref)]"
+        if let value = element.value, !value.isEmpty { text += " = " + quoted(value, 80) }
+        if !element.states.isEmpty { text += " " + element.states.prefix(6).map { clip(line($0), 20) }.joined(separator: " ") }
+        return text
+    }
+    /// An element for the step list: its name, or its ref and role.
+    nonisolated static func called(_ element: PageElement?, _ ref: String) -> String {
+        guard let element else { return ref }
+        let name = clip(line(element.name), 40)
+        return name.isEmpty ? "\(ref) (\(clip(line(element.role), 20)))" : quoted(name)
+    }
+    nonisolated static func quoted(_ text: String, _ most: Int = 80) -> String { "\"" + clip(line(text), most) + "\"" }
+    /// One line without control characters.
+    nonisolated static func line(_ text: String) -> String {
+        String(text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) || $0 == "\u{2028}" || $0 == "\u{2029}" ? " " : Character($0) })
+            .split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+    }
+    nonisolated static func clip(_ text: String, _ most: Int) -> String { text.count <= most ? text : String(text.prefix(max(1, most - 1))) + "…" }
+    nonisolated static func aside(_ words: String) -> String {
+        let words = clip(line(words), 200)
+        return words.isEmpty ? "" : ": \(words)"
+    }
+    /// `2 minutes`, `1 second`, `0.5 seconds`.
+    nonisolated static func span(_ duration: Duration) -> String {
+        let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+        if seconds >= 60 {
+            let minutes = Int((seconds / 60).rounded())
+            return minutes == 1 ? "1 minute" : "\(minutes) minutes"
+        }
+        let text = number(seconds)
+        return text == "1" ? "1 second" : "\(text) seconds"
+    }
+    nonisolated static func number(_ value: Double) -> String {
+        value.rounded() == value && abs(value) < 1e9 ? String(Int(value)) : String(format: "%.1f", value)
+    }
+    /// Seconds from the agent, within what a command allows.
+    nonisolated static func seconds(_ given: Double?, standard: Double, ceiling: Double) -> Double {
+        guard let given, given.isFinite else { return standard }
+        return min(max(given, 0), ceiling)
+    }
+    nonisolated static func clamp(_ given: Int?, standard: Int, _ range: ClosedRange<Int>) -> Int {
+        guard let given else { return standard }
+        return min(max(given, range.lowerBound), range.upperBound)
+    }
+    /// A password field's value as the page library gives it: dots, never the text.
+    nonisolated static func masked(_ value: String) -> Bool { !value.isEmpty && value.allSatisfy { $0 == "•" } }
+    /// The width and height a PNG says it has.
+    nonisolated static func pixels(_ png: Data) -> (width: Int, height: Int)? {
+        let bytes = [UInt8](png.prefix(24))
+        guard bytes.count == 24, bytes[0 ..< 8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] else { return nil }
+        func number(_ at: Int) -> Int { bytes[at ..< at + 4].reduce(0) { $0 << 8 | Int($1) } }
+        return (number(16), number(20))
+    }
+    /// Screenshots the command line left are gone after an hour.
+    nonisolated static func sweep(_ folder: URL) {
+        let old = Date().addingTimeInterval(-3600)
+        let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for item in items where item.pathExtension == "png" {
+            if let date = try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, date < old {
+                try? FileManager.default.removeItem(at: item)
+            }
+        }
+    }
+    /// What an error from the page says.
+    nonisolated static func message(_ error: Error) -> String {
+        if case .script(let words)? = error as? BrowserError { return words }
+        let error = error as NSError
+        return error.userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+    }
+    /// The expression could not be read as one, as opposed to an error it threw while it ran.
+    nonisolated static func unparsed(_ error: Error) -> Bool {
+        let words = message(error)
+        return words.contains("SyntaxError") && !words.contains("JSON")
+    }
+
+    /// `eval`'s function body: the expression's value, awaited, as JSON that DOM nodes, cycles and functions cannot break.
+    nonisolated static func script(_ expression: String, statements: Bool) -> String {
+        let run = statements ? "const __ostarResult = await (async () => {\n\(expression)\n})();"
+                             : "const __ostarResult = await (\n\(expression)\n);"
+        return run + "\n" + #"""
+        if (__ostarResult === undefined) return "undefined";
+        const __ostarSeen = new WeakSet();
+        const __ostarJSON = JSON.stringify(__ostarResult, function (key, value) {
+          if (typeof value === "bigint") return value.toString();
+          if (typeof value === "function") return "[function " + (value.name || "anonymous") + "]";
+          if (typeof value === "symbol") return String(value);
+          if (typeof Node !== "undefined" && value instanceof Node) {
+            const name = value.nodeName.toLowerCase();
+            return "<" + name + (value.id ? "#" + value.id : "") + ">";
+          }
+          if (typeof Window !== "undefined" && value instanceof Window) return "[window]";
+          if (value instanceof Error) return value.name + ": " + value.message;
+          if (value instanceof Map) return Object.fromEntries(value);
+          if (value instanceof Set) return Array.from(value);
+          if (typeof NodeList !== "undefined" && (value instanceof NodeList || value instanceof HTMLCollection)) return Array.from(value);
+          if (value !== null && typeof value === "object") {
+            if (__ostarSeen.has(value)) return "[circular]";
+            __ostarSeen.add(value);
+          }
+          return value;
+        });
+        return __ostarJSON === undefined ? String(__ostarResult) : __ostarJSON;
+        """#
+    }
+    /// What is at the point (`x`, `y`), through open shadow roots and same-origin frames.
+    nonisolated static let probing = #"""
+    let px = x, py = y, el = document.elementFromPoint(px, py);
+    for (let depth = 0; el && depth < 16; depth++) {
+      if (el.shadowRoot) {
+        const inner = el.shadowRoot.elementFromPoint(px, py);
+        if (inner && inner !== el) { el = inner; continue; }
+      }
+      if (el.tagName === "IFRAME" || el.tagName === "FRAME") {
+        let inner = null;
+        try {
+          const box = el.getBoundingClientRect(), doc = el.contentDocument;
+          if (doc) { px -= box.left + el.clientLeft; py -= box.top + el.clientTop; inner = doc.elementFromPoint(px, py); }
+        } catch (e) {}
+        if (inner) { el = inner; continue; }
+      }
+      break;
+    }
+    if (!el) return null;
+    const words = (s) => String(s || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const tag = el.tagName.toLowerCase();
+    let mark = tag;
+    if (el.id) mark += "#" + el.id;
+    else if (typeof el.className === "string" && el.className.trim()) mark += "." + el.className.trim().split(/\s+/).slice(0, 2).join(".");
+    return {
+      tag: tag,
+      type: tag === "input" ? String(el.type || "text").toLowerCase() : "",
+      role: words(el.getAttribute("role")),
+      name: words(el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("placeholder") || el.getAttribute("alt") || el.innerText || el.textContent),
+      mark: mark.slice(0, 80)
+    };
+    """#
+    /// Where the page is scrolled, and how big it is.
+    nonisolated static let positioning = #"""
+    const root = document.scrollingElement || document.documentElement;
+    return [window.scrollX, window.scrollY, root ? root.scrollWidth : 0, root ? root.scrollHeight : 0, window.innerWidth, window.innerHeight];
+    """#
+}
+
+private extension BrowserConsoleLine {
+    /// Counts as an error: `error` lines and uncaught exceptions.
+    var fault: Bool { level == "error" || level == "exception" }
+}

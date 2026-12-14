@@ -16,10 +16,12 @@ enum KeyFocus {
     /// A button, pop-up or other control that acts on Return and the arrow keys itself.
     case control
     /// The built-in terminal, or its find bar. Every key belongs to the program in it.
+    /// The browser's page and its address field too: their keys are the page's and the field's.
     case terminal
 
     @MainActor init(_ responder: NSResponder?) {
-        if let view = responder as? NSView, sequence(first: view, next: \.superview).contains(where: { $0 is TerminalView }) {
+        if BrowserPane.keepsKeys(responder) { self = .terminal }
+        else if let view = responder as? NSView, sequence(first: view, next: \.superview).contains(where: { $0 is TerminalView }) {
             self = .terminal
         } else if let text = responder as? NSTextView { self = text.hasMarkedText() ? .composing : .text }
         else if responder is NSControl && !(responder is NSTableView) { self = .control }
@@ -121,6 +123,8 @@ final class PickerState {
     private let services: Services
     /// The chats that run in this window.
     let terminals = OpenChats()
+    /// The chats' browsers. See `BrowserHub`.
+    let browsers = BrowserHub()
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
     private let setup: ChatSetup
     init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await TerminalApp.open($0) },
@@ -133,6 +137,8 @@ final class PickerState {
         self.fetch = fetch
         self.services = services
         self.setup = setup
+        // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
+        terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
     }
     var projects: [Project] = []
     var saved: [String:String] = [:]
@@ -1452,6 +1458,7 @@ final class PickerState {
     func cancelClose() { closeRequest = nil }
     private func close(_ chat: OpenChat) {
         terminals.close(chat)
+        browsers.close(chat.id)
         chatFacts[chat.id] = nil
         if closeRequest == chat.id { closeRequest = nil }
     }

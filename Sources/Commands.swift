@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// What the menu bar offers beyond the standard items. `PickerState` decides when each one applies,
 /// so the menus, the buttons and the keys cannot disagree.
@@ -69,10 +70,34 @@ enum Command: Int, CaseIterable {
     }
 }
 
+/// The View menu's Show Browser and Hide Browser, for the chat that is shown. The item asks the window's state
+/// itself, by the same rules as the toolbar's Browser button.
+@MainActor final class BrowserMenu: NSObject, NSMenuItemValidation {
+    static let shortcut = (key: "b", modifiers: NSEvent.ModifierFlags([.command, .option]))
+    private let state: @MainActor () -> PickerState?
+    init(state: @escaping @MainActor () -> PickerState?) { self.state = state }
+
+    /// The state of the app's one window, found through what it shows.
+    static func window() -> PickerState? {
+        NSApp?.windows.lazy.compactMap { ($0.contentViewController as? NSHostingController<PickerView>)?.rootView.state }.first
+    }
+    @objc func toggle(_ sender: NSMenuItem) {
+        guard let state = state(), state.browserEnabled else { return }
+        state.toggleBrowser()
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let state = state()
+        item.title = state?.browserTitle ?? "Show Browser"
+        return state?.browserEnabled == true
+    }
+}
+
 @MainActor
 enum MainMenu {
-    /// Every `Command` item sends `action` to `target` with the command as its tag.
-    static func make(target: AnyObject, action: Selector) -> (bar: NSMenu, services: NSMenu, windows: NSMenu, help: NSMenu) {
+    /// Every `Command` item sends `action` to `target` with the command as its tag. Show Browser asks `browser`
+    /// for the window's state.
+    static func make(target: AnyObject, action: Selector, browser: @escaping @MainActor () -> PickerState? = BrowserMenu.window)
+        -> (bar: NSMenu, services: NSMenu, windows: NSMenu, help: NSMenu) {
         let bar = NSMenu()
         func menu(_ title: String) -> NSMenu {
             let menu = NSMenu(title: title)
@@ -127,8 +152,22 @@ enum MainMenu {
         add(.find, to: edit)
 
         let view = menu("View")
-        // The line of facts under a chat's terminal.
+        // The line of facts under a chat's terminal, and the browser beside it.
         add(.sidebar, .statusBar, to: view)
+        let browsing = BrowserMenu(state: browser)
+        let item = view.addItem(withTitle: "Show Browser", action: #selector(BrowserMenu.toggle(_:)),
+                                keyEquivalent: BrowserMenu.shortcut.key)
+        item.keyEquivalentModifierMask = BrowserMenu.shortcut.modifiers
+        // A menu item holds its target weakly. This keeps it.
+        item.target = browsing
+        item.representedObject = browsing
+        // In the browser beside the chat shown: an element the person points at is told to its agent.
+        let pointing = BrowserPickMenu(state: browser)
+        let point = view.addItem(withTitle: BrowserPickMenu.title, action: #selector(BrowserPickMenu.point(_:)),
+                                 keyEquivalent: BrowserPickMenu.shortcut.key)
+        point.keyEquivalentModifierMask = BrowserPickMenu.shortcut.modifiers
+        point.target = pointing
+        point.representedObject = pointing
         standard("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control], to: view)
         view.addItem(.separator())
         // The text of the built-in terminal.

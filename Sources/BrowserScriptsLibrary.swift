@@ -1,0 +1,1051 @@
+import Foundation
+
+extension PageScripts {
+    /// The page library's source. It runs in `world` in every frame, where the page's own scripts cannot see it
+    /// or change the built-in objects it uses. Every call goes through `__ostar.call`, which takes one JSON request
+    /// and gives one JSON answer, so that a failure comes back as words rather than as an exception.
+    /// The object is also there for Safari's Web Inspector, in the "oStar Agent" world: `__ostar.snapshot({})`.
+    static let source = #"""
+    (() => {
+      'use strict';
+      if (globalThis.__ostar) return;
+
+      const NAME = 80, VALUE = 100, LINE = 100, CONTEXT = 150, CONTEXT_CHARS = 8000;
+      const WIDGETS = new Set(['button', 'checkbox', 'combobox', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
+        'option', 'radio', 'scrollbar', 'searchbox', 'slider', 'spinbutton', 'switch', 'tab', 'textbox', 'treeitem']);
+      // Listed themselves, and what they hold is listed too.
+      const CONTAINERS = new Set(['dialog', 'alertdialog', 'listbox']);
+      // Roles whose name is what they contain.
+      const FROM_CONTENT = new Set(['button', 'cell', 'checkbox', 'columnheader', 'gridcell', 'heading', 'link', 'listitem',
+        'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'paragraph', 'radio', 'row', 'rowheader', 'switch',
+        'tab', 'text', 'tooltip', 'treeitem']);
+      const TEXT_ROLES = new Set(['paragraph', 'listitem', 'cell', 'columnheader', 'heading', 'status', 'alert', 'row']);
+      const SKIP = new Set(['script', 'style', 'noscript', 'template', 'head', 'title', 'meta', 'link', 'base',
+        'datalist', 'option', 'optgroup']);
+      // Their children are a value or fallback content, not what the page shows.
+      const SEALED = new Set(['select', 'textarea', 'iframe', 'frame', 'object', 'embed', 'canvas', 'video', 'audio']);
+      const TYPED = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number']);
+      const BUTTONS = new Set(['button', 'submit', 'reset', 'image']);
+      const NOTED = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'file']);
+      const FORMATS = { date: 'YYYY-MM-DD', time: 'HH:MM', 'datetime-local': 'YYYY-MM-DDTHH:MM', month: 'YYYY-MM',
+        week: 'YYYY-Www', color: '#rrggbb', number: 'a number', range: 'a number' };
+      const SECRET = /(^|\s)(current-password|new-password|one-time-code|cc-number|cc-csc)(\s|$)/i;
+      const CONTROLS = 'a[href],button,input:not([type=hidden]),select,textarea,summary,' +
+        '[contenteditable]:not([contenteditable=false]),[role=button],[role=link],[role=checkbox],[role=radio],' +
+        '[role=switch],[role=tab],[role=menuitem],[role=option],[role=textbox],[role=searchbox],[role=combobox],' +
+        '[role=slider],[role=spinbutton]';
+      const TEXTISH = ['textbox', 'searchbox', 'combobox', 'spinbutton'];
+      // Words a model may use for a role.
+      const SYNONYMS = {
+        input: TEXTISH, field: TEXTISH, textfield: TEXTISH, textinput: TEXTISH, edit: TEXTISH, entry: TEXTISH,
+        textarea: ['textbox'], text: ['textbox', 'text', 'paragraph'], search: ['searchbox', 'textbox', 'combobox'],
+        dropdown: ['combobox', 'listbox'], select: ['combobox', 'listbox'], picker: ['combobox', 'listbox'],
+        toggle: ['switch', 'checkbox', 'button'], checkbox: ['checkbox', 'switch'], image: ['img'], picture: ['img'],
+        anchor: ['link'], hyperlink: ['link'], title: ['heading'], header: ['heading'], frame: ['iframe'],
+        menu: ['menuitem', 'menuitemcheckbox', 'menuitemradio'], modal: ['dialog', 'alertdialog'],
+        dialog: ['dialog', 'alertdialog'], radiobutton: ['radio'], option: ['option'], number: ['spinbutton']
+      };
+
+      let counter = 0, refs = new WeakMap(), elements = new Map(), active = null;
+
+      // A page restored from the back-forward cache starts its refs again, as a new page does, so that a ref
+      // from the page shown in between cannot name one of its elements.
+      addEventListener('pageshow', event => {
+        if (event.persisted) { counter = 0; refs = new WeakMap(); elements = new Map(); }
+      });
+
+      const fail = (kind, message) => { const error = new Error(message); error.ostar = kind; return error; };
+      // Icon-font glyphs, zero-width and direction-changing characters and control characters mean nothing to a model.
+      const clean = s => String(s)
+        .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u200b\u202a-\u202e\u2066-\u2069\ufeff\ue000-\uf8ff]/g, '')
+        .replace(/\s+/g, ' ').trim();
+      const fold = s => clean(s).toLowerCase();
+      const cut = (s, n) => {
+        if (s.length <= n) return s;
+        const points = Array.from(s);
+        return points.length <= n ? s : points.slice(0, n - 1).join('').trimEnd() + '…';
+      };
+      const attr = (el, name) => { const v = el.getAttribute && el.getAttribute(name); return v ? clean(v) : ''; };
+      // The parent in the composed tree: through shadow roots, not out of a frame.
+      const up = n => n.parentElement || (n.parentNode && n.parentNode.host) || null;
+      const viewOf = el => el.ownerDocument && el.ownerDocument.defaultView;
+      const styleOf = el => { const v = viewOf(el); return v ? v.getComputedStyle(el) : null; };
+      const isBlock = s => s.display !== 'contents' && s.display !== 'table-cell' && s.display !== 'none' &&
+        !s.display.startsWith('inline');
+      // Boxes side by side on a line, such as a button and a badge, read as separate words.
+      const isBox = s => s.display.startsWith('inline-');
+      // A box that shows none of what it holds: a collapsed panel, text kept for screen readers only.
+      function shut(el, s) {
+        if (s.display === 'contents') return false;
+        const x = s.overflowX === 'hidden' || s.overflowX === 'clip', y = s.overflowY === 'hidden' || s.overflowY === 'clip';
+        if (!x && !y) return false;
+        const r = el.getBoundingClientRect();
+        return (x && r.width <= 1) || (y && r.height <= 1);
+      }
+      const round = v => Math.round(v * 10) / 10;
+      // A line of page text that would read as one of the snapshot's own lines.
+      const guard = s => /^(- |#|…|Page:)/.test(s) ? '\\' + s : s;
+
+      function frameDoc(frame) {
+        try { const doc = frame.contentDocument; return doc && doc.documentElement ? doc : null; } catch (e) { return null; }
+      }
+      function hostFrame(doc) {
+        try { const view = doc.defaultView; return view ? view.frameElement : null; } catch (e) { return null; }
+      }
+      // Where a frame's viewport starts in its parent's viewport.
+      function frameInset(frame) {
+        const r = frame.getBoundingClientRect(), s = styleOf(frame);
+        return [r.left + frame.clientLeft + (parseFloat(s && s.paddingLeft) || 0),
+                r.top + frame.clientTop + (parseFloat(s && s.paddingTop) || 0)];
+      }
+      function offsetOf(el) {
+        let dx = 0, dy = 0;
+        for (let doc = el.ownerDocument; doc && doc !== document;) {
+          const frame = hostFrame(doc);
+          if (!frame) break;
+          const [x, y] = frameInset(frame);
+          dx += x; dy += y; doc = frame.ownerDocument;
+        }
+        return [dx, dy];
+      }
+      // Still on the page: connected, and in a frame that still shows the document it was found in.
+      function live(el) {
+        if (!el.isConnected) return false;
+        for (let doc = el.ownerDocument; doc !== document;) {
+          const frame = hostFrame(doc);
+          if (!frame || !frame.isConnected || frameDoc(frame) !== doc) return false;
+          doc = frame.ownerDocument;
+        }
+        return true;
+      }
+      // The children as they are drawn: a shadow root instead of the light children, a slot's assigned nodes.
+      function kids(n) {
+        if (n.nodeType === 1) {
+          if (n.shadowRoot) return n.shadowRoot.childNodes;
+          const tag = n.localName;
+          if (tag === 'slot') { const assigned = n.assignedNodes(); return assigned.length ? assigned : n.childNodes; }
+          if (tag === 'details' && !n.open) {
+            const summary = Array.prototype.find.call(n.children, c => c.localName === 'summary');
+            return summary ? [summary] : [];
+          }
+          if (SEALED.has(tag)) return [];
+        }
+        return n.childNodes;
+      }
+
+      function refFor(el) {
+        let ref = refs.get(el);
+        if (!ref) {
+          ref = 'e' + (++counter);
+          refs.set(el, ref);
+          elements.set(ref, new WeakRef(el));
+          // A page that lives long and changes much, such as a chat, leaves refs to elements long gone.
+          if (counter % 2000 === 0) for (const [key, held] of elements) if (!held.deref()) elements.delete(key);
+        }
+        return ref;
+      }
+      function resolve(given) {
+        const ref = String(given == null ? '' : given).trim().replace(/^[@[]+|]+$/g, '').toLowerCase();
+        if (!/^e\d+$/.test(ref)) throw fail('noElement', `"${given}" is not a ref: refs look like e12, from a snapshot or find.`);
+        // A ref this page never gave: made up, or from a page before a navigation, whose refs started again.
+        if (+ref.slice(1) > counter || +ref.slice(1) < 1) throw fail('noElement', `This page has no ${ref}: take a snapshot to get refs.`);
+        const holder = elements.get(ref), el = holder && holder.deref();
+        if (!el || !live(el)) throw fail('staleRef', ref);
+        return el;
+      }
+
+      function boxOf(el, depth) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 1 && r.height > 1) return r;
+        // An inline wrapper around blocks, or `display: contents`, has its box in its children.
+        if ((depth || 0) < 3) for (const child of el.children) { const b = boxOf(child, (depth || 0) + 1); if (b) return b; }
+        return null;
+      }
+      function shows(el, style) {
+        style = style || styleOf(el);
+        if (!style || style.visibility !== 'visible') return false;
+        if (style.display !== 'contents' && el.checkVisibility && !el.checkVisibility()) return false;
+        const r = boxOf(el), view = viewOf(el);
+        // Placed above or left of the page, where no scrolling reaches: hidden the old way.
+        return !!r && !!view && r.right + view.scrollX > 0 && r.bottom + view.scrollY > 0;
+      }
+      function visibleControl(el) {
+        const s = styleOf(el);
+        return !!s && s.display !== 'none' && s.visibility === 'visible' && !!boxOf(el) &&
+          (!el.checkVisibility || el.checkVisibility());
+      }
+      function blocked(el, aria) {
+        for (let n = el; n;) {
+          if (n.hasAttribute('inert') || (aria && n.getAttribute('aria-hidden') === 'true')) return true;
+          n = up(n) || (n.ownerDocument !== document ? hostFrame(n.ownerDocument) : null);
+        }
+        return false;
+      }
+      function within(n, el) { for (; n; n = up(n)) if (n === el) return true; return false; }
+      function topModal() {
+        try { const all = document.querySelectorAll(':modal'); return all.length ? all[all.length - 1] : null; } catch (e) { return null; }
+      }
+      function deepActive() {
+        let a = document.activeElement;
+        for (let i = 0; a && i < 20; i++) {
+          if (a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; continue; }
+          if (a.localName === 'iframe' || a.localName === 'frame') {
+            const doc = frameDoc(a);
+            if (doc && doc.activeElement && doc.activeElement !== doc.body) { a = doc.activeElement; continue; }
+          }
+          break;
+        }
+        return a;
+      }
+      // What would get a click at a point of the top viewport: into shadow roots and readable frames.
+      function deepHit(x, y) {
+        let hit = document.elementFromPoint(x, y), ox = 0, oy = 0;
+        for (let i = 0; hit && i < 30; i++) {
+          if (hit.shadowRoot) {
+            const inner = hit.shadowRoot.elementFromPoint(x - ox, y - oy);
+            if (inner && inner !== hit) { hit = inner; continue; }
+          }
+          if (hit.localName === 'iframe' || hit.localName === 'frame') {
+            const doc = frameDoc(hit);
+            if (doc) {
+              const [ix, iy] = frameInset(hit);
+              const inner = doc.elementFromPoint(x - ox - ix, y - oy - iy);
+              if (inner) { ox += ix; oy += iy; hit = inner; continue; }
+            }
+          }
+          break;
+        }
+        return hit;
+      }
+
+      function roleAttr(el) {
+        const r = (el.getAttribute('role') || '').trim().toLowerCase();
+        return r ? r.split(/\s+/)[0] : '';
+      }
+      function heading(el) {
+        const tag = el.localName;
+        if (/^h[1-6]$/.test(tag)) return +tag[1];
+        if (roleAttr(el) === 'heading') return parseInt(el.getAttribute('aria-level'), 10) || 2;
+        return 0;
+      }
+      function implicit(el) {
+        switch (el.localName) {
+          case 'a': case 'area': return el.hasAttribute('href') ? 'link' : 'generic';
+          case 'button': case 'summary': return 'button';
+          case 'input': {
+            const type = el.type;
+            if (BUTTONS.has(type) || type === 'file') return 'button';
+            if (type === 'checkbox') return el.hasAttribute('switch') ? 'switch' : 'checkbox';
+            if (type === 'radio') return 'radio';
+            if (type === 'range') return 'slider';
+            if (type === 'number') return 'spinbutton';
+            if (el.hasAttribute('list')) return 'combobox';
+            return type === 'search' ? 'searchbox' : 'textbox';
+          }
+          case 'select': return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
+          case 'textarea': return 'textbox';
+          case 'img': return el.getAttribute('alt') === '' ? 'presentation' : 'img';
+          case 'dialog': return 'dialog';
+          case 'iframe': case 'frame': return 'iframe';
+          case 'p': return 'paragraph';
+          case 'li': return 'listitem';
+          case 'td': return 'cell';
+          case 'th': return 'columnheader';
+          case 'tr': return 'row';
+          case 'nav': return 'navigation';
+          case 'main': return 'main';
+          case 'form': return 'form';
+          case 'progress': return 'progressbar';
+          case 'meter': return 'meter';
+          case 'output': return 'status';
+        }
+        if (heading(el)) return 'heading';
+        if (el.isContentEditable) return 'textbox';
+        return 'generic';
+      }
+      function roleOf(el) {
+        const r = roleAttr(el);
+        return r && r !== 'none' && r !== 'presentation' ? r : implicit(el);
+      }
+      function landmark(el) {
+        if (heading(el)) return true;
+        const r = roleAttr(el);
+        if (r && r !== 'none' && r !== 'presentation' && r !== 'generic') return true;
+        return el.localName === 'img' && !!attr(el, 'alt');
+      }
+
+      // The text an element shows, for names: aria-label and alt of what it holds, the text of shadow roots and
+      // slots, no form values.
+      function textFor(root, skip, hidden) {
+        let out = '', budget = 3000;
+        const visit = (n, top) => {
+          if (out.length > 400 || --budget < 0) return;
+          const type = n.nodeType;
+          if (type === 3) { out += n.data; return; }
+          if (type === 11) { for (const c of n.childNodes) visit(c, false); return; }
+          if (type !== 1 || n === skip) return;
+          const tag = n.localName;
+          if (!top && SKIP.has(tag)) return;
+          if (tag === 'select' || tag === 'textarea') return;
+          const style = styleOf(n);
+          if (!style) return;
+          if (!hidden && (style.display === 'none' || style.visibility !== 'visible' ||
+              (!top && n.getAttribute('aria-hidden') === 'true'))) return;
+          if (!top) {
+            const label = attr(n, 'aria-label');
+            if (label) { out += ' ' + label + ' '; return; }
+            if (tag === 'img' || tag === 'area') { out += ' ' + attr(n, 'alt') + ' '; return; }
+            if (tag === 'input') { if (BUTTONS.has(n.type)) out += ' ' + clean(n.value || '') + ' '; return; }
+          }
+          if (tag === 'svg') { const t = n.querySelector('title'); if (t) out += ' ' + t.textContent + ' '; return; }
+          if (tag === 'br') { out += ' '; return; }
+          if (tag === 'iframe' || tag === 'frame') return;
+          const apart = isBlock(style) || isBox(style);
+          if (apart) out += ' ';
+          for (const c of kids(n)) visit(c, false);
+          if (apart) out += ' ';
+        };
+        visit(root, true);
+        return clean(out);
+      }
+      function labelledBy(el) {
+        const ids = (el.getAttribute('aria-labelledby') || '').trim();
+        if (!ids) return '';
+        const root = el.getRootNode();
+        const parts = ids.split(/\s+/).map(id => {
+          const t = root.getElementById ? root.getElementById(id) : el.ownerDocument.getElementById(id);
+          if (!t) return '';
+          return (t === el ? textFor(el, null, true) : textFor(t, el, true)) || clean(t.textContent || '');
+        });
+        return clean(parts.join(' '));
+      }
+      function labelText(el) {
+        const labels = el.labels;
+        return labels && labels.length ? clean(Array.from(labels).map(l => textFor(l, el)).join(' ')) : '';
+      }
+      // The text just after a checkbox that has no label: `<input type=checkbox> Remember me`.
+      function nextText(el) {
+        for (let n = el.nextSibling, i = 0; n && i < 3; n = n.nextSibling, i++) {
+          if (n.nodeType === 3) { const s = clean(n.data); if (s) return s.length <= 40 ? s : ''; continue; }
+          if (n.nodeType === 1) {
+            if (n.matches(CONTROLS)) return '';
+            const s = textFor(n);
+            return s.length <= 40 ? s : '';
+          }
+        }
+        return '';
+      }
+      function shortHref(el) {
+        try {
+          const u = new URL(el.getAttribute('href'), el.baseURI);
+          if (!/^(https?|file):$/.test(u.protocol)) return '';
+          return u.origin === location.origin ? u.pathname + u.search + u.hash : u.host + u.pathname;
+        } catch (e) { return ''; }
+      }
+      const wordy = id => /^[A-Za-z][A-Za-z_-]{2,40}$/.test(id || '') ? id : '';
+      // The accessible name, and whether it came from the element's content.
+      function nameOf(el, role) {
+        let n = labelledBy(el) || attr(el, 'aria-label');
+        if (n) return [n, false];
+        const tag = el.localName, type = tag === 'input' ? el.type : '';
+        const field = tag === 'input' || tag === 'select' || tag === 'textarea' || el.isContentEditable;
+        if (type === 'image') return [attr(el, 'alt') || attr(el, 'value') || attr(el, 'title') || 'Submit', false];
+        if (BUTTONS.has(type)) {
+          return [clean(el.value || '') || attr(el, 'title') || (type === 'submit' ? 'Submit' : type === 'reset' ? 'Reset' : ''), false];
+        }
+        if ((n = labelText(el))) return [n, false];
+        if ((tag === 'img' || tag === 'area') && (n = attr(el, 'alt'))) return [n, false];
+        if (tag === 'iframe' || tag === 'frame') return [attr(el, 'title') || el.src || '', false];
+        if (FROM_CONTENT.has(role) && !field && (n = textFor(el))) return [n, true];
+        if ((n = attr(el, 'title'))) return [n, false];
+        if ((n = attr(el, 'placeholder') || attr(el, 'aria-placeholder'))) return [n, false];
+        if (CONTAINERS.has(role)) {
+          const h = el.querySelector('h1,h2,h3,h4,h5,h6,[role=heading]');
+          if (h && (n = textFor(h))) return [n, false];
+        }
+        if ((type === 'checkbox' || type === 'radio') && (n = nextText(el))) return [n, false];
+        if (role === 'link' && (n = shortHref(el))) return [n, false];
+        if ((n = attr(el, 'name') || wordy(el.id) || attr(el, 'data-testid'))) return [n, false];
+        if (!field && (n = textFor(el))) return [n, true];
+        return ['', false];
+      }
+
+      const secret = el => el.type === 'password' || SECRET.test(el.getAttribute('autocomplete') || '');
+      function valueOf(el, role, fromContent) {
+        const tag = el.localName;
+        if (tag === 'input') {
+          const type = el.type;
+          if (BUTTONS.has(type) || type === 'checkbox' || type === 'radio' || type === 'file' || type === 'hidden') return '';
+          return el.value ? (secret(el) ? '••••' : clean(el.value)) : '';
+        }
+        if (tag === 'textarea') return el.value ? (secret(el) ? '••••' : clean(el.value)) : '';
+        if (tag === 'select') return Array.from(el.selectedOptions).map(o => clean(o.label || o.text)).join(', ');
+        if (el.isContentEditable) return textFor(el);
+        if (['slider', 'spinbutton', 'scrollbar', 'progressbar', 'meter'].includes(role)) {
+          return attr(el, 'aria-valuetext') || attr(el, 'aria-valuenow');
+        }
+        if ((role === 'combobox' || role === 'textbox' || role === 'searchbox') && !fromContent) return textFor(el);
+        return '';
+      }
+      const disabled = el => el.matches(':disabled') || !!el.closest('[aria-disabled="true"]');
+      function invalid(el) {
+        const v = el.getAttribute('aria-invalid');
+        if (v && v !== 'false') return true;
+        try { return el.matches(':user-invalid'); } catch (e) { return false; }
+      }
+      function statesOf(el, role) {
+        const s = [], tag = el.localName;
+        if (disabled(el)) s.push('disabled');
+        if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
+          if (el.indeterminate) s.push('mixed'); else if (el.checked) s.push('checked');
+        } else {
+          const checked = el.getAttribute('aria-checked');
+          if (checked === 'true') s.push('checked'); else if (checked === 'mixed') s.push('mixed');
+        }
+        if (el.getAttribute('aria-pressed') === 'true') s.push('pressed');
+        const details = tag === 'summary' && el.parentElement && el.parentElement.localName === 'details' ? el.parentElement : null;
+        const expanded = details ? String(details.open) : el.getAttribute('aria-expanded');
+        if (expanded === 'true') s.push('expanded'); else if (expanded === 'false') s.push('collapsed');
+        if (el.getAttribute('aria-selected') === 'true') s.push('selected');
+        const current = el.getAttribute('aria-current');
+        if (current && current !== 'false') s.push('current');
+        if (el.required || el.getAttribute('aria-required') === 'true') s.push('required');
+        if (((tag === 'input' || tag === 'textarea') && el.readOnly) || el.getAttribute('aria-readonly') === 'true') s.push('readonly');
+        if (invalid(el)) s.push('invalid');
+        if (active === el) s.push('focused');
+        return s;
+      }
+      function editable(el) {
+        if (disabled(el)) return false;
+        const tag = el.localName;
+        if (tag === 'input') return TYPED.has(el.type) && !el.readOnly;
+        if (tag === 'textarea') return !el.readOnly;
+        return !!el.isContentEditable;
+      }
+      const controlOf = el => el.localName === 'label' && el.control ? el.control : el;
+
+      // Whether an element is something to act on, and how:
+      // control: listed, and what it holds is part of it; container: listed, and what it holds is listed too;
+      // proxy: a label that stands for a control drawn some other way; weak: focusable only, listed if well named;
+      // pointer: drawn as clickable; group: a clickable area of many parts, whose parts are listed instead.
+      function classify(el, tag, style, c) {
+        if (tag === 'html') return null;
+        if (tag === 'body') return el.isContentEditable && el.ownerDocument !== document ? 'control' : null;
+        if (tag === 'label') {
+          const control = el.control;
+          return control && control !== el && !visibleControl(control) ? 'proxy' : null;
+        }
+        switch (tag) {
+          case 'a': case 'area': if (el.hasAttribute('href')) return 'control'; break;
+          case 'button': case 'select': case 'textarea': case 'summary': return 'control';
+          case 'input': return el.type === 'hidden' ? null : 'control';
+          case 'dialog': return el.open ? 'container' : null;
+        }
+        const role = roleAttr(el);
+        if (CONTAINERS.has(role)) return 'container';
+        if (WIDGETS.has(role)) return 'control';
+        if (el.isContentEditable) { const p = up(el); return p && p.isContentEditable ? null : 'control'; }
+        if (c.control) return null;
+        const focusable = el.hasAttribute('tabindex') && el.tabIndex >= 0;
+        const pointer = (style.cursor === 'pointer' && !(c.style && c.style.cursor === 'pointer')) || el.hasAttribute('onclick');
+        if (!pointer || el.querySelector(CONTROLS)) return focusable ? 'weak' : null;
+        if (textFor(el).length > NAME) {
+          let parts = 0;
+          for (const child of el.children) if ((child.textContent || '').trim() && ++parts > 1) return 'group';
+        }
+        return 'pointer';
+      }
+      // An element as the model sees it, without its ref: the caller gives the ref to the ones it keeps.
+      function describe(el, kind, dx, dy, force) {
+        const control = kind === 'proxy' ? el.control : el;
+        let role = roleOf(control);
+        if (kind === 'pointer' && !WIDGETS.has(role) && !CONTAINERS.has(role)) role = 'button';
+        const [name, fromContent] = nameOf(control, role);
+        if (kind === 'weak' && !force && (!name || name.length > NAME)) return null;
+        const box = boxOf(el) || { left: 0, top: 0, width: 0, height: 0 };
+        const value = valueOf(control, role, fromContent);
+        const note = control.localName === 'input' && NOTED.has(control.type) ? control.type : null;
+        return {
+          role, name: cut(name, NAME), value: value ? cut(value, VALUE) : null, states: statesOf(control, role), note,
+          x: Math.round(box.left + dx), y: Math.round(box.top + dy), width: Math.round(box.width), height: Math.round(box.height)
+        };
+      }
+      // A focusable element is listed only with a short name: a long one is a region, not a control.
+      function wellNamed(el) { const name = nameOf(el, roleOf(el))[0]; return !!name && name.length <= NAME; }
+      function unreadable(el, dx, dy) {
+        const box = boxOf(el) || { left: 0, top: 0, width: 0, height: 0 };
+        return {
+          role: 'iframe', name: cut(el.src || attr(el, 'src') || 'about:blank', NAME), value: null, states: [],
+          note: 'not readable', x: Math.round(box.left + dx), y: Math.round(box.top + dy),
+          width: Math.round(box.width), height: Math.round(box.height)
+        };
+      }
+      function excerpt(text, query) {
+        const s = clean(text);
+        if (s.length <= NAME) return s;
+        const at = s.toLowerCase().indexOf(query);
+        return at > 30 ? cut('…' + s.slice(at - 20), NAME) : cut(s, NAME);
+      }
+
+      // One walk over the page as drawn, in page order: the elements to act on and, with `all`, the headings and
+      // short text between them.
+      function scan(root, o) {
+        const out = [], context = [], anchors = [];
+        let total = 0, run = '', chars = 0;
+        const line = text => {
+          if (!o.all || total > o.limit || context.length >= CONTEXT || chars > CONTEXT_CHARS) return;
+          if (context.length && context[context.length - 1] === text && anchors[anchors.length - 1] === out.length) return;
+          // The words just after a control that named it: `<input type=checkbox> Send me news`.
+          if (out.length && fold(out[out.length - 1].name) === fold(text)) return;
+          context.push(text); anchors.push(out.length); chars += text.length;
+        };
+        // Text just before a control that it names, as for aria-labelledby, is left to the control.
+        const flush = upcoming => {
+          if (!run) return;
+          const text = clean(run);
+          run = '';
+          if (text && !(upcoming && fold(upcoming) === fold(text))) line(guard(cut(text, LINE)));
+        };
+        const frame = (el, style, c) => {
+          if (!shows(el, style)) return;
+          const doc = frameDoc(el);
+          if (doc) {
+            const [x, y] = frameInset(el);
+            visit(doc.body || doc.documentElement,
+                  { dx: c.dx + x, dy: c.dy + y, mute: c.mute, control: c.control, invisible: false, style: null });
+            flush();
+            return;
+          }
+          total++;
+          if (out.length < o.limit) { flush(); const item = unreadable(el, c.dx, c.dy); item.ref = refFor(el); out.push(item); }
+        };
+        const visit = (node, c) => {
+          const type = node.nodeType;
+          if (type === 3) { if (o.all && !c.mute && !c.invisible) run += node.data; return; }
+          if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, c); return; }
+          if (type !== 1) return;
+          const el = node, tag = el.localName;
+          if (SKIP.has(tag)) return;
+          const style = styleOf(el);
+          if (!style || style.display === 'none' || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return;
+          if (tag !== 'body' && tag !== 'html' && shut(el, style)) return;
+          const block = isBlock(style), box = isBox(style);
+          if (block || tag === 'br') flush();
+          if (tag === 'iframe' || tag === 'frame') { frame(el, style, c); return; }
+          const next = { dx: c.dx, dy: c.dy, mute: c.mute, control: c.control, invisible: style.visibility !== 'visible', style };
+          const kind = classify(el, tag, style, c);
+          if (kind === 'group') next.style = null;
+          else if (kind) {
+            let listed = kind !== 'weak';
+            if (shows(el, style)) {
+              if (out.length < o.limit) {
+                const item = describe(el, kind, c.dx, c.dy, false);
+                if (item) { total++; flush(item.name); item.ref = refFor(el); out.push(item); listed = true; }
+              } else if (kind !== 'weak' || wellNamed(el)) { total++; listed = true; }
+            }
+            if (listed && kind !== 'container') { next.mute = true; next.control = true; }
+          } else if (tag === 'label' && el.control) next.mute = true;
+          const level = o.all && !next.mute ? heading(el) : 0;
+          if (level && shows(el, style)) {
+            flush();
+            const text = textFor(el);
+            if (text) line('#'.repeat(Math.min(level, 6)) + ' ' + cut(text, LINE));
+            next.mute = true;
+          }
+          if (box && o.all) run += ' ';
+          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, next);
+          if (box && o.all) run += ' ';
+          if (block) flush();
+        };
+        visit(root, { dx: o.dx, dy: o.dy, mute: false, control: false, invisible: false, style: null });
+        flush();
+        return { out, context, anchors, total };
+      }
+
+      function snapshot(a) {
+        active = deepActive();
+        const limit = Math.max(1, Math.min(1000, (a.limit | 0) || 200));
+        let root = document.documentElement, dx = 0, dy = 0;
+        if (a.scope) { root = resolve(a.scope); [dx, dy] = offsetOf(root); }
+        else { const modal = topModal(); if (modal) root = modal; }
+        const s = scan(root, { all: !!a.all, limit, dx, dy });
+        return {
+          url: location.href, title: clean(document.title || ''), elements: s.out, context: s.context, anchors: s.anchors,
+          truncated: s.total > s.out.length, omitted: Math.max(0, s.total - s.out.length)
+        };
+      }
+
+      function roleSet(role) {
+        const key = fold(role).replace(/[\s_-]+/g, '');
+        return new Set(SYNONYMS[key] || [key]);
+      }
+      function find(a) {
+        active = deepActive();
+        const limit = Math.max(1, Math.min(200, (a.limit | 0) || 20));
+        const roles = a.role ? roleSet(a.role) : null, name = a.name ? fold(a.name) : '', text = a.text ? fold(a.text) : '';
+        const any = !roles && !name && !text;
+        const found = [];
+        let order = 0, hits = 0;
+        const matches = (item, el, own, control) => {
+          if (any) return control;
+          if (roles && !roles.has(item.role)) return false;
+          const n = fold(item.name);
+          if (name && !n.includes(name)) return false;
+          if (text && !(n.includes(text) || fold(own).includes(text) || fold(attr(el, 'placeholder')).includes(text) ||
+              fold(labelText(el)).includes(text) || (el.localName === 'label' && el.control && fold(labelText(el.control)).includes(text)))) return false;
+          return true;
+        };
+        // Gives the text of what it walked, so that a text is found in the smallest element that shows all of it.
+        const visit = (node, c) => {
+          const type = node.nodeType;
+          if (type === 3) return c.invisible ? '' : node.data;
+          if (type === 9 || type === 11) { let s = ''; for (const k of node.childNodes) s += visit(k, c); return s; }
+          if (type !== 1) return '';
+          const el = node, tag = el.localName;
+          if (SKIP.has(tag)) return '';
+          const style = styleOf(el);
+          if (!style || style.display === 'none' || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return '';
+          if (tag !== 'body' && tag !== 'html' && shut(el, style)) return '';
+          const mine = order++;
+          if (tag === 'iframe' || tag === 'frame') {
+            if (!shows(el, style)) return '';
+            const doc = frameDoc(el);
+            if (doc) {
+              const [x, y] = frameInset(el);
+              return ' ' + visit(doc.body || doc.documentElement, { dx: c.dx + x, dy: c.dy + y, control: c.control, invisible: false, style: null }) + ' ';
+            }
+            const item = unreadable(el, c.dx, c.dy);
+            if (!any && matches(item, el, '', true)) found.push({ el, item, order: mine, exact: false });
+            return '';
+          }
+          if (tag === 'br') return ' ';
+          const kind = classify(el, tag, style, c);
+          // A focusable region that is not well named is no control: what it holds is found on its own, as in a snapshot.
+          const listed = !!kind && kind !== 'group' && (kind !== 'weak' || wellNamed(el));
+          const candidate = listed ? kind : landmark(el) ? 'control' : null;
+          const control = listed && kind !== 'container';
+          const next = { dx: c.dx, dy: c.dy, control: c.control || control, invisible: style.visibility !== 'visible', style: kind === 'group' ? null : style };
+          const before = hits;
+          let s = '';
+          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) { const t = visit(k, next); if (s.length < 4000) s += t; }
+          if (isBlock(style) || isBox(style)) s = ' ' + s + ' ';
+          if (candidate && shows(el, style)) {
+            const item = describe(el, candidate, c.dx, c.dy, true);
+            if (item && matches(item, el, s, listed)) {
+              const n = fold(item.name);
+              found.push({ el, item, order: mine, exact: !!(name || text) && n === (name || text) });
+              hits++;
+            } else if (text && fold(s).includes(text)) hits++;
+          } else if (text && !roles && !c.control && hits === before && !(tag === 'label' && el.control) &&
+                     fold(s).includes(text) && shows(el, style)) {
+            const r = implicit(el), box = boxOf(el);
+            found.push({
+              el, order: mine, exact: fold(s) === text, item: {
+                role: TEXT_ROLES.has(r) ? r : 'text', name: excerpt(s, text), value: null, states: [], note: null,
+                x: Math.round(box.left + c.dx), y: Math.round(box.top + c.dy), width: Math.round(box.width), height: Math.round(box.height)
+              }
+            });
+            hits++;
+          }
+          return s;
+        };
+        const modal = topModal();
+        visit(modal || document.documentElement, { dx: 0, dy: 0, control: false, invisible: false, style: null });
+        found.sort((p, q) => (q.exact - p.exact) || (p.order - q.order));
+        return found.slice(0, limit).map(f => { f.item.ref = refFor(f.el); return f.item; });
+      }
+
+      // A few words for what is in the way of a click.
+      function sketch(hit) {
+        // Nothing of the page's own: the element lets clicks through, or something clips it.
+        if (hit.localName === 'body' || hit.localName === 'html') return hit.localName;
+        for (let n = hit, i = 0; n && i < 5; n = up(n), i++) {
+          const style = styleOf(n), parent = up(n);
+          if (!style || n.localName === 'body' || n.localName === 'html') break;
+          const kind = classify(n, n.localName, style, { control: false, style: parent ? styleOf(parent) : null });
+          if (kind && kind !== 'group' && kind !== 'weak') {
+            const d = describe(n, kind, 0, 0, true);
+            return d.role + (d.name ? ' "' + d.name + '"' : '') + ' [' + refFor(n) + ']';
+          }
+        }
+        let el = hit, words = textFor(hit);
+        for (let i = 0; !words && i < 4; i++) {
+          const parent = up(el);
+          if (!parent || parent.localName === 'body' || parent.localName === 'html') break;
+          el = parent; words = textFor(el);
+        }
+        const first = typeof el.className === 'string' ? el.className.trim().split(/\s+/)[0] : '';
+        return el.localName + (el.id ? '#' + el.id : first ? '.' + first : '') + (words ? ' "' + cut(words, 60) + '"' : '');
+      }
+      function target(a) {
+        active = deepActive();
+        const el = resolve(a.ref), control = controlOf(el);
+        let aim = el;
+        // A checkbox drawn by its label is clicked on the label.
+        if (aim === control && !visibleControl(control) && control.labels) {
+          const label = Array.from(control.labels).find(visibleControl);
+          if (label) aim = label;
+        }
+        try { aim.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }
+        catch (e) { aim.scrollIntoView({ block: 'center', inline: 'center' }); }
+        const style = styleOf(aim), [dx, dy] = offsetOf(aim), width = innerWidth, height = innerHeight;
+        const inside = (x, y) => x >= 0 && y >= 0 && x < width && y < height;
+        let rect = null;
+        for (const r of aim.getClientRects()) {
+          if (r.width <= 1 || r.height <= 1) continue;
+          if (!rect) rect = r;
+          if (inside(r.left + r.width / 2 + dx, r.top + r.height / 2 + dy)) { rect = r; break; }
+        }
+        rect = rect || boxOf(aim);
+        const x = rect ? rect.left + rect.width / 2 + dx : 0, y = rect ? rect.top + rect.height / 2 + dy : 0;
+        const visible = !!rect && !!style && style.visibility === 'visible' && inside(x, y) && !blocked(aim, false) &&
+          (style.display === 'contents' || !aim.checkVisibility || aim.checkVisibility());
+        let covered = false, cover = null;
+        if (visible) {
+          const modal = topModal();
+          if (modal && aim.ownerDocument === document && !within(aim, modal)) { covered = true; cover = sketch(modal); }
+          else {
+            const hit = deepHit(x, y);
+            const ours = hit && (within(hit, aim) || within(hit, control) ||
+              (control.labels && Array.from(control.labels).some(l => within(hit, l))));
+            if (!ours) { covered = true; cover = hit ? sketch(hit) : null; }
+          }
+        }
+        const role = roleOf(control);
+        return {
+          x: round(x), y: round(y), visible, enabled: !disabled(control), editable: editable(control), covered,
+          tag: control.localName, type: control.localName === 'input' ? control.type : '', role,
+          name: cut(nameOf(control, role)[0], NAME), cover
+        };
+      }
+
+      function dispatch(el, value) {
+        const view = viewOf(el) || window;
+        const input = typeof view.InputEvent === 'function'
+          ? new view.InputEvent('input', { bubbles: true, composed: true, inputType: 'insertReplacementText', data: value })
+          : new view.Event('input', { bubbles: true, composed: true });
+        el.dispatchEvent(input);
+        el.dispatchEvent(new view.Event('change', { bubbles: true }));
+      }
+      function setValue(a) {
+        const el = controlOf(resolve(a.ref)), tag = el.localName, text = String(a.text == null ? '' : a.text);
+        if (tag === 'select') return choose({ ref: a.ref, value: text });
+        if (disabled(el)) throw fail('unsupported', `${a.ref} is disabled.`);
+        if (tag === 'input' || tag === 'textarea') {
+          const type = tag === 'input' ? el.type : 'textarea';
+          if (type === 'file') throw fail('unsupported', 'File fields cannot be filled: uploads are not supported.');
+          if (BUTTONS.has(type) || type === 'checkbox' || type === 'radio') throw fail('unsupported', `${a.ref} is a ${type}, not a text field: click it instead.`);
+          if (el.readOnly) throw fail('unsupported', `${a.ref} is read-only.`);
+          const view = viewOf(el) || window;
+          const proto = tag === 'input' ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
+          try { el.focus({ preventScroll: true }); } catch (e) {}
+          // The setter of the prototype, not the element's own property, which a framework may have wrapped.
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value').set, before = el.value;
+          setter.call(el, text);
+          // A field that cannot hold the text empties itself, or, for a colour, turns black, or, for a range, goes to
+          // its middle.
+          const refused = text && (type === 'color' ? el.value.toLowerCase() !== text.trim().toLowerCase()
+            : type === 'range' ? !isFinite(parseFloat(text)) : !el.value);
+          if (refused && FORMATS[type]) {
+            setter.call(el, before);
+            throw fail('unsupported', `The ${type} field did not take "${text}": it wants ${FORMATS[type]}.`);
+          }
+          dispatch(el, text);
+          return secret(el) ? '••••' : el.value;
+        }
+        if (el.isContentEditable) {
+          // As if typed: editors that keep their own model hear of it through the events this sends.
+          try { el.focus({ preventScroll: true }); } catch (e) {}
+          const doc = el.ownerDocument, selection = (viewOf(el) || window).getSelection(), range = doc.createRange();
+          range.selectNodeContents(el);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          let typed = false;
+          try { typed = doc.execCommand(text ? 'insertText' : 'delete', false, text); } catch (e) {}
+          if (!typed || fold(textFor(el)) !== fold(text)) {
+            el.textContent = text;
+            el.dispatchEvent(new (viewOf(el) || window).Event('input', { bubbles: true, composed: true }));
+          }
+          return textFor(el);
+        }
+        throw fail('unsupported', `${a.ref} is a ${roleOf(el)}, not a field.`);
+      }
+      function choose(a) {
+        const el = controlOf(resolve(a.ref)), wanted = String(a.value == null ? '' : a.value);
+        if (el.localName !== 'select') {
+          throw fail('unsupported', `${a.ref} is a ${roleOf(el)}, not a select element: click it, then click the option.`);
+        }
+        if (disabled(el)) throw fail('unsupported', `${a.ref} is disabled.`);
+        const options = Array.from(el.options), w = fold(wanted), label = o => clean(o.label || o.text);
+        let option = options.find(o => o.value === wanted) || options.find(o => fold(o.value) === w) ||
+          options.find(o => fold(label(o)) === w);
+        if (!option) {
+          const partial = options.filter(o => fold(label(o)).includes(w));
+          if (w && partial.length === 1) option = partial[0];
+        }
+        if (!option) {
+          const names = options.slice(0, 15).map(o => '"' + label(o) + '"').join(', ');
+          throw fail('noElement', `${a.ref} has no option "${wanted}". Its options: ${names}${options.length > 15 ? ', …' : ''}.`);
+        }
+        if (option.disabled) throw fail('unsupported', `The option "${label(option)}" is disabled.`);
+        if (el.multiple) for (const o of options) o.selected = o === option;
+        else el.selectedIndex = option.index;
+        dispatch(el, option.value);
+        return label(option);
+      }
+
+      // The page's text in lines, as drawn: shadow roots, readable frames, no hidden parts, no form values.
+      function lines(root) {
+        const out = [];
+        let run = '';
+        const flush = () => { if (!run) return; const t = clean(run); run = ''; if (t) out.push(t); };
+        // Preformatted text, such as a stack trace in a dev server's error overlay, keeps its lines.
+        const visit = (node, invisible, pre) => {
+          const type = node.nodeType;
+          if (type === 3) {
+            if (invisible) return;
+            if (!pre) { run += node.data; return; }
+            node.data.split('\n').forEach((part, i) => { if (i) flush(); run += part; });
+            return;
+          }
+          if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, invisible, pre); return; }
+          if (type !== 1) return;
+          const el = node, tag = el.localName;
+          if (SKIP.has(tag) || tag === 'svg' || tag === 'select' || tag === 'textarea') return;
+          const style = styleOf(el);
+          if (!style || style.display === 'none' || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return;
+          if (tag !== 'body' && tag !== 'html' && shut(el, style)) return;
+          if (tag === 'br') { flush(); return; }
+          const block = isBlock(style), box = isBox(style);
+          if (block) flush();
+          if (tag === 'iframe' || tag === 'frame') {
+            if (!shows(el, style)) return;
+            const doc = frameDoc(el);
+            flush();
+            if (doc) visit(doc.body || doc.documentElement, false, false);
+            else out.push('[frame ' + cut(el.src || attr(el, 'src') || 'about:blank', LINE) + ': not readable]');
+            flush();
+            return;
+          }
+          const keep = /^(pre|break-spaces)/.test(style.whiteSpace || '') ||
+            /^(preserve$|preserve-breaks|break-spaces)/.test(style.whiteSpaceCollapse || '');
+          if (box) run += ' ';
+          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, style.visibility !== 'visible', keep);
+          if (box || style.display === 'table-cell') run += ' ';
+          if (block) flush();
+        };
+        visit(root, false, false);
+        flush();
+        return out;
+      }
+      function readText(a) {
+        const limit = Math.max(1, (a.limit | 0) || 6000);
+        const root = a.scope ? resolve(a.scope) : (document.body || document.documentElement);
+        const all = lines(root).join('\n');
+        if (all.length <= limit) return all;
+        const points = Array.from(all);
+        if (points.length <= limit) return all;
+        let head = points.slice(0, limit).join('');
+        const end = head.lastIndexOf('\n');
+        if (end > limit * 0.8) head = head.slice(0, end);
+        return head + `\n… cut at ${Array.from(head).length} of ${points.length} characters: use scope, or a larger amount.`;
+      }
+      function contains(a) {
+        const wanted = fold(a.text || '');
+        return !wanted || fold(lines(document.body || document.documentElement).join(' ')).includes(wanted);
+      }
+      function itemFor(el) {
+        const style = styleOf(el), parent = up(el);
+        if (el.localName === 'iframe' || el.localName === 'frame') {
+          if (!frameDoc(el)) { const [dx, dy] = offsetOf(el); return unreadable(el, dx, dy); }
+        }
+        let kind = style ? classify(el, el.localName, style, { control: false, style: parent ? styleOf(parent) : null }) : null;
+        if (!kind || kind === 'group') kind = 'control';
+        const [dx, dy] = offsetOf(el);
+        return describe(el, kind, dx, dy, true);
+      }
+      function focused() {
+        active = deepActive();
+        const el = active;
+        if (!el || el.localName === 'body' || el.localName === 'html' || el.localName === 'iframe' || el.localName === 'frame') return null;
+        const item = itemFor(el);
+        item.ref = refFor(el);
+        return item;
+      }
+      function element(a) {
+        active = deepActive();
+        const el = resolve(a.ref), item = itemFor(el);
+        item.ref = refFor(el);
+        return item;
+      }
+      function showing(a) {
+        const el = resolve(a.ref);
+        return shows(el) && !blocked(el, true);
+      }
+
+      // What the person points at in the pane. Text of the page goes into a selector only short, plain and quoted.
+      const MEDIA = new Set(['img', 'svg', 'picture', 'canvas', 'video', 'audio']);
+      const TEST_IDS = ['data-testid', 'data-test', 'data-cy', 'data-qa'];
+      const BLOCK_TEXT = 200;
+      // An id a framework made up, such as `:r3:` or `item-48213`, changes from one build or visit to the next.
+      const steady = id => /^[A-Za-z][\w-]{0,49}$/.test(id) && !/\d{3,}/.test(id);
+      const plain = v => !!v && v.length <= 60 && v === clean(v);
+      const quote = v => '"' + v.replace(/[\\"]/g, '\\$&') + '"';
+
+      // The deepest element a snapshot would list on the way from the top of the page to what is under the point:
+      // the way walked as a snapshot walks it, so that the same rules decide.
+      function listedAt(hit) {
+        const path = [];
+        for (let n = hit, i = 0; n && i < 500; i++) {
+          path.push(n);
+          const doc = n.ownerDocument;
+          n = n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) ||
+            (doc && doc !== document && n === doc.documentElement ? hostFrame(doc) : null);
+        }
+        let c = { control: false, style: null }, found = null;
+        for (let i = path.length - 1; i >= 0; i--) {
+          const el = path[i], tag = el.localName, doc = el.ownerDocument;
+          // A snapshot walks a frame's page from its body.
+          if (doc !== document && el === doc.documentElement) { c = { control: c.control, style: null }; continue; }
+          if (SKIP.has(tag)) break;
+          const style = styleOf(el);
+          if (!style || style.display === 'none' || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') break;
+          if (tag !== 'body' && tag !== 'html' && shut(el, style)) break;
+          if (tag === 'iframe' || tag === 'frame') {
+            if (!frameDoc(el)) { if (shows(el, style)) found = { el, kind: 'frame' }; break; }
+            c = { control: c.control, style: null };
+            continue;
+          }
+          const next = { control: c.control, style };
+          const kind = classify(el, tag, style, c);
+          if (kind === 'group') next.style = null;
+          else if (kind) {
+            let listed = kind !== 'weak';
+            if (shows(el, style) && (kind !== 'weak' || wellNamed(el))) { found = { el, kind }; listed = true; }
+            if (listed && kind !== 'container') next.control = true;
+          } else if (tag === 'label' && el.control && el.control !== el && !c.control && visibleControl(el.control)) {
+            // A label's text stands for its control, as a click on it does.
+            found = { el: el.control, kind: 'control' };
+          }
+          if (style.contentVisibility === 'hidden') break;
+          c = next;
+        }
+        return found;
+      }
+      // Else the nearest element that says what it is: a picture, a heading or a landmark, a short block of text.
+      function nearestAt(hit) {
+        for (let n = hit, i = 0; n && i < 12; n = up(n), i++) {
+          const tag = n.localName;
+          if (tag === 'body' || tag === 'html') break;
+          if (MEDIA.has(tag) || landmark(n)) return n;
+          const style = styleOf(n);
+          if (!style) break;
+          if (TEXT_ROLES.has(implicit(n)) || isBlock(style) || style.display === 'table-cell') {
+            const words = textFor(n);
+            // A bigger block around it says less.
+            if (words.length > BLOCK_TEXT) break;
+            if (words) return n;
+          }
+        }
+        return hit;
+      }
+      // A CSS selector that finds the element again in its own document, or shadow root: short, and as stable
+      // as the page allows.
+      function selectorOf(el) {
+        const root = el.getRootNode ? el.getRootNode() : null;
+        if (!root || typeof root.querySelectorAll !== 'function') return '';
+        const unique = (n, s) => {
+          try { const all = root.querySelectorAll(s); return all.length === 1 && all[0] === n; } catch (e) { return false; }
+        };
+        const named = n => {
+          const tag = CSS.escape(n.localName), id = n.getAttribute('id');
+          if (id && steady(id) && unique(n, '#' + CSS.escape(id))) return '#' + CSS.escape(id);
+          for (const key of TEST_IDS) {
+            const v = n.getAttribute(key);
+            if (!plain(v)) continue;
+            const s = '[' + key + '=' + quote(v) + ']';
+            if (unique(n, s)) return s;
+            if (unique(n, tag + s)) return tag + s;
+          }
+          for (const key of ['name', 'aria-label']) {
+            const v = n.getAttribute(key);
+            if (plain(v) && unique(n, tag + '[' + key + '=' + quote(v) + ']')) return tag + '[' + key + '=' + quote(v) + ']';
+          }
+          return '';
+        };
+        const own = named(el);
+        if (own) return own;
+        const step = n => {
+          const tag = CSS.escape(n.localName), parent = n.parentNode;
+          if (!parent || !parent.children) return tag;
+          let same = 0, index = 0;
+          for (const sibling of parent.children) {
+            if (sibling.localName !== n.localName) continue;
+            same++;
+            if (sibling === n) index = same;
+          }
+          return same > 1 ? tag + ':nth-of-type(' + index + ')' : tag;
+        };
+        // A path from the element up, as short as is unique: from the root, or from an ancestor with a name.
+        const steps = [];
+        for (let n = el, i = 0; n && n.nodeType === 1 && i < 40; n = n.parentElement, i++) {
+          steps.unshift(step(n));
+          const tail = steps.join(' > ');
+          if (unique(el, tail)) return tail;
+          const parent = n.parentElement;
+          const anchor = parent && parent.localName !== 'body' && parent.localName !== 'html' ? named(parent) : '';
+          if (anchor && unique(el, anchor + ' > ' + tail)) return anchor + ' > ' + tail;
+        }
+        // A path that names other elements too, as at the top of a shadow root, is no selector for this one.
+        const path = steps.join(' > ');
+        return unique(el, path) ? path : '';
+      }
+      // The element under a point of the top viewport, as near as a snapshot would name it. With `keep` it gets a
+      // ref from the snapshots' own map and a selector; without, as the pointer moves, it only says what it is.
+      function inspect(a) {
+        const x = +a.x, y = +a.y;
+        if (!isFinite(x) || !isFinite(y) || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+        active = deepActive();
+        const hit = deepHit(x, y);
+        if (!hit || hit.nodeType !== 1) return null;
+        const listed = listedAt(hit);
+        const el = listed ? listed.el : nearestAt(hit), kind = listed ? listed.kind : 'control', tag = el.localName;
+        // The page's own background is nothing to tell the agent about.
+        if (tag === 'html' || tag === 'body') return null;
+        const [dx, dy] = offsetOf(el), keep = a.keep === true;
+        let item, text = null;
+        if (kind === 'frame') item = unreadable(el, dx, dy);
+        else {
+          item = describe(el, kind, dx, dy, true);
+          const control = kind === 'proxy' ? el.control : el, fromContent = nameOf(control, item.role)[1];
+          if (!listed && ['generic', 'presentation', 'none'].includes(item.role)) {
+            item.role = MEDIA.has(tag) ? (tag === 'video' || tag === 'audio' ? tag : 'img') : item.name ? 'text' : tag;
+          }
+          const own = fromContent ? '' : textFor(control);
+          if (own && /[\p{L}\p{N}]/u.test(own) && !fold(item.name).includes(fold(own))) text = cut(own, NAME);
+        }
+        item.ref = keep ? refFor(el) : '';
+        const selector = keep ? selectorOf(kind === 'proxy' ? el.control : el) : '';
+        return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
+      }
+
+      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, inspect };
+      const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
+      function call(request) {
+        let r;
+        try { r = JSON.parse(request); } catch (e) { return JSON.stringify({ ok: false, error: 'script', message: 'The request is not JSON.' }); }
+        const f = Object.prototype.hasOwnProperty.call(api, r.method) ? api[r.method] : null;
+        if (!f) return JSON.stringify({ ok: false, error: 'script', message: 'The page library has no call ' + r.method + '.' });
+        try { return JSON.stringify({ ok: true, value: f(r.args || {}) }, tidy); }
+        catch (e) {
+          if (e && e.ostar) return JSON.stringify({ ok: false, error: e.ostar, message: e.message }, tidy);
+          return JSON.stringify({ ok: false, error: 'script', message: String(e && e.message || e) }, tidy);
+        }
+        finally { active = null; }
+      }
+      Object.defineProperty(globalThis, '__ostar', {
+        value: Object.freeze(Object.assign({ call, version: 1 }, api)), configurable: true
+      });
+    })();
+    """#
+}

@@ -532,6 +532,9 @@ enum UpdateWorker {
     /// Opens an app as Finder would, and says whether macOS took it. Launch Services hears of the new version first,
     /// so that Finder and the Dock do not go on showing the old one's.
     static func reopen(_ app: URL) -> Bool {
+        // Launch Services hears that the old process ended a moment after it has. Asked sooner, it may only bring
+        // the ending one forward.
+        usleep(500_000)
         _ = LSRegisterURL(app as CFURL, true)
         return UpdateInstaller.run("/usr/bin/open", [app.path], within: .seconds(30))?.status == 0
     }

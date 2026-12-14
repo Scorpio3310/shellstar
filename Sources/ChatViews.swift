@@ -149,29 +149,47 @@ struct ChatDetail: View {
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
-            let facts = state.status(of: chat)
-            if !facts.isEmpty {
+            ChatStatusLine(state: state, chat: chat)
+        }
+    }
+}
+
+/// The status bar and the line above it, in a view of their own. What the bar says changes every
+/// second or so, and only this view is drawn again for it, not the terminal above.
+struct ChatStatusLine: View {
+    let state: PickerState
+    let chat: OpenChat
+
+    var body: some View {
+        let items = state.status(of: chat)
+        if !items.isEmpty {
+            VStack(spacing: 0) {
                 Divider()
-                ChatStatusBar(items: facts)
+                ChatStatusBar(items: items, chosen: state.statusItems, choose: state.setStatusItem) { state.setStatusBar(false) }
             }
         }
     }
 }
 
-/// One line under a running chat: the model that answers, its effort, the context in use, speed and memory.
-/// A window too narrow for all of it drops facts from the end.
+/// One line under a running chat: the model that answers, its effort, the context in use, speed and
+/// memory, and the Mac's processors, graphics processor and memory, as many as are chosen. A window
+/// too narrow for all of it leaves out the least telling first (see `StatusItem.Kind.rank`), and at the
+/// last shortens what is left in its middle. Its own menu chooses what it shows.
 struct ChatStatusBar: View {
     let items: [StatusItem]
+    /// What is chosen, for the checkmarks in the menu.
+    var chosen = StatusItem.Kind.standard
+    var choose: (StatusItem.Kind, Bool) -> Void = { _, _ in }
+    var hide: () -> Void = {}
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             ForEach((1 ... max(1, items.count)).reversed(), id: \.self) { count in
                 HStack(spacing: 14) {
-                    ForEach(items.prefix(count)) { item in
+                    ForEach(StatusItem.fitting(items, count: count)) { item in
                         Label(item.text, systemImage: item.symbol)
-                            .labelStyle(StatusLabel())
-                            // A number of this moment stands out from those that are looked up now and then.
-                            .foregroundStyle(item.live ? HierarchicalShapeStyle.primary : .secondary)
+                            .labelStyle(StatusLabel(shortens: count == 1))
+                            .foregroundStyle(Self.style(item))
                             .help(item.help)
                             .accessibilityLabel(item.help + ": " + item.text)
                     }
@@ -181,16 +199,62 @@ struct ChatStatusBar: View {
         }
         .font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
         .padding(.horizontal, 12).frame(height: 26)
+        // The whole width answers a right click, also where no fact is.
+        .contentShape(Rectangle())
+        .contextMenu { StatusBarMenu(chosen: chosen, choose: choose, hide: hide) }
         .accessibilityElement(children: .contain).accessibilityLabel("Chat status")
+    }
+
+    /// A number of this moment stands out from those that are looked up now and then, and memory that
+    /// macOS runs short of stands out more.
+    static func style(_ item: StatusItem) -> AnyShapeStyle {
+        switch item.pressure {
+        case .warning: AnyShapeStyle(Color.orange)
+        case .critical: AnyShapeStyle(Color.red)
+        case .normal: item.live ? AnyShapeStyle(HierarchicalShapeStyle.primary) : AnyShapeStyle(HierarchicalShapeStyle.secondary)
+        }
     }
 }
 
-/// A small symbol close to its text, and text that never wraps or shrinks out of the row.
+/// Which facts the status bar shows, each with a checkmark: the bar's own menu.
+struct StatusBarMenu: View {
+    let chosen: [StatusItem.Kind]
+    let choose: (StatusItem.Kind, Bool) -> Void
+    /// Hides the bar. Settings has its own switch for that.
+    var hide: (() -> Void)?
+
+    var body: some View {
+        let kinds = StatusItem.Kind.allCases
+        Section("This Chat") {
+            ForEach(kinds.filter { !$0.load }, id: \.self, content: toggle)
+        }
+        Section("This Mac") {
+            ForEach(kinds.filter(\.load), id: \.self, content: toggle)
+        }
+        if let hide {
+            Divider()
+            Button("Hide Status Bar", action: hide)
+        }
+    }
+
+    private func toggle(_ kind: StatusItem.Kind) -> some View {
+        Toggle(kind.title, isOn: Binding(get: { chosen.contains(kind) }, set: { choose(kind, $0) }))
+    }
+}
+
+/// A small symbol close to its text, and text that never wraps or shrinks out of the row. The last
+/// thing the bar can do in a narrow window is to shorten the one fact left, in its middle.
 private struct StatusLabel: LabelStyle {
+    var shortens = false
+
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
             configuration.icon.imageScale(.small).accessibilityHidden(true)
-            configuration.title.fixedSize()
+            if shortens {
+                configuration.title.truncationMode(.middle)
+            } else {
+                configuration.title.fixedSize()
+            }
         }
     }
 }

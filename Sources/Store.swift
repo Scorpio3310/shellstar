@@ -94,6 +94,8 @@ struct Store {
     static let chats = "open-chats.json"
     /// No more of them than this are kept or offered again.
     static let mostChats = 24
+    /// Which facts the status bar shows, and in what order. See `statusItems`.
+    static let statusItems = "status-bar-items"
     /// Said once when the models file cannot be read: by the window, and by `--snapshot` for the Terminal menu.
     static let unreadable = "Could not read the saved models. Choose a model again. The old file will be kept."
     let dir: URL
@@ -129,7 +131,7 @@ struct Store {
     }
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
-        ["recent-folders", "pinned-folders", Store.models, Store.harnesses, Store.options, "config", "interface", "chats", "font-size", "font-family", "status-bar", "menu-bar",
+        ["recent-folders", "pinned-folders", Store.models, Store.harnesses, Store.options, "config", "interface", "chats", "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar",
          "harness", "harness-updates", "restore-chats"].map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
@@ -201,6 +203,16 @@ struct Store {
     }
     func setStatusBar(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "status-bar") }
+    }
+    /// What the status bar shows, in its order: one name a line, as `StatusItem.Kind` names them.
+    /// Without the file, everything. A name the app does not know is passed over, so a file from a later
+    /// version still reads. An empty file shows nothing.
+    var statusItems: [StatusItem.Kind] {
+        guard let text = try? String(contentsOf: file(Store.statusItems), encoding: .utf8) else { return StatusItem.Kind.standard }
+        return StatusItem.Kind.read(text)
+    }
+    func setStatusItems(_ kinds: [StatusItem.Kind]) throws {
+        try locked { try write(StatusItem.Kind.written(kinds), Store.statusItems) }
     }
     /// Whether the app has an item in the menu bar and stays there when its window is closed. It does,
     /// unless the file says off.

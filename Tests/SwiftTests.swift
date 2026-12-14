@@ -180,7 +180,9 @@ struct Tests {
         history: { _, _ in [] }, changes: { _ in nil },
         editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { [:] }, recent: { [:] },
         pace: { nil }, session: { _ in nil }, identify: { _, _, _ in nil }, figures: { _, _ in nil }, present: { _ in true }, version: { _, _ in nil },
-        newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil })
+        newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil },
+        // A Mac that says nothing of its load. The checks that need some hand it in.
+        sample: { LoadSample() })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -456,6 +458,7 @@ struct Tests {
             // Settings is a window of its own now, drawn here at the size that window takes.
             try render(SettingsView(state: state), "Settings-" + suffix, LauncherLayout.settings, appearance)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
+            try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 470), appearance)
 
             // A first start: no project yet. Once with all a chat needs, and once with none of it.
             let kept = (state.projects, state.path, state.catalog)
@@ -4182,6 +4185,47 @@ extension Tests {
               && (try? String(contentsOf: config.file("menu-bar"), encoding: .utf8)) == "off\n", "The item can be switched off, and that is kept where a change is noticed")
         try config.setMenuBar(true)
         check(config.menuBar && (try? String(contentsOf: config.file("menu-bar"), encoding: .utf8)) == "on\n", "And on again")
+
+        // What the status bar shows: one name a line, in its order.
+        let everything: [StatusItem.Kind] = [.model, .effort, .context, .speed, .prefill, .modelMemory, .cpu, .gpu, .memory]
+        check(StatusItem.Kind.allCases == everything && StatusItem.Kind.standard == everything
+              && everything.map(\.rawValue) == ["model", "effort", "context", "speed", "prefill", "model-memory", "cpu", "gpu", "memory"]
+              && everything.filter(\.load) == [.cpu, .gpu, .memory],
+              "The status bar's facts have plain names for the settings file: the chat's first, then the Mac's")
+        let beforeItems = config.signature
+        check(!fm.fileExists(atPath: config.file("status-bar-items").path) && config.statusItems == everything,
+              "Without the file the status bar shows everything, the Mac's load included")
+        try config.setStatusItems([.gpu, .model, .context])
+        check(config.statusItems == [.gpu, .model, .context] && Store(config.dir).statusItems == [.gpu, .model, .context]
+              && (try? String(contentsOf: config.file("status-bar-items"), encoding: .utf8)) == "gpu\nmodel\ncontext\n"
+              && config.signature != beforeItems,
+              "The choice is kept as names, one a line and in their order, where a change is noticed")
+        try "  cpu \r\nwarp-drive\nmodel\n\n# a note\ncpu\nMODEL\nmodel-memory\n".write(to: config.file("status-bar-items"), atomically: true, encoding: .utf8)
+        check(config.statusItems == [.cpu, .model, .modelMemory],
+              "A name the app does not know is passed over, and so is one that came before, blanks and all")
+        try "".write(to: config.file("status-bar-items"), atomically: true, encoding: .utf8)
+        check(config.statusItems.isEmpty && StatusItem.Kind.read("") == [] && StatusItem.Kind.written([]) == "",
+              "An empty file shows nothing")
+        try fm.createDirectory(at: config.file("status-bar-items"), withIntermediateDirectories: false)
+        check(config.statusItems == everything, "A file that cannot be read counts as none")
+        try fm.removeItem(at: config.file("status-bar-items"))
+        check(StatusItem.Kind.read(StatusItem.Kind.written(everything)) == everything
+              && StatusItem.Kind.read(StatusItem.Kind.written([.memory, .cpu])) == [.memory, .cpu],
+              "What is written reads back the same")
+        typealias Kinds = [StatusItem.Kind]
+        check(StatusItem.Kind.toggled(everything, .prefill, on: false) == everything.filter { $0 != .prefill }
+              && StatusItem.Kind.toggled([.model, .speed, .gpu], .context, on: true) == [.model, .context, .speed, .gpu]
+              && StatusItem.Kind.toggled([.speed, .gpu], .model, on: true) == [.model, .speed, .gpu]
+              && StatusItem.Kind.toggled([.model, .context], .memory, on: true) == [.model, .context, .memory]
+              && StatusItem.Kind.toggled([], .cpu, on: true) == [.cpu]
+              && StatusItem.Kind.toggled([.model], .model, on: true) == [.model] && StatusItem.Kind.toggled([.model], .gpu, on: false) == [.model],
+              "A fact that is turned on goes where it belongs in the bar's order, and the others keep theirs")
+        check(StatusItem.Kind.toggled([.gpu, .model, .context], .cpu, on: true) == Kinds([.gpu, .model, .context, .cpu])
+              && StatusItem.Kind.toggled([.gpu, .model, .context], .effort, on: true) == Kinds([.gpu, .model, .effort, .context]),
+              "Also in an order of the owner's own, written into the file by hand")
+        check(StatusBarSettingsRow.summary(everything) == "All Items" && StatusBarSettingsRow.summary([.gpu, .model]) == "2 Items"
+              && StatusBarSettingsRow.summary([.cpu]) == "1 Item" && StatusBarSettingsRow.summary([]) == "No Items",
+              "Settings names how much of the bar is chosen, beside its switch")
         check(config.notifications && Store(config.dir).notifications, "Without a settings file a chat that waits shows a notification")
         try config.setNotifications(false)
         check(!config.notifications && !Store(config.dir).notifications
@@ -4807,7 +4851,7 @@ extension Tests {
         picker.show(other)
         guard let shell = other.process else { fatalError("FAILED: a running chat has a shell") }
         check(await observed { looks.get() > 0 } && picker.chatFacts[other.id] == nil && texts(other) == [large, "24 of 48 GB"]
-              && picker.status(of: other).map(\.kind) == [.model, .memory] && picker.status(of: other)[0].help == "The model this chat was started with",
+              && picker.status(of: other).map(\.kind) == [.model, .modelMemory] && picker.status(of: other)[0].help == "The model this chat was started with",
               "Until Claude Code lists a session for the chat, the line names the model the chat was started with and its memory")
         let sessionID = "0f6d3c1e-5a1b-4c7e-9d2a-3b4c5d6e7f80"
         try enlist(shell, sessionID, in: loud)
@@ -4827,7 +4871,7 @@ extension Tests {
         check(await observed { picker.chatFacts[other.id] == ChatFacts(model: medium.lowercased(), effort: "xhigh", tokens: 32768) },
               "The newest reply of the conversation itself is read: not a helper's, and not a note Claude Code wrote on its own")
         check(await observed { !picker.recent.isEmpty } && texts(other) == [medium, "xhigh", "32K of 256K", "61 tok/s", "prefill 1234 tok/s", "17 of 48 GB"]
-              && picker.status(of: other).map(\.kind) == StatusItem.Kind.allCases && picker.status(of: other)[0].help == "The model that gave the newest reply"
+              && picker.status(of: other).map(\.kind) == StatusItem.Kind.allCases.filter { !$0.load } && picker.status(of: other)[0].help == "The model that gave the newest reply"
               && picker.status(of: other)[3].help.contains("last hours"),
               "The line then says who answered, with what effort, how full the context is, how fast oMLX is right now, and the model's memory")
         func add(_ record: [String: Any]) throws {
@@ -4867,13 +4911,35 @@ extension Tests {
         live.set([large: Pace(generation: 40)])
         await picker.follow()
         check(texts(other).contains("40 tok/s") && picker.followEvery == .seconds(1), "And it is believed as soon as it answers again")
+        let redrawn = Shared(0)
+        withObservationTracking { _ = picker.pace } onChange: { redrawn.update { $0 += 1 } }
+        live.set([large: Pace(generation: 40.4)])
+        await picker.follow()
+        check(inquiries.get() == 10 && redrawn.get() == 0 && picker.pace[large]?.generation == 40 && texts(other).contains("40 tok/s"),
+              "A speed that reads the same as before is not handed on, so the line is not drawn again for it")
+        live.set([large: Pace(generation: 41.2)])
+        await picker.follow()
+        check(redrawn.get() == 1 && texts(other).contains("41 tok/s"), "One that reads differently is")
+        check(Pace.shown([large: Pace(generation: 8.26, prompt: 1234.4)]) == Pace.shown([large: Pace(generation: 8.31, prompt: 1233.6)])
+              && Pace.shown([large: Pace(generation: 8.26)]) != Pace.shown([large: Pace(generation: 8.36)])
+              && Pace.shown([large: Pace(generation: 5)]) != Pace.shown([large: Pace(generation: 5, prompt: 1)])
+              && Pace.shown(["a": Pace(generation: 5)]) != Pace.shown(["b": Pace(generation: 5)]),
+              "What counts is the text: a tenth below ten tokens a second, whole ones above, and which figure of which model")
+        live.set([large: Pace(generation: 40)])
+        await picker.follow()
         picker.attended = false
         await picker.follow()
-        check(inquiries.get() == 9 && picker.pace.isEmpty && !texts(other).contains("40 tok/s"),
+        check(inquiries.get() == 12 && picker.pace.isEmpty && !texts(other).contains("40 tok/s"),
               "With the window away oMLX is not asked, and the speed of a moment ago is not kept")
         picker.attended = true
         await picker.follow()
-        check(inquiries.get() == 10 && texts(other).contains("40 tok/s"), "Back on screen, the line follows again")
+        check(inquiries.get() == 13 && texts(other).contains("40 tok/s"), "Back on screen, the line follows again")
+        picker.onScreen = false
+        await picker.follow()
+        check(inquiries.get() == 13 && picker.pace.isEmpty, "Nor is it asked while the window is hidden behind others or in the Dock")
+        picker.onScreen = true
+        await picker.follow()
+        check(inquiries.get() == 14 && texts(other).contains("40 tok/s"), "And it is once the window can be seen again")
 
         // The listing itself, with processes that never ran.
         let listing = root.appendingPathComponent("listing"), moment = 1_800_000_000.0
@@ -4951,6 +5017,7 @@ extension Tests {
         picker.confirmClose()
         let cleared = await until { !terminals.busy }
         check(cleared && picker.chatFacts[brief.id] == nil && picker.chatFacts[other.id] != nil, "Closing a chat forgets what was read about it")
+        try await statusLoad(root.appendingPathComponent("status-load"), result)
 
         // MARK: Shift+Return, dropped files, text size, colours
 
@@ -5589,6 +5656,216 @@ extension Tests {
         }
     }
 
+    /// What the status bar shows of the Mac's load, how it is worked out, and when it is read. The readings
+    /// are handed in, so that nothing depends on how busy the Mac that runs the checks is.
+    static func statusLoad(_ dir: URL, _ result: Catalog) async throws {
+        // The processors: ticks by state, user, system, idle and nice, for each of them.
+        check(SystemLoad.busy(from: [[100, 50, 850, 0], [0, 0, 1000, 0]], to: [[160, 70, 910, 10], [0, 0, 1100, 0]]) == 0.36
+              && SystemLoad.busy(from: [[UInt32.max - 49, 7, UInt32.max, 0]], to: [[50, 7, 99, 0]]) == 0.5
+              && SystemLoad.busy(from: [[1, 1, 1, 1]], to: [[1, 1, 1, 1], [2, 2, 2, 2]]) == nil
+              && SystemLoad.busy(from: [], to: []) == nil && SystemLoad.busy(from: [[5, 5, 5, 5]], to: [[5, 5, 5, 5]]) == nil,
+              "The processors' share is their busy ticks over all ticks since the last reading, across a counter's wrap, and nothing when they cannot be compared")
+        let gigabyte = UInt64(Tests.gigabyte)
+        check(LoadSample.used(active: 1_000_000, wired: 900_000, compressed: 131_616, page: 16384) == 31 * gigabyte
+              && SystemLoad.gigabytes(31 * gigabyte + gigabyte / 2 - 1) == 31 && SystemLoad.gigabytes(31 * gigabyte + gigabyte / 2) == 32
+              && SystemLoad.percent(0.004) == 0 && SystemLoad.percent(0.996) == 100 && SystemLoad.percent(1.7) == 100,
+              "Memory in use is active, wired and compressed pages, shown in whole gigabytes, and shares in whole percents")
+        check(MemoryPressure(level: 1) == .normal && MemoryPressure(level: 2) == .warning && MemoryPressure(level: 4) == .critical
+              && MemoryPressure(level: 0) == .normal && MemoryPressure(level: 3) == .normal, "The kernel's levels of memory pressure, and a level it does not use")
+        let first = LoadSample(processors: [[100, 50, 850, 0], [0, 0, 1000, 0]], gpu: 87, used: 31 * gigabyte + gigabyte / 4, total: 64 * gigabyte)
+        var second = LoadSample(processors: [[160, 70, 910, 10], [0, 0, 1100, 0]], gpu: 140, used: 90 * gigabyte, total: 64 * gigabyte)
+        second.pressure = .critical
+        check(SystemLoad.reading(first, after: nil) == SystemLoad(gpu: 87, used: 31, total: 64)
+              && SystemLoad.reading(second, after: first) == SystemLoad(cpu: 36, gpu: 100, used: 64, total: 64, pressure: .critical)
+              && SystemLoad.reading(LoadSample(), after: nil) == SystemLoad(),
+              "A reading becomes what the bar shows: the processors only from a second reading, and nothing beyond what the Mac has")
+
+        // The words, as oMLX's menu bar has them.
+        let shown = StatusItem.load(SystemLoad(cpu: 12, gpu: 87, used: 31, total: 64))
+        check(shown.map(\.text) == ["CPU 12%", "GPU 87%", "MEM 31 of 64 GB"] && shown.map(\.kind) == [.cpu, .gpu, .memory]
+              && shown.map(\.symbol) == ["cpu", "rectangle.split.3x3", "memorychip.fill"] && shown.allSatisfy { !$0.live && $0.pressure == .normal }
+              && shown[2].help.contains("of all it has") && StatusItem.load(SystemLoad()).isEmpty
+              && StatusItem.load(SystemLoad(cpu: 5, used: 8, total: 16)).map(\.text) == ["CPU 5%", "MEM 8 of 16 GB"],
+              "The Mac's processors, graphics processor and memory, and a figure the Mac does not give is left out")
+        let pressed = StatusItem.load(SystemLoad(cpu: 0, gpu: 100, used: 90, total: 96, pressure: .warning)).last
+        let critical = StatusItem.load(SystemLoad(used: 95, total: 96, pressure: .critical)).last
+        check(pressed?.text == "MEM 90 of 96 GB" && pressed?.symbol == "exclamationmark.triangle.fill" && pressed?.pressure == .warning
+              && pressed?.help.contains("pressure is high") == true && critical?.symbol == "exclamationmark.octagon.fill"
+              && critical?.help.contains("pressure is critical") == true,
+              "Memory that macOS runs short of has a mark of its own for each level, and says so")
+        check(StatusItem(kind: .model, text: "", help: "").symbol == "cube" && StatusItem(kind: .modelMemory, text: "", help: "").symbol == "memorychip",
+              "The model's mark is no chip any more, now that the processors have one")
+
+        // In the bar, in the order chosen, and what a narrow one keeps.
+        let facts = ChatFacts(model: large, effort: "high", tokens: 18 * 1024)
+        let all = StatusItem.arranged(StatusItem.line(launched: large, facts: facts, catalog: result, recent: [large: Speed(generation: 44, prompt: 750)])
+                                      + shown, as: StatusItem.Kind.standard)
+        check(all.map(\.text) == [large, "high", "18K of 1M", "44 tok/s", "prefill 750 tok/s", "24 of 48 GB", "CPU 12%", "GPU 87%", "MEM 31 of 64 GB"],
+              "Everything at once: the chat's facts, then the Mac's")
+        check(StatusItem.arranged(all, as: [.memory, .model, .cpu]).map(\.text) == ["MEM 31 of 64 GB", large, "CPU 12%"]
+              && StatusItem.arranged(all, as: []).isEmpty && StatusItem.arranged(Array(all.prefix(2)), as: [.gpu, .effort]).map(\.kind) == [.effort],
+              "The bar shows the chosen facts in the chosen order, and leaves out one that has nothing to say")
+        func kept(_ count: Int, _ items: [StatusItem] = all) -> [StatusItem.Kind] { StatusItem.fitting(items, count: count).map(\.kind) }
+        check(kept(9) == StatusItem.Kind.standard && kept(20) == StatusItem.Kind.standard
+              && kept(8) == [.model, .effort, .context, .speed, .modelMemory, .cpu, .gpu, .memory]
+              && kept(6) == [.model, .effort, .context, .speed, .gpu, .memory] && kept(3) == [.model, .context, .speed] && kept(1) == [.model]
+              && kept(2, StatusItem.arranged(all, as: [.prefill, .memory, .model])) == [.memory, .model],
+              "A bar without room for everything leaves out the least telling first, prefill and the model's memory, and keeps the rest in their places")
+        check(Set(StatusItem.Kind.allCases.map(\.rank)).count == StatusItem.Kind.allCases.count
+              && Set(StatusItem.Kind.allCases.map(\.title)).count == StatusItem.Kind.allCases.count,
+              "Each fact has a place of its own in that order, and a name of its own")
+
+        // One reading after another: the bar is told only of what it would show differently.
+        let next = Shared(first)
+        let monitor = LoadMonitor(sample: { next.get() })
+        func publishes(_ step: () -> Void) -> Bool {
+            let changed = Shared(false)
+            withObservationTracking { _ = monitor.load } onChange: { changed.set(true) }
+            step()
+            return changed.get()
+        }
+        /// The counters a moment later: each processor's busy and idle ticks moved on by so much.
+        var latest = first
+        func later(busy: UInt32, idle: UInt32, _ change: (inout LoadSample) -> Void = { _ in }) -> LoadSample {
+            latest.processors = latest.processors.map { [$0[0] + busy, $0[1], $0[2] + idle, $0[3]] }
+            change(&latest)
+            return latest
+        }
+        check(publishes { monitor.take(first) } && monitor.load == SystemLoad(gpu: 87, used: 31, total: 64) && !monitor.running,
+              "The first reading gives memory and the graphics processor at once")
+        check(publishes { monitor.take(later(busy: 36, idle: 64)) } && monitor.load.cpu == 36, "The second gives the processors' share too")
+        check(!publishes { monitor.take(later(busy: 36, idle: 64) { $0.used = 31 * gigabyte - gigabyte / 4 }) }
+              && monitor.load == SystemLoad(cpu: 36, gpu: 87, used: 31, total: 64) && monitor.readings == 3,
+              "A reading whose figures read the same, though the counters moved on, is not handed on, and the bar is not drawn again")
+        check(publishes { monitor.take(later(busy: 36, idle: 64) { $0.gpu = 88 }) } && monitor.load.gpu == 88, "One that reads differently is")
+        next.set(later(busy: 90, idle: 10))
+        monitor.run(true)
+        let afterStart = monitor.readings
+        monitor.run(true)
+        check(monitor.running && afterStart == 5 && monitor.readings == 5 && monitor.load.cpu == 90,
+              "Started, it reads at once, and starting it again changes nothing")
+        monitor.run(false)
+        check(!monitor.running, "Stopped, it no longer reads")
+        check(!publishes { monitor.take(later(busy: 99, idle: 1)) } && monitor.load.cpu == 90,
+              "After a pause the processors' figure of before stands until a second reading, rather than an average over the pause")
+        check(LoadMonitor.interval == 1 && LoadMonitor.tolerance == 0.2, "It reads every second, with a fifth of a second of leeway")
+
+        // The Mac this runs on gives its figures without any privilege.
+        let real = LoadReader.sample()
+        check(!real.processors.isEmpty && real.processors.allSatisfy { $0.count == 4 } && real.total == ProcessInfo.processInfo.physicalMemory
+              && (real.used ?? 0) > 0 && (real.used ?? .max) <= real.total && (real.gpu.map { (0 ... 100).contains($0) } ?? true),
+              "This Mac's processors, memory and, where it reports itself, graphics processor can be read")
+
+        // When the window reads it: only while a running chat's bar shows some of it, on screen.
+        var services = inert
+        let reading = Shared(first), asked = Shared(0), mute = Shared(false)
+        services.sample = { reading.get() }
+        services.pace = { asked.update { $0 += 1 }; return mute.get() ? nil : [:] }
+        let store = Store(dir)
+        let picker = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch") }, chats: { _ in [] },
+                                 fetch: { _ in result }, services: services)
+        picker.catalog = result
+        let terminals = picker.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        check(!picker.loadWanted, "Nothing is read while no chat is shown")
+        let chat = OpenChat.still(folder: dir.path, model: large, phase: .running)
+        let ended = OpenChat.still(folder: dir.path, model: large, phase: .ended(0))
+        let working = OpenChat.still(folder: dir.path, model: large, phase: .running, activity: .working)
+        for item in [chat, ended, working] { terminals.add(item) }
+        picker.show(chat)
+        picker.watchLoad()
+        check(picker.loadWanted && picker.load.running && picker.load.load == SystemLoad(gpu: 87, used: 31, total: 64)
+              && picker.status(of: chat).map(\.text) == [large, "24 of 48 GB", "GPU 87%", "MEM 31 of 64 GB"],
+              "With a running chat shown, the Mac's load is read, and its figures end the line")
+        func reads(_ wanted: Bool) async -> Bool {
+            await until(.seconds(5)) { picker.load.running == wanted && picker.loadWanted == wanted }
+        }
+        for kind in [StatusItem.Kind.cpu, .gpu, .memory] { picker.setStatusItem(kind, false) }
+        check(await reads(false) && picker.status(of: chat).map(\.text) == [large, "24 of 48 GB"],
+              "With none of the Mac's figures chosen, nothing of the Mac is read")
+        await picker.settled()
+        check(store.statusItems == StatusItem.Kind.standard.filter { !$0.load } && picker.statusItems == store.statusItems,
+              "And the choice is saved")
+        picker.setStatusItem(.memory, true)
+        check(await reads(true) && picker.statusItems.last == .memory && picker.status(of: chat).map(\.text).last == "MEM 31 of 64 GB",
+              "One of them chosen again is read again")
+        picker.setStatusBar(false)
+        check(await reads(false) && picker.status(of: chat).isEmpty, "A hidden status bar reads nothing")
+        picker.setStatusBar(true)
+        check(await reads(true), "Shown again, it reads")
+        picker.onScreen = false
+        check(await reads(false), "A window that cannot be seen, behind others or in the Dock, reads nothing")
+        picker.onScreen = true
+        picker.attended = false
+        check(await reads(false), "Nor does a closed one")
+        picker.attended = true
+        picker.show(ended)
+        check(await reads(false), "Nor one that shows a chat that has ended")
+        picker.show(chat)
+        check(await reads(true), "And a running chat brings it back")
+
+        // Only what a chosen fact needs is asked of oMLX.
+        await picker.follow()
+        check(asked.get() == 1, "With the speeds chosen, oMLX is asked how fast its models are")
+        picker.setStatusItem(.speed, false)
+        picker.setStatusItem(.prefill, false)
+        await picker.follow()
+        check(asked.get() == 1, "With neither speed chosen, it is not")
+        picker.setStatusItem(.speed, true)
+        await picker.settled()
+        check(picker.statusItems == [.model, .effort, .context, .speed, .modelMemory, .memory], "A fact turned on again takes its place")
+        check(picker.followEvery == .seconds(2), "While the chat rests and no model works, oMLX is asked every two seconds")
+        picker.show(working)
+        check(picker.pace.isEmpty && picker.followEvery == .seconds(1),
+              "As soon as the shown chat says it is at work, every second, so that the speed of its reply shows soon")
+        mute.set(true)
+        for _ in 0 ..< 5 { await picker.follow() }
+        check(asked.get() == 6 && picker.followEvery == .seconds(10), "An oMLX that keeps saying nothing is asked rarely all the same")
+        mute.set(false)
+        await picker.follow()
+        check(picker.followEvery == .seconds(1), "And every second again once it answers")
+        for item in [chat, ended, working] { terminals.close(item) }
+        check(await reads(false), "With no chat left, nothing is read")
+        try? fm.removeItem(at: dir)
+    }
+
+    /// The status bar alone, at the widths a window gives it, and with the Mac short of memory.
+    static func statusBars(_ catalog: Catalog) -> AnyView {
+        let facts = ChatFacts(model: large, effort: "high", tokens: 18 * 1024)
+        // The model writes: its speed is live and drawn in the stronger colour.
+        let chat = StatusItem.line(launched: large, facts: facts, catalog: catalog, live: [large: Pace(generation: 44.2)],
+                                   recent: [large: Speed(generation: 41, prompt: 750)])
+        func bar(_ load: SystemLoad, _ kinds: [StatusItem.Kind] = StatusItem.Kind.standard) -> [StatusItem] {
+            StatusItem.arranged(chat + StatusItem.load(load), as: kinds)
+        }
+        let calm = SystemLoad(cpu: 12, gpu: 87, used: 31, total: 64)
+        let rows: [(String, CGFloat, [StatusItem])] = [
+            ("Everything, in a wide window", 1068, bar(calm)),
+            ("A window of the size a chat starts with", 757, bar(calm)),
+            ("Beside the browser", 430, bar(calm)),
+            ("Narrower still: the model's name is shortened", 150, bar(calm)),
+            ("Memory pressure is high", 757, bar(SystemLoad(cpu: 64, gpu: 100, used: 58, total: 64, pressure: .warning))),
+            ("Memory pressure is critical", 757, bar(SystemLoad(cpu: 97, gpu: 100, used: 63, total: 64, pressure: .critical))),
+            ("The Mac alone, chosen in another order", 757, bar(calm, [.memory, .gpu, .cpu])),
+        ]
+        check(rows[0].2.count == 9 && rows[4].2.last?.pressure == .warning && rows[6].2.map(\.kind) == [.memory, .gpu, .cpu],
+              "The pictures of the bar have every fact, both levels of pressure and an order of the owner's own")
+        return AnyView(VStack(alignment: .leading, spacing: 10) {
+            ForEach(rows.indices, id: \.self) { index in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(rows[index].0).font(.caption).foregroundStyle(.secondary)
+                    VStack(spacing: 0) {
+                        Divider()
+                        ChatStatusBar(items: rows[index].2)
+                    }
+                    .frame(width: rows[index].1).background(.background)
+                    .overlay(Rectangle().strokeBorder(.quaternary))
+                }
+            }
+        }
+        .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
+    }
+
     /// The sidebar with a chat in each state, and the bar under an ended chat.
     static func renderOpenChats(_ state: PickerState, _ suffix: String, render: (AnyView, String) throws -> Void) throws {
         let folders = state.projects.map(\.path), terminals = state.terminals
@@ -5608,8 +5885,14 @@ extension Tests {
         // What the app would have read about the running chat and from oMLX's history.
         state.chatFacts[running.id] = ChatFacts(model: large, effort: "high", tokens: 38 * 1024)
         state.recent = [large: Speed(generation: 129, prompt: 1040)]
-        check(state.status(of: running).map(\.text) == [large, "high", "38K of 1M", "129 tok/s", "prefill 1040 tok/s", "24 of 48 GB"]
-              && state.status(of: waiting).map(\.text) == [medium, "61 tok/s", "17 of 48 GB"] && state.status(of: failed).isEmpty,
+        // And what the Mac would have said of its load: two readings, a second apart.
+        let gigabyte = UInt64(Tests.gigabyte)
+        state.load.run(false)
+        state.load.take(LoadSample(processors: [[0, 0, 0, 0]], gpu: 87, used: 31 * gigabyte, total: 64 * gigabyte))
+        state.load.take(LoadSample(processors: [[12, 0, 88, 0]], gpu: 87, used: 31 * gigabyte, total: 64 * gigabyte))
+        let mac = ["CPU 12%", "GPU 87%", "MEM 31 of 64 GB"]
+        check(state.status(of: running).map(\.text) == [large, "high", "38K of 1M", "129 tok/s", "prefill 1040 tok/s", "24 of 48 GB"] + mac
+              && state.status(of: waiting).map(\.text) == [medium, "61 tok/s", "17 of 48 GB"] + mac && state.status(of: failed).isEmpty,
               "The line under a chat: all of it for the running one, less for one without a session, none for one that ended · " + suffix)
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
         state.show(running)

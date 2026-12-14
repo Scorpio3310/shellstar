@@ -86,6 +86,8 @@ struct Services: Sendable {
     var harnesses: @Sendable (_ command: [String], _ environment: [String: String]) async -> [Harness]? = {
         await Harness.list($0, environment: $1)
     }
+    /// One reading of the Mac's processors, graphics processor and memory, for the status bar.
+    var sample: @Sendable () -> LoadSample = { LoadReader.sample() }
 }
 
 /// A change to a model that this window asked for and has not seen the end of.
@@ -137,6 +139,7 @@ final class PickerState {
         self.fetch = fetch
         self.services = services
         self.setup = setup
+        load = LoadMonitor(sample: services.sample)
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
     }
@@ -178,6 +181,11 @@ final class PickerState {
     private(set) var notifications = true
     /// Whether a running chat shows a line of facts under its terminal.
     private(set) var statusBar = true
+    /// Which facts that line shows, in its order.
+    private(set) var statusItems = StatusItem.Kind.standard
+    private var itemSaves = 0
+    /// The Mac's load, read for the status bar while it shows some of it. See `loadWanted`.
+    let load: LoadMonitor
     /// The installed fonts a terminal can use, as the Settings window lists them.
     private(set) var fontFamilies: [String] = []
     /// Text sizes and fonts that are on their way to the settings file. Until they are there, the file is behind.
@@ -188,6 +196,9 @@ final class PickerState {
     private var menuSaves = 0
     /// Whether the window is on screen. While it is not, nothing in it is kept up to date.
     var attended = true
+    /// Whether any of the window can be seen: it is not in the Dock, behind other windows, on another
+    /// space or on a display that sleeps. What only changes the look of the status bar waits for this.
+    var onScreen = true
     /// The chat that "End this chat?" is asking about.
     private(set) var closeRequest: OpenChat.ID?
     /// Closes the window. Set by whoever owns it.
@@ -389,12 +400,28 @@ final class PickerState {
             }
         }
         // Its speeds are of this moment while a model works, so oMLX is asked for them every second then.
+        // A fifth of the wait either way lets macOS wake the app together with others.
         Task {
             while !Task.isCancelled {
                 await follow()
-                try? await Task.sleep(for: followEvery)
+                let wait = followEvery
+                try? await Task.sleep(for: wait, tolerance: wait / 5)
             }
         }
+        watchLoad()
+    }
+    /// Starts and stops the readings of the Mac's load as `loadWanted` changes.
+    func watchLoad() {
+        let wanted = withObservationTracking { loadWanted } onChange: { [weak self] in
+            Task { @MainActor in self?.watchLoad() }
+        }
+        load.run(wanted)
+    }
+    /// The Mac's load is read while the window is on screen and shows a running chat whose status bar
+    /// has some of it. One reading serves every chat, and nothing else asks for it.
+    var loadWanted: Bool {
+        guard statusBar, attended, onScreen, statusItems.contains(where: \.load), let chat = terminals.shown else { return false }
+        return !chat.over && chat.mode != .update
     }
     /// While oMLX starts or a model loads or unloads, the window follows closely.
     private var watching: Bool {
@@ -427,6 +454,10 @@ final class PickerState {
             if terminals.fontFamily != store.fontFamily { terminals.setFontFamily(store.fontFamily) }
         }
         if barSaves == 0 { statusBar = store.statusBar }
+        if itemSaves == 0 {
+            let items = store.statusItems
+            if items != statusItems { statusItems = items }
+        }
         if menuSaves == 0 { menuBar = store.menuBar }
         uses = store.harnesses()
         extras = store.launchOptions()
@@ -521,8 +552,8 @@ final class PickerState {
     /// Looks up what the shown chat's newest reply says, and how fast oMLX has been in the last hours.
     /// Nothing is read while no running chat shows the line. The reading happens away from the main thread.
     func observe() async {
-        guard statusBar, attended, !observing, let chat = terminals.shown, !chat.over, chat.mode != .update,
-              let leader = chat.process else { return }
+        guard statusBar, attended, statusItems.contains(where: { !$0.load }), !observing, let chat = terminals.shown,
+              !chat.over, chat.mode != .update, let leader = chat.process else { return }
         observing = true
         defer { observing = false }
         let services = services, id = chat.id, tool = chat.tool, place = sole(chat), opened = chat.session
@@ -544,9 +575,11 @@ final class PickerState {
         if recent != speeds { recent = speeds }
     }
     /// Asks oMLX how fast its models are right now, for the line under the shown chat. Nothing is
-    /// asked while no running chat shows the line, and what was known then is dropped: it is old at once.
+    /// asked while no running chat shows the line with a speed on it where it can be seen, and what was
+    /// known then is dropped: it is old at once.
     func follow() async {
-        guard statusBar, attended, catalog.state == .ready, let chat = terminals.shown, !chat.over, chat.mode != .update else {
+        guard statusBar, attended, onScreen, statusItems.contains(.speed) || statusItems.contains(.prefill),
+              catalog.state == .ready, let chat = terminals.shown, !chat.over, chat.mode != .update else {
             if !pace.isEmpty { pace = [:] }
             return
         }
@@ -555,17 +588,30 @@ final class PickerState {
         defer { following = false }
         let found = await services.pace()
         silent = found == nil ? silent + 1 : 0
-        if pace != found ?? [:] { pace = found ?? [:] }
+        // oMLX's figures change a little with every answer. One that reads the same as before is not
+        // handed on, or the line would be drawn again each second for nothing.
+        if Pace.shown(pace) != Pace.shown(found ?? [:]) { pace = found ?? [:] }
     }
     /// The wait before oMLX is asked again: a second while a model works, since its speed changes
-    /// that fast. An oMLX that keeps saying nothing, as one from before it had this answer, is asked less often.
-    var followEvery: Duration { !pace.isEmpty ? .seconds(1) : silent >= 5 ? .seconds(10) : .seconds(2) }
-    /// The facts under a chat's terminal. Empty when the line is turned off or the chat has ended.
+    /// that fast, and as soon as the shown chat says it is at work, so that the speed of a reply that
+    /// has just begun shows soon. An oMLX that keeps saying nothing, as one from before it had this
+    /// answer, is asked less often. Asking more often than every second would gain nothing: oMLX
+    /// averages its speed over three seconds and counts a prompt in chunks of 2,048 tokens.
+    var followEvery: Duration {
+        if !pace.isEmpty { return .seconds(1) }
+        if silent >= 5 { return .seconds(10) }
+        return terminals.shown?.activity == .working ? .seconds(1) : .seconds(2)
+    }
+    /// The facts under a chat's terminal, as many and in the order chosen. Empty when the line is
+    /// turned off or the chat has ended.
     func status(of chat: OpenChat) -> [StatusItem] {
         // An update run is no conversation: no model answers in it.
         guard statusBar, !chat.over, chat.mode != .update else { return [] }
-        return StatusItem.line(launched: chat.model, facts: chatFacts[chat.id], catalog: catalog, live: pace,
-                               recent: recent, typical: speeds)
+        let kinds = statusItems
+        var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
+            launched: chat.model, facts: chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds)
+        if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
+        return StatusItem.arranged(items, as: kinds)
     }
     /// One request at a time. A second caller waits for the answer that is already on its way.
     func refresh() async {
@@ -1510,6 +1556,24 @@ final class PickerState {
             }
         }
         if on { Task { await observe() } }
+    }
+    /// Turns one fact of the status bar on or off. Settings and the bar's own menu both do.
+    func setStatusItem(_ kind: StatusItem.Kind, _ on: Bool) {
+        let previous = statusItems, next = StatusItem.Kind.toggled(previous, kind, on: on)
+        guard next != previous else { return }
+        statusItems = next
+        itemSaves += 1
+        enqueue { [self] in
+            defer { itemSaves -= 1 }
+            do { try await save { try $0.setStatusItems(next) }; settingsNotice = "" }
+            catch {
+                // A choice made since stands. This one is undone only while it is still the last.
+                if statusItems == next { statusItems = previous }
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+        // The chat's own facts are read now and then. Asked for again, they show at once.
+        if on && !kind.load { Task { await observe() } }
     }
     func setMenuBar(_ on: Bool) {
         let previous = menuBar

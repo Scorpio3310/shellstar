@@ -109,26 +109,147 @@ enum LiveSession {
 
 /// One fact in the line under a chat.
 struct StatusItem: Identifiable, Equatable {
-    enum Kind: String, CaseIterable { case model, effort, context, speed, prefill, memory }
+    /// What a fact is about. The raw value is its name in the settings file, and the order of the cases
+    /// is the bar's own order: the chat's facts first, then the Mac's.
+    enum Kind: String, CaseIterable, Sendable {
+        case model, effort, context, speed, prefill
+        /// What the chat's model takes of the memory oMLX allows its models.
+        case modelMemory = "model-memory"
+        /// The Mac's processors, its graphics processor and its memory, the same under every chat.
+        case cpu, gpu, memory
+
+        /// What the bar shows until it is told otherwise: everything.
+        static let standard = allCases
+        /// Of the whole Mac rather than of the chat. One reading serves every chat.
+        var load: Bool { [.cpu, .gpu, .memory].contains(self) }
+        /// The name in Settings and in the bar's own menu.
+        var title: String {
+            switch self {
+            case .model: "Model"
+            case .effort: "Effort"
+            case .context: "Context"
+            case .speed: "Speed"
+            case .prefill: "Prefill"
+            case .modelMemory: "Model Memory"
+            case .cpu: "CPU"
+            case .gpu: "GPU"
+            case .memory: "Memory"
+            }
+        }
+        /// What the checkbox for it adds to the bar.
+        var help: String {
+            switch self {
+            case .model: "The model that gave the newest reply"
+            case .effort: "The reasoning effort of the newest reply"
+            case .context: "How much of the context window the conversation takes"
+            case .speed: "Tokens oMLX generates a second: live while the model writes, else as it usually is"
+            case .prefill: "Prompt tokens oMLX reads a second: live while it reads, else as it usually is"
+            case .modelMemory: "The memory the model takes, of what oMLX allows its models"
+            case .cpu: "How busy the Mac's processors are, all of them together"
+            case .gpu: "How busy the Mac's graphics processor is, which runs the models"
+            case .memory: "The Mac's memory in use, of all it has, coloured when macOS runs short of it"
+            }
+        }
+        /// Which facts a narrow bar keeps longest, 0 first. What is plainly the chat's own comes first;
+        /// then the Mac's memory and graphics processor, which say whether a model has room to work;
+        /// and last the figures that seldom change or that the window says elsewhere.
+        var rank: Int {
+            switch self {
+            case .model: 0
+            case .context: 1
+            case .speed: 2
+            case .memory: 3
+            case .gpu: 4
+            case .effort: 5
+            case .cpu: 6
+            case .modelMemory: 7
+            case .prefill: 8
+            }
+        }
+
+        /// The list in the settings file: one name a line, in the bar's order. A name that is not one of
+        /// these is passed over, and so is one that came before.
+        static func read(_ text: String) -> [Kind] {
+            var seen = Set<Kind>()
+            return text.split(whereSeparator: \.isNewline)
+                .compactMap { Kind(rawValue: $0.trimmingCharacters(in: .whitespaces)) }
+                .filter { seen.insert($0).inserted }
+        }
+        static func written(_ kinds: [Kind]) -> String { kinds.map { $0.rawValue + "\n" }.joined() }
+        /// The list with one kind turned on or off. One that is turned on goes where it belongs in the
+        /// bar's own order: after the shown kinds that come before it there. The others keep their places.
+        static func toggled(_ kinds: [Kind], _ kind: Kind, on: Bool) -> [Kind] {
+            guard on else { return kinds.filter { $0 != kind } }
+            guard !kinds.contains(kind), let position = allCases.firstIndex(of: kind) else { return kinds }
+            let before = Set(allCases.prefix(position))
+            let index = (kinds.lastIndex { before.contains($0) }).map { $0 + 1 } ?? 0
+            var result = kinds
+            result.insert(kind, at: index)
+            return result
+        }
+    }
     let kind: Kind
     let text: String
     /// What the number is, for whoever rests the pointer on it or has it read out.
     let help: String
     /// The number is of this moment and changes from one second to the next.
     var live = false
+    /// For the Mac's memory: how hard macOS is pressed for it. It gives the item a colour and a mark.
+    var pressure = MemoryPressure.normal
     var id: Kind { kind }
     var symbol: String {
         switch kind {
-        case .model: "cpu"
+        case .model: "cube"
         case .effort: "brain"
         case .context: "text.alignleft"
         case .speed: "speedometer"
         case .prefill: "tray.and.arrow.down"
-        case .memory: "memorychip"
+        case .modelMemory: "memorychip"
+        case .cpu: "cpu"
+        case .gpu: "rectangle.split.3x3"
+        // Each level has a shape of its own, so that the colour is not the only thing that tells them apart.
+        case .memory: switch pressure {
+            case .normal: "memorychip.fill"
+            case .warning: "exclamationmark.triangle.fill"
+            case .critical: "exclamationmark.octagon.fill"
+            }
         }
     }
 
-    /// The line for a chat, most telling fact first, so that a narrow window drops from the end.
+    /// The Mac's load, the same for every chat. A figure that macOS does not give is left out, such as
+    /// a graphics processor that does not report how busy it is. The words are those of oMLX's menu bar.
+    /// None of these counts as live: they always are of this moment, and standing out would say nothing.
+    static func load(_ load: SystemLoad) -> [StatusItem] {
+        var items: [StatusItem] = []
+        if let cpu = load.cpu {
+            items.append(StatusItem(kind: .cpu, text: "CPU \(cpu)%", help: "How busy the Mac's processors are, all of them together, over the last second"))
+        }
+        if let gpu = load.gpu {
+            items.append(StatusItem(kind: .gpu, text: "GPU \(gpu)%", help: "How busy the Mac's graphics processor is, which runs the models"))
+        }
+        if let used = load.used, let total = load.total {
+            let pressure = switch load.pressure {
+            case .normal: ""
+            case .warning: ". Memory pressure is high: macOS compresses and swaps memory to make room"
+            case .critical: ". Memory pressure is critical: macOS is out of room and may stop apps"
+            }
+            items.append(StatusItem(kind: .memory, text: "MEM \(used) of \(total) GB",
+                                    help: "The Mac's memory in use, of all it has: wired, active and compressed" + pressure,
+                                    pressure: load.pressure))
+        }
+        return items
+    }
+    /// The items in the order of `kinds`, without those it leaves out.
+    static func arranged(_ items: [StatusItem], as kinds: [Kind]) -> [StatusItem] {
+        kinds.compactMap { kind in items.first { $0.kind == kind } }
+    }
+    /// What a bar with room for `count` items keeps: the most telling, in their places.
+    static func fitting(_ items: [StatusItem], count: Int) -> [StatusItem] {
+        let kept = Set(items.map(\.kind).sorted { $0.rank < $1.rank }.prefix(count))
+        return items.filter { kept.contains($0.kind) }
+    }
+
+    /// The facts about a chat, in the bar's own order.
     /// `launched` is the model the chat was started with. A reply names the model that answered,
     /// which is another one after `/model`. `live` holds what oMLX does at this moment, `recent` the
     /// speeds of the last hours, `typical` those of a week.
@@ -179,7 +300,7 @@ struct StatusItem: Identifiable, Equatable {
         if let known, known.loaded {
             let memory = catalog.memory(known)
             if !memory.isEmpty {
-                items.append(StatusItem(kind: .memory, text: memory, help: "Memory the model takes"
+                items.append(StatusItem(kind: .modelMemory, text: memory, help: "Memory the model takes"
                     + (catalog.ceiling == nil ? "" : ", of what oMLX allows its models")))
             }
         }

@@ -539,6 +539,10 @@ extension Tests {
         // The window with its title bar. A screen 900 points high, as 13-inch MacBooks of a few years ago have,
         // leaves 876 under its menu bar.
         let outside = NSWindow.frameRect(forContentRect: NSRect(origin: .zero, size: LauncherLayout.settings), styleMask: [.titled, .closable]).height
+        let items = found.first { $0.role.hasSuffix("Button") && $0.text == "All Items" }
+        check(items?.enabled == true && items?.help == StatusBarSettingsRow.itemsHelp && place("Show Status Bar Under a Chat") >= 0
+              && place("Show Status Bar Under a Chat") < place("Browser for Agents") && after("Show Status Bar Under a Chat")?.text == "1",
+              "Beside the status bar's switch, which is on, a menu chooses what the bar shows, and says so")
         check(!scrolls.isEmpty && fits && outside <= 900 - 24,
               "The Settings window shows all of its form without scrolling, and fits a screen 900 points high: \(Int(outside)) points with its title bar"
               + (fits ? "" : ": \(scrolls.map { "\($0.documentView?.frame.height ?? 0) in \($0.contentView.bounds.height)" })"))

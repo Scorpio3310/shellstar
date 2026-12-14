@@ -20,6 +20,12 @@ struct Pace: Equatable, Sendable {
     /// Prompt tokens read a second, over every prompt being read.
     var prompt = 0.0
     var working: Bool { generation > 0 || prompt > 0 }
+
+    /// What the status bar makes of each model's figures: the two numbers as they read, or nothing
+    /// for one that is not being measured. Two answers that give the same are the same to the eye.
+    static func shown(_ paces: [String: Pace]) -> [String: [String]] {
+        paces.mapValues { pace in [pace.generation, pace.prompt].map { $0 > 0 ? Speed.rounded($0) : "" } }
+    }
 }
 
 /// Reads the hourly totals oMLX keeps for each model. The file belongs to oMLX: it is opened

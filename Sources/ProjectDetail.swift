@@ -345,6 +345,45 @@ struct ProjectDetail: View {
     }
 }
 
+/// The status bar in Settings: whether it shows, and a checkbox for each fact on it. The chat's facts
+/// are in the first two columns and the Mac's in the third, in the bar's own order.
+/// The status bar's switch, and beside it a menu of what the bar shows, with the same choices as the bar's own
+/// right-click menu. A menu rather than a box of checkboxes, so that the Settings window still fits a screen
+/// 900 points high.
+struct StatusBarSettingsRow: View {
+    let state: PickerState
+
+    static let help = "One line under a running chat: what the chat runs on, how fast oMLX works and how busy the Mac is. Right-click it to choose what it shows."
+    static let itemsHelp = "What the status bar shows: of the chat, its model, effort, context, speed, prefill and the model's memory in oMLX; of the Mac, how busy its CPU and GPU are and how much of its memory is in use."
+
+    var body: some View {
+        LabeledContent("Show Status Bar Under a Chat") {
+            HStack(spacing: 10) {
+                Menu(Self.summary(state.statusItems)) {
+                    StatusBarMenu(chosen: state.statusItems, choose: state.setStatusItem)
+                }
+                .fixedSize()
+                .disabled(!state.statusBar)
+                .help(Self.itemsHelp)
+                Toggle("Show Status Bar Under a Chat", isOn: Binding(get: { state.statusBar }, set: state.setStatusBar))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+        }
+        .help(Self.help)
+    }
+
+    /// The menu's title: how much of the bar is chosen.
+    static func summary(_ kinds: [StatusItem.Kind]) -> String {
+        switch kinds.count {
+        case StatusItem.Kind.allCases.count: "All Items"
+        case 0: "No Items"
+        case 1: "1 Item"
+        case let count: "\(count) Items"
+        }
+    }
+}
+
 /// The content of the Settings window. Changes apply as they are made, so there is nothing to confirm.
 struct SettingsView: View {
     let state: PickerState
@@ -396,8 +435,7 @@ struct SettingsView: View {
                     .help("What a project starts with until you choose a harness for it. A project's own choice is in its Harness row.")
                     Toggle("Check for Harness Updates", isOn: Binding(get: { state.updateChecks }, set: state.setUpdateChecks))
                         .help("Once a day, asks the npm registry which version of your project's harness is the newest, and says so in the project when yours is older. The request names the package and nothing else. Nothing is installed until you choose Update.")
-                    Toggle("Show Status Bar Under a Chat", isOn: Binding(get: { state.statusBar }, set: state.setStatusBar))
-                        .help("One line under a running chat: the model that answers, its reasoning effort, the context in use, how fast oMLX generates and reads, and the model's memory.")
+                    StatusBarSettingsRow(state: state)
                 }
                 BrowserSettingsSection(state: state)
                 Section("Context Window") {

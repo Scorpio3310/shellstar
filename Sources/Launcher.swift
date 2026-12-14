@@ -310,6 +310,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             suspensionBehavior: .deliverImmediately)
         front(window, launch)
         window.makeFirstResponder(nil)
+        // The status bar reads the Mac's load only while some of the window can be seen: not while it
+        // is in the Dock, behind other windows, on another space or on a display that sleeps.
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.noteOcclusion() }
+        }
         state.begin()
         let menuBar = MenuBarItem(state: state, place: menuBarPlace)
         menuBar.actions = MenuBarItem.Actions(
@@ -322,6 +328,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             changed: { [weak self] on in if !on, self?.window?.isVisible == false { self?.showWindow() } })
         self.menuBar = menuBar
         menuBar.begin()
+    }
+    private func noteOcclusion() {
+        guard let window else { return }
+        let seen = window.occlusionState.contains(.visible)
+        if state.onScreen != seen { state.onScreen = seen }
     }
     /// Forward, with the lists as they are now: whoever asks for the window has often just changed them.
     /// `forward` is for a click in the menu bar: the window comes whatever app is in front.

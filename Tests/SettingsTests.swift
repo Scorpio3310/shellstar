@@ -127,8 +127,10 @@ extension Tests {
             }
             check(tall.isEmpty, "In \(pane.title) each row's line is one line at the window's size, \(Int(line)) points high"
                   + (tall.isEmpty ? "" : ": " + tall.map(\.id).joined(separator: ", ")))
-            let headings = SettingsCatalog.sections(in: pane).map(\.title)
-            check(headings.allSatisfy { title in found.contains { $0.text == title || $0.text == title.uppercased() } }
+            let headings = SettingsCatalog.sections(in: pane).filter(\.showsHeading).map(\.title)
+            let unsaid = SettingsCatalog.sections(in: pane).filter { !$0.showsHeading }.map(\.title)
+            check(headings.allSatisfy { title in found.contains { $0.text == title } }
+                  && !found.contains { $0.role == "AXHeading" && unsaid.contains($0.text) }
                   && SettingsCatalog.sections(in: pane).filter { !$0.footer.isEmpty }.allSatisfy { section in found.contains { $0.text == section.footer } }
                   && SettingsCatalog.hints[pane].map { hint in found.contains { $0.text == hint } } ?? true,
                   "\(pane.title) has each section's heading and footer, and its hint")

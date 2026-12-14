@@ -68,6 +68,12 @@ struct SettingsSection: Identifiable, Equatable, Sendable {
     var note = ""
     var id: String { pane.rawValue + "/" + title }
     var rows: [SettingText] { SettingsCatalog.rows.filter { $0.pane == pane && $0.section == title } }
+    /// Whether the pane shows the heading. One that only says again the pane's name, or the title of the one row
+    /// under it, is left out, as System Settings leaves it out.
+    var showsHeading: Bool {
+        let rows = rows
+        return title != pane.title && !(rows.count == 1 && rows[0].title == title)
+    }
 }
 
 enum SettingsCatalog {

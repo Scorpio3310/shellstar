@@ -33,8 +33,12 @@ enum SettingsWindow {
     static func make(state: PickerState) -> NSWindow {
         let window = LauncherWindow.make(root: SettingsView(state: state), size: LauncherLayout.settings,
                                          minimum: LauncherLayout.settingsMinimum)
-        // A window beside the app's own, never a full screen of its own.
+        // A window beside the app's own, never a full screen of its own. As Apple's guidelines ask of a settings
+        // window, its minimize and zoom buttons are dimmed: ⌘, brings it back, so it needs no place in the Dock,
+        // and a pane scrolls where it is longer than the window.
         window.collectionBehavior.insert(.fullScreenNone)
+        window.styleMask.remove(.miniaturizable)
+        window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.center()
         window.setFrameAutosaveName(autosave)
         return window
@@ -68,6 +72,10 @@ struct SettingsView: View {
         }
         .modifier(NativeSearch(text: $navigation.search, focused: $navigation.searching, placement: .sidebar,
                                prompt: "Search Settings"))
+        // A toolbar, if only of space. Without one, macOS 26 starts the sidebar under the title bar, the window's
+        // buttons above it; with one, the sidebar runs the window's full height with the buttons in it, as System
+        // Settings has it, and the pane's title sits beside the sidebar.
+        .toolbar { ToolbarSpacer(.flexible) }
     }
 
     private func sidebar(_ query: String) -> some View {
@@ -94,9 +102,14 @@ struct PaneTile: View {
     let pane: SettingsPane
 
     var body: some View {
+        // Every symbol fits the same box in the middle of the tile. At one point size they came out at their own
+        // widths and heights, the hammer and the terminal far larger than the gear.
         Image(systemName: pane.symbol)
-            .font(.system(size: 11, weight: .semibold))
+            .resizable()
+            .scaledToFit()
+            .fontWeight(.semibold)
             .foregroundStyle(.white)
+            .frame(width: 12, height: 12)
             .frame(width: 20, height: 20)
             .background(Self.colour(pane).gradient, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .accessibilityHidden(true)
@@ -134,7 +147,7 @@ struct SettingsPaneView: View {
                 } header: {
                     VStack(alignment: .leading, spacing: 0) {
                         if pane == .about && section == sections.first { AboutHero().padding(.bottom, 20) }
-                        SettingsHeading(title: section.title)
+                        if section.showsHeading { SettingsHeading(title: section.title) }
                     }
                 } footer: {
                     // The pane's hint goes under its last section.
@@ -171,16 +184,12 @@ struct SettingsResults: View {
     }
 }
 
-/// A section's heading: small, in capitals and quiet, so that the rows' titles lead.
+/// A section's heading, as a grouped form on the Mac draws one, in System Settings too.
 struct SettingsHeading: View {
     let title: String
 
     var body: some View {
-        Text(title).tracking(0.4)
-            .textCase(.uppercase)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .accessibilityAddTraits(.isHeader)
+        Text(title).accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -199,7 +208,8 @@ struct SettingsFooter: View {
     }
 }
 
-/// A row's look: its title in bold, the line on what a change does under it, and the control at the trailing end.
+/// A row's look, as System Settings has it: its title, the line on what a change does under it in smaller grey
+/// type, and the control at the trailing end.
 /// A row that cannot be used now is drawn faint, control and all. The longer text shows when the pointer rests on it.
 struct SettingLine<Control: View>: View {
     let text: SettingText
@@ -215,7 +225,7 @@ struct SettingLine<Control: View>: View {
         // The words take all the width the control leaves, so that the line stays one line beside a wide menu.
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(text.title).fontWeight(.semibold)
+                Text(text.title)
                 Group {
                     if let detail {
                         detail.lineLimit(1).truncationMode(.middle)

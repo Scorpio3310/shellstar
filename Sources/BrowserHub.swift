@@ -79,12 +79,14 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     @ObservationIgnored private var refusals: [UUID: [Refusal]] = [:]
     @ObservationIgnored private var serial = 0
     @ObservationIgnored private var consoles: [UUID: Console] = [:]
+    @ObservationIgnored private var networks: [UUID: Network] = [:]
     @ObservationIgnored private var known: [UUID: Known] = [:]
 
     /// Commands that change the page or what is in it. They wait while the person has the browser.
     static let changing: Set<BrowserCommand> = [.open, .back, .forward, .reload, .click, .fill, .type, .press, .select, .scroll, .eval, .resize]
     static let mostSteps = 50
     static let mostConsole = 500
+    nonisolated static let mostRequests = 500
     /// A socket's path has to fit `sockaddr_un.sun_path` with its terminating zero.
     nonisolated static let longestSocket = 103
     /// Fields whose value keys cannot type, and the form the page library sets instead.
@@ -217,6 +219,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         personal[chat] = nil
         refusals[chat] = nil
         consoles[chat] = nil
+        networks[chat] = nil
         known[chat] = nil
     }
     /// Tabs of chats that left the window without `close`, such as all of them when the window went.
@@ -456,6 +459,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         case .wait: return try await waitFor(arguments, chat, page, say)
         case .text: return try await readText(arguments, page, say)
         case .console: return readConsole(chat.id, page)
+        case .network: return readNetwork(arguments, chat.id, page, say)
         case .screenshot: return try await screenshot(arguments, page)
         case .eval: return try await runScript(arguments, chat, page, say)
         case .status, .show, .open, .resize: throw Stop(.failed, "That command was handled already.")
@@ -879,6 +883,48 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if hidden > 0 { text += "\n\(hidden) older line\(hidden == 1 ? " is" : "s are") not shown." }
         return Outcome(text, step: "Read the console")
     }
+    /// The requests since the last call, or every one kept. Those still under way are shown each time, until done.
+    private func readNetwork(_ arguments: BrowserArguments, _ chat: UUID, _ page: any Page, _ say: Speech) -> Outcome {
+        let step = "Read the requests"
+        let taken = page.takeRequests()
+        guard taken.watching else {
+            return Outcome("This Mac's WebKit does not tell oStar about a page's requests, so there are none to list. Failed loads that the page itself notices are in \(say.tool(.console)).",
+                           step: step)
+        }
+        var box = networks[chat] ?? Network()
+        box.add(taken.done, dropped: taken.dropped)
+        let every = arguments.all == true
+        let dropped = box.dropped
+        var list = (every ? box.lines : Array(box.lines[box.seen...])) + taken.pending
+        box.seen = box.lines.count
+        box.dropped = 0
+        networks[chat] = box
+        list.sort { $0.begun < $1.begun }
+        let part = arguments.url.map { Self.line($0).lowercased() }.flatMap { $0.isEmpty ? nil : $0 }
+        if let part { list = list.filter { $0.url.lowercased().contains(part) || $0.moved?.lowercased().contains(part) == true } }
+        let onlyFailed = arguments.failed == true
+        if onlyFailed { list = list.filter(\.failed) }
+        let since = every ? "kept" : "since the last time"
+        let noun = onlyFailed ? "failed request" : "request"
+        let whose = part.map { " whose URL contains \"\(Self.clip($0, 60))\"" } ?? ""
+        let lost = dropped > 0 && !every ? "\n\(dropped) more came in, too many to keep." : ""
+        guard !list.isEmpty else { return Outcome("No \(noun)s\(whose) \(since).\(lost)", step: step) }
+        let now = ContinuousClock.now
+        let failed = list.filter(\.failed).count, pending = list.filter { !$0.done }.count
+        let shown = list.suffix(50)
+        var lines = shown.map { Self.clip(Self.line(BrowserNetwork.line($0, now: now)), 500) }
+        // Fifty long lines are still more than a small model wants at once.
+        while lines.count > 1 && lines.reduce(0, { $0 + $1.count }) > 12_000 { lines.removeFirst() }
+        let hidden = list.count - lines.count
+        var counts: [String] = []
+        if !onlyFailed { counts.append(failed == 0 ? "none failed" : "\(failed) failed") }
+        if pending > 0 { counts.append("\(pending) still under way") }
+        var text = "\(list.count) \(noun)\(list.count == 1 ? "" : "s")\(whose) \(since)"
+            + (counts.isEmpty ? "." : ": " + counts.joined(separator: ", ") + ".")
+        text += "\n" + BrowserPolicy.untrusted(lines.joined(separator: "\n"), source: Self.display(page.url))
+        if hidden > 0 { text += "\n\(hidden) older request\(hidden == 1 ? " is" : "s are") not shown." }
+        return Outcome(text + lost, step: step)
+    }
     private func screenshot(_ arguments: BrowserArguments, _ page: any Page) async throws -> Outcome {
         guard let config else { throw Stop(.failed, "The browser has not started. Start the chat again from oStar's window.") }
         let whole = arguments.all ?? false
@@ -1007,6 +1053,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         case .wait: return "Gave up waiting"
         case .text: return "Could not read the text"
         case .console: return "Could not read the console"
+        case .network: return "Could not read the requests"
         case .screenshot: return "Could not take a screenshot"
         case .eval: return "Script failed"
         case .resize: return "Could not change the page's size"
@@ -1135,6 +1182,7 @@ extension BrowserHub {
         func scroll(by delta: CGVector, at point: CGPoint?) async
         func screenshot(full: Bool) async throws -> Data
         func takeConsole() -> [BrowserConsoleLine]
+        func takeRequests() -> BrowserTraffic.Taken
         /// The agent's pointer goes to where the page library acts, without a click, so that the person sees where.
         func point(at point: CGPoint) async
         func rest()
@@ -1171,6 +1219,7 @@ extension BrowserHub {
         func scroll(by delta: CGVector, at point: CGPoint?) async { await tab.scroll(by: delta, at: point) }
         func screenshot(full: Bool) async throws -> Data { try await tab.screenshot(full: full) }
         func takeConsole() -> [BrowserConsoleLine] { tab.takeConsole() }
+        func takeRequests() -> BrowserTraffic.Taken { tab.takeRequests() }
         func point(at point: CGPoint) async { await tab.pointer?.glide(to: point) }
         func rest() { tab.pointer?.rest() }
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
@@ -1267,6 +1316,23 @@ extension BrowserHub {
         var lines: [BrowserConsoleLine] = []
         /// Lines that came in while too many were waiting to be read.
         var dropped = 0
+    }
+    /// A chat's requests that are done: the last ones, for `all`, and how many of them were shown already.
+    struct Network {
+        var lines: [BrowserRequestLine] = []
+        var seen = 0
+        /// Requests let go before they were shown, because too many came in.
+        var dropped = 0
+        mutating func add(_ fresh: [BrowserRequestLine], dropped more: Int) {
+            lines += fresh
+            dropped += more
+            let over = lines.count - BrowserHub.mostRequests
+            guard over > 0 else { return }
+            lines.removeFirst(over)
+            let unseen = over - min(seen, over)
+            dropped += unseen
+            seen = max(0, seen - over)
+        }
     }
     /// The elements the latest snapshots and finds named, for the step list and the replies.
     struct Known {

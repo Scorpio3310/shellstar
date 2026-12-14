@@ -43,6 +43,8 @@ enum BrowserCommand: String, Codable, CaseIterable, Sendable {
     case text
     /// Console messages and page errors since the last time they were read.
     case console
+    /// The page's requests since the last time they were read: method, status, type, URL, time, and why one failed.
+    case network
     /// A PNG of the page, as a file path. For models that take pictures.
     case screenshot
     /// JavaScript in the page. Off unless the person allowed it.
@@ -85,15 +87,17 @@ struct BrowserArguments: Codable, Sendable, Equatable {
     /// `resize`: the viewport in CSS pixels, when no device is named.
     var width: Int?
     var height: Int?
+    /// `network`: only the requests that failed.
+    var failed: Bool?
 
     init(url: String? = nil, ref: String? = nil, x: Double? = nil, y: Double? = nil, text: String? = nil, key: String? = nil,
          value: String? = nil, direction: String? = nil, amount: Int? = nil, timeout: Double? = nil, role: String? = nil,
          name: String? = nil, scope: String? = nil, all: Bool? = nil, expression: String? = nil, device: String? = nil,
-         width: Int? = nil, height: Int? = nil) {
+         width: Int? = nil, height: Int? = nil, failed: Bool? = nil) {
         self.url = url; self.ref = ref; self.x = x; self.y = y; self.text = text; self.key = key; self.value = value
         self.direction = direction; self.amount = amount; self.timeout = timeout; self.role = role; self.name = name
         self.scope = scope; self.all = all; self.expression = expression; self.device = device; self.width = width
-        self.height = height
+        self.height = height; self.failed = failed
     }
     /// The ref without a leading `@`, or nil.
     var element: String? {
@@ -217,8 +221,13 @@ struct BrowserTool: Sendable {
                     parameters: [.init(name: "scope", type: "string", required: false, summary: "ref of a part of the page"),
                                  .init(name: "amount", type: "integer", required: false, summary: "most characters")],
                     positional: ["scope"]),
-        BrowserTool(command: .console, summary: "Console messages and page errors since the last call.",
+        BrowserTool(command: .console, summary: "Console messages and page errors since the last call, failed requests and refusals of the page's security policy too.",
                     parameters: [], positional: []),
+        BrowserTool(command: .network, summary: "The page's requests since the last call: method, status, type, URL and time, and why a request failed (404, CORS, no connection).",
+                    parameters: [.init(name: "failed", type: "boolean", required: false, summary: "only the requests that failed"),
+                                 .init(name: "url", type: "string", required: false, summary: "part of the URL"),
+                                 .init(name: "all", type: "boolean", required: false, summary: "every request kept, not only new ones")],
+                    positional: ["url"]),
         BrowserTool(command: .screenshot, summary: "A picture of the page. Only for models that read images.",
                     parameters: [.init(name: "all", type: "boolean", required: false, summary: "whole page")], positional: []),
         BrowserTool(command: .eval, summary: "Run a JavaScript expression in the page and return its value, if the person allowed it.",

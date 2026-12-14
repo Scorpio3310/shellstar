@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The page's requests.** `browser_network` (`ostar-browser network`) lists what the page asked for since the last call: the method, the status, the kind (the page, a frame, a script, a style, a picture, a font, `fetch`, XHR), the URL, how long it took, and why a request got no answer. `failed` keeps those that failed, a word of the URL those that match, and `all` every one of the last 500. It works while you have the browser, as reading does.
+- **The browser's own errors in the console.** A request that failed now writes the line a browser's console shows for it: `Failed to load resource: the server responded with a status of 404 (Not Found)`, `Fetch API cannot load …` with WebKit's words when CORS refuses it, or why there was no answer at all. What the page's Content Security Policy refuses is written too. A picture or script that failed is one line, not two, and one that the server answered but the page could not use says what came (`the server answered 200 with text/plain`). The replies after a click count these among the new console errors.
+- Passwords in URLs and the values of query parameters that look secret, such as `token`, `key` and `signature`, read `redacted` in those lines and in the list of requests.
+- The list of requests comes from a part of WebKit that is not public API. Where a WebKit lacks it, `browser_network` says that it has nothing to list, and the rest of the browser works as before.
+
 ## 0.6.0
 
 - **A browser beside a chat.** A chat in the window can have a browser to the right of its terminal, and the chat's agent drives it: it opens the project's dev server, reads the page as a short list of links, buttons and fields, clicks, types, waits for what it expects and reads the console. **View › Show Browser** (⌥⌘B) or the globe in the toolbar shows it, and so can the agent. A chat has one tab, and a project a website data store of its own, apart from other projects and from your other browsers.

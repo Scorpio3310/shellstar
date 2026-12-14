@@ -890,6 +890,7 @@ struct BrowserStepRow: View {
         case .wait: "hourglass"
         case .text: "doc.plaintext"
         case .console: "terminal"
+        case .network: "network"
         case .screenshot: "camera"
         case .eval: "curlybraces"
         case .resize: "aspectratio"

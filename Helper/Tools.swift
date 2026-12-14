@@ -20,7 +20,7 @@ extension BrowserTool {
     /// Tools that only look. Clients may run them without asking and side by side.
     var readOnly: Bool {
         switch command {
-        case .status, .snapshot, .find, .wait, .text, .console, .screenshot: true
+        case .status, .snapshot, .find, .wait, .text, .console, .network, .screenshot: true
         default: false
         }
     }

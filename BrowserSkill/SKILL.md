@@ -39,7 +39,8 @@ Each command prints a short reply. A command that fails exits with status 1 and 
 | `scroll [down] [--amount 2] [--ref <ref>]` | Scroll by screens, or bring an element into view |
 | `wait "text" [--timeout 20]` | Wait until the text shows. Also `--ref <ref>` or `--url <part>`. 10 seconds unless you say, 60 at most |
 | `text [ref] [--amount 2000]` | The page's readable text |
-| `console` | Console messages and page errors since you last asked |
+| `console` | Console messages and page errors since you last asked, failed requests and CORS and security-policy refusals too |
+| `network [url] [--failed] [--all]` | The page's requests since you last asked: method, status, type, URL, time, and why one failed. `--failed` for only those that failed, a word of the URL to keep only those |
 | `screenshot` | A PNG of the page. Only if you can read images |
 | `eval "expression"` | JavaScript in the page. Off unless the person allowed it |
 | `resize <device>` | Lay the page out at another size: `phone`, `tablet`, `laptop`, `desktop`…, or `resize --width 390 --height 700`. `resize fit` goes back. Take a new snapshot after it |

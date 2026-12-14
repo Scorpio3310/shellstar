@@ -27,6 +27,7 @@ import WebKit
     /// The visible text, for `contains` and `text`.
     var shows: [String] = []
     var console: [BrowserConsoleLine] = []
+    var requests = BrowserTraffic.Taken()
     /// What the page itself does when it gets a click.
     var onClick: ((CGPoint) async -> Void)?
     /// Keys reach the page but not the field, as in a field that a framework controls.
@@ -125,6 +126,10 @@ import WebKit
     func takeConsole() -> [BrowserConsoleLine] {
         defer { console = [] }
         return console
+    }
+    func takeRequests() -> BrowserTraffic.Taken {
+        defer { requests.done = []; requests.dropped = 0 }
+        return requests
     }
     func point(at point: CGPoint) async { pointed.append(point) }
     func rest() { rests += 1 }
@@ -491,7 +496,7 @@ extension Tests {
         check(refused && page.clicks.isEmpty && page.keys.isEmpty && page.typed.isEmpty && page.opened.count == 1,
               "While the person has the browser every changing command answers userControl, saying to wait or ask, and does nothing")
         let reading = [await bench.send(.snapshot), await bench.send(.text), await bench.send(.status), await bench.send(.console),
-                       await bench.send(.wait, BrowserArguments(text: "Welcome"))]
+                       await bench.send(.network), await bench.send(.wait, BrowserArguments(text: "Welcome"))]
         check(reading.allSatisfy(\.ok), "Reading the page still works while the person has the browser")
         check(reading[2].text.contains("The person has the browser now"), "Status says the person has the browser")
         hub.handBack(id)

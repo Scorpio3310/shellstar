@@ -36,6 +36,9 @@ struct BrowserConsoleLine: Codable, Sendable, Equatable {
     var level: String
     var text: String
     var time: Date
+    /// For the page's own word that an element could not use a resource: its URL. The line a failed request
+    /// gives takes the place of such a line, since it says more.
+    var resource: String? = nil
 }
 
 /// The web view of a tab. It tells the person's own clicks, scrolls and keys from the engine's, so that the
@@ -327,6 +330,8 @@ private struct Unchecked: @unchecked Sendable {
     private(set) var errorCount = 0
     /// Console lines let go since `takeConsole` because more than the limit came in.
     private(set) var droppedLines = 0
+    /// WebKit reports the page's requests to the tab. False where it has no way to.
+    private(set) var watchesRequests = false
     /// Set by `close`. Nothing is done afterwards.
     private(set) var closed = false
     /// The size the page is laid out at. The pane honours it, and so does the tab's own window.
@@ -374,6 +379,14 @@ private struct Unchecked: @unchecked Sendable {
     private let parking: NSView
     private var observations: [NSKeyValueObservation] = []
     private var lines: [BrowserConsoleLine] = []
+    private var traffic = BrowserTraffic()
+    private let loads = BrowserLoadWatch()
+    /// When the latest main-frame navigation began: requests from before it that are still under way belong to the
+    /// document it replaces.
+    private var navigationBegun: ContinuousClock.Instant?
+    /// The last URLs the page's Content Security Policy refused, so that an element's word about one is not said twice.
+    private var refused: [String] = []
+    private static let remembered = 50
     private var watches: [Watch] = []
     /// The main-frame navigation in progress.
     private var current: WKNavigation?
@@ -421,6 +434,8 @@ private struct Unchecked: @unchecked Sendable {
         scripts.add(relay, contentWorld: Self.engineWorld, name: "ostarEngine")
         surface.navigationDelegate = self
         surface.uiDelegate = self
+        loads.tab = self
+        watchesRequests = BrowserLoadWatch.attach(loads, to: surface)
         surface.personActed = { [weak self] in self?.userActed?() }
         observations = [
             surface.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
@@ -660,6 +675,70 @@ private struct Unchecked: @unchecked Sendable {
         return lines
     }
 
+    /// The requests that are done since the last call, given once, and those still under way, given each time.
+    func takeRequests() -> BrowserTraffic.Taken {
+        var taken = traffic.take()
+        taken.watching = watchesRequests
+        return taken
+    }
+
+    // MARK: Requests, as WebKit reports them
+
+    func requestSent(_ load: BrowserLoadWatch.Load) {
+        guard !closed else { return }
+        traffic.sent(load.id, method: load.method, url: load.url, kind: load.kind, at: .now)
+    }
+    func requestMoved(_ load: BrowserLoadWatch.Load, to url: String) {
+        guard !closed else { return }
+        traffic.redirected(load.id, to: url)
+    }
+    /// A request that is done. One that failed writes the line a browser's console shows for it.
+    func requestCompleted(_ load: BrowserLoadWatch.Load, status: Int?, mime: String?, error: NSError?) {
+        guard !closed else { return }
+        let entry = traffic.completed(load.id, method: load.method, url: load.url, kind: load.kind, status: status, mime: mime,
+                                      cached: load.cached, error: error, at: .now)
+        // The page may have said already that an element could not use it, and its line is still unread.
+        let said = lines.lastIndex { $0.resource == entry.url }
+        if let text = BrowserNetwork.console(entry) {
+            // This line says why, so it takes that one's place.
+            if let said {
+                lines[said].text = Self.clipped(text)
+                lines[said].resource = nil
+            } else {
+                record("error", text)
+            }
+        } else if let said, !entry.cancelled, let status = entry.status {
+            // Answered, and still not used: what came is the likely reason.
+            lines[said].text = Self.clipped(lines[said].text + Self.answered(status, entry.mime))
+            lines[said].resource = nil
+        }
+    }
+    /// The page's word that an element could not use a resource. A failed request or the page's security policy has
+    /// said so already, and better. One that was answered is named with its answer, since the page did not take what came.
+    private func elementFailed(_ url: String, element: String, frame: String) {
+        if refused.contains(url) { return }
+        let answer = traffic.answer(for: url)
+        if answer?.failed == true { return }
+        var text = frame + "Failed to load \(element): \(BrowserNetwork.shown(url))"
+        if let answer, let status = answer.status { text += Self.answered(status, answer.mime) }
+        // Until the request is done its own line may yet take this one's place.
+        record("error", text, resource: answer == nil ? url : nil)
+    }
+    /// What the page's security policy refused: its line, in place of the element's own if that came first.
+    private func policyRefused(_ url: String, level: String, text: String) {
+        refused.append(url)
+        if refused.count > Self.remembered { refused.removeFirst(refused.count - Self.remembered) }
+        if let said = lines.lastIndex(where: { $0.resource == url }) {
+            lines[said] = BrowserConsoleLine(level: level, text: Self.clipped(text), time: lines[said].time)
+            if level != "error" && level != "exception" { errorCount -= 1 }
+        } else {
+            record(level, text)
+        }
+    }
+    private static func answered(_ status: Int, _ mime: String?) -> String {
+        " (the server answered \(status)" + (mime.map { " with \($0)" } ?? "") + ")"
+    }
+
     // MARK: The web view's place
 
     /// Takes the web view back into the tab's own window, which is never shown, when the pane lets it go.
@@ -685,6 +764,10 @@ private struct Unchecked: @unchecked Sendable {
         observations.removeAll()
         surface.navigationDelegate = nil
         surface.uiDelegate = nil
+        if watchesRequests { BrowserLoadWatch.attach(nil, to: surface) }
+        loads.tab = nil
+        traffic.clear()
+        refused.removeAll()
         surface.personActed = nil
         let scripts = webView.configuration.userContentController
         scripts.removeAllScriptMessageHandlers()
@@ -862,10 +945,20 @@ private struct Unchecked: @unchecked Sendable {
         case "console":
             var level = body["level"] as? String ?? "log"
             if !["log", "info", "warn", "error", "exception"].contains(level) { level = "log" }
-            var text = body["text"] as? String ?? ""
+            var frame = ""
             if !message.frameInfo.isMainFrame {
                 let origin = message.frameInfo.securityOrigin
-                text = "[frame \(origin.host.isEmpty ? origin.protocol : origin.host)] " + text
+                frame = "[frame \(origin.host.isEmpty ? origin.protocol : origin.host)] "
+            }
+            if let resource = body["resource"] as? String, !resource.isEmpty {
+                let element = String((body["element"] as? String ?? "").lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(20))
+                elementFailed(resource, element: element.isEmpty ? "resource" : element, frame: frame)
+                return
+            }
+            let text = frame + (body["text"] as? String ?? "")
+            if let blocked = body["blocked"] as? String, !blocked.isEmpty {
+                policyRefused(blocked, level: level, text: text)
+                return
             }
             record(level, text)
         case "net":
@@ -879,9 +972,11 @@ private struct Unchecked: @unchecked Sendable {
         }
     }
 
-    private func record(_ level: String, _ text: String) {
-        let text = text.count > Self.lineLimit ? String(text.prefix(Self.lineLimit - 1)) + "…" : text
-        lines.append(BrowserConsoleLine(level: level, text: text, time: Date()))
+    private static func clipped(_ text: String) -> String {
+        text.count > lineLimit ? String(text.prefix(lineLimit - 1)) + "…" : text
+    }
+    private func record(_ level: String, _ text: String, resource: String? = nil) {
+        lines.append(BrowserConsoleLine(level: level, text: Self.clipped(text), time: Date(), resource: resource))
         if lines.count > Self.consoleLimit {
             droppedLines += lines.count - Self.consoleLimit
             lines.removeFirst(lines.count - Self.consoleLimit)
@@ -988,6 +1083,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         current = navigation
+        navigationBegun = .now
         for watch in watches where watch.target == nil || (watch.superseded && watch.target !== navigation) {
             watch.target = navigation
             watch.superseded = false
@@ -1000,6 +1096,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         generation += 1
         // The documents that had requests in flight are gone.
         requests.removeAll()
+        if let navigationBegun { traffic.leftBehind(before: navigationBegun, at: .now) }
         for watch in watches where watch.target === navigation { watch.committed = true }
         activity()
     }
@@ -1021,6 +1118,10 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // WebKit leaves the request of a document refused or stopped on its way under way: it ends here. One that
+        // WebKit itself interrupted, for a refusal or a download, was called off rather than failed.
+        let calledOff = Self.cancelled(error) || (error as NSError).domain == "WebKitErrorDomain"
+        traffic.navigationFailed(calledOff ? nil : Self.words(of: error), keepNewest: current != nil && current !== navigation, at: .now)
         if current === navigation { current = nil }
         var followed = false
         for watch in watches where watch.target === navigation {
@@ -1048,6 +1149,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         generation += 1
         current = nil
         requests.removeAll()
+        traffic.abandon(at: .now)
         for watch in watches where watch.failure == nil { watch.failure = .navigation("The page stopped working (its web process ended). Reload it to try again.") }
         // One reload brings a page back from a crash; a page that keeps crashing is left for the person to see.
         let now = ContinuousClock.now
@@ -1190,7 +1292,27 @@ extension BrowserTab {
         }
         const target = event.target;
         const source = target && target !== window && (target.currentSrc || target.src || target.href);
-        if (source) report({ kind: 'console', level: 'error', text: 'Failed to load ' + String(target.nodeName).toLowerCase() + ': ' + source });
+        // The app writes the line: with what the server answered, or in place of the failed request's own.
+        if (source) report({ kind: 'console', level: 'error', resource: String(source).slice(0, limit), element: String(target.nodeName) });
+      }, true);
+      // What the page's Content Security Policy refused, in WebKit's own words for it.
+      addEventListener('securitypolicyviolation', (event) => {
+        const directive = String(event.effectiveDirective || event.violatedDirective || 'default-src');
+        const blocked = String(event.blockedURI || '');
+        const appears = ' does not appear in the ' + directive + ' directive of the Content Security Policy.';
+        let text;
+        if (blocked === 'inline') {
+          text = (directive.indexOf('style') === 0 ? 'Refused to apply a stylesheet' : 'Refused to execute a script')
+            + " because its hash, its nonce, or 'unsafe-inline'" + appears;
+        } else if (blocked === 'eval') text = "Refused to evaluate a string as JavaScript because 'unsafe-eval'" + appears;
+        else if (blocked === 'wasm-eval') text = "Refused to compile WebAssembly because 'wasm-unsafe-eval'" + appears;
+        else text = 'Refused to load ' + (blocked || 'a resource') + ' because it' + appears;
+        if (event.disposition === 'report') text = '[Report Only] ' + text;
+        if (event.sourceFile) text += ' (' + event.sourceFile + ':' + event.lineNumber + ':' + event.columnNumber + ')';
+        const line = { kind: 'console', level: event.disposition === 'report' ? 'warn' : 'error', text: text.slice(0, limit) };
+        // A refused URL, which the element that wanted it may report as well.
+        if (event.disposition !== 'report' && /^[a-z][a-z0-9+.-]*:/i.test(blocked)) line.blocked = blocked.slice(0, limit);
+        report(line);
       }, true);
       addEventListener('unhandledrejection', (event) => {
         report({ kind: 'console', level: 'exception', text: 'Unhandled promise rejection: ' + describe(event.reason).slice(0, limit) });

@@ -390,14 +390,17 @@ extension Tests {
         let errorsBefore = tab.errorCount
         try await tab.open(server.url("/console"))
         check(await until(.seconds(5)) { tab.errorCount - errorsBefore >= 4 }, "The page's errors are counted as they come")
+        // The picture's request and the picture's error event come in either order: both have arrived once it is quiet.
+        await tab.settle()
         let console = tab.takeConsole()
         func has(_ level: String, _ text: String) -> Bool { console.contains { $0.level == level && $0.text == text } }
         check(has("log", "hello {\"a\":1}") && has("info", "info line") && has("warn", "careful") && has("error", "Error: bad thing") && has("log", "cart has 3 items"),
               "Console messages keep their level, and their arguments are written out as a developer would read them")
         check(console.contains { $0.level == "exception" && $0.text.hasPrefix("Error: boom") }
               && has("exception", "Unhandled promise rejection: Error: nope")
-              && has("error", "Failed to load img: \(server.url("/missing.png").absoluteString)"),
-              "Uncaught errors, rejected promises and resources that did not load are recorded")
+              && has("error", "Failed to load resource: the server responded with a status of 404 (Not Found): \(server.url("/missing.png").absoluteString)")
+              && !console.contains { $0.text.hasPrefix("Failed to load img") },
+              "Uncaught errors, rejected promises and resources that did not load are recorded, a picture's failed request once, with its status")
         check(console.contains { $0.text.count == BrowserTab.lineLimit && $0.text.hasPrefix("xxxx") && $0.text.hasSuffix("…") }
               && console.allSatisfy { Date().timeIntervalSince($0.time) < 60 },
               "A long line is cut at the limit")
@@ -407,6 +410,63 @@ extension Tests {
         let flood = tab.takeConsole()
         check(flood.count == BrowserTab.consoleLimit && flood.first?.text == "line 200" && flood.last?.text == "line 699" && tab.droppedLines == 0,
               "At most the limit of lines is kept, the newest")
+
+        // Requests, and the console lines a browser writes for those that fail.
+        check(tab.watchesRequests, "WebKit reports the page's requests to the tab")
+        let other = try EngineServer()
+        defer { other.stop() }
+        other.put("/api/nocors", EngineServer.Page(type: "application/json", body: "{}"))
+        server.put("/guarded", EngineServer.Page(body: """
+            <!doctype html><meta http-equiv="Content-Security-Policy" content="img-src 'self'"><title>Guarded</title>
+            <img src="\(other.url("/held.png").absoluteString)">
+            <script>fetch('\(other.url("/api/nocors").absoluteString)').catch(() => {})</script>
+            """))
+        _ = tab.takeConsole()
+        _ = tab.takeRequests()
+        try await tab.open(server.url("/network"))
+        var traffic: [BrowserRequestLine] = []
+        var pending: [BrowserRequestLine] = []
+        func request(_ path: String) -> BrowserRequestLine? { traffic.last { $0.url == server.url(path).absoluteString } }
+        check(await until(.seconds(5)) {
+            let taken = tab.takeRequests()
+            traffic += taken.done
+            pending = taken.pending
+            return ["/nope.png", "/plain.txt", "/api/broken", "/api/data?token=abc123&page=2", "/go", "/api/save"].allSatisfy { request($0) != nil }
+        }, "The page's requests are reported as they are done: \(traffic.map(\.url))")
+        let document = request("/network"), image = request("/nope.png"), broken = request("/api/broken"), moved = request("/go"), saved = request("/api/save")
+        check(document?.kind == "document" && document?.status == 200 && document?.method == "GET" && image?.kind == "image" && image?.status == 404
+              && request("/plain.txt")?.kind == "script" && request("/plain.txt")?.mime == "text/plain"
+              && broken?.kind == "fetch" && broken?.status == 500 && broken?.failed == true && saved?.kind == "xhr" && saved?.method == "POST"
+              && saved?.status == 201 && saved?.failed == false && moved?.moved == server.url("/api/data").absoluteString && moved?.status == 200
+              && traffic.allSatisfy { $0.done && $0.took! >= .zero && !$0.cancelled } && pending.isEmpty,
+              "Each request has its method, kind, status and type, a redirection says where it went, and a failure is an answer of 400 and up: "
+              + traffic.map { "\($0.method) \($0.status ?? -1) \($0.kind) \($0.url) \($0.mime ?? "-") → \($0.moved ?? "-") \($0.cancelled ? "cancelled" : "")" }.joined(separator: "; ")
+              + " / under way: \(pending.map(\.url))")
+        await tab.settle()
+        let lines = tab.takeConsole()
+        func said(_ text: String) -> Bool { lines.contains { $0.level == "error" && $0.text == text } }
+        check(said("Failed to load resource: the server responded with a status of 404 (Not Found): \(server.url("/nope.png").absoluteString)")
+              && said("Failed to load resource: the server responded with a status of 500 (Internal Server Error): \(server.url("/api/broken").absoluteString)")
+              && said("Failed to load script: \(server.url("/plain.txt").absoluteString) (the server answered 200 with text/plain)")
+              && !lines.contains { $0.text.contains("/api/save") || $0.text.contains("/api/data") || $0.text.hasPrefix("Failed to load img") },
+              "A request that failed writes the line a browser's console shows, once, and a script the page refused says what the server sent: \(lines.map(\.text))")
+        check(tab.takeRequests().done.isEmpty, "Each request is given once")
+
+        let errorsGuarded = tab.errorCount
+        try await tab.open(server.url("/guarded"))
+        let refusalStart = "Refused to load \(other.url("/held.png").absoluteString) because it does not appear in the img-src directive"
+        check(await until(.seconds(5)) { tab.errorCount - errorsGuarded >= 2 }, "A refused cross-origin request and a refusal of the page's own policy count as errors")
+        await tab.settle()
+        let guarded = tab.takeConsole()
+        let refusedRequest = guarded.first { $0.text.hasPrefix("Fetch API cannot load \(other.url("/api/nocors").absoluteString): ") }
+        check(refusedRequest?.level == "error" && refusedRequest?.text.contains("is not allowed by Access-Control-Allow-Origin") == true,
+              "A fetch that CORS refuses says so in WebKit's words: \(guarded.map(\.text))")
+        check(guarded.filter { $0.text.contains("/held.png") }.map(\.level) == ["error"]
+              && guarded.contains { $0.text.hasPrefix(refusalStart + " of the Content Security Policy.") } && !other.asked("/held.png"),
+              "What the Content Security Policy refuses is in the console once, in place of the picture's own error, and was never asked for: \(guarded.map(\.text))")
+        let nocors = tab.takeRequests().done.first { $0.url == other.url("/api/nocors").absoluteString }
+        check(nocors?.failed == true && nocors?.failure?.contains("Access-Control-Allow-Origin") == true && other.asked("/api/nocors"),
+              "In the list of requests the refused one is failed, with the reason")
 
         // Dialogs, file choosers, downloads and new windows.
         try await tab.open(server.url("/dialogs"))
@@ -556,6 +616,19 @@ extension Tests {
             setTimeout(() => { throw new Error('boom') }); Promise.reject(new Error('nope'));
             </script>
             """)
+        server.put("/network", title: "Network", """
+            <img src="/nope.png">
+            <script type="module" src="/plain.txt"></script>
+            <script>
+            fetch('/api/broken').catch(() => {}); fetch('/api/data?token=abc123&page=2').catch(() => {}); fetch('/go').catch(() => {});
+            const request = new XMLHttpRequest(); request.open('POST', '/api/save'); request.send('a=1');
+            </script>
+            """)
+        server.put("/plain.txt", EngineServer.Page(type: "text/plain", body: "console.log('ran')"))
+        server.put("/api/broken", EngineServer.Page(status: 500, type: "application/json", body: "{\"error\":\"boom\"}"))
+        server.put("/api/data", EngineServer.Page(type: "application/json", body: "{\"items\":[]}"))
+        server.put("/go", EngineServer.Page(status: 302, body: "", headers: ["Location": "/api/data"]))
+        server.put("/api/save", EngineServer.Page(status: 201, type: "application/json", body: "{}"))
         server.put("/dialogs", title: "Dialogs", """
             <button id="ask">Ask</button> <input id="file" type="file"> <a id="zip" href="/file.zip">Zip</a>
             <a id="attribute" href="/report.csv" download>Report</a>

@@ -17,7 +17,7 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 - Starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way.
 - Remembers extra launch arguments for each project: the harness's own, such as a permission mode, and oMLX's.
 - Runs the chats in its own window, several at a time, each in a built-in terminal. Terminal.app is still there if you prefer it.
-- Gives a chat's agent a browser beside its terminal, for the project's dev server: it reads the page, clicks, types and reads the console while you watch, and you can take over at any time, point at what you mean, or lay the page out at a phone's size. A dev server that the chat starts opens there too.
+- Gives a chat's agent a browser beside its terminal, for the project's dev server: it reads the page, clicks, types and reads the console and the page's requests while you watch, and you can take over at any time, point at what you mean, or lay the page out at a phone's size. A dev server that the chat starts opens there too.
 - Tells you when Claude Code asks for permission, has a question or has finished in a chat you are not looking at: a mark in the sidebar, a number on the Dock icon and a notification.
 - Keeps the Mac awake while a chat runs, for the chats you choose.
 - Shows the git branch of the folder and how many uncommitted changes it has.
@@ -177,7 +177,7 @@ Claude Code is what a folder starts until you choose otherwise. **Harness**, abo
 
 ### Browser for agents
 
-A chat in the window can have a browser beside its terminal. The chat's agent opens your project's dev server in it, reads the page, clicks, types and reads the console, so that it can check what it builds. You watch it do so, and can take the browser over at any time.
+A chat in the window can have a browser beside its terminal. The chat's agent opens your project's dev server in it, reads the page, clicks, types, and reads the console and the page's requests, with the errors a browser shows for failed requests and CORS, so that it can check what it builds. You watch it do so, and can take the browser over at any time.
 
 - **View › Show Browser** (⌥⌘B), or the globe in the toolbar, shows the browser of the chat that is shown, to the right of its terminal. The agent can show it too, and it shows by itself when a site asks for your permission. The agent works in it whether it is shown or not. Drag the divider to share the width between the two. Back, Forward, Reload and an address field above the page are yours to use as well.
 - A chat has one tab. A project has a website data store of its own: what you sign in to there stays signed in for the project's next chat, and is kept apart from other projects and from Safari and your other browsers.
@@ -209,7 +209,7 @@ Each harness is told of the browser in its own words when the chat starts, for t
 | Pi | A skill for the `ostar-browser` command, given with `--skill` | Nothing: Pi does not ask |
 | Hermes, OpenClaw | Nothing yet | |
 
-The tools are `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_wait`, `browser_console`, `browser_resize` and thirteen more. [How it works](docs/how-it-works.md#the-browser-for-agents) lists them all. Only chats in the window get the browser: one in Terminal.app or from the Terminal menu does not.
+The tools are `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_wait`, `browser_console`, `browser_network`, `browser_resize` and thirteen more. [How it works](docs/how-it-works.md#the-browser-for-agents) lists them all. Only chats in the window get the browser: one in Terminal.app or from the Terminal menu does not.
 
 ### Updating a harness
 

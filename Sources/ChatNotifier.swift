@@ -9,9 +9,12 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
     var open: (OpenChat.ID) -> Void = { _ in }
     /// Someone chose a notification's button.
     var act: (NoticeAction) -> Void = { _ in }
+    /// Someone clicked the notification about a new version of the app.
+    var openUpdate: () -> Void = {}
     private let center: UNUserNotificationCenter
     private var asked = false
     private nonisolated static let key = "chat"
+    private nonisolated static let updateKey = "update"
 
     /// Nil where macOS has no notifications to give: outside an app bundle.
     static func make() -> ChatNotifier? {
@@ -51,6 +54,20 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
         center.removePendingNotificationRequests(withIdentifiers: [id.uuidString])
         center.removeDeliveredNotifications(withIdentifiers: [id.uuidString])
     }
+    /// Says that a new version is out, as macOS's own updates do: a notification that waits in Notification Center
+    /// and opens the update window when it is clicked. It is not a reason to ask for leave to notify: where the
+    /// person has not given it, the answer is false and the app shows its window instead.
+    func announce(_ release: UpdateRelease) async -> Bool {
+        let status = await center.notificationSettings().authorizationStatus
+        guard status == .authorized || status == .provisional else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = "\(appName) \(release.version) is available"
+        content.body = "See what is new, and install it."
+        content.userInfo = [ChatNotifier.updateKey: release.version]
+        do { try await center.add(UNNotificationRequest(identifier: ChatNotifier.updateKey, content: content, trigger: nil)) }
+        catch { return false }
+        return true
+    }
     /// The chats end with the app, and what was said about them goes with it.
     func clear() {
         center.removeAllPendingNotificationRequests()
@@ -70,8 +87,12 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
             await MainActor.run { self.act(action) }
             return
         }
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let text = response.notification.request.content.userInfo[ChatNotifier.key] as? String,
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        if response.notification.request.content.userInfo[ChatNotifier.updateKey] is String {
+            await MainActor.run { self.openUpdate() }
+            return
+        }
+        guard let text = response.notification.request.content.userInfo[ChatNotifier.key] as? String,
               let id = UUID(uuidString: text) else { return }
         await MainActor.run { self.open(id) }
     }

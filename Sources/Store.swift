@@ -96,6 +96,11 @@ struct Store {
     static let mostChats = 24
     /// Which facts the status bar shows, and in what order. See `statusItems`.
     static let statusItems = "status-bar-items"
+    /// Whether GitHub is asked once a day for a newer Shellstar: `on` or `off`, as the other switches are.
+    static let appUpdates = "app-updates"
+    /// What the app's own update check keeps between starts: when GitHub last answered, and the version
+    /// the person chose to skip. A record of what happened, not a choice, so the window does not watch it.
+    static let appUpdate = "app-update.json"
     /// Said once when the models file cannot be read: by the window, and by `--snapshot` for the Terminal menu.
     static let unreadable = "Could not read the saved models. Choose a model again. The old file will be kept."
     let dir: URL
@@ -132,7 +137,8 @@ struct Store {
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
         ["recent-folders", "pinned-folders", Store.models, Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
-         "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats"].map {
+         "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats",
+         Store.appUpdates].map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -281,6 +287,39 @@ struct Store {
     func note(newest version: String, of harness: String, at time: Int) throws {
         guard Harness.valid(harness), HarnessVersion.plain(version), time > 0 else { throw LauncherError.invalid }
         try choose(harness, "\(version) \(time)", in: Store.versions)
+    }
+    /// Whether GitHub is asked once a day for a newer Shellstar. It is, unless the file says off.
+    var appUpdates: Bool {
+        ((try? read(Store.appUpdates)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+    }
+    func setAppUpdates(_ on: Bool) throws {
+        try locked { try write(on ? "on\n" : "off\n", Store.appUpdates) }
+    }
+    /// When GitHub last answered the app's update check, and the version to pass over. A file that cannot
+    /// be read counts as nothing kept, and so does a value in it that the app could not have written.
+    func appUpdateRecord() -> AppUpdateRecord {
+        guard let data = try? Data(contentsOf: file(Store.appUpdate)), data.count <= 4096,
+              let record = try? JSONDecoder().decode(AppUpdateRecord.self, from: data) else { return AppUpdateRecord() }
+        return record.sound
+    }
+    /// Notes that GitHub answered at this time.
+    func note(appChecked time: Int) throws {
+        guard time > 0 else { throw LauncherError.invalid }
+        try changeAppUpdateRecord { $0.checked = time }
+    }
+    /// The version to pass over from now on, or none.
+    func skip(appVersion version: String?) throws {
+        guard version.map(HarnessVersion.plain) ?? true else { throw LauncherError.invalid }
+        try changeAppUpdateRecord { $0.skipped = version }
+    }
+    private func changeAppUpdateRecord(_ change: (inout AppUpdateRecord) -> Void) throws {
+        try locked {
+            var record = appUpdateRecord()
+            change(&record)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(record).write(to: file(Store.appUpdate), options: .atomic)
+        }
     }
     /// One choice per folder, or nil when the file is there but cannot be read or parsed.
     private func choices(_ name: String) -> [String: String]? {

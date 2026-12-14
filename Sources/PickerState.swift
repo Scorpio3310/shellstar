@@ -158,6 +158,8 @@ final class PickerState {
     let terminals = OpenChats()
     /// The chats' browsers. See `BrowserHub`.
     let browsers = BrowserHub()
+    /// The app's own updates. See `SoftwareUpdate`.
+    let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
     private let setup: ChatSetup
     init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await TerminalApp.open($0) },
@@ -170,6 +172,7 @@ final class PickerState {
         self.fetch = fetch
         self.services = services
         self.setup = setup
+        updates = SoftwareUpdate(store: store)
         load = LoadMonitor(sample: services.sample)
         watch = ChatWatch(ask: services.health, level: services.pressure, listens: services.listens)
         watch.tell = { [weak self] in await self?.tell($0) ?? false }
@@ -270,6 +273,8 @@ final class PickerState {
     /// Whether the registry is asked which version of a harness is the newest.
     private(set) var updateChecks = true
     private var checkSaves = 0
+    /// The switch for the app's own daily check, on its way to the settings folder.
+    private var appUpdateSaves = 0
     /// The version each harness's own program says it is, read when a project that uses it is shown.
     private(set) var installedVersions: [String: String] = [:]
     /// The newest version of each, as the registry last said.
@@ -564,6 +569,11 @@ final class PickerState {
         fallbackTool = store.tool
         fit()
         if checkSaves == 0 { updateChecks = store.harnessUpdates }
+        if appUpdateSaves == 0 {
+            let on = store.appUpdates
+            if updates.automatic != on { updates.automatic = on }
+        }
+        updates.reload()
         if restoreSaves == 0 { restoresChats = store.restoresChats }
         // What the registry said before the app was last quit still holds for the rest of its day.
         for (id, seen) in store.newestVersions() where (newestAsked[id] ?? 0) < seen.asked {
@@ -1303,6 +1313,24 @@ final class PickerState {
             }
         }
         if on { versionSoon() }
+    }
+    /// Check for Updates Automatically, for the app itself. Turned on, a check that is due comes soon.
+    func setAutomaticUpdates(_ on: Bool) {
+        let previous = updates.automatic
+        guard on != previous else { return }
+        updates.automatic = on
+        appUpdateSaves += 1
+        enqueue { [self] in
+            defer { appUpdateSaves -= 1 }
+            do {
+                try await save { try $0.setAppUpdates(on) }
+                settingsNotice = ""
+                updates.automaticChanged()
+            } catch {
+                updates.automatic = previous
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
     }
     /// Asks whether the shown project's harness is to be updated. Nothing runs before the answer.
     func requestUpdate() {

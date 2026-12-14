@@ -85,6 +85,9 @@ struct Launcher {
     @MainActor static func main() {
         umask(0o077)
         let args = Array(CommandLine.arguments.dropFirst())
+        // The worker of an update is a copy of this program that swaps the apps once this one has quit. It needs
+        // nothing of the app: no window, no settings, no application object.
+        if args.first == UpdateWorker.argument { exit(UpdateWorker.main(Array(args.dropFirst()))) }
         guard let first = args.first, first.hasPrefix("--"), first != "--window" else {
             let app = NSApplication.shared
             let delegate = AppDelegate(forceWindow: args.first == "--window")
@@ -158,6 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var window: NSWindow?
     /// The Settings window, once it has been asked for.
     private(set) var settings: NSWindow?
+    /// The Software Update window, once there was something to show in it.
+    private(set) var updateWindow: NSWindow?
+    private var updateCloser: UpdateWindowCloser?
     private var monitor: Any?
     private var claim: WindowClaim?
     /// Folders this copy was asked to open, for the copy that already has the window.
@@ -190,6 +196,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // An app that has just become a regular one is not always heard at once.
         DispatchQueue.main.async { if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) } }
     }
+    /// Puts a window up among the app's own without bringing the app forward or taking the keyboard: what the daily
+    /// update check shows when it may not notify. The checks replace it, because they must never show one.
+    var raise: (_ window: NSWindow) -> Void = { $0.orderFront(nil) }
     /// Asks before chats that run in the window are cut off. The checks replace it, because they must never show an alert.
     var confirm: (_ question: String) -> Bool = { question in
         let alert = NSAlert()
@@ -219,6 +228,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             notifier.open = { [weak self] in self?.reveal($0) }
             // Start oMLX on the notice that it stopped responding. The window stays where it is.
             notifier.act = { [weak state] action in if action == .startServer { state?.startServer() } }
+            // A notification left from before the app was last quit knows of a release that this run has not asked for yet.
+            notifier.openUpdate = { [weak self] in
+                guard let self else { return }
+                if self.state.updates.release == nil { self.checkForUpdates(nil) } else { self.showUpdate(quietly: false) }
+            }
+        }
+        let updates = state.updates
+        updates.show = { [weak self] in self?.showUpdate(quietly: false) }
+        updates.dismiss = { [weak self] in self?.updateWindow?.orderOut(nil) }
+        // A daily check that finds something never takes the keyboard from a chat: it says so in a notification, as
+        // macOS's own updates do, and where the app may not notify, its window comes up behind whatever is in front.
+        updates.announce = { [weak self] release in
+            guard let self else { return }
+            guard let notifier = self.notifier else { self.showUpdate(quietly: true); return }
+            Task { [weak self] in if await !notifier.announce(release) { self?.showUpdate(quietly: true) } }
+        }
+        // Not from inside the task that asks: a quit that waits for the chats runs the main run loop until they have
+        // ended, and work for the main queue that is asked for from inside a block of it would wait behind that block.
+        updates.quit = { [weak self] in
+            guard let self else { return }
+            self.perform(#selector(AppDelegate.quitToUpdate), with: nil, afterDelay: 0)
         }
     }
 
@@ -331,6 +361,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             changed: { [weak self] on in if !on, self?.window?.isVisible == false { self?.showWindow() } })
         self.menuBar = menuBar
         menuBar.begin()
+        #if !TESTING
+        // Only the copy with the window looks for updates. The checks ask nothing of GitHub by themselves.
+        state.updates.begin()
+        #endif
     }
     private func noteOcclusion() {
         guard let window else { return }
@@ -387,6 +421,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let window = settings ?? SettingsWindow.make(state: state)
         settings = window
         front(window, false)
+    }
+    /// The Software Update window, made the first time there is something to show. `quietly` puts it up without
+    /// bringing the app forward, for a daily check that found a new version.
+    private func showUpdate(quietly: Bool) {
+        let window = updateWindow ?? {
+            let closer = UpdateWindowCloser(updates: state.updates)
+            updateCloser = closer
+            return UpdateWindow.make(updates: state.updates, delegate: closer)
+        }()
+        updateWindow = window
+        if quietly { raise(window) } else { front(window, false) }
+    }
+    /// App menu › Check for Updates…: the window comes at once and says what GitHub answers.
+    @objc func checkForUpdates(_ sender: Any?) {
+        showUpdate(quietly: false)
+        Task { await state.updates.check(manual: true) }
+    }
+    /// Install and Relaunch, once the new app is ready: the quit that Quit is, with its question about running chats.
+    @objc func quitToUpdate() {
+        NSApp.terminate(nil)
+        // Still here: the quit was cancelled. The new app stays ready for another try.
+        state.updates.quitCancelled()
     }
     /// Another window of the app that has the keyboard, such as Settings or About. Command-W closes that
     /// one, and not the chat in the window behind it. A sheet or an alert is not a window to close.
@@ -448,6 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func leave() {
         window?.orderOut(nil)
         settings?.orderOut(nil)
+        updateWindow?.orderOut(nil)
         leaving = true
         // What is open now is what the next start offers. It is noted before the chats end.
         state.freeze()
@@ -501,6 +558,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !lingers }
     /// The chats are gone with the app, and so is what was said about them.
     func applicationWillTerminate(_ notification: Notification) {
+        // After Install and Relaunch the worker takes over from here: it waits for this process to end.
+        state.updates.terminating()
         notifier?.clear()
         state.browsers.stop()
     }

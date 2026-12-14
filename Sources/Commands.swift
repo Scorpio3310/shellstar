@@ -119,6 +119,8 @@ enum MainMenu {
 
         let app = menu(appName), services = NSMenu(title: "Services")
         standard("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), to: app)
+        // Found the way AppKit finds a target it is not given: up from the window with the keyboard to the app's delegate.
+        standard(SoftwareUpdate.menuTitle, #selector(AppDelegate.checkForUpdates(_:)), to: app)
         app.addItem(.separator())
         add(.settings, to: app)
         app.addItem(.separator())

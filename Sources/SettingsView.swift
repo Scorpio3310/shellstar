@@ -387,6 +387,13 @@ struct SettingsRow: View {
 
     @ViewBuilder private var about: some View {
         switch text.id {
+        case Store.appUpdates:
+            toggle(Binding(get: { state.updates.automatic }, set: state.setAutomaticUpdates))
+        case "check-updates":
+            // The line says what the last look found. Until there is one, it says what the button does.
+            SettingLine(text: text, detail: state.updates.line.map { Text($0) }, explainsControl: false) {
+                UpdateCheckControl(updates: state.updates)
+            }
         case "settings-folder":
             let path = shortened(state.store.dir.path)
             // A folder named with SHELLSTAR_CONFIG_DIR can be long. Its start and its end say the most.

@@ -99,6 +99,8 @@ enum SettingsCatalog {
                         footer: "Right-click the bar for the same choices. A narrow window leaves out the least telling first."),
         SettingsSection(pane: .browser, title: "Browser"),
         SettingsSection(pane: .browser, title: "Sites", footer: BrowserSettings.explanation),
+        SettingsSection(pane: .about, title: "Software Update",
+                        footer: "The request names the repository and \(appName)'s version, and nothing else. Nothing is installed until you choose Install and Relaunch."),
         SettingsSection(pane: .about, title: "Settings"),
     ]
 
@@ -181,6 +183,15 @@ enum SettingsCatalog {
                     detail: "Sites you chose Always Allow for, in any project.",
                     help: "Agents open these sites without asking. Forget Allowed Sites… makes them ask again.",
                     keywords: ["Always Allow", "forget", "permission", "domains"]),
+
+        SettingText(id: Store.appUpdates, pane: .about, section: "Software Update", title: "Check for Updates Automatically",
+                    detail: "Once a day, asks GitHub if a newer \(appName) is out.",
+                    help: "Once a day, asks GitHub whether a newer version of \(appName) has been released, and offers it in a window when one has. The request names the repository and \(appName)'s version, and nothing else. Nothing is installed until you choose Install and Relaunch.",
+                    keywords: ["update", "upgrade", "version", "new", "GitHub", "release", "privacy"]),
+        SettingText(id: "check-updates", pane: .about, section: "Software Update", title: "Latest Version",
+                    detail: "Asks GitHub now whether a newer \(appName) is out.",
+                    help: "Asks GitHub now, whether or not the daily check is on. When a newer version is out, a window shows what is new in it and offers to install it. \(appName) › Check for Updates… does the same.",
+                    keywords: ["update", "upgrade", "version", "new", "GitHub", "release", "Check Now", "Check for Updates"]),
 
         SettingText(id: "settings-folder", pane: .about, section: "Settings", title: "Settings Folder",
                     detail: "The Terminal menu reads it too.",

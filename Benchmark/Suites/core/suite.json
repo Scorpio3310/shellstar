@@ -1,0 +1,16 @@
+{
+  "id": "core",
+  "version": 1,
+  "title": "Core",
+  "licence": "MIT",
+  "tasks": [
+    "py-paginate",
+    "py-durations",
+    "py-report-groupby",
+    "js-ttl-cache",
+    "py-rename-wide",
+    "py-log-triage",
+    "js-big-file-edit",
+    "sh-pipeline"
+  ]
+}

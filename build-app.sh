@@ -60,6 +60,10 @@ if [[ -d BrowserSkill ]]; then
     cp -R BrowserSkill "$resources/BrowserSkill"
     find "$resources/BrowserSkill" -name .DS_Store -delete
 fi
+# The Harness Benchmark's task suites: each task's starting repository, its hidden tests and its reference solution.
+# Without extended attributes or Finder's files, and without what Python left from a run of the tests.
+cp -RX Benchmark/Suites "$resources/BenchmarkSuites"
+find "$resources/BenchmarkSuites" \( -name .DS_Store -o -name __pycache__ -o -name '*.pyc' \) -prune -exec rm -rf {} +
 # BROWSER in a chat: programs run the script to open a page, so it keeps its executable bit. Without extended
 # attributes, as a signature allows none of Finder's.
 cp -RX BrowserOpen "$resources/BrowserOpen"

@@ -1,0 +1,13 @@
+{
+  "id": "js-ttl-cache",
+  "title": "Fix an expiring LRU cache",
+  "version": 1,
+  "language": "javascript",
+  "difficulty": "medium",
+  "tags": ["bug", "node", "time"],
+  "timeout": 600,
+  "maxTurns": 80,
+  "requires": ["node"],
+  "protected": ["test/"],
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120 }
+}

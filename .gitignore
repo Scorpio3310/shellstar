@@ -5,6 +5,8 @@
 *.zip
 *.dmg
 *.log
+# but the logs a benchmark task gives its agent to read
+!/Benchmark/Suites/**/*.log
 
 # Private working notes
 /HANDOFF.md

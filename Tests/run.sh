@@ -20,6 +20,8 @@ swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_C
     Hook/*.swift Sources/HookProtocol.swift -o build/shellstar-hook
 ./build/SwiftTests
 /usr/bin/python3 -u Tests/terminal.py
+# The benchmark's tasks, without the app: the untouched ones fail and the reference solutions pass.
+./Tests/suite.sh
 if [[ "${1:-}" = --render ]]; then
     ./Tests/render.sh
 fi

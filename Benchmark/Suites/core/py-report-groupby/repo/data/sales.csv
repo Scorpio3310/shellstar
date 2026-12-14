@@ -1,0 +1,8 @@
+date,region,product,amount
+2026-01-03,north,apples,12.50
+2026-01-03,south,pears,8.20
+2026-01-04,north,pears,3.10
+2026-01-05,east,apples,20.00
+2026-01-05,south,apples,4.75
+2026-01-06,north,plums,7.00
+2026-01-07,east,pears,0.95

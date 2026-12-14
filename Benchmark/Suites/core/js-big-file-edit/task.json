@@ -1,0 +1,13 @@
+{
+  "id": "js-big-file-edit",
+  "title": "One change in a large file",
+  "version": 1,
+  "language": "javascript",
+  "difficulty": "hard",
+  "tags": ["bug", "large-file", "edit-precision", "node"],
+  "timeout": 1200,
+  "maxTurns": 80,
+  "requires": ["node"],
+  "protected": ["test/"],
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120 }
+}

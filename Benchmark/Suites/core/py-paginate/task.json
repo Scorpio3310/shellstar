@@ -1,0 +1,13 @@
+{
+  "id": "py-paginate",
+  "title": "Fix pagination",
+  "version": 1,
+  "language": "python",
+  "difficulty": "easy",
+  "tags": ["bug", "off-by-one", "edit-run-fix"],
+  "timeout": 600,
+  "maxTurns": 80,
+  "requires": ["python3"],
+  "protected": ["tests/"],
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120 }
+}

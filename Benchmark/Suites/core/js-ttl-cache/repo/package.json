@@ -1,0 +1,11 @@
+{
+  "name": "ttl-cache",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A least-recently-used cache whose entries expire.",
+  "main": "cache.js",
+  "scripts": {
+    "test": "node --test test/cache.test.js"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "sh-pipeline",
+  "title": "Fix a shell report pipeline",
+  "version": 1,
+  "language": "shell",
+  "difficulty": "medium",
+  "tags": ["bug", "shell", "quoting", "pipeline"],
+  "timeout": 600,
+  "maxTurns": 80,
+  "requires": ["python3", "sh"],
+  "protected": ["data/", "expected/", "check.py"],
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120 }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "py-log-triage",
+  "title": "Find why an import stopped",
+  "version": 1,
+  "language": "python",
+  "difficulty": "hard",
+  "tags": ["bug", "logs", "search", "context"],
+  "timeout": 1200,
+  "maxTurns": 80,
+  "requires": ["python3"],
+  "protected": ["tests/", "logs/"],
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120 }
+}

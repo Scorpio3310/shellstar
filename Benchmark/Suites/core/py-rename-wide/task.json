@@ -1,0 +1,13 @@
+{
+  "id": "py-rename-wide",
+  "title": "Rename a function everywhere",
+  "version": 1,
+  "language": "python",
+  "difficulty": "medium",
+  "tags": ["refactor", "multi-file", "many-edits"],
+  "timeout": 1200,
+  "maxTurns": 80,
+  "requires": ["python3"],
+  "protected": ["tests/"],
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120 }
+}

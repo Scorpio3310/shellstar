@@ -1,0 +1,10 @@
+date,region,product,amount
+2026-02-01,west,figs,0.10
+2026-02-01,east,figs,5.00
+2026-02-02,west,kiwis,0.20
+2026-02-02,north,kiwis,10.00
+2026-02-03,east,dates,5.30
+2026-02-03,south,figs,2.25
+2026-02-04,north,dates,0.30
+2026-02-04,central,kiwis,7.70
+2026-02-05,south,dates,8.05

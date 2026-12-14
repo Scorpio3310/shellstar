@@ -221,6 +221,8 @@ struct Tests {
         setenv("SHELLSTAR_CLAUDE_MANAGED_SETTINGS", temp.appendingPathComponent("managed-settings.json").path, 1)
         // As in an app started from a shell that has git's variables set.
         setenv("GIT_AUTHOR_NAME", "Leftover", 1)
+        // Should a check ever fall through to the app's own update check, it asks a port nothing listens on, not GitHub.
+        setenv("SHELLSTAR_UPDATE_FEED", "http://127.0.0.1:1/releases", 1)
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))
@@ -482,6 +484,9 @@ struct Tests {
             try render(PickerView(state: state), "Projects-" + suffix + "-ClaudeSettings", LauncherLayout.standard, appearance)
             settings([])
             // Settings is a window of its own, drawn here at the size it opens at: each pane, and what a search finds.
+            // About says when the app last looked for a new version of itself.
+            state.updates.phase = .current
+            state.updates.checked = Calendar.current.date(bySettingHour: 14, minute: 5, second: 0, of: Date())
             for pane in SettingsPane.allCases {
                 state.settingsNavigation.show(pane)
                 let name = pane.title.split(separator: " ").first.map(String.init) ?? pane.rawValue
@@ -493,6 +498,7 @@ struct Tests {
             state.settingsNavigation.show(.general)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)
+            try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
 
             // A first start: no project yet. Once with all a chat needs, and once with none of it.
             let kept = (state.projects, state.path, state.catalog)
@@ -578,8 +584,9 @@ struct Tests {
     }
 
     static func run(_ temp: URL) async throws {
-        // Tests/browser.sh runs the browser's checks alone.
+        // Tests/browser.sh runs the browser's checks alone, and SHELLSTAR_TEST_ONLY=updater the app's own updates.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browser" { try await browser(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
         let store = Store(temp)
         // The checks below are about the hand-off to Terminal. A chat opens in the window unless
         // this setting says Terminal. `terminal(_:)` at the end has the checks for chats in the window.
@@ -1296,6 +1303,7 @@ struct Tests {
         try await stops(temp)
         try await claudeSettings(temp)
         try await watching(temp)
+        try await updater(temp)
         try await terminal(temp)
         try await settingsWindow(temp)
         try await browser(temp)

@@ -428,18 +428,41 @@ The notification's title is the project, its subtitle "Claude Code stopped" and 
 
 **A program that ends with an error.** In the window, `Shellstar.command` exits with the harness's status, or 128 and the number of the signal that ended it. A status other than 0 is a stop: "Codex stopped (exit code 1)", "Claude Code stopped (SIGKILL)", "Codex crashed (SIGSEGV)" for the signals a program gets when it fails, or "Codex stopped (ended by a signal)" when the script itself was killed. What you end yourself is not told: 130 and 131 come from Ctrl+C and Ctrl+\ typed in the chat, and **Close**, **End Chat** and quitting take the chat's terminal down before they end its processes, so their end never reaches the chat; while the app quits, nothing is told either.
 
+### What helps a chat that stopped
+
+A turn that stopped while the program runs on puts a bar over the chat's terminal with the reason, a line of advice and up to three buttons. It stays when you look at the chat, and goes when the program reports `state=working` or `state=blocked` again, when it ends, after **Compact** or **Resume with Another Model…**, or with its close button. After **Unload Other Models…** it stays, without that button, for the prompt to be sent again.
+
+- **Compact** types the harness's own compact command into its input, without Return, and gives the chat the keyboard: you read it and send it. It is offered only while the program runs, and only for the harnesses whose command is known for certain from their own sources: `/compact` for Claude Code, Codex (`SlashCommand::Compact`, "summarize conversation to prevent hitting the context limit") and OpenCode (`session.compact`, "Compact session"). For the others an unknown command would go to the model as a prompt, so nothing is offered.
+- **Unload Other Models…** shows only after a stop for memory (the first two rows of the table above) while oMLX answers. It lists the models oMLX has loaded that the chat does not use: the chat's own are the model it was started with, the model of its newest reply and, for Claude Code, the Opus, Sonnet and Haiku models set in oMLX. It asks first, naming what goes, what stays and which of them another open chat uses. Then it sends `POST /v1/models/<id>/unload` for each, one after the other.
+- **Resume with Another Model…** opens the model list for the chat's project. The model you choose is saved for the project, as a choice there always is, and the chat is started again in its own row with `resume` and its conversation's id, or `continue` when the id is not known, on that model. The program that ran there ends first. Under a chat that ended by itself the same button sits beside **Resume**.
+
+A lost connection offers only the close button: only oMLX coming back helps.
+
+## The watch while chats run
+
+While at least one chat runs (not one that only updates a harness), a watch keeps an eye on oMLX and the Mac's memory, whether the window is open or closed. With no chat running it stops, and what it said is taken back.
+
+- **oMLX.** Every 30 seconds, with 10 seconds of leeway for macOS to wake for it with other work, the watch looks at the newest answer of `GET /health`. While the window is open it asks oMLX itself every 6 seconds, and the watch takes that answer; only when no answer is younger than 30 seconds does it ask `GET /health` itself, unauthenticated, with a 10-second timeout. An answer of any kind counts, starting and refused included, and so does a timeout the window takes for a busy server. When two checks in a row get nothing, a notification says "oMLX stopped responding" and which chats get no reply. When nothing listens on oMLX's port and `omlx-cli` is there, it has a **Start oMLX** button, which runs `omlx-cli start` as the window's button does. Nothing is said when oMLX answers again: the notification is withdrawn.
+- **Memory.** The watch listens for macOS's memory pressure events (`DispatchSource.makeMemoryPressureSource`), which cost nothing between changes, and reads the level once when it starts. On critical it asks `GET /v1/models/status` once when the window's list is older than 30 seconds, then notifies "Memory is critical", naming the models loaded for the running chats and the other loaded models whose unloading frees memory, or, when there are none, that quitting other apps does. Back to normal, the notification is withdrawn. Warning alone tells nobody: macOS still makes room.
+
+Each notification goes out once for as long as its trouble lasts, with a sound, through the same notifications as a chat that waits and under the same rules: none while Shellstar is the active app (the next check tells once you switch away) and none when **Notify When a Chat Is Waiting** is off. Nothing leaves the Mac.
+
+### Context almost full
+
+When the newest reply's tokens are 85% of the model's context window or more, the context figure in the status bar turns orange with a warning sign, its help says "which is almost full", and the chat's row says **Context almost full** while the program runs and is not at work or waiting for you. The context window is the one the bar already shows; a model whose window is not known is never called full. Nothing is notified.
+
 ## What the launcher asks oMLX
 
 Every request goes to the loopback address from oMLX's settings, with its API key as a bearer token, and follows no redirect.
 
 | Request | When | Used for |
 | --- | --- | --- |
-| `GET /health` | While the window is open | Online, starting (HTTP 503 with status `loading`), not responding or offline |
-| `GET /v1/models/status` | With each refresh | Context windows, which models are loaded or loading, their sizes and the memory limit |
+| `GET /health` | While the window is open, and every 30 seconds while a chat runs when the window has not asked in that time ([the watch](#the-watch-while-chats-run)) | Online, starting (HTTP 503 with status `loading`), not responding or offline |
+| `GET /v1/models/status` | With each refresh, and once when memory turns critical and the window's list is older than 30 seconds | Context windows, which models are loaded or loading, their sizes and the memory limit |
 | `GET /api/status` | Before an unload | Whether a request is being answered or is waiting |
 | `GET /admin/api/activity` | Every second while a model is at work or the chat that is shown says it works, every two seconds otherwise, every ten when oMLX does not answer it, each with a fifth of the wait as leeway. Never while the window is closed, in the Dock or covered by other windows, while the status bar is hidden or shows neither speed, or while no chat is shown | The live speeds in the status bar: `tokens_per_second` of every reply the model is writing and `speed` of every prompt it is reading, each summed |
 | `POST /v1/models/<id>/load` | **Load** | Loads the model. oMLX answers when it is in memory, or refuses with 507 when it does not fit |
-| `POST /v1/models/<id>/unload` | **Unload** | Frees the model. oMLX stops the requests that model is answering |
+| `POST /v1/models/<id>/unload` | **Unload**, and **Unload Other Models…** once you confirm, for each model it listed | Frees the model. oMLX stops the requests that model is answering |
 
 One request goes elsewhere: `GET https://registry.npmjs.org/-/package/<name>/dist-tags`, once a day for the harness of the project that is shown, with no key and no cookie, following no redirect and reading at most half a megabyte. **Settings › Harnesses › Check for Harness Updates** switches it off.
 

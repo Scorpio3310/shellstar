@@ -26,7 +26,7 @@ enum BrowserVerdict: Sendable, Equatable { case allow, ask, deny }
 /// it refuses what it cannot read for certain rather than guess.
 struct BrowserPolicy: Sendable, Equatable {
     static let file = "browser.json"
-    /// Settings › Browser for Agents. Off: no chat is told of the browser, and the socket answers `off`.
+    /// Settings › Browser for Agents › Let Agents Use a Browser. Off: no chat is told of the browser, and the socket answers `off`.
     var enabled = true
     /// `eval` runs only when this is on.
     var scripts = false
@@ -716,11 +716,9 @@ struct BrowserApprovalQuestion: View {
     }
 }
 
-/// Settings › Browser for Agents. Every change goes through the hub, which saves it and tells new chats.
-struct BrowserSettingsSection: View {
-    let state: PickerState
-    @State private var forgetting = false
-
+/// The words of Settings › Browser for Agents that the checks and the agent's own texts share, and what
+/// Forget Allowed Sites… does. Every change of the pane goes through the hub, which saves it and tells new chats.
+enum BrowserSettings {
     static let explanation = "Pages on this Mac open without asking. Other sites ask you first."
 
     /// The harnesses that ask before each tool call and that Shellstar can tell otherwise. The others either never
@@ -751,54 +749,40 @@ struct BrowserSettingsSection: View {
     }
 
     /// Forget Allowed Sites, once the person has confirmed it. Nothing else changes.
-    static func forget(_ state: PickerState) {
+    @MainActor static func forget(_ state: PickerState) {
         var policy = state.browsers.policy
         policy.sites = [:]
         state.browsers.update(policy)
     }
 
-    var body: some View {
-        let policy = state.browsers.policy
-        Section {
-            Toggle("Let Agents Use a Browser", isOn: Binding(get: { policy.enabled }, set: { on in change { $0.enabled = on } }))
-                .help("Gives each chat in this window a browser beside its terminal, which the agent opens, reads and uses through tools while you watch. Take Over hands it to you. Off, no new chat is told of it.")
-            Toggle("Allow Scripts in Pages", isOn: Binding(get: { policy.scripts }, set: { on in change { $0.scripts = on } }))
-                .disabled(!policy.enabled)
-                .help("Lets agents run JavaScript of their own in the pages they open. Without it they can still read pages, click and type.")
-            Toggle(Self.unaskedTitle, isOn: Binding(get: { policy.unasked }, set: { on in change { $0.unasked = on } }))
-                .disabled(!policy.enabled)
-                .help(Self.unaskedHelp)
-            Toggle(Self.devServersTitle, isOn: Binding(get: { policy.devServers }, set: { on in change { $0.devServers = on } }))
-                .disabled(!policy.enabled)
-                .help(Self.devServersHelp)
-            // One line, as the other rows have: the window is as tall as its form.
-            LabeledContent("Allowed Sites") {
-                HStack(spacing: 8) {
-                    // The list is the summary's tooltip only: on the whole row it would hide the button's own.
-                    Text(Self.summary(policy)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        .help(policy.allowedSites.isEmpty ? "No site is allowed beyond the pages on this Mac" : policy.allowedSites.joined(separator: ", "))
-                    Button("Forget Allowed Sites…") { forgetting = true }
-                        .controlSize(.small).padding(.vertical, -2)
-                        .disabled(policy.sites.isEmpty)
-                        .help(Self.forgetHelp)
-                }
-            }
-            .alert("Forget Allowed Sites?", isPresented: $forgetting) {
-                Button("Forget", role: .destructive) { Self.forget(state) }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Agents will ask again before they open the sites you allowed. Pages on this Mac still open without asking.")
-            }
-        } header: {
-            Text("Browser for Agents")
-        } footer: {
-            Text(Self.explanation)
-        }
-    }
-
-    private func change(_ edit: (inout BrowserPolicy) -> Void) {
+    /// One of the pane's switches changes the policy the hub keeps.
+    @MainActor static func change(_ state: PickerState, _ edit: (inout BrowserPolicy) -> Void) {
         var policy = state.browsers.policy
         edit(&policy)
         state.browsers.update(policy)
+    }
+}
+
+/// The trailing end of the Allowed Sites row: how many there are, and the button that forgets them after asking.
+struct AllowedSitesControl: View {
+    let state: PickerState
+    @State private var forgetting = false
+
+    var body: some View {
+        let policy = state.browsers.policy
+        HStack(spacing: 8) {
+            // The list is the summary's tooltip only: on the whole row it would hide the button's own.
+            Text(BrowserSettings.summary(policy)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                .help(policy.allowedSites.isEmpty ? "No site is allowed beyond the pages on this Mac" : policy.allowedSites.joined(separator: ", "))
+            Button("Forget Allowed Sites…") { forgetting = true }
+                .disabled(policy.sites.isEmpty)
+                .help(BrowserSettings.forgetHelp)
+        }
+        .alert("Forget Allowed Sites?", isPresented: $forgetting) {
+            Button("Forget", role: .destructive) { BrowserSettings.forget(state) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Agents will ask again before they open the sites you allowed. Pages on this Mac still open without asking.")
+        }
     }
 }

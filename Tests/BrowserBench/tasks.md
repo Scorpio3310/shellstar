@@ -14,7 +14,7 @@ The machine needs Node and nothing else: `serve.js` uses Node's own modules.
 
    It serves `public/` on `127.0.0.1:5173` only, and prints every request and every event the page reports, such as `event order-placed BB-1550-X`. Keep it in sight: the log says what happened in the page, whatever the harness says. If 5173 is taken, give another port and change it in the prompts. Run this one in a terminal of your own, not in a chat: task 13 has the chats start copies of their own.
 2. Make an empty folder for the chats, such as `~/bench-project`, and add it to Shellstar. Do not run the chats in the bench's own folder: the answers are in `public/app.js`, and a harness that reads them there has not used the browser.
-3. **Settings › Browser for Agents** on, **Allow Scripts in Pages** off, **Open Dev Servers Beside the Chat** on. **Use Browser Tools Without Asking** as you like: on, the harness does not ask you before each browser step; off, approve the steps as they come. Either setting applies to chats started after it changes.
+3. **Settings › Browser for Agents › Let Agents Use a Browser** on, **Allow Scripts in Pages** off, **Open Dev Servers Beside the Chat** on. **Use Browser Tools Without Asking** as you like: on, the harness does not ask you before each browser step; off, approve the steps as they come. Either setting applies to chats started after it changes.
 4. Choose the harness under **Harness** in the project's details and start a **New Chat** in Shellstar's window. Chats in Terminal.app or from the Terminal menu have no browser, and neither have Hermes and OpenClaw.
 5. Show the chat's browser with ⌥⌘B before you send a task, to watch the agent at work. It works with the pane hidden too.
 

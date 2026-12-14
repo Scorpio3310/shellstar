@@ -1,0 +1,459 @@
+import SwiftUI
+import AppKit
+
+/// Which pane the Settings window shows, and what its search field holds. The pane is kept between starts.
+@MainActor @Observable
+final class SettingsNavigation {
+    static let key = "settingsPane"
+    var pane: SettingsPane {
+        didSet { if pane != oldValue { UserDefaults.standard.set(pane.rawValue, forKey: Self.key) } }
+    }
+    /// What is typed in the sidebar's search field.
+    var search = ""
+    /// Whether that field has the keyboard. ⌘F in the window sets it.
+    var searching = false
+
+    init() {
+        pane = SettingsPane(rawValue: UserDefaults.standard.string(forKey: Self.key) ?? "") ?? .general
+    }
+    /// The search as it is looked up. Blanks alone are no search.
+    var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Shows a pane, in place of any search.
+    func show(_ pane: SettingsPane) {
+        self.pane = pane
+        search = ""
+    }
+}
+
+@MainActor
+enum SettingsWindow {
+    /// The name the window keeps its place and size under between starts.
+    static let autosave = "ShellstarSettings"
+
+    static func make(state: PickerState) -> NSWindow {
+        let window = LauncherWindow.make(root: SettingsView(state: state), size: LauncherLayout.settings,
+                                         minimum: LauncherLayout.settingsMinimum)
+        // A window beside the app's own, never a full screen of its own.
+        window.collectionBehavior.insert(.fullScreenNone)
+        window.center()
+        window.setFrameAutosaveName(autosave)
+        return window
+    }
+}
+
+/// The content of the Settings window: the panes in a sidebar with a search field over them, and beside it the pane
+/// or what the search found. Changes apply as they are made, so there is nothing to confirm.
+struct SettingsView: View {
+    let state: PickerState
+    /// The sidebar always shows. There is no button to hide it.
+    @State private var columns = NavigationSplitViewVisibility.all
+
+    var body: some View {
+        @Bindable var navigation = state.settingsNavigation
+        let query = navigation.query
+        NavigationSplitView(columnVisibility: $columns) {
+            // Given here, as one width. A range whose ends are the same, given inside, left the column narrower.
+            sidebar(query)
+                .navigationSplitViewColumnWidth(LauncherLayout.settingsSidebar)
+        } detail: {
+            Group {
+                if query.isEmpty {
+                    SettingsPaneView(state: state, pane: navigation.pane)
+                } else {
+                    SettingsResults(state: state, query: query)
+                }
+            }
+            .navigationTitle(query.isEmpty ? navigation.pane.title : "Results for “\(query)”")
+            .safeAreaBar(edge: .bottom) { SettingsNoticeBar(state: state) }
+        }
+        .modifier(NativeSearch(text: $navigation.search, focused: $navigation.searching, placement: .sidebar,
+                               prompt: "Search Settings"))
+    }
+
+    private func sidebar(_ query: String) -> some View {
+        let navigation = state.settingsNavigation
+        // While a search is shown no pane is, so that a click on any of them, the last one shown too, goes to it.
+        let selection = Binding<SettingsPane?>(get: { query.isEmpty ? navigation.pane : nil },
+                                               set: { if let pane = $0 { navigation.show(pane) } })
+        let found = Set(SettingsCatalog.search(query).map(\.pane))
+        return List(selection: selection) {
+            ForEach(SettingsPane.allCases) { pane in
+                Label { Text(pane.title) } icon: { PaneTile(pane: pane) }
+                    // A pane where the search found nothing steps back.
+                    .opacity(query.isEmpty || found.contains(pane) ? 1 : 0.4)
+                    .tag(pane)
+            }
+        }
+        .listStyle(.sidebar)
+        .toolbar(removing: .sidebarToggle)
+    }
+}
+
+/// A pane's symbol on a small coloured tile, as System Settings draws its panes.
+struct PaneTile: View {
+    let pane: SettingsPane
+
+    var body: some View {
+        Image(systemName: pane.symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(Self.colour(pane).gradient, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    static func colour(_ pane: SettingsPane) -> Color {
+        switch pane {
+        case .general: Color(white: 0.55)
+        case .chats: .blue
+        case .terminal: Color(white: 0.3)
+        case .harnesses: .orange
+        case .statusBar: .green
+        case .browser: .teal
+        // The orange of the app's mark.
+        case .about: Color(red: 0.93, green: 0.42, blue: 0.27)
+        }
+    }
+}
+
+/// One pane: its sections, each a group of rows under a small heading, with a footer where a rule needs explaining.
+struct SettingsPaneView: View {
+    let state: PickerState
+    let pane: SettingsPane
+
+    var body: some View {
+        let sections = SettingsCatalog.sections(in: pane)
+        Form {
+            ForEach(sections) { section in
+                Section {
+                    if !section.note.isEmpty {
+                        Text(section.note).font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(section.rows) { SettingsRow(state: state, text: $0) }
+                } header: {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if pane == .about && section == sections.first { AboutHero().padding(.bottom, 20) }
+                        SettingsHeading(title: section.title)
+                    }
+                } footer: {
+                    // The pane's hint goes under its last section.
+                    let hint = section == sections.last ? SettingsCatalog.hints[pane] : nil
+                    if !section.footer.isEmpty || hint != nil { SettingsFooter(text: section.footer, hint: hint) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// What a search found, by pane, each row with its own control: a change made here is made.
+struct SettingsResults: View {
+    let state: PickerState
+    let query: String
+
+    var body: some View {
+        let found = SettingsCatalog.search(query)
+        if found.isEmpty {
+            ContentUnavailableView.search(text: query)
+        } else {
+            Form {
+                ForEach(found, id: \.pane) { group in
+                    Section {
+                        ForEach(group.rows) { SettingsRow(state: state, text: $0) }
+                    } header: {
+                        SettingsHeading(title: group.pane.title)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        }
+    }
+}
+
+/// A section's heading: small, in capitals and quiet, so that the rows' titles lead.
+struct SettingsHeading: View {
+    let title: String
+
+    var body: some View {
+        Text(title).tracking(0.4)
+            .textCase(.uppercase)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Under a section: the rule it follows, and under the last one of a pane, where to choose what the pane does not have.
+struct SettingsFooter: View {
+    let text: String
+    var hint: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if !text.isEmpty { Text(text) }
+            if let hint { Text(hint).foregroundStyle(.tertiary) }
+        }
+        .font(.subheadline).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A row's look: its title in bold, the line on what a change does under it, and the control at the trailing end.
+/// A row that cannot be used now is drawn faint, control and all. The longer text shows when the pointer rests on it.
+struct SettingLine<Control: View>: View {
+    let text: SettingText
+    var enabled = true
+    /// Said in place of the catalog's line, where the row has more to show than words, such as a path. It keeps
+    /// to one line: a long path gives up its middle.
+    var detail: Text?
+    /// False where the control explains itself: a help text around it would take the place of its own.
+    var explainsControl = true
+    @ViewBuilder var control: Control
+
+    var body: some View {
+        // The words take all the width the control leaves, so that the line stays one line beside a wide menu.
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text.title).fontWeight(.semibold)
+                Group {
+                    if let detail {
+                        detail.lineLimit(1).truncationMode(.middle)
+                    } else {
+                        Text(text.detail).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+            }
+            .opacity(enabled ? 1 : 0.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(text.help)
+            if explainsControl {
+                control.disabled(!enabled).fixedSize().help(text.help)
+            } else {
+                control.disabled(!enabled).fixedSize()
+            }
+        }
+    }
+}
+
+/// A row of the Settings window with its live control. A pane and a search's results show the same row.
+struct SettingsRow: View {
+    let state: PickerState
+    let text: SettingText
+
+    var body: some View {
+        switch text.pane {
+        case .general: general
+        case .chats: chats
+        case .terminal: terminal
+        case .harnesses: harnesses
+        case .statusBar: statusBar
+        case .browser: browser
+        case .about: about
+        }
+    }
+
+    /// A switch, labelled with the row's title for whoever cannot see the row.
+    private func toggle(_ isOn: Binding<Bool>, enabled: Bool = true) -> some View {
+        SettingLine(text: text, enabled: enabled) {
+            Toggle(text.title, isOn: isOn).labelsHidden()
+        }
+    }
+
+    @ViewBuilder private var general: some View {
+        switch text.id {
+        case "interface":
+            SettingLine(text: text) {
+                Picker(text.title, selection: Binding(get: { state.terminal }, set: state.setMode)) {
+                    Text("Project Window").tag(false)
+                    Text("Terminal Menu").tag(true)
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+        case "appearance":
+            SettingLine(text: text) {
+                Picker(text.title, selection: Binding(get: { state.appearance }, set: state.setAppearance)) {
+                    ForEach(Appearance.allCases, id: \.self) { Text($0.name).tag($0) }
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+            }
+        default:
+            toggle(Binding(get: { state.menuBar }, set: state.setMenuBar))
+        }
+    }
+
+    @ViewBuilder private var chats: some View {
+        switch text.id {
+        case "chats":
+            SettingLine(text: text) {
+                Picker(text.title, selection: Binding(get: { state.chatPlace }, set: state.setChatPlace)) {
+                    ForEach(ChatPlace.allCases, id: \.self) { Text($0.name).tag($0) }
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+        case "restore-chats":
+            toggle(Binding(get: { state.restoresChats }, set: state.setRestoresChats))
+        default:
+            toggle(Binding(get: { state.notifications }, set: state.setNotifications))
+        }
+    }
+
+    @ViewBuilder private var terminal: some View {
+        switch text.id {
+        case "font-family":
+            SettingLine(text: text) {
+                Picker(text.title, selection: Binding(get: { state.terminals.fontFamily }, set: state.setFontFamily)) {
+                    Text("System Monospaced").tag(TerminalFont.system)
+                    Divider()
+                    // A font that was chosen and has been removed since stays in the list, and says so.
+                    let chosen = state.terminals.fontFamily, families = state.fontFamilies
+                    if chosen != TerminalFont.system && !families.contains(chosen) {
+                        Text(TerminalFont.usable(chosen) ? chosen : chosen + " (not installed)").tag(chosen)
+                    }
+                    ForEach(families, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+        default:
+            SettingLine(text: text) {
+                HStack(spacing: 6) {
+                    Text("\(state.terminals.fontSize) pt").monospacedDigit().foregroundStyle(.secondary)
+                    Stepper(text.title, value: Binding(get: { state.terminals.fontSize }, set: state.setFontSize),
+                            in: TerminalFont.sizes)
+                        .labelsHidden()
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    @ViewBuilder private var harnesses: some View {
+        switch text.id {
+        case "harness":
+            SettingLine(text: text) {
+                Picker(text.title, selection: Binding(get: { state.fallbackTool }, set: state.setDefaultHarness)) {
+                    let all = state.harnesses, standard = state.harness(state.fallbackTool)
+                    ForEach(all.filter(\.installed)) { Text($0.name).tag($0.id) }
+                    if !standard.installed { Text(standard.name + " (not installed)").tag(standard.id) }
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+        default:
+            toggle(Binding(get: { state.updateChecks }, set: state.setUpdateChecks))
+        }
+    }
+
+    @ViewBuilder private var statusBar: some View {
+        if let kind = SettingsCatalog.item(text.id) {
+            // The bar's facts can be chosen only while it shows.
+            toggle(Binding(get: { state.statusItems.contains(kind) }, set: { state.setStatusItem(kind, $0) }),
+                   enabled: state.statusBar)
+        } else {
+            toggle(Binding(get: { state.statusBar }, set: state.setStatusBar))
+        }
+    }
+
+    @ViewBuilder private var browser: some View {
+        // Scripts, asking and dev servers mean nothing while the browser is off. They keep what was chosen.
+        let on = state.browsers.policy.enabled
+        switch text.id {
+        case "browser":
+            toggle(Binding(get: { state.browsers.policy.enabled },
+                           set: { value in BrowserSettings.change(state) { $0.enabled = value } }))
+        case "browser-scripts":
+            toggle(Binding(get: { state.browsers.policy.scripts },
+                           set: { value in BrowserSettings.change(state) { $0.scripts = value } }), enabled: on)
+        case "browser-unasked":
+            toggle(Binding(get: { state.browsers.policy.unasked },
+                           set: { value in BrowserSettings.change(state) { $0.unasked = value } }), enabled: on)
+        case "browser-dev-servers":
+            toggle(Binding(get: { state.browsers.policy.devServers },
+                           set: { value in BrowserSettings.change(state) { $0.devServers = value } }), enabled: on)
+        default:
+            SettingLine(text: text, explainsControl: false) { AllowedSitesControl(state: state) }
+        }
+    }
+
+    @ViewBuilder private var about: some View {
+        switch text.id {
+        case "settings-folder":
+            let path = shortened(state.store.dir.path)
+            // A folder named with SHELLSTAR_CONFIG_DIR can be long. Its start and its end say the most.
+            let shown = path.count > 28 ? String(path.prefix(8)) + "…" + String(path.suffix(19)) : path
+            SettingLine(text: text, detail: Text("\(Text(shown).monospaced()). \(text.detail)"), explainsControl: false) {
+                Button("Show in Finder") { state.revealSettingsFolder() }
+                    .help("Opens \(path) in Finder")
+            }
+        default:
+            SettingLine(text: text) { ResetControl(state: state) }
+        }
+    }
+}
+
+/// The trailing end of Reset to Defaults: a button that asks first, and says what goes back and what stays.
+struct ResetControl: View {
+    let state: PickerState
+    @State private var asking = false
+
+    static let question = "Reset Settings to Their Defaults?"
+    static let message = "The choices in \(SettingsCatalog.resetPanes) go back to how they were at first. "
+        + "Your projects, pins, recent chats, models, each project's harness and launch options, allowed sites and open chats stay as they are."
+
+    var body: some View {
+        Button("Reset…") { asking = true }
+            .alert(Self.question, isPresented: $asking) {
+                Button("Reset", role: .destructive) { state.resetSettings() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(Self.message)
+            }
+    }
+}
+
+/// The app itself, over the About pane's rows.
+struct AboutHero: View {
+    /// "Version 1.0.0 (7)". A build outside the app's bundle has no number.
+    static var line: String {
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        return "Version \(version)" + (build.map { " (\($0))" } ?? "")
+    }
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable().interpolation(.high)
+                .frame(width: 64, height: 64)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(appName).font(.title2.weight(.bold)).foregroundStyle(.primary)
+                Text(Self.line).font(.subheadline).foregroundStyle(.secondary)
+                Text(SettingsCatalog.tagline).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .textCase(nil)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A change that could not be saved, at the foot of the window, until the next change is saved or it is dismissed.
+struct SettingsNoticeBar: View {
+    let state: PickerState
+
+    var body: some View {
+        if !state.settingsNotice.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+                Text(state.settingsNotice).lineLimit(2).help(state.settingsNotice)
+                Spacer(minLength: 8)
+                Button("Dismiss") { state.dismissSettingsNotice() }
+            }
+            .font(.callout)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 20).padding(.bottom, 16)
+            .accessibilityElement(children: .contain)
+        }
+    }
+}

@@ -165,7 +165,8 @@ struct ChatStatusLine: View {
         if !items.isEmpty {
             VStack(spacing: 0) {
                 Divider()
-                ChatStatusBar(items: items, chosen: state.statusItems, choose: state.setStatusItem) { state.setStatusBar(false) }
+                ChatStatusBar(items: items, chosen: state.statusItems, choose: state.setStatusItem,
+                              hide: { state.setStatusBar(false) }, settings: { state.openSettings(pane: .statusBar) })
             }
         }
     }
@@ -181,6 +182,7 @@ struct ChatStatusBar: View {
     var chosen = StatusItem.Kind.standard
     var choose: (StatusItem.Kind, Bool) -> Void = { _, _ in }
     var hide: () -> Void = {}
+    var settings: () -> Void = {}
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -201,7 +203,7 @@ struct ChatStatusBar: View {
         .padding(.horizontal, 12).frame(height: 26)
         // The whole width answers a right click, also where no fact is.
         .contentShape(Rectangle())
-        .contextMenu { StatusBarMenu(chosen: chosen, choose: choose, hide: hide) }
+        .contextMenu { StatusBarMenu(chosen: chosen, choose: choose, hide: hide, settings: settings) }
         .accessibilityElement(children: .contain).accessibilityLabel("Chat status")
     }
 
@@ -222,6 +224,8 @@ struct StatusBarMenu: View {
     let choose: (StatusItem.Kind, Bool) -> Void
     /// Hides the bar. Settings has its own switch for that.
     var hide: (() -> Void)?
+    /// Opens Settings at the Status Bar pane, where each fact is explained.
+    var settings: (() -> Void)?
 
     var body: some View {
         let kinds = StatusItem.Kind.allCases
@@ -231,10 +235,9 @@ struct StatusBarMenu: View {
         Section("This Mac") {
             ForEach(kinds.filter(\.load), id: \.self, content: toggle)
         }
-        if let hide {
-            Divider()
-            Button("Hide Status Bar", action: hide)
-        }
+        if hide != nil || settings != nil { Divider() }
+        if let hide { Button("Hide Status Bar", action: hide) }
+        if let settings { Button("Status Bar Settings…", action: settings) }
     }
 
     private func toggle(_ kind: StatusItem.Kind) -> some View {

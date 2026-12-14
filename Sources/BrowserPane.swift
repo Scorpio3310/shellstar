@@ -41,7 +41,7 @@ struct BrowserToggle: View {
     var body: some View {
         Toggle("Browser", systemImage: "globe", isOn: Binding(get: { state.browserShown }, set: { _ in state.toggleBrowser() }))
             .disabled(!state.canToggleBrowser)
-            .help(state.browsers.policy.enabled ? "\(state.browserTitle) (⌥⌘B)" : "The browser for agents is off in Settings")
+            .help(state.browsers.policy.enabled ? "\(state.browserTitle) (⌥⌘B)" : "The browser for agents is off. Settings › Browser for Agents turns it on.")
     }
 }
 

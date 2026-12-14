@@ -230,8 +230,8 @@ extension Tests {
         check(policy == before && policy.allowedSites == ["example.org:8080"], "Pages that open anyway, and URLs without a site, are not kept")
         policy.allow(address("http://b.example/")!, project: "/q")
         policy.allow(address("http://example.org:8080/")!, project: "/q")
-        check(policy.allowedSites == ["b.example", "example.org:8080"] && BrowserSettingsSection.summary(policy) == "2 sites"
-              && BrowserSettingsSection.summary(BrowserPolicy()) == "None", "Settings lists each allowed site once")
+        check(policy.allowedSites == ["b.example", "example.org:8080"] && BrowserSettings.summary(policy) == "2 sites"
+              && BrowserSettings.summary(BrowserPolicy()) == "None", "Settings lists each allowed site once")
     }
 
     private static func policySaving(_ root: URL) throws {
@@ -394,18 +394,22 @@ extension Tests {
     }
 
     /// One element of the accessibility tree that SwiftUI builds for a hosting view.
-    private struct Element {
+    struct Element {
         let object: NSObject
         let role: String
         /// A button's or heading's label, or a text's value.
         let text: String
+        /// A switch's state, "1" or "0", whether or not it has a label of its own.
+        let value: String
         let help: String
         let enabled: Bool
         /// Where it is on the screen. Only its size counts for a window that is never shown.
         let frame: NSRect
+        /// The AppKit control drawn where a switch of SwiftUI's own is, which it leaves out of the tree.
+        var control: NSControl?
         @MainActor func press() -> Bool {
             // A switch is an AppKit control. It toggles when pressed but says it did not, so it is clicked instead.
-            if let control = object as? NSControl {
+            if let control = object as? NSControl ?? control {
                 guard control.isEnabled else { return false }
                 control.performClick(nil)
                 return true
@@ -417,7 +421,7 @@ extension Tests {
 
     /// The window's accessibility elements, in order. SwiftUI makes them only once something asks for enhanced
     /// accessibility, as assistive apps do.
-    private static func elements(_ window: NSWindow) -> [Element] {
+    static func elements(_ window: NSWindow) -> [Element] {
         var found: [Element] = []
         func walk(_ item: Any, _ depth: Int) {
             guard depth < 60, let object = item as? NSObject else { return }
@@ -429,7 +433,7 @@ extension Tests {
             let label = string(#selector(AccessibilityNode.accessibilityLabel)) { node.accessibilityLabel?() ?? nil }
             let value = string(#selector(AccessibilityNode.accessibilityValue)) { node.accessibilityValue?() ?? nil }
             found.append(Element(object: object, role: string(#selector(AccessibilityNode.accessibilityRole)) { node.accessibilityRole?() ?? nil },
-                                 text: label.isEmpty ? value : label,
+                                 text: label.isEmpty ? value : label, value: value,
                                  help: string(#selector(AccessibilityNode.accessibilityHelp)) { node.accessibilityHelp?() ?? nil },
                                  enabled: !object.responds(to: #selector(AccessibilityNode.isAccessibilityEnabled))
                                     || node.isAccessibilityEnabled?() != false,
@@ -438,7 +442,16 @@ extension Tests {
             for child in node.accessibilityChildren?() ?? [] { walk(child, depth + 1) }
         }
         walk(window, 0)
-        return found
+        // A switch beside its own label, as in Settings, is a SwiftUI element over an AppKit control of the same size.
+        let controls = (window.contentView.map { [$0] } ?? []).flatMap(\.descendants).compactMap { $0 as? NSControl }
+            .map { (control: $0, frame: window.convertToScreen($0.convert($0.bounds, to: nil))) }
+        return found.map { element in
+            guard element.role == "AXCheckBox", !(element.object is NSControl) else { return element }
+            var matched = element
+            matched.control = controls.first { abs($0.frame.midX - element.frame.midX) < 2 && abs($0.frame.midY - element.frame.midY) < 2
+                && abs($0.frame.width - element.frame.width) < 2 }?.control
+            return matched
+        }
     }
 
     /// A window that is never shown, holding the view at a size.
@@ -450,15 +463,20 @@ extension Tests {
         return window
     }
 
+    /// SwiftUI builds its accessibility tree once something asks for enhanced accessibility, as assistive apps do.
+    static func enhancedAccessibility(_ on: Bool) {
+        _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on), with: "AXEnhancedUserInterface")
+    }
+    /// Lets a window that is never shown lay out and build its accessibility tree.
+    static func settle(_ window: NSWindow) async throws {
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
     private static func policyViews(_ root: URL) async throws {
-        let enhanced = "AXEnhancedUserInterface"
-        _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: true), with: enhanced)
-        defer { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: false), with: enhanced) }
-        func settle(_ window: NSWindow) async throws {
-            window.contentView?.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(250))
-            window.contentView?.layoutSubtreeIfNeeded()
-        }
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
 
         // The question in the pane, at the narrowest the pane gets and at a comfortable width.
         let answers = Shared<[BrowserApproval.Answer]>([])
@@ -494,72 +512,71 @@ extension Tests {
         check(NSHostingView(rootView: BrowserApprovalBar(state: state, chat: chat)).fittingSize.height == 0
               && state.browsers.approvals[chat.id] == nil, "Without an approval the pane has no question")
 
-        let unasked = BrowserSettingsSection.unaskedTitle, devServers = BrowserSettingsSection.devServersTitle
-        let unaskedHelp = BrowserSettingsSection.unaskedHelp
+        let unasked = BrowserSettings.unaskedTitle, devServers = BrowserSettings.devServersTitle
+        let unaskedHelp = BrowserSettings.unaskedHelp
         check(unaskedHelp.contains("allowed in Claude Code, Codex, Copilot CLI and Mistral Vibe,") && unaskedHelp.contains("Chats already open keep asking.")
               && unaskedHelp.contains("Sites beyond this Mac still ask you in the pane"),
               "Use Browser Tools Without Asking says which harnesses it is for, that open chats keep asking, and that other sites still ask")
-        check(BrowserSettingsSection.devServersHelp.contains("opens, prints or links to") && BrowserSettingsSection.devServersHelp.contains("instead of your default browser")
-              && BrowserSettingsSection.devServersHelp.contains("applies to new chats"),
+        check(BrowserSettings.devServersHelp.contains("opens, prints or links to") && BrowserSettings.devServersHelp.contains("instead of your default browser")
+              && BrowserSettings.devServersHelp.contains("applies to new chats"),
               "Open Dev Servers Beside the Chat says what opens there, in place of what, and when a program that opens a browser learns of it")
-        check(BrowserSettingsSection.listed([]) == "" && BrowserSettingsSection.listed(["A"]) == "A" && BrowserSettingsSection.listed(["A", "B"]) == "A and B"
-              && BrowserSettingsSection.listed(["A", "B", "C"]) == "A, B and C", "A list of names reads as the other help texts write one")
+        check(BrowserSettings.listed([]) == "" && BrowserSettings.listed(["A"]) == "A" && BrowserSettings.listed(["A", "B"]) == "A and B"
+              && BrowserSettings.listed(["A", "B", "C"]) == "A, B and C", "A list of names reads as the other help texts write one")
+        check(SettingsCatalog.row("browser-unasked").title == unasked && SettingsCatalog.row("browser-unasked").help == unaskedHelp
+              && SettingsCatalog.row("browser-dev-servers").title == devServers
+              && SettingsCatalog.row("browser-dev-servers").help == BrowserSettings.devServersHelp
+              && SettingsCatalog.sections(in: .browser).last?.footer == BrowserSettings.explanation,
+              "The pane's rows take their titles, their longer texts and the footer from the words the checks and the agent share")
 
-        // Settings, at the size its window has.
-        let window = offscreen(SettingsView(state: state), LauncherLayout.settings)
-        defer { window.contentView = nil; window.close() }
+        // Settings › Browser for Agents, in a window of the size Settings opens at.
+        state.settingsNavigation.show(.browser)
+        let window = LauncherWindow.make(root: SettingsView(state: state), size: LauncherLayout.settings, minimum: LauncherLayout.settingsMinimum)
+        defer { window.contentViewController = nil; window.close() }
         try await settle(window)
         var found = elements(window)
-        func after(_ label: String) -> Element? {
-            guard let index = found.firstIndex(where: { $0.text == label }) else { return nil }
-            return found[index...].first { $0.role == "AXCheckBox" }
-        }
+        func toggle(_ title: String) -> Element? { found.first { $0.role == "AXCheckBox" && $0.text == title } }
         func button(_ title: String) -> Element? { found.first { $0.role == "AXButton" && $0.text == title } }
         func place(_ label: String) -> Int { found.firstIndex { $0.text == label } ?? -1 }
         /// What the two new switches show, in a few words: each one's state and whether it can be used.
         func switches() -> String {
-            "\(after(unasked)?.text ?? "none") \(after(unasked)?.enabled == true) \(after(devServers)?.text ?? "none") \(after(devServers)?.enabled == true)"
+            "\(toggle(unasked)?.value ?? "none") \(toggle(unasked)?.enabled == true) \(toggle(devServers)?.value ?? "none") \(toggle(devServers)?.enabled == true)"
         }
-        check(found.contains { $0.role == "AXHeading" && $0.text == "Browser for Agents" } && found.contains { $0.text == BrowserSettingsSection.explanation }
-              && after("Let Agents Use a Browser")?.text == "1" && after("Allow Scripts in Pages")?.text == "0"
+        check(window.title == "Browser for Agents" && found.contains { $0.text == BrowserSettings.explanation }
+              && toggle("Let Agents Use a Browser")?.value == "1" && toggle("Allow Scripts in Pages")?.value == "0"
               && found.contains { $0.text == "Allowed Sites" } && found.contains { $0.text == "None" }
-              && button("Forget Allowed Sites…")?.enabled == false, "Settings has a Browser for Agents section: on, no scripts, no sites to forget")
-        check(switches() == "0 true 1 true" && place("Allow Scripts in Pages") >= 0 && place("Allow Scripts in Pages") < place(unasked)
-              && place(unasked) < place(devServers) && place(devServers) < place("Allowed Sites"),
+              && button("Forget Allowed Sites…")?.enabled == false, "Settings has a Browser for Agents pane: on, no scripts, no sites to forget")
+        check(switches() == "0 true 1 true" && place("Let Agents Use a Browser") >= 0 && place("Let Agents Use a Browser") < place("Allow Scripts in Pages")
+              && place("Allow Scripts in Pages") < place(unasked) && place(unasked) < place(devServers) && place(devServers) < place("Allowed Sites"),
               "Under Allow Scripts in Pages: Use Browser Tools Without Asking, off, and Open Dev Servers Beside the Chat, on: \(switches())")
-        check(after(unasked)?.help == unaskedHelp && after(devServers)?.help == BrowserSettingsSection.devServersHelp
-              && button("Forget Allowed Sites…")?.help == BrowserSettingsSection.forgetHelp,
-              "Each switch, and the button, explains itself when the pointer rests on it")
-        // The heading is one line of a larger font than the footer's.
-        let footer = found.first { $0.text == BrowserSettingsSection.explanation }?.frame.height ?? 0
-        let heading = found.first { $0.role == "AXHeading" && $0.text == "Browser for Agents" }?.frame.height ?? 0
-        check(footer > 0 && heading > 0 && footer < heading * 1.3, "The section's footer is one line: \(footer) points high beside a heading of \(heading)")
+        let rows = SettingsCatalog.rows(in: .browser)
+        check(rows.allSatisfy { row in found.contains { $0.text == row.detail } }
+              && rows.dropLast().allSatisfy { row in toggle(row.title)?.help == row.help }
+              && button("Forget Allowed Sites…")?.help == BrowserSettings.forgetHelp,
+              "Each row says in one line what it does, and each switch and the button explain themselves when the pointer rests on them")
+        // The footer is one line of the same size as the heading over the sites.
+        let footer = found.first { $0.text == BrowserSettings.explanation }?.frame.height ?? 0
+        let heading = found.first { $0.text.uppercased() == "SITES" }?.frame.height ?? 0
+        check(footer > 0 && heading > 0 && footer < heading * 1.3, "The pane's footer is one line: \(footer) points high beside a heading of \(heading)")
         let scrolls = (window.contentView.map { [$0] } ?? []).flatMap(\.descendants).compactMap { $0 as? NSScrollView }
+            .filter { !($0.documentView is NSOutlineView) }
         let fits = scrolls.allSatisfy { ($0.documentView?.frame.height ?? 0) <= $0.contentView.bounds.height + 1 }
         // The window with its title bar. A screen 900 points high, as 13-inch MacBooks of a few years ago have,
         // leaves 876 under its menu bar.
-        let outside = NSWindow.frameRect(forContentRect: NSRect(origin: .zero, size: LauncherLayout.settings), styleMask: [.titled, .closable]).height
-        // The menu reads as what it has chosen, and the switch as its own label.
-        let items = found.first { $0.role == "AXMenuButton" && $0.text == "All Items" }
-        let bar = found.first { $0.role == "AXCheckBox" && $0.text == "Show Status Bar Under a Chat" }
-        check(items?.enabled == true && items?.help == StatusBarSettingsRow.itemsHelp && bar?.text == "Show Status Bar Under a Chat"
-              && bar?.help == StatusBarSettingsRow.help && place("Show Status Bar Under a Chat") >= 0
-              && place("Show Status Bar Under a Chat") < place("All Items") && place("All Items") < place("Browser for Agents"),
-              "Beside the status bar's switch, a menu chooses what the bar shows, and both say what they do")
+        let outside = NSWindow.frameRect(forContentRect: NSRect(origin: .zero, size: LauncherLayout.settings), styleMask: window.styleMask).height
         check(!scrolls.isEmpty && fits && outside <= 900 - 24,
-              "The Settings window shows all of its form without scrolling, and fits a screen 900 points high: \(Int(outside)) points with its title bar"
+              "The pane shows all of its rows without scrolling, in a window that fits a screen 900 points high: \(Int(outside)) points with its title bar"
               + (fits ? "" : ": \(scrolls.map { "\($0.documentView?.frame.height ?? 0) in \($0.contentView.bounds.height)" })"))
 
         // Each switch on its own, through the hub: the policy it keeps, the file it saves and what it tells new chats.
         var expected = state.browsers.policy
-        check(after(unasked)?.press() == true, "Use Browser Tools Without Asking can be turned on")
+        check(toggle(unasked)?.press() == true, "Use Browser Tools Without Asking can be turned on")
         try await settle(window)
         found = elements(window)
         expected.unasked = true
         check(state.browsers.policy == expected && BrowserPolicy.load(from: config) == expected && BrowserWiring.active?.unasked == true
               && BrowserWiring.active?.devServers == true && switches() == "1 true 1 true",
               "Turned on, it goes through the hub, which saves it and tells new chats, and nothing else changes")
-        check(after(devServers)?.press() == true, "Open Dev Servers Beside the Chat can be turned off")
+        check(toggle(devServers)?.press() == true, "Open Dev Servers Beside the Chat can be turned off")
         try await settle(window)
         found = elements(window)
         expected.devServers = false
@@ -567,33 +584,33 @@ extension Tests {
               && BrowserWiring.active?.unasked == true && switches() == "1 true 0 true",
               "Turned off, it goes through the hub the same way, and leaves the other switch as it is")
 
-        check(after("Let Agents Use a Browser")?.press() == true, "The switch can be turned")
+        check(toggle("Let Agents Use a Browser")?.press() == true, "The switch can be turned")
         try await settle(window)
         found = elements(window)
-        check(!state.browsers.policy.enabled && after("Let Agents Use a Browser")?.text == "0" && after("Allow Scripts in Pages")?.enabled == false,
+        check(!state.browsers.policy.enabled && toggle("Let Agents Use a Browser")?.value == "0" && toggle("Allow Scripts in Pages")?.enabled == false,
               "Turning the browser off goes through the hub, and scripts cannot be allowed while it is off")
         expected.enabled = false
         check(state.browsers.policy == expected && BrowserWiring.active == nil && switches() == "1 false 0 false"
-              && after(unasked)?.press() == false && after(devServers)?.press() == false && state.browsers.policy == expected,
-              "While the browser is off the two switches show what was chosen and cannot be changed, and nothing is changed for them")
-        check(after("Let Agents Use a Browser")?.press() == true, "And on again")
+              && toggle(unasked)?.press() == false && toggle(devServers)?.press() == false && state.browsers.policy == expected,
+              "While the browser is off the three switches under it show what was chosen and cannot be changed, and nothing is changed for them")
+        check(toggle("Let Agents Use a Browser")?.press() == true, "And on again")
         try await settle(window)
         found = elements(window)
         expected.enabled = true
         check(state.browsers.policy == expected && BrowserWiring.active?.unasked == true && BrowserWiring.active?.devServers == false
               && switches() == "1 true 0 true",
               "On again, the two switches can be used, and new chats are told what they say")
-        check(after(unasked)?.press() == true && after(devServers)?.press() == true, "Both switches go back")
+        check(toggle(unasked)?.press() == true && toggle(devServers)?.press() == true, "Both switches go back")
         try await settle(window)
         found = elements(window)
         expected.unasked = false
         expected.devServers = true
         check(state.browsers.policy == expected && BrowserPolicy.load(from: config) == expected && switches() == "0 true 1 true",
               "Back to asking first, with dev servers beside the chat")
-        check(after("Allow Scripts in Pages")?.press() == true, "Scripts can be allowed")
+        check(toggle("Allow Scripts in Pages")?.press() == true, "Scripts can be allowed")
         try await settle(window)
         found = elements(window)
-        check(state.browsers.policy.enabled && state.browsers.policy.scripts && after("Allow Scripts in Pages")?.text == "1",
+        check(state.browsers.policy.enabled && state.browsers.policy.scripts && toggle("Allow Scripts in Pages")?.value == "1",
               "Allow Scripts in Pages changes the policy the hub keeps")
 
         var withSites = state.browsers.policy
@@ -603,7 +620,7 @@ extension Tests {
         found = elements(window)
         check(button("Forget Allowed Sites…")?.enabled == true && found.contains { $0.text == "2 sites" },
               "With sites allowed, the row says which and Forget Allowed Sites… can be chosen")
-        BrowserSettingsSection.forget(state)
+        BrowserSettings.forget(state)
         try await settle(window)
         found = elements(window)
         check(state.browsers.policy.sites.isEmpty && state.browsers.policy.enabled && state.browsers.policy.scripts
@@ -614,7 +631,7 @@ extension Tests {
 
 /// The accessibility methods that SwiftUI's elements answer, called by name: the elements are not declared
 /// to conform to `NSAccessibilityProtocol`.
-@objc private protocol AccessibilityNode {
+@objc protocol AccessibilityNode {
     @objc optional func accessibilityChildren() -> [Any]?
     @objc optional func accessibilityRole() -> String?
     @objc optional func accessibilityLabel() -> String?
@@ -625,6 +642,6 @@ extension Tests {
     @objc optional func accessibilityPerformPress() -> Bool
 }
 
-private extension NSView {
+extension NSView {
     var descendants: [NSView] { [self] + subviews.flatMap(\.descendants) }
 }

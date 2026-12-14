@@ -1,0 +1,273 @@
+import Foundation
+
+/// The panes of the Settings window, in the sidebar's order.
+enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
+    case general, chats, terminal, harnesses
+    case statusBar = "status-bar"
+    case browser, about
+
+    var id: Self { self }
+    /// The name in the sidebar and over the pane. The agent-facing texts of the browser say
+    /// "Settings › Browser for Agents", so that one keeps its long name.
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .chats: "Chats"
+        case .terminal: "Terminal"
+        case .harnesses: "Harnesses"
+        case .statusBar: "Status Bar"
+        case .browser: "Browser for Agents"
+        case .about: "About"
+        }
+    }
+    /// The symbol on the pane's tile in the sidebar.
+    var symbol: String {
+        switch self {
+        case .general: "gearshape.fill"
+        case .chats: "bubble.left.fill"
+        case .terminal: "terminal.fill"
+        case .harnesses: "hammer.fill"
+        case .statusBar: "rectangle.bottomthird.inset.filled"
+        case .browser: "globe"
+        case .about: "info"
+        }
+    }
+}
+
+/// The words of one row of the Settings window: a short title, one line on what a change does, and the longer
+/// text that shows when the pointer rests on the row. The panes, the search, the checks and the check of the
+/// docs all read them from here, so that they cannot disagree.
+struct SettingText: Identifiable, Equatable, Sendable {
+    /// The row's name. Where a row has a file of its own in the settings folder, it has that file's name.
+    let id: String
+    let pane: SettingsPane
+    /// The title of the section it is in.
+    let section: String
+    let title: String
+    /// What a change does, in one line.
+    let detail: String
+    var help = ""
+    /// Other words a person might search for it by.
+    var keywords: [String] = []
+
+    /// Whether every word of a search is in the row's title, its line, its pane's name or its keywords.
+    func matches(_ query: String) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return false }
+        let fields = [title, detail, pane.title] + keywords
+        return words.allSatisfy { word in fields.contains { $0.localizedStandardContains(word) } }
+    }
+}
+
+/// A group of rows under a small heading, with a footer where a rule needs explaining. `note` is a section that
+/// explains rather than offers a choice: it has no rows.
+struct SettingsSection: Identifiable, Equatable, Sendable {
+    let pane: SettingsPane
+    let title: String
+    var footer = ""
+    var note = ""
+    var id: String { pane.rawValue + "/" + title }
+    var rows: [SettingText] { SettingsCatalog.rows.filter { $0.pane == pane && $0.section == title } }
+}
+
+enum SettingsCatalog {
+    static let tagline = "Coding harnesses on the models oMLX runs on your Mac."
+    /// The panes whose choices Reset to Defaults puts back: all but About.
+    static let resetPanes = BrowserSettings.listed(SettingsPane.allCases.filter { $0 != .about }.map(\.title))
+
+    /// Every section, in the order of its pane.
+    static let sections: [SettingsSection] = [
+        SettingsSection(pane: .general, title: "Startup", footer: "In the Terminal menu, press comma to come back to the window."),
+        SettingsSection(pane: .general, title: "Appearance"),
+        SettingsSection(pane: .general, title: "Menu Bar", footer: "Without it, closing the window ends the chats and quits \(appName)."),
+        SettingsSection(pane: .chats, title: "Opening Chats"),
+        SettingsSection(pane: .chats, title: "Waiting Chats", footer: "The sidebar mark and the Dock number show either way."),
+        SettingsSection(pane: .terminal, title: "Text", footer: "The colours follow Appearance, in General."),
+        SettingsSection(pane: .harnesses, title: "New Projects", footer: "The Terminal menu uses the same choice."),
+        SettingsSection(pane: .harnesses, title: "Updates",
+                        footer: "The request names the package and nothing else. Nothing is installed until you choose Update."),
+        SettingsSection(pane: .harnesses, title: "Context Window",
+                        note: "oMLX manages context automatically. Claude Code uses the smallest limit across the selected models. An estimate can change after loading."),
+        SettingsSection(pane: .statusBar, title: "Status Bar"),
+        SettingsSection(pane: .statusBar, title: "Items",
+                        footer: "Right-click the bar for the same choices. A narrow window leaves out the least telling first."),
+        SettingsSection(pane: .browser, title: "Browser"),
+        SettingsSection(pane: .browser, title: "Sites", footer: BrowserSettings.explanation),
+        SettingsSection(pane: .about, title: "Settings"),
+    ]
+
+    /// A line at the foot of a pane, for what is chosen elsewhere.
+    static let hints: [SettingsPane: String] = [
+        .chats: "To keep the Mac awake for one chat: File › Keep Mac Awake.",
+        .harnesses: "For one project: the Harness row in its details, and Project › Launch Options…",
+    ]
+
+    /// Every row, in the order of its pane.
+    static let rows: [SettingText] = before + StatusItem.Kind.allCases.map(itemRow) + after
+
+    private static let before: [SettingText] = [
+        SettingText(id: "interface", pane: .general, section: "Startup", title: "Start With",
+                    detail: "What opens when \(appName) starts. Both share your projects.",
+                    help: "What opens when the app starts: this window, or the same list as a menu in Terminal. The two share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.",
+                    keywords: ["launcher", "Terminal menu", "project window", "launch", "login"]),
+        SettingText(id: "appearance", pane: .general, section: "Appearance", title: "Appearance",
+                    detail: "Light or dark for the window and its chats.",
+                    help: "System follows macOS. Light and Dark keep the window and every chat's terminal in that appearance.",
+                    keywords: ["dark mode", "light mode", "theme", "colour", "color"]),
+        SettingText(id: "menu-bar", pane: .general, section: "Menu Bar", title: "Show in Menu Bar",
+                    detail: "Shows chats at work. Closing the window then keeps them running.",
+                    help: "Keeps \(appName) in the menu bar, where it shows whether a chat is working and how many wait for you. Closing the window then leaves the chats running, and Quit ends them.",
+                    keywords: ["Dock", "status item", "background", "close window", "quit"]),
+
+        SettingText(id: "chats", pane: .chats, section: "Opening Chats", title: "Open Chats In",
+                    detail: "Where a new chat runs: in this window, or in Terminal.",
+                    help: "This Window runs the chat beside the project list. Terminal hands the chat to Terminal and quits.",
+                    keywords: ["Terminal.app", "built-in terminal", "window"]),
+        SettingText(id: "restore-chats", pane: .chats, section: "Opening Chats", title: "Reopen Chats After Quitting",
+                    detail: "Lists open chats again at the next start. None runs by itself.",
+                    help: "Chats that are open when \(appName) quits are listed again at its next start. Nothing runs until you continue one, and where the harness keeps records, the same conversation goes on.",
+                    keywords: ["restore", "resume", "relaunch", "session"]),
+        SettingText(id: "notifications", pane: .chats, section: "Waiting Chats", title: "Notify When a Chat Is Waiting",
+                    detail: "A notification when a chat you aren't looking at needs you.",
+                    help: "Shows a notification when the harness asks for permission, has a question or has finished in a chat that you are not looking at. The mark in the sidebar and the number on the Dock icon show either way.",
+                    keywords: ["alert", "banner", "bell", "badge", "Dock", "permission"]),
+
+        SettingText(id: "font-family", pane: .terminal, section: "Text", title: "Font",
+                    detail: "Used by every chat's terminal. Fixed-width fonts only.",
+                    help: "The font of the built-in terminal, for every chat. Only fonts whose letters are all one width are listed.",
+                    keywords: ["typeface", "monospaced", "fixed-width", "Menlo"]),
+        SettingText(id: "font-size", pane: .terminal, section: "Text", title: "Text Size",
+                    detail: "Every chat's text size. ⌘+ and ⌘− change it too.",
+                    help: "The size of the text in every chat's terminal, from \(TerminalFont.sizes.lowerBound) to \(TerminalFont.sizes.upperBound) points. View › Bigger, Smaller and Default Text Size change it too.",
+                    keywords: ["bigger", "smaller", "zoom", "points", "font size"]),
+
+        SettingText(id: "harness", pane: .harnesses, section: "New Projects", title: "Default Harness",
+                    detail: "What a new project starts with. A project can choose its own.",
+                    help: "What a project starts with until you choose a harness for it. A project's own choice is in its Harness row.",
+                    keywords: ["Claude Code", "Codex", "OpenCode", "tool", "agent"]),
+        SettingText(id: "harness-updates", pane: .harnesses, section: "Updates", title: "Check for Harness Updates",
+                    detail: "Once a day, asks npm if your harness has a newer version.",
+                    help: "Once a day, asks the npm registry which version of your project's harness is the newest, and says so in the project when yours is older. The request names the package and nothing else. Nothing is installed until you choose Update.",
+                    keywords: ["npm", "registry", "version", "upgrade", "privacy"]),
+
+        SettingText(id: "status-bar", pane: .statusBar, section: "Status Bar", title: "Show Status Bar Under a Chat",
+                    detail: "One line of facts under a running chat. ⌘/ shows or hides it.",
+                    help: "One line under a running chat: what the chat runs on, how fast oMLX works and how busy the Mac is. Right-click it to choose what it shows.",
+                    keywords: ["facts", "line", "hide"]),
+    ]
+
+    private static let after: [SettingText] = [
+        SettingText(id: "browser", pane: .browser, section: "Browser", title: "Let Agents Use a Browser",
+                    detail: "Gives each chat a browser beside its terminal, for its agent.",
+                    help: "Gives each chat in this window a browser beside its terminal, which the agent opens, reads and uses through tools while you watch. Take Over hands it to you. Off, no new chat is told of it.",
+                    keywords: ["web", "pages", "agent", "MCP"]),
+        SettingText(id: "browser-scripts", pane: .browser, section: "Browser", title: "Allow Scripts in Pages",
+                    detail: "Lets agents run JavaScript of their own, beyond clicking and typing.",
+                    help: "Lets agents run JavaScript of their own in the pages they open. Without it they can still read pages, click and type.",
+                    keywords: ["JavaScript", "JS", "eval"]),
+        SettingText(id: "browser-unasked", pane: .browser, section: "Browser", title: BrowserSettings.unaskedTitle,
+                    detail: "New chats don't ask before each browser step. Open chats still do.",
+                    help: BrowserSettings.unaskedHelp, keywords: ["approve", "permission", "prompt", "ask"]),
+        SettingText(id: "browser-dev-servers", pane: .browser, section: "Browser", title: BrowserSettings.devServersTitle,
+                    detail: "Local pages a chat's program opens go beside it, not to your browser.",
+                    help: BrowserSettings.devServersHelp, keywords: ["localhost", "Vite", "BROWSER", "preview"]),
+        SettingText(id: "allowed-sites", pane: .browser, section: "Sites", title: "Allowed Sites",
+                    detail: "Sites you chose Always Allow for, in any project.",
+                    help: "Agents open these sites without asking. Forget Allowed Sites… makes them ask again.",
+                    keywords: ["Always Allow", "forget", "permission", "domains"]),
+
+        SettingText(id: "settings-folder", pane: .about, section: "Settings", title: "Settings Folder",
+                    detail: "The Terminal menu reads it too.",
+                    help: "Where \(appName) keeps these choices and your projects, pins and models. SHELLSTAR_CONFIG_DIR names another folder.",
+                    keywords: ["config", "files", "SHELLSTAR_CONFIG_DIR", "Finder", "path"]),
+        SettingText(id: "reset", pane: .about, section: "Settings", title: "Reset to Defaults",
+                    detail: "Every choice here back as it was at first. Projects and sites stay.",
+                    help: "The choices in \(resetPanes) go back to how they were at first. Projects, pins, recent chats, models, each project's harness and launch options, allowed sites and open chats stay.",
+                    keywords: ["defaults", "restore", "factory"]),
+    ]
+
+    /// The row of one of the status bar's facts, in the words of the bar's own menu. The menu puts the Mac's memory
+    /// under This Mac; in one list beside Model Memory it says whose it is.
+    private static func itemRow(_ kind: StatusItem.Kind) -> SettingText {
+        SettingText(id: itemID(kind), pane: .statusBar, section: "Items", title: kind == .memory ? "Mac Memory" : kind.title,
+                    detail: itemDetail(kind), help: kind.help, keywords: itemKeywords(kind))
+    }
+    static func itemID(_ kind: StatusItem.Kind) -> String { "status-item-" + kind.rawValue }
+    /// The fact a row of the status bar's items is for. Nil for every other row.
+    static func item(_ id: String) -> StatusItem.Kind? {
+        guard id.hasPrefix("status-item-") else { return nil }
+        return StatusItem.Kind(rawValue: String(id.dropFirst("status-item-".count)))
+    }
+    private static func itemDetail(_ kind: StatusItem.Kind) -> String {
+        switch kind {
+        case .model: "The model that gave the newest reply."
+        case .effort: "The reasoning effort of the newest reply, where the harness says."
+        case .context: "Tokens the conversation takes, of the model's context window."
+        case .speed: "Tokens generated a second, live while the model writes."
+        case .prefill: "Prompt tokens read a second, live while oMLX reads them."
+        case .modelMemory: "The memory the model takes in oMLX."
+        case .cpu: "How busy this Mac's processors are."
+        case .gpu: "How busy this Mac's graphics processor is."
+        case .memory: "This Mac's memory in use, of all it has."
+        }
+    }
+    private static func itemKeywords(_ kind: StatusItem.Kind) -> [String] {
+        switch kind {
+        case .model: ["name", "/model"]
+        case .effort: ["reasoning", "thinking", "/effort"]
+        case .context: ["tokens", "context window"]
+        case .speed: ["tok/s", "tokens per second", "generation"]
+        case .prefill: ["prompt", "tok/s", "prompt processing"]
+        case .modelMemory: ["RAM", "loaded"]
+        case .cpu: ["processor", "load"]
+        case .gpu: ["graphics", "load"]
+        case .memory: ["MEM", "RAM", "pressure", "swap"]
+        }
+    }
+
+    static func sections(in pane: SettingsPane) -> [SettingsSection] { sections.filter { $0.pane == pane } }
+    static func rows(in pane: SettingsPane) -> [SettingText] { rows.filter { $0.pane == pane } }
+    /// The row with this name. Every name the app uses is in the table.
+    static func row(_ id: String) -> SettingText {
+        guard let row = rows.first(where: { $0.id == id }) else { preconditionFailure("No setting named \(id)") }
+        return row
+    }
+
+    /// The rows a search finds, by pane, in the order of the sidebar and of each pane. Empty for an empty search.
+    static func search(_ query: String) -> [(pane: SettingsPane, rows: [SettingText])] {
+        let found = rows.filter { $0.matches(query) }
+        return SettingsPane.allCases.compactMap { pane in
+            let mine = found.filter { $0.pane == pane }
+            return mine.isEmpty ? nil : (pane, mine)
+        }
+    }
+
+    /// The "Settings › …" in a text that do not name a pane, or a row of the pane they name. What follows a row,
+    /// such as "› Terminal", is the value chosen there. System Settings and Terminal's own settings are not these.
+    static func unknownMentions(in text: String) -> [String] {
+        let marker = "Settings › "
+        var wrong: [String] = [], rest = text[...]
+        while let found = rest.range(of: marker) {
+            let before = rest[..<found.lowerBound], after = rest[found.upperBound...]
+            rest = after
+            if before.hasSuffix("System ") || before.hasSuffix("Terminal › ") { continue }
+            guard let pane = SettingsPane.allCases.filter({ names(after, $0.title) }).max(by: { $0.title.count < $1.title.count }) else {
+                wrong.append(marker + after.prefix(40))
+                continue
+            }
+            let tail = after.dropFirst(pane.title.count)
+            guard tail.hasPrefix(" › ") else { continue }
+            let row = tail.dropFirst(3)
+            if !rows(in: pane).contains(where: { names(row, $0.title) }) { wrong.append(marker + after.prefix(60)) }
+        }
+        return wrong
+    }
+    /// Whether a text starts with a name as a whole: "General" is not the start of "Generally", and "Terminal" is
+    /// not the start of "Terminal Font", where a capital after the space carries the name on.
+    private static func names(_ text: Substring, _ title: String) -> Bool {
+        guard text.hasPrefix(title) else { return false }
+        let next = text.dropFirst(title.count)
+        guard let first = next.first else { return true }
+        return !first.isLetter && !first.isNumber && !(first == " " && next.dropFirst().first?.isUppercase == true)
+    }
+}

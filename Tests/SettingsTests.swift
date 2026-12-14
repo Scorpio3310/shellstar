@@ -1,0 +1,318 @@
+import AppKit
+import SwiftUI
+
+// The Settings window: the table its rows come from, its search, each pane as it is drawn, ⌘F, the docs that name its
+// rows, and Reset to Defaults with what it leaves alone.
+extension Tests {
+    static func settingsWindow(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("settings-window")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        settingsCatalog()
+        try settingsMentions()
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        try await settingsPanes(root)
+        try await settingsFind(root)
+        try await settingsReset(root)
+    }
+
+    // MARK: The table
+
+    private static func settingsCatalog() {
+        let rows = SettingsCatalog.rows, ids = rows.map(\.id)
+        check(Set(ids).count == ids.count && SettingsPane.allCases.allSatisfy { !SettingsCatalog.rows(in: $0).isEmpty }
+              && SettingsPane.allCases.map(\.title) == ["General", "Chats", "Terminal", "Harnesses", "Status Bar", "Browser for Agents", "About"],
+              "Seven panes in the sidebar's order, none of them empty, and no two rows with one name")
+        check(rows.allSatisfy { row in SettingsCatalog.sections(in: row.pane).contains { $0.title == row.section } }
+              && SettingsCatalog.sections.allSatisfy { !$0.rows.isEmpty != !$0.note.isEmpty }
+              && Set(SettingsCatalog.sections.map(\.id)).count == SettingsCatalog.sections.count,
+              "Every row is in a section of its pane, and every section has rows or explains instead")
+        let long = rows.filter { $0.title.count > 32 || $0.detail.count > 70 || $0.detail.isEmpty || !$0.detail.hasSuffix(".")
+            || $0.detail.contains("\n") || $0.help.isEmpty }
+        check(long.isEmpty, "Each row has a short title, one sentence of at most 70 characters on what a change does, and a longer text"
+              + (long.isEmpty ? "" : ": " + long.map(\.id).joined(separator: ", ")))
+        check(SettingsCatalog.rows(in: .statusBar).compactMap { SettingsCatalog.item($0.id) } == StatusItem.Kind.allCases
+              && StatusItem.Kind.allCases.allSatisfy { SettingsCatalog.row(SettingsCatalog.itemID($0)).title == ($0 == .memory ? "Mac Memory" : $0.title)
+                  && SettingsCatalog.row(SettingsCatalog.itemID($0)).help == $0.help }
+              && SettingsCatalog.item("status-bar") == nil && SettingsCatalog.item("status-item-warp") == nil,
+              "Status Bar has a row for each of the bar's facts, in the bar's order, named as the bar's own menu names them, the Mac's memory as Mac Memory")
+        check(SettingsCatalog.resetPanes == "General, Chats, Terminal, Harnesses, Status Bar and Browser for Agents"
+              && ResetControl.message.contains(SettingsCatalog.resetPanes) && ResetControl.message.contains("allowed sites and open chats stay"),
+              "Reset to Defaults names the panes it puts back and what stays")
+
+        // The search: title, line, pane and keywords, every word of it.
+        func found(_ query: String) -> [String] { SettingsCatalog.search(query).flatMap(\.rows).map(\.id) }
+        check(found("dock").contains("menu-bar") && found("Dock").contains("menu-bar"), "“dock” finds Show in Menu Bar")
+        check(found("JavaScript") == ["browser-scripts"] && found("scripts").contains("browser-scripts")
+              && found("browser scripts") == ["browser-scripts"], "“JavaScript” and “scripts” find Allow Scripts in Pages")
+        check(found("npm") == ["harness-updates"], "“npm” finds Check for Harness Updates")
+        check(found("cpu") == ["status-item-cpu"] && found("CPU") == ["status-item-cpu"], "“cpu” finds the status bar's CPU")
+        check(found("xyzzy").isEmpty && found("").isEmpty && found("  \n").isEmpty && found("dock xyzzy").isEmpty,
+              "A word that is nowhere finds nothing, and neither does an empty search")
+        check(Set(found("status bar")).isSuperset(of: SettingsCatalog.rows(in: .statusBar).map(\.id))
+              && SettingsCatalog.search("chat").map(\.pane) == SettingsPane.allCases.filter { found("chat").map(SettingsCatalog.row).map(\.pane).contains($0) },
+              "A pane's name finds its rows, and what is found comes by pane in the sidebar's order")
+    }
+
+    /// Every "Settings › …" in the docs and in the app's own words names a pane, and a row of it where it names one.
+    private static func settingsMentions() throws {
+        check(SettingsCatalog.unknownMentions(in: "**Settings › Chats › Open Chats In › Terminal**, Settings › Browser for Agents (Allow Scripts in Pages)").isEmpty
+              && SettingsCatalog.unknownMentions(in: "System Settings › Privacy & Security, Terminal › Settings › Profiles").isEmpty
+              && SettingsCatalog.unknownMentions(in: "Settings › Terminal Font").count == 1
+              && SettingsCatalog.unknownMentions(in: "Settings › Generally speaking").count == 1
+              && SettingsCatalog.unknownMentions(in: "Settings › Chats › Notify Me").count == 1,
+              "The check of the docs knows a pane and row from a name that is not one, and leaves macOS's and Terminal's settings alone")
+        var files = ["README.md", "docs/how-it-works.md", "BrowserSkill/SKILL.md", "Tests/BrowserBench/tasks.md"]
+        for folder in ["Sources", "Helper"] {
+            // The table spells the words it looks for, and is not one of the texts it checks.
+            files += try fm.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".swift") && $0 != "SettingsCatalog.swift" }
+                .map { folder + "/" + $0 }
+        }
+        var wrong: [String] = [], count = 0
+        for file in files {
+            let text = try String(contentsOfFile: file, encoding: .utf8)
+            count += text.components(separatedBy: "Settings › ").count - 1
+            wrong += SettingsCatalog.unknownMentions(in: text).map { file + ": " + $0 }
+        }
+        check(count > 20 && wrong.isEmpty, "Each of the \(count) mentions of Settings in the README, the docs and the app's own words names a pane, and the row"
+              + (wrong.isEmpty ? "" : ": " + wrong.joined(separator: "; ")))
+    }
+
+    // MARK: The window
+
+    private static func settingsPanes(_ root: URL) async throws {
+        let store = Store(root.appendingPathComponent("panes"))
+        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        picker.reload()
+        let navigation = picker.settingsNavigation
+        let remembered = UserDefaults.standard.string(forKey: SettingsNavigation.key)
+        defer { UserDefaults.standard.set(remembered, forKey: SettingsNavigation.key) }
+
+        // The bar's own menu opens Settings at its pane, in place of a search.
+        var opened = 0
+        picker.openSettings = { opened += 1 }
+        navigation.search = "dock"
+        picker.openSettings(pane: .statusBar)
+        check(opened == 1 && navigation.pane == .statusBar && navigation.search.isEmpty && navigation.query.isEmpty,
+              "Status Bar Settings… opens Settings at the Status Bar pane")
+        check(UserDefaults.standard.string(forKey: SettingsNavigation.key) == "status-bar" && SettingsNavigation().pane == .statusBar,
+              "The pane that was shown last is shown again next time")
+        UserDefaults.standard.set("nonsense", forKey: SettingsNavigation.key)
+        check(SettingsNavigation().pane == .general, "A pane the app does not know is General")
+
+        let window = LauncherWindow.make(root: SettingsView(state: picker), size: LauncherLayout.settings, minimum: LauncherLayout.settingsMinimum)
+        defer { window.contentViewController = nil; window.close() }
+        check(window.contentMinSize == LauncherLayout.settingsMinimum && window.styleMask.contains(.resizable)
+              && LauncherLayout.settings.width >= 740 && LauncherLayout.settings.height <= 600,
+              "The Settings window is about 760 by 540 points, can be made larger, and no smaller than 640 by 420")
+        let line = NSLayoutManager().defaultLineHeight(for: NSFont.preferredFont(forTextStyle: .subheadline))
+        for pane in SettingsPane.allCases {
+            navigation.show(pane)
+            try await settle(window)
+            let found = elements(window), views = (window.contentView.map { [$0] } ?? []).flatMap(\.descendants)
+            let list = views.compactMap { $0 as? NSOutlineView }.first
+            let sidebar = views.compactMap { $0 as? NSSplitView }.first?.arrangedSubviews.first?.frame.width
+            check(window.title == pane.title && list?.numberOfRows == SettingsPane.allCases.count && sidebar == LauncherLayout.settingsSidebar
+                  && list?.selectedRow == SettingsPane.allCases.firstIndex(of: pane)
+                  && views.contains { $0 is NSSearchField && $0.bounds.width > 120 },
+                  "The sidebar, \(Int(sidebar ?? 0)) points wide, lists the seven panes under its search field, with \(pane.title) chosen and named over the pane")
+            let missing = SettingsCatalog.rows(in: pane).filter { row in
+                !found.contains { $0.text == row.title } || !found.contains { $0.role == "AXStaticText" && $0.text.contains(row.detail) }
+            }
+            check(missing.isEmpty, "Every row of \(pane.title) is in its pane, with its title and its line"
+                  + (missing.isEmpty ? "" : ": " + missing.map(\.id).joined(separator: ", ")))
+            let tall = SettingsCatalog.rows(in: pane).filter { row in
+                let height = found.first { $0.role == "AXStaticText" && $0.text.contains(row.detail) }?.frame.height ?? 0
+                return height == 0 || height > line * 1.5
+            }
+            check(tall.isEmpty, "In \(pane.title) each row's line is one line at the window's size, \(Int(line)) points high"
+                  + (tall.isEmpty ? "" : ": " + tall.map(\.id).joined(separator: ", ")))
+            let headings = SettingsCatalog.sections(in: pane).map(\.title)
+            check(headings.allSatisfy { title in found.contains { $0.text == title || $0.text == title.uppercased() } }
+                  && SettingsCatalog.sections(in: pane).filter { !$0.footer.isEmpty }.allSatisfy { section in found.contains { $0.text == section.footer } }
+                  && SettingsCatalog.hints[pane].map { hint in found.contains { $0.text == hint } } ?? true,
+                  "\(pane.title) has each section's heading and footer, and its hint")
+            // The status bar's nine facts make the one pane that is longer than the window. It scrolls.
+            if pane != .statusBar {
+                let scrolls = views.compactMap { $0 as? NSScrollView }.filter { !($0.documentView is NSOutlineView) }
+                let fits = scrolls.allSatisfy { ($0.documentView?.frame.height ?? 0) <= $0.contentView.bounds.height + 1 }
+                check(!scrolls.isEmpty && fits, "\(pane.title) shows all of its rows without scrolling at the size Settings opens at")
+            }
+        }
+
+        // Status Bar: the bar's switch, and a switch for each fact, which can be used while the bar shows.
+        navigation.show(.statusBar)
+        try await settle(window)
+        var found = elements(window)
+        func toggle(_ title: String) -> Element? { found.first { $0.role == "AXCheckBox" && $0.text == title } }
+        let facts = StatusItem.Kind.allCases.map { SettingsCatalog.row(SettingsCatalog.itemID($0)).title }
+        check(toggle("Show Status Bar Under a Chat")?.value == "1" && facts.allSatisfy { toggle($0)?.value == "1" && toggle($0)?.enabled == true }
+              && toggle("Mac Memory")?.help == StatusItem.Kind.memory.help,
+              "Status Bar has the bar's switch and one for each of its nine facts, all on")
+        check(toggle("Prefill")?.press() == true, "A fact can be turned off")
+        await picker.settled()
+        try await settle(window)
+        found = elements(window)
+        check(picker.statusItems == StatusItem.Kind.allCases.filter { $0 != .prefill } && store.statusItems == picker.statusItems
+              && toggle("Prefill")?.value == "0", "Turned off in Settings, it leaves the bar and the file")
+        check(toggle("Prefill")?.press() == true, "And on again")
+        await picker.settled()
+        check(store.statusItems == StatusItem.Kind.allCases, "Turned on, it goes back to its place in the bar's order")
+        check(toggle("Show Status Bar Under a Chat")?.press() == true, "The bar can be hidden")
+        await picker.settled()
+        try await settle(window)
+        found = elements(window)
+        check(!picker.statusBar && !store.statusBar && facts.allSatisfy { toggle($0)?.enabled == false && toggle($0)?.value == "1" },
+              "While the bar is hidden its facts show what was chosen and cannot be changed")
+        picker.setStatusBar(true)
+        await picker.settled()
+
+        // A search shows what it found, by pane, with the rows' own controls.
+        navigation.search = "dock"
+        try await settle(window)
+        found = elements(window)
+        let list = (window.contentView.map { [$0] } ?? []).flatMap(\.descendants).compactMap { $0 as? NSOutlineView }.first
+        check(window.title == "Results for “dock”" && toggle("Show in Menu Bar")?.value == "1" && found.contains { $0.text == "Notify When a Chat Is Waiting" }
+              && !found.contains { $0.text == "Start With" } && list?.selectedRow == -1,
+              "A search for “dock” shows Show in Menu Bar and the notifications, and no pane is chosen while it is shown")
+        check(toggle("Show in Menu Bar")?.press() == true, "Its switch can be used where it was found")
+        await picker.settled()
+        check(!picker.menuBar && !store.menuBar && (try? String(contentsOf: store.file("menu-bar"), encoding: .utf8)) == "off\n",
+              "A switch among the results changes the setting as it does in its pane")
+        picker.setMenuBar(true)
+        await picker.settled()
+        navigation.search = "xyzzy"
+        try await settle(window)
+        found = elements(window)
+        check(found.contains { $0.text.contains("No Results") } && !found.contains { $0.role == "AXCheckBox" },
+              "A word that is nowhere says that nothing was found")
+        navigation.search = ""
+        try await settle(window)
+        check(window.title == "Status Bar" && list?.selectedRow == SettingsPane.allCases.firstIndex(of: .statusBar),
+              "Clearing the search shows the pane again")
+
+        // A change that cannot be saved says so at the foot of the window, until it is dismissed.
+        let impatient = Store(store.dir, patience: .milliseconds(100))
+        let held = PickerState(store: impatient, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        held.reload()
+        let other = LauncherWindow.make(root: SettingsView(state: held), size: LauncherLayout.settings, minimum: LauncherLayout.settingsMinimum)
+        defer { other.contentViewController = nil; other.close() }
+        let holder = open(store.file("state.lock").path, O_CREAT | O_RDWR, 0o600)
+        precondition(holder >= 0 && flock(holder, LOCK_EX) == 0)
+        held.setNotifications(false)
+        await held.settled()
+        precondition(flock(holder, LOCK_UN) == 0)
+        close(holder)
+        try await settle(other)
+        var shown = elements(other)
+        check(held.settingsNotice == LauncherError.locked.rawValue && held.notifications && shown.contains { $0.text == LauncherError.locked.rawValue }
+              && shown.contains { $0.role == "AXButton" && $0.text == "Dismiss" }, "A change that could not be saved is undone, and a banner at the foot says so")
+        check(shown.first { $0.role == "AXButton" && $0.text == "Dismiss" }?.press() == true, "The banner can be dismissed")
+        try await settle(other)
+        shown = elements(other)
+        check(held.settingsNotice.isEmpty && !shown.contains { $0.text == LauncherError.locked.rawValue }, "Dismissed, it goes")
+    }
+
+    /// ⌘F with Settings in front goes to its search field. The app delegate's own Settings window is used, never shown.
+    private static func settingsFind(_ root: URL) async throws {
+        let store = Store(root.appendingPathComponent("find"))
+        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        let delegate = AppDelegate(forceWindow: true, state: picker)
+        var fronted: [NSWindow] = []
+        delegate.front = { window, _ in fronted.append(window) }
+        picker.openSettings(pane: .chats)
+        guard let settings = delegate.settings else { fatalError("FAILED: Settings opens a window") }
+        defer { settings.contentViewController = nil; settings.close() }
+        check(fronted.count == 1 && fronted[0] === settings && !settings.isVisible && settings.frameAutosaveName == SettingsWindow.autosave
+              && settings.contentMinSize == LauncherLayout.settingsMinimum && picker.settingsNavigation.pane == .chats,
+              "Settings opens at the pane it is asked for, in a window that keeps its place and size")
+        picker.openSettings()
+        check(fronted.count == 2 && delegate.settings === settings, "Asked again, the same window comes forward")
+        try await settle(settings)
+
+        let item = NSMenuItem(title: "Find", action: #selector(AppDelegate.run(_:)), keyEquivalent: "f")
+        item.tag = Command.find.rawValue
+        let main = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        main.isReleasedWhenClosed = false
+        check(AppDelegate.findsSettings(key: settings, settings: settings) && !AppDelegate.findsSettings(key: main, settings: settings)
+              && !AppDelegate.findsSettings(key: nil, settings: settings) && !AppDelegate.findsSettings(key: settings, settings: nil),
+              "Find is for the Settings window only while it has the keyboard")
+        delegate.keyWindow = { settings }
+        check(delegate.validateMenuItem(item) && item.title == "Find", "With Settings in front, Edit › Find can be chosen")
+        delegate.run(item)
+        check(picker.settingsNavigation.searching && !picker.searching, "⌘F in Settings goes to its search, not to the projects' search")
+        try await settle(settings)
+        let editor = settings.firstResponder as? NSTextView
+        check(editor?.delegate is NSSearchField, "The search field has the keyboard")
+        picker.settingsNavigation.searching = false
+        delegate.keyWindow = { main }
+        delegate.run(item)
+        check(!picker.settingsNavigation.searching && picker.searching, "With the app's window in front, ⌘F is the projects' search as before")
+    }
+
+    // MARK: Reset to Defaults
+
+    private static func settingsReset(_ root: URL) async throws {
+        let store = Store(root.appendingPathComponent("reset"))
+        let project = root.appendingPathComponent("Project")
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        // What is not a choice of the Settings window: a project, its pin, model, harness and options, an open chat.
+        try store.record(project.path, time: 100, limit: 10)
+        try store.edit(project.path, operation: "toggle")
+        try store.assign(project.path, model: large)
+        try store.assign(project.path, harness: "codex")
+        try store.assign(project.path, options: "--sandbox read-only", harness: "codex")
+        try store.keep(chats: [KeptChat(folder: project.path, harness: "codex", model: large)])
+        // And every choice of the window, away from how it is at first.
+        try store.setTerminal(true)
+        try store.setChatPlace(.terminal)
+        try store.setNotifications(false)
+        try store.setFontSize(18)
+        try store.setFontFamily("Menlo")
+        try store.setStatusBar(false)
+        try store.setStatusItems([.gpu, .model])
+        try store.setMenuBar(false)
+        try store.setTool("codex")
+        try store.setHarnessUpdates(false)
+        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        picker.browsers.start(store: store, helper: nil, resources: nil, chats: { [] })
+        defer { picker.browsers.stop() }
+        var policy = BrowserPolicy()
+        policy.enabled = false
+        policy.scripts = true
+        policy.unasked = true
+        policy.devServers = false
+        policy.sites = [project.path: ["example.com"]]
+        picker.browsers.update(policy)
+        picker.reload()
+        picker.setAppearance(.dark)
+        let kept = (projects: try store.projects(), models: store.savedModels(), harnesses: store.harnesses(),
+                    options: store.launchOptions(), chats: store.openChats())
+        check(kept.projects.first?.pinned == true && kept.models?[project.path] == large && kept.harnesses[project.path] == "codex"
+              && !kept.options.isEmpty && kept.chats.count == 1 && picker.fallbackTool == "codex" && picker.terminal && !picker.menuBar
+              && picker.terminals.fontSize == 18 && picker.appearance == .dark,
+              "Before the reset: a pinned project with its own model, harness, options and an open chat, and every choice changed")
+        let before = store.signature
+
+        picker.resetSettings()
+        await picker.settled()
+        let fresh = BrowserPolicy()
+        check(!store.terminal && store.chatPlace == .window && store.notifications && store.fontSize == TerminalFont.standard
+              && store.fontFamily == TerminalFont.system && store.statusBar && store.statusItems == StatusItem.Kind.standard
+              && store.menuBar && store.tool == Harness.standard && !fm.fileExists(atPath: store.file("harness").path)
+              && store.harnessUpdates && store.restoresChats && Appearance.current == .system,
+              "Reset to Defaults writes every choice of the window as it is at first, through the settings folder")
+        check(!picker.terminal && picker.chatPlace == .window && picker.notifications && picker.terminals.fontSize == TerminalFont.standard
+              && picker.terminals.fontFamily == TerminalFont.system && picker.statusBar && picker.statusItems == StatusItem.Kind.standard
+              && picker.menuBar && picker.fallbackTool == Harness.standard && picker.updateChecks && picker.appearance == .system
+              && picker.settingsNotice.isEmpty && store.signature != before,
+              "The window follows at once, as it does for a click, and a change is noticed elsewhere")
+        let browser = picker.browsers.policy
+        check(browser.enabled == fresh.enabled && browser.scripts == fresh.scripts && browser.unasked == fresh.unasked
+              && browser.devServers == fresh.devServers && browser.sites == policy.sites && BrowserPolicy.load(from: store) == browser,
+              "The browser's switches go back too, and the sites that were allowed stay")
+        check(try store.projects() == kept.projects && store.savedModels() == kept.models && store.harnesses() == kept.harnesses
+              && store.launchOptions() == kept.options && store.openChats() == kept.chats,
+              "Projects, pins, models, each project's harness and launch options, and the open chats stay as they were")
+    }
+}

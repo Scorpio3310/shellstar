@@ -205,7 +205,10 @@ final class PickerState {
     var closeWindow: () -> Void = {}
     private(set) var appearance = Appearance.current
     var onAppearanceChange: ((Appearance) -> Void)?
+    /// Opens the Settings window, or brings it forward. The app delegate provides it.
     var openSettings: () -> Void = {}
+    /// Which pane the Settings window shows, and its search.
+    let settingsNavigation = SettingsNavigation()
     /// Leaves the launcher: once a launch has gone to Terminal, and on Escape. The app delegate provides
     /// it, and decides whether the app ends or only its window goes.
     var quit: () -> Void = {}
@@ -765,6 +768,45 @@ final class PickerState {
     func showChat(_ id: OpenChat.ID) {
         if let chat = terminals.chats.first(where: { $0.id == id }) { show(chat, focus: true) }
     }
+    /// Opens Settings at a pane, such as Status Bar from the bar's own menu.
+    func openSettings(pane: SettingsPane) {
+        settingsNavigation.show(pane)
+        openSettings()
+    }
+    func dismissSettingsNotice() { settingsNotice = "" }
+    /// Settings › About › Settings Folder › Show in Finder. The folder is made if nothing has been saved in it yet.
+    func revealSettingsFolder() {
+        let dir = store.dir
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if !NSWorkspace.shared.open(dir) { settingsNotice = "Could not open the settings folder in Finder." }
+    }
+    /// Settings › About › Reset to Defaults: every choice of the Settings window back to how it is at first. Each
+    /// goes through its own setter, as a click does, so that the window, the chats, the menu bar and the files
+    /// follow. Projects, pins, recent chats, models, each project's harness and launch options, allowed sites
+    /// and open chats are not chosen in Settings, and stay as they are.
+    func resetSettings() {
+        setMode(false)
+        setAppearance(.system)
+        setMenuBar(true)
+        setChatPlace(.window)
+        // Set again when it is on already, it would write over the record of the open chats.
+        if !restoresChats { setRestoresChats(true) }
+        setNotifications(true)
+        setFontFamily(TerminalFont.system)
+        setFontSize(TerminalFont.standard)
+        forgetDefaultHarness()
+        setUpdateChecks(true)
+        setStatusBar(true)
+        setStatusItems(StatusItem.Kind.standard)
+        // The sites that were allowed are not a choice of the pane's switches. They stay.
+        let standard = BrowserPolicy()
+        var policy = browsers.policy
+        policy.enabled = standard.enabled
+        policy.scripts = standard.scripts
+        policy.unasked = standard.unasked
+        policy.devServers = standard.devServers
+        if policy != browsers.policy { browsers.update(policy) }
+    }
     func setAppearance(_ style: Appearance) {
         appearance = style
         UserDefaults.standard.set(style.rawValue, forKey: Appearance.key)
@@ -880,6 +922,24 @@ final class PickerState {
                 fallbackTool = previous
                 notice = explain(error, "Could not save this harness.")
                 settingsNotice = notice
+            }
+        }
+    }
+    /// Without a choice of its own the default harness is `TOOL` from the config, or Claude Code. The file goes.
+    private func forgetDefaultHarness() {
+        enqueue { [self] in
+            do {
+                try await save { try $0.forgetTool() }
+                settingsNotice = ""
+                let next = store.tool
+                guard next != fallbackTool else { return }
+                fallbackTool = next
+                // The shown project may be one that follows it.
+                fit()
+                loadChats()
+                if notice.hasSuffix(Self.unfit) { notice = "" }
+            } catch {
+                settingsNotice = explain(error, "Could not save your preference.")
             }
         }
     }
@@ -1516,7 +1576,11 @@ final class PickerState {
         enqueue { [self] in
             defer { fontSaves -= 1 }
             do { try await save { try $0.setFontSize(next) } }
-            catch { notice = explain(error, "Could not save the text size.") }
+            catch {
+                // The menu and the Settings window both change it. Each says so where it is seen.
+                notice = explain(error, "Could not save the text size.")
+                settingsNotice = notice
+            }
         }
     }
     /// Asks macOS which fonts there are. The Settings window does, each time it opens.
@@ -1559,7 +1623,11 @@ final class PickerState {
     }
     /// Turns one fact of the status bar on or off. Settings and the bar's own menu both do.
     func setStatusItem(_ kind: StatusItem.Kind, _ on: Bool) {
-        let previous = statusItems, next = StatusItem.Kind.toggled(previous, kind, on: on)
+        setStatusItems(StatusItem.Kind.toggled(statusItems, kind, on: on))
+    }
+    /// What the status bar shows, in its order.
+    func setStatusItems(_ next: [StatusItem.Kind]) {
+        let previous = statusItems
         guard next != previous else { return }
         statusItems = next
         itemSaves += 1
@@ -1573,7 +1641,7 @@ final class PickerState {
             }
         }
         // The chat's own facts are read now and then. Asked for again, they show at once.
-        if on && !kind.load { Task { await observe() } }
+        if next.contains(where: { !$0.load && !previous.contains($0) }) { Task { await observe() } }
     }
     func setMenuBar(_ on: Bool) {
         let previous = menuBar

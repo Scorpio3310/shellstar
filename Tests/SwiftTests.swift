@@ -268,8 +268,9 @@ struct Tests {
         func children(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap { children($0) }
         }
-        /// Turns black into white and grey into its opposite, and leaves coloured pixels alone. The bitmap holds
-        /// colour that is already multiplied by its alpha, so the opposite of a value is the alpha less the value.
+        /// Turns black and dark grey into white and light grey, and leaves coloured and light pixels alone: those were
+        /// drawn for a dark window already, such as the white symbols on Settings' tiles. The bitmap holds colour that
+        /// is already multiplied by its alpha, so the opposite of a value is the alpha less the value.
         func relight(_ rep: NSBitmapImageRep) {
             guard rep.bitsPerSample == 8, rep.samplesPerPixel == 4, !rep.isPlanar, let data = rep.bitmapData else { return }
             let alpha = rep.bitmapFormat.contains(.alphaFirst) ? 0 : 3, first = alpha == 0 ? 1 : 0
@@ -277,14 +278,14 @@ struct Tests {
                 for x in 0 ..< rep.pixelsWide {
                     let pixel = data + y * rep.bytesPerRow + x * 4
                     let colour = [pixel[first], pixel[first + 1], pixel[first + 2]]
-                    guard colour.max()! - colour.min()! < 24 else { continue }
+                    guard colour.max()! - colour.min()! < 24, Int(colour.max()!) * 4 < Int(pixel[alpha]) else { continue }
                     for i in 0 ..< 3 { pixel[first + i] = pixel[alpha] - min(pixel[alpha], colour[i]) }
                 }
             }
         }
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
-            if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Welcome") {
+            if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Welcome") || name.hasPrefix("Settings") {
                 window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             } else {
                 window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
@@ -339,15 +340,16 @@ struct Tests {
             if let graphics = NSGraphicsContext(bitmapImageRep: rep) {
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = graphics
-                // The pictures of open chats are about the sidebar's rows, so they take this path with a display too:
-                // there the glass layer leaves the list out of an off-screen picture.
-                if NSScreen.screens.isEmpty || name.hasPrefix("Open"), let list = controls.compactMap({ $0 as? NSOutlineView }).first {
+                // The pictures of open chats and of Settings are about the sidebar's rows too, so they take this path with
+                // a display as well: there the glass layer leaves the list out of an off-screen picture.
+                let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings")
+                if NSScreen.screens.isEmpty || rowsMatter, let list = controls.compactMap({ $0 as? NSOutlineView }).first {
                     // Cache the source list directly because the glass compositing layer
                     // is transparent when there is no display.
                     let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds)!
                     // Off screen the selection comes out as a black block that hides its row. For the pictures of
-                    // open chats the row is drawn unselected, over the grey that a selection has in a window.
-                    let selected = name.hasPrefix("Open") && list.selectedRow >= 0
+                    // open chats and Settings the row is drawn unselected, over the grey that a selection has in a window.
+                    let selected = rowsMatter && list.selectedRow >= 0
                         ? list.rowView(atRow: list.selectedRow, makeIfNecessary: false) : nil
                     selected?.isSelected = false
                     appearance?.performAsCurrentDrawingAppearance {
@@ -455,8 +457,16 @@ struct Tests {
             try render(PickerView(state: state), "Projects-" + suffix + "-Update-Small", LauncherLayout.minimum, appearance)
             read(nil)
             check(state.upgrade == nil, "And without one · " + suffix)
-            // Settings is a window of its own now, drawn here at the size that window takes.
-            try render(SettingsView(state: state), "Settings-" + suffix, LauncherLayout.settings, appearance)
+            // Settings is a window of its own, drawn here at the size it opens at: each pane, and what a search finds.
+            for pane in SettingsPane.allCases {
+                state.settingsNavigation.show(pane)
+                let name = pane.title.split(separator: " ").first.map(String.init) ?? pane.rawValue
+                try render(SettingsView(state: state), "Settings-" + (pane == .statusBar ? "StatusBar" : name) + "-" + suffix,
+                           LauncherLayout.settings, appearance)
+            }
+            state.settingsNavigation.search = "dock"
+            try render(SettingsView(state: state), "Settings-Search-" + suffix, LauncherLayout.settings, appearance)
+            state.settingsNavigation.show(.general)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 470), appearance)
 
@@ -1249,6 +1259,7 @@ struct Tests {
         try await histories(temp, catalog: result)
         try await application(temp, catalog: result)
         try await terminal(temp)
+        try await settingsWindow(temp)
         try await browser(temp)
     }
 
@@ -4224,9 +4235,6 @@ extension Tests {
         check(StatusItem.Kind.toggled([.gpu, .model, .context], .cpu, on: true) == Kinds([.gpu, .model, .context, .cpu])
               && StatusItem.Kind.toggled([.gpu, .model, .context], .effort, on: true) == Kinds([.gpu, .model, .effort, .context]),
               "Also in an order of the owner's own, written into the file by hand")
-        check(StatusBarSettingsRow.summary(everything) == "All Items" && StatusBarSettingsRow.summary([.gpu, .model]) == "2 Items"
-              && StatusBarSettingsRow.summary([.cpu]) == "1 Item" && StatusBarSettingsRow.summary([]) == "No Items",
-              "Settings names how much of the bar is chosen, beside its switch")
         check(config.notifications && Store(config.dir).notifications, "Without a settings file a chat that waits shows a notification")
         try config.setNotifications(false)
         check(!config.notifications && !Store(config.dir).notifications

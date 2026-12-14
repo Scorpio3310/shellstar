@@ -6,8 +6,11 @@ enum LauncherLayout {
     /// one its three recent chats too.
     static let minimum = CGSize(width: 742, height: 520)
     static let standard = CGSize(width: 836, height: 698)
-    /// As tall as the Settings form. At this width its longest text takes two lines rather than three.
-    static let settings = CGSize(width: 500, height: 830)
+    /// The Settings window: room for each pane's rows beside the sidebar, with every row's line on one line.
+    static let settings = CGSize(width: 760, height: 540)
+    static let settingsMinimum = CGSize(width: 640, height: 420)
+    /// The Settings window's sidebar keeps this width.
+    static let settingsSidebar: CGFloat = 210
     /// What a terminal needs to be comfortable: about 110 columns and 36 lines beside the sidebar.
     static let chat = CGSize(width: 1000, height: 680)
 

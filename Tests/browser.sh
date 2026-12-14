@@ -13,5 +13,5 @@ if [[ -d Helper ]]; then
         Helper/*.swift Sources/BrowserProtocol.swift -o build/shellstar-browser
 fi
 swiftc -D TESTING -swift-version 6 -parse-as-library -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/Browser*.swift -o build/BrowserTests
+    "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/SettingsTests.swift Tests/Browser*.swift -o build/BrowserTests
 SHELLSTAR_TEST_ONLY=browser ./build/BrowserTests

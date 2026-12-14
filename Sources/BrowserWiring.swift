@@ -16,9 +16,9 @@ enum BrowserWiring {
         var resources: String
         /// A folder of the app's own for files a harness reads its MCP configuration from.
         var files: String
-        /// Settings › Browser for Agents: the harness is told to use the browser's tools without asking first.
+        /// Settings › Browser for Agents › Use Browser Tools Without Asking: the harness is told to use the browser's tools without asking first.
         var unasked = false
-        /// Settings › Browser for Agents: `BROWSER` sends pages on this Mac that a program opens to the pane.
+        /// Settings › Browser for Agents › Open Dev Servers Beside the Chat: `BROWSER` sends pages on this Mac that a program opens to the pane.
         var devServers = false
     }
     /// The script `BROWSER` names, in the app's Resources: run by Node (a dev server such as Vite runs a `.js`

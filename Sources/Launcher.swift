@@ -129,8 +129,8 @@ struct Launcher {
 
 @MainActor
 enum LauncherWindow {
-    static func make<Content: View>(root: Content, size: CGSize = LauncherLayout.standard,
-                     appearance: NSAppearance? = nil, delegate: NSWindowDelegate? = nil) -> NSWindow {
+    static func make<Content: View>(root: Content, size: CGSize = LauncherLayout.standard, appearance: NSAppearance? = nil,
+                     delegate: NSWindowDelegate? = nil, minimum: CGSize = LauncherLayout.minimum) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -145,7 +145,7 @@ enum LauncherWindow {
         controller.sizingOptions = []
         window.contentViewController = controller
         window.setContentSize(size)
-        window.contentMinSize = LauncherLayout.minimum
+        window.contentMinSize = minimum
         return window
     }
 }
@@ -156,7 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let forceWindow: Bool
     private var opened = false
     private var window: NSWindow?
-    private var settings: NSWindow?
+    /// The Settings window, once it has been asked for.
+    private(set) var settings: NSWindow?
     private var monitor: Any?
     private var claim: WindowClaim?
     /// Folders this copy was asked to open, for the copy that already has the window.
@@ -377,21 +378,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             deliverImmediately: true)
         leave()
     }
+    /// Settings, made the first time it is asked for. It comes forward as a window that is called back does.
     private func showSettings() {
         // A font that was installed since the window was last opened is in the list.
         state.listFonts()
-        if settings == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(state: state)))
-            // No minimize or zoom: the window fits its one pane, and Command-Comma brings it back.
-            window.styleMask = [.titled, .closable]
-            window.title = "\(appName) Settings"
-            window.isReleasedWhenClosed = false
-            // The hosting controller reports its size only after the first layout, which is too late to centre by.
-            window.setContentSize(LauncherLayout.settings)
-            window.center()
-            settings = window
-        }
-        settings?.makeKeyAndOrderFront(nil)
+        let window = settings ?? SettingsWindow.make(state: state)
+        settings = window
+        front(window, false)
     }
     /// Another window of the app that has the keyboard, such as Settings or About. Command-W closes that
     /// one, and not the chat in the window behind it. A sheet or an alert is not a window to close.
@@ -399,14 +392,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let key, key !== main, key.sheetParent == nil, key.styleMask.contains(.closable) else { return nil }
         return key
     }
+    /// Whether Find is for the Settings window's search: Settings has the keyboard, and no question is up over it.
+    static func findsSettings(key: NSWindow?, settings: NSWindow?) -> Bool {
+        guard let key, let settings else { return false }
+        return key === settings && key.attachedSheet == nil
+    }
+    /// The window with the keyboard. The checks name one, because their windows are never on screen.
+    var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     @objc func run(_ sender: NSMenuItem) {
         guard let command = Command(rawValue: sender.tag) else { return }
-        if command == .close, let other = Self.aside(key: NSApp.keyWindow, main: window) { other.performClose(nil); return }
+        if command == .close, let other = Self.aside(key: keyWindow(), main: window) { other.performClose(nil); return }
+        // ⌘F in Settings goes to its own search field, not to the projects behind it.
+        if command == .find, Self.findsSettings(key: keyWindow(), settings: settings) {
+            state.settingsNavigation.searching = true
+            return
+        }
         state.perform(command)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard item.action == #selector(run(_:)), let command = Command(rawValue: item.tag) else { return true }
-        if command == .close, Self.aside(key: NSApp.keyWindow, main: window) != nil {
+        if command == .close && Self.aside(key: keyWindow(), main: window) != nil
+            || command == .find && Self.findsSettings(key: keyWindow(), settings: settings) {
             item.title = command.title
             return true
         }

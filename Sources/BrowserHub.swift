@@ -942,7 +942,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     }
     private func runScript(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
         guard policy.scripts else {
-            throw Stop(.blocked, "Running JavaScript in pages is switched off. The person can allow it in Shellstar's Settings › Browser for Agents (Allow Scripts in Pages); until then use snapshot, click, fill and text.")
+            throw Stop(.blocked, "Running JavaScript in pages is switched off. The person can allow it in Shellstar's Settings › Browser for Agents › Allow Scripts in Pages; until then use snapshot, click, fill and text.")
         }
         guard let expression = arguments.expression, !expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw Stop(.badRequest, "\(say.tool(.eval)) needs a JavaScript expression, such as document.title.")
@@ -1369,7 +1369,7 @@ extension BrowserHub {
         init(_ client: String?) { cli = client.map { $0 == "shellstar-browser" || $0.hasPrefix("shellstar-browser ") } ?? true }
         func tool(_ command: BrowserCommand) -> String { cli ? "shellstar-browser \(command.rawValue)" : command.toolName }
         var off: String {
-            "The browser is switched off in Shellstar's Settings › Browser for Agents. Go on without it, or ask the person to switch it on."
+            "The browser is switched off in Shellstar's Settings › Browser for Agents › Let Agents Use a Browser. Go on without it, or ask the person to switch it on."
         }
         var userControl: String {
             "The person is using the browser now, so nothing was done. Wait until they hand it back (\(tool(.status)) says when), or ask them in the chat what to do; reading the page with \(tool(.snapshot)) or \(tool(.text)) still works."

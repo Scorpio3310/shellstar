@@ -161,6 +161,12 @@ struct Store {
         guard Harness.valid(id) else { throw LauncherError.invalid }
         try locked { try write(id + "\n", "harness") }
     }
+    /// Back to `TOOL` from the config, or Claude Code: the choice made in the window goes.
+    func forgetTool() throws {
+        try locked {
+            if fm.fileExists(atPath: file("harness").path) { try fm.removeItem(at: file("harness")) }
+        }
+    }
     var terminal: Bool { (try? read("interface").trimmingCharacters(in: .whitespacesAndNewlines)) == "terminal" }
     func setTerminal(_ enabled: Bool) throws {
         try locked { try write(enabled ? "terminal\n" : "window\n", "interface") }

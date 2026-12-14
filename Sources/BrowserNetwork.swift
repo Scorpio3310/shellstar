@@ -144,7 +144,7 @@ struct BrowserTraffic: Sendable {
 
 /// Words for requests: in the network list, and as the console lines a browser writes when one fails.
 enum BrowserNetwork {
-    /// WebKit's resource types, as far as they were seen on macOS 27. Any other is `other`.
+    /// WebKit's resource types, as far as they were seen on macOS 27 (26 is not known to differ). Any other is `other`.
     static func kind(_ type: Int, frame: Bool) -> String {
         switch type {
         case 1: "beacon"

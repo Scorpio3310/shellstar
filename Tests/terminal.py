@@ -1080,7 +1080,10 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     if not demo.exists() or demo.stat().st_mtime < (ROOT / "Tests/Demo.swift").stat().st_mtime:
         # The real path: a worktree may link the folder, and clang takes two spellings of one cache for two caches.
         cache = os.path.realpath(ROOT / "build/ModuleCache")
-        subprocess.run(["swiftc", "-swift-version", "6", "-O", "-module-cache-path", cache, "Tests/Demo.swift", "-o", str(demo)],
+        minimum = subprocess.run(["/usr/libexec/PlistBuddy", "-c", "Print :LSMinimumSystemVersion", "Info.plist"], cwd=ROOT,
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(["swiftc", "-swift-version", "6", "-O", "-target", f"arm64-apple-macosx{minimum}", "-module-cache-path", cache,
+                        "Tests/Demo.swift", "-o", str(demo)],
                        cwd=ROOT, env=dict(os.environ, CLANG_MODULE_CACHE_PATH=cache), check=True, timeout=600,
                        stdin=subprocess.DEVNULL)
     CODES = re.compile(r"\x1b\[([0-9;?<>]*)([@-~])|\x1b\][^\a\x1b]*(?:\a|\x1b\\)")

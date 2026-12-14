@@ -10,6 +10,7 @@ The first release under this name. Versions 0.1 to 0.6.1 came before it, under t
 - A chat's terminal says `TERM_PROGRAM=Shellstar`, where it said `oStar`: a script that looks for the old name has to look for the new one. The browser names itself `Shellstar` in its user agent, and so does the daily question to the npm registry.
 - The browser's helper is `shellstar-browser` and its MCP server has that name, so a harness asks again before the browser's tools are first used, unless **Use Browser Tools Without Asking** is on. Its environment variables begin with `SHELLSTAR_BROWSER_`.
 - `release.sh` looks for notarytool's Keychain profile under `shellstar-notary`.
+- Shellstar runs on macOS 26 as well as 27, as oMLX does. Nothing in it needed 27.
 
 ## 0.6.1
 

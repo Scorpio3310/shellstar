@@ -27,7 +27,7 @@ It is a launcher. oMLX runs the models and Claude Code, or the harness you chose
 
 ## Requirements
 
-- An Apple silicon Mac with macOS 27.
+- An Apple silicon Mac with macOS 26 or later.
 - [oMLX](https://github.com/jundot/omlx) installed in Applications, with at least one model that has a context window of 48K or more.
 - Claude Code available as `claude` in your login shell (zsh, bash or fish), or another harness that oMLX can launch.
 - To build: Xcode 27. The Command Line Tools alone are not enough, because only Xcode can compile the app icon. The first build downloads [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), the terminal the chats run in, from GitHub. Later builds work offline.

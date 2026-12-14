@@ -1,6 +1,6 @@
 #!/bin/bash
 # Make the release: the app signed with a Developer ID and notarized by Apple, in a disk image
-# that opens on any Mac with macOS 27 without a warning from Gatekeeper.
+# that opens on any Mac with macOS 26 or later without a warning from Gatekeeper.
 #
 # It needs, once:
 #   1. A "Developer ID Application" certificate in the Keychain

@@ -28,6 +28,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var attention = false
     /// Why it asked for attention. Nil while it has no mark.
     var call: ChatCall?
+    /// The conversation takes most of its model's context window, as the line under the chat last read it.
+    var crowded = false
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
     /// with the chat when the chat ends, for the next run in the same row.
     var keepsAwake = false
@@ -134,8 +136,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         return ChatStop.call(code: code, failure: failure, harness: harness.name, update: mode == .update)
     }
     /// The second line of the chat's row. A chat that waits says what it waits for, and one that stopped says why.
+    /// A full context is said while nothing else is going on.
     var subtitle: String {
         if attention { return (call ?? ChatCall().said(of: harness.name)).line }
+        if crowded && running && activity != .working { return OpenChat.crowdedLine }
         if !title.isEmpty { return title }
         if dormant { return "From last time" }
         return mode == .update ? (over ? "\(harness.name) update" : "Updating \(harness.name)") : mode.label
@@ -164,6 +168,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         case nil: return "Chat ended by a signal"
         }
     }
+    static let crowdedLine = "Context almost full"
     /// What runs in it, for a tooltip: the model, or for an update run the harness.
     var about: String { model.isEmpty ? harness.name : model }
     var status: String {
@@ -260,6 +265,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         failure = ""
         attention = false
         call = nil
+        crowded = false
         activity = nil
         phase = .starting
         view = OpenChat.makeView(font: font)

@@ -617,6 +617,9 @@ final class PickerState {
         guard terminals.chats.contains(where: { $0.id == id }), chat.process == leader else { return }
         let changed = chatFacts[id] != found
         if changed { chatFacts[id] = found }
+        // The row says so as well when the context is almost full. See `StatusItem.almostFull`.
+        let crowded = StatusItem.crowded(launched: chat.model, facts: found, catalog: catalog)
+        if chat.crowded != crowded { chat.crowded = crowded }
         // A reply just ended, so oMLX has new numbers. Otherwise they are read now and then.
         observed += 1
         guard changed || observed % 5 == 1 else { return }

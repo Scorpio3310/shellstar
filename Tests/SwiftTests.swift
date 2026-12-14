@@ -490,7 +490,7 @@ struct Tests {
             try render(SettingsView(state: state), "Settings-Search-" + suffix, LauncherLayout.settings, appearance)
             state.settingsNavigation.show(.general)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
-            try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 470), appearance)
+            try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)
 
             // A first start: no project yet. Once with all a chat needs, and once with none of it.
             let kept = (state.projects, state.path, state.catalog)
@@ -5038,6 +5038,7 @@ extension Tests {
         pace.set(["smaller": Speed(generation: 61.2, prompt: 1234)])
         check(await observed { picker.chatFacts[other.id] == ChatFacts(model: medium.lowercased(), effort: "xhigh", tokens: 32768) },
               "The newest reply of the conversation itself is read: not a helper's, and not a note Claude Code wrote on its own")
+        check(!other.crowded && other.subtitle == "New chat", "A context with room left says nothing in the row")
         check(await observed { !picker.recent.isEmpty } && texts(other) == [medium, "xhigh", "32K of 256K", "61 tok/s", "prefill 1234 tok/s", "17 of 48 GB"]
               && picker.status(of: other).map(\.kind) == StatusItem.Kind.allCases.filter { !$0.load } && picker.status(of: other)[0].help == "The model that gave the newest reply"
               && picker.status(of: other)[3].help.contains("last hours"),
@@ -5046,9 +5047,14 @@ extension Tests {
             written += lines([record])
             try written.write(to: log)
         }
+        try add(reply(medium.lowercased(), usage: ["input_tokens": 230_000]))
+        check(await observed { other.crowded } && other.subtitle == "Context almost full"
+              && picker.status(of: other).first { $0.kind == .context }.map { $0.pressure == .warning && $0.text == "224K of 256K" } == true,
+              "A conversation that takes most of the model's context window turns the figure in the bar into a warning, and the row says so")
         try add(reply("Some-Other-Model", ["perTurnEffort": "max"], usage: ["input_tokens": 49152]))
         check(await observed { picker.chatFacts[other.id]?.model == "Some-Other-Model" } && texts(other) == ["Some-Other-Model", "max", "48K"],
               "After /model the line follows. A model that oMLX does not list is named as Claude Code names it, with what is known of it")
+        check(!other.crowded && other.subtitle == "New chat", "Of a model whose context window is not known nothing is said to be full")
         try add(reply(large, ["effort": "very high\u{1B}[31m"]))
         check(await observed { picker.chatFacts[other.id] == ChatFacts(model: large) } && texts(other) == [large, "24 of 48 GB"],
               "An effort that is not one plain word is not shown")
@@ -6014,10 +6020,14 @@ extension Tests {
             ("Narrower still: the model's name is shortened", 150, bar(calm)),
             ("Memory pressure is high", 757, bar(SystemLoad(cpu: 64, gpu: 100, used: 58, total: 64, pressure: .warning))),
             ("Memory pressure is critical", 757, bar(SystemLoad(cpu: 97, gpu: 100, used: 63, total: 64, pressure: .critical))),
+            ("The context is almost full", 757, StatusItem.arranged(StatusItem.line(launched: large, facts: ChatFacts(model: large, effort: "high", tokens: 900 * 1024),
+                                                                                    catalog: catalog, recent: [large: Speed(generation: 41, prompt: 750)])
+                                                                    + StatusItem.load(calm), as: StatusItem.Kind.standard)),
             ("The Mac alone, chosen in another order", 757, bar(calm, [.memory, .gpu, .cpu])),
         ]
-        check(rows[0].2.count == 9 && rows[4].2.last?.pressure == .warning && rows[6].2.map(\.kind) == [.memory, .gpu, .cpu],
-              "The pictures of the bar have every fact, both levels of pressure and an order of the owner's own")
+        check(rows[0].2.count == 9 && rows[4].2.last?.pressure == .warning && rows[7].2.map(\.kind) == [.memory, .gpu, .cpu]
+              && rows[6].2.first { $0.kind == .context }?.pressure == .warning,
+              "The pictures of the bar have every fact, both levels of pressure, a full context and an order of the owner's own")
         return AnyView(VStack(alignment: .leading, spacing: 10) {
             ForEach(rows.indices, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 3) {
@@ -6078,6 +6088,14 @@ extension Tests {
                                                           keys: ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"], local: false)]
         try render(window, "OpenChat-Warning-" + suffix)
         state.startWarnings = [:]
+        // The same chat with its conversation almost as long as its model can take: the row and the bar say so.
+        state.chatFacts[running.id] = ChatFacts(model: large, effort: "high", tokens: 920 * 1024)
+        running.crowded = true
+        check(running.subtitle == "Context almost full" && state.status(of: running)[2].pressure == .warning
+              && state.status(of: running)[2].help.hasSuffix("which is almost full"), "A context that is almost full, in the row and the bar · " + suffix)
+        try render(window, "OpenChat-Full-" + suffix)
+        state.chatFacts[running.id] = ChatFacts(model: large, effort: "high", tokens: 38 * 1024)
+        running.crowded = false
         state.show(failed)
         check(failed.outcome == "Claude Code quit with an error (code 1)" && done.outcome == "Chat ended", "What the bar under an ended chat says · " + suffix)
         try render(window, "OpenChat-Ended-" + suffix)

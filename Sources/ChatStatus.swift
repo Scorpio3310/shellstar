@@ -194,14 +194,16 @@ struct StatusItem: Identifiable, Equatable {
     let help: String
     /// The number is of this moment and changes from one second to the next.
     var live = false
-    /// For the Mac's memory: how hard macOS is pressed for it. It gives the item a colour and a mark.
+    /// For the Mac's memory: how hard macOS is pressed for it. For the context: `warning` once it is almost full.
+    /// It gives the item a colour and a mark.
     var pressure = MemoryPressure.normal
     var id: Kind { kind }
     var symbol: String {
         switch kind {
         case .model: "cube"
         case .effort: "brain"
-        case .context: "text.alignleft"
+        // A context that is almost full has the mark of a warning, so that the colour is not all that says so.
+        case .context: pressure == .normal ? "text.alignleft" : "exclamationmark.triangle.fill"
         case .speed: "speedometer"
         case .prefill: "tray.and.arrow.down"
         case .modelMemory: "memorychip"
@@ -249,6 +251,27 @@ struct StatusItem: Identifiable, Equatable {
         return items.filter { kept.contains($0.kind) }
     }
 
+    /// How much of the context window a conversation may take before the bar and the chat's row say that it is
+    /// almost full. Past this a long reply or a large file can fill it, and compacting still has room to work.
+    static let almostFull = 0.85
+    /// The model oMLX lists for a chat: the one that gave the newest reply, else the one the chat was started with.
+    static func model(launched: String, facts: ChatFacts?, catalog: Catalog) -> Model? {
+        let said = facts?.model ?? ""
+        // Claude Code can write the name in another case than oMLX lists it.
+        return catalog.model(said) ?? catalog.models.first {
+            !said.isEmpty && ($0.id.caseInsensitiveCompare(said) == .orderedSame || $0.alias.caseInsensitiveCompare(said) == .orderedSame)
+        } ?? (said.isEmpty ? catalog.model(launched) : nil)
+    }
+    /// Whether the conversation takes most of the model's context window. False while either is not known.
+    static func crowded(tokens: Int, limit: Int?) -> Bool {
+        guard let limit, limit > 0, tokens > 0 else { return false }
+        return Double(tokens) >= Double(limit) * almostFull
+    }
+    static func crowded(launched: String, facts: ChatFacts?, catalog: Catalog) -> Bool {
+        guard let facts else { return false }
+        return crowded(tokens: facts.tokens, limit: model(launched: launched, facts: facts, catalog: catalog)?.limit)
+    }
+
     /// The facts about a chat, in the bar's own order.
     /// `launched` is the model the chat was started with. A reply names the model that answered,
     /// which is another one after `/model`. `live` holds what oMLX does at this moment, `recent` the
@@ -256,10 +279,7 @@ struct StatusItem: Identifiable, Equatable {
     static func line(launched: String, facts: ChatFacts?, catalog: Catalog, live: [String: Pace] = [:],
                      recent: [String: Speed] = [:], typical: [String: Speed] = [:]) -> [StatusItem] {
         let said = facts?.model ?? ""
-        // Claude Code can write the name in another case than oMLX lists it.
-        let known = catalog.model(said) ?? catalog.models.first {
-            !said.isEmpty && ($0.id.caseInsensitiveCompare(said) == .orderedSame || $0.alias.caseInsensitiveCompare(said) == .orderedSame)
-        } ?? (said.isEmpty ? catalog.model(launched) : nil)
+        let known = model(launched: launched, facts: facts, catalog: catalog)
         let name = known?.id ?? (said.isEmpty ? launched : said)
         var items: [StatusItem] = []
         if !name.isEmpty {
@@ -271,8 +291,11 @@ struct StatusItem: Identifiable, Equatable {
         }
         if let facts, facts.tokens > 0 {
             let limit = known?.limit.map { " of " + Catalog.size($0) } ?? ""
+            let full = crowded(tokens: facts.tokens, limit: known?.limit)
             items.append(StatusItem(kind: .context, text: Chat.size(facts.tokens) + limit, help: "Tokens the conversation takes"
-                + (limit.isEmpty ? "" : ", of the model's context window")))
+                + (limit.isEmpty ? "" : ", of the model's context window")
+                + (full ? ", which is almost full" : ""),
+                pressure: full ? .warning : .normal))
         }
         // oMLX files its numbers under the name it was asked by.
         func speed(_ speeds: [String: Speed]) -> Speed? {

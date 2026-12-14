@@ -457,7 +457,7 @@ extension Tests {
 
     private static func viewportPane(_ root: URL) async throws {
         let state = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in fatalError("Unexpected launch") },
-                                chats: { _ in [] }, fetch: { _ in fatalError("Unexpected request") }, services: inert)
+                                chats: { _ in [] }, fetch: { _, _ in fatalError("Unexpected request") }, services: inert)
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         let chat = OpenChat.still(folder: root.path, model: large, tool: "codex", phase: .running, title: "Sizes")
         state.terminals.add(chat)

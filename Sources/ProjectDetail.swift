@@ -152,7 +152,7 @@ struct ProjectDetail: View {
                             Label("\(state.harness.name) is not installed", systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.orange)
                         }
-                        .help("oMLX does not find it. Install it, or choose another harness for this project.")
+                        .help("\(state.engine.name) does not find it. Install it, or choose another harness for this project.")
                     } else if let upgrade = state.upgrade {
                         LabeledContent {
                             Button("Update…") { state.requestUpdate() }
@@ -160,7 +160,7 @@ struct ProjectDetail: View {
                         } label: {
                             Label("\(upgrade.harness.name) \(upgrade.newest) is available", systemImage: "arrow.down.circle")
                         }
-                        .help("You have \(upgrade.installed). A harness that oMLX starts does not update itself.")
+                        .help("You have \(upgrade.installed). A harness that \(state.engine.name) starts does not update itself.")
                     }
                     if state.tool == Harness.standard {
                         ForEach(state.claudeOverrides) { ClaudeOverrideRow(state: state, item: $0) }
@@ -176,12 +176,12 @@ struct ProjectDetail: View {
                     } label: {
                         Label("Context Window", systemImage: "rectangle.expand.vertical")
                     }
-                    .help(state.chosen?.limit.map { "\($0.formatted()) tokens · Managed by oMLX" } ?? "Managed by oMLX")
+                    .help(state.chosen?.limit.map { "\($0.formatted()) tokens · Managed by \(state.engine.name)" } ?? "Managed by \(state.engine.name)")
                     LabeledContent {
                         if let model = state.chosen {
                             ModelStatus(state: state, model: model)
                         } else {
-                            Text(!ready ? "Waiting for oMLX" : state.modelID.isEmpty ? "No model selected" : "Unavailable")
+                            Text(!ready ? "Waiting for \(state.engine.name)" : state.modelID.isEmpty ? "No model selected" : "Unavailable")
                         }
                     } label: {
                         Label("Model Status", systemImage: "memorychip")
@@ -290,7 +290,7 @@ struct ProjectDetail: View {
         }
         .pickerStyle(.menu)
         .lineLimit(1).truncationMode(.middle)
-        .help("\(state.harness.name) runs in the chat, set up by oMLX to use the model below")
+        .help("\(state.harness.name) runs in the chat, set up by \(state.engine.kind == .omlx ? "oMLX" : appName) to use the model below")
     }
 
     /// The extra words this project starts its harness with. They are typed in a sheet, which has

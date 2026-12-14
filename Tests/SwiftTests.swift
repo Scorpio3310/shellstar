@@ -90,9 +90,9 @@ final class FakeServer: Sendable {
     }
     func services(_ base: Services) -> Services {
         var services = base
-        services.load = { await self.change(.load, $0) }
-        services.unload = { await self.change(.unload, $0) }
-        services.activity = {
+        services.load = { await self.change(.load, $1) }
+        services.unload = { await self.change(.unload, $1) }
+        services.activity = { _ in
             while self.asking.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
             return self.active.withLock { $0 }
         }
@@ -174,19 +174,19 @@ struct Tests {
     /// Stand-ins for everything outside the process. A check that needs one of them replaces it,
     /// so no check can load a model, run git on a project or open an editor on this Mac.
     nonisolated static let inert = Services(
-        load: { _ in fatalError("Unexpected load") }, unload: { _ in fatalError("Unexpected unload") },
-        activity: { fatalError("Unexpected status request") }, repository: { _ in nil },
+        load: { _, _ in fatalError("Unexpected load") }, unload: { _, _ in fatalError("Unexpected unload") },
+        activity: { _ in fatalError("Unexpected status request") }, repository: { _ in nil },
         worktree: { _ in fatalError("Unexpected git worktree") }, plan: { try Git.plan(for: $0, branch: $1) },
         history: { _, _ in [] }, changes: { _ in nil },
-        editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { [:] }, recent: { [:] },
-        pace: { nil }, session: { _ in nil }, identify: { _, _, _ in nil }, figures: { _, _ in nil }, present: { _ in true }, version: { _, _ in nil },
+        editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { _ in [:] }, recent: { _ in [:] },
+        pace: { _ in nil }, session: { _ in nil }, identify: { _, _, _ in nil }, figures: { _, _ in nil }, present: { _ in true }, version: { _, _ in nil },
         newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil },
         // A Mac that says nothing of its load. The checks that need some hand it in.
         sample: { LoadSample() },
         // No transcript and no settings file of Claude Code's is read unless a check hands in its own.
         turnEnd: { _, _, _ in .replied }, claudeSettings: { _ in [] },
         // The watch over running chats finds oMLX answering and the Mac's memory fine, and does not listen to macOS.
-        health: { .ready }, pressure: { .normal }, listens: false)
+        health: { _ in .ready }, pressure: { .normal }, listens: false)
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -267,7 +267,7 @@ struct Tests {
         let overrides = Shared<[ClaudeOverride]>([])
         services.claudeSettings = { _ in overrides.get() }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
-                                chats: { _ in sample }, fetch: { _ in fatalError("Unexpected request during render") },
+                                chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
         state.catalog = result
         state.speeds = [large: Speed(generation: 42.4, prompt: 510), medium: Speed(generation: 61)]
@@ -589,6 +589,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
         // Tests/hooks.sh runs the hooks' checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "hooks" { try await hooks(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
         let store = Store(temp)
         // The checks below are about the hand-off to Terminal. A chat opens in the window unless
         // this setting says Terminal. `terminal(_:)` at the end has the checks for chats in the window.
@@ -640,7 +641,7 @@ struct Tests {
         close(silent)
         check(await Catalog.fetch("claude", settings: local).state == .offline, "A refused connection is offline")
         let quiet = PickerState(store: Store(temp.appendingPathComponent("quiet")), handoff: { _ in }, chats: { _ in [] },
-                                fetch: { _ in replies.withLock { $0.isEmpty ? Catalog(state: .timeout) : $0.removeFirst() } },
+                                fetch: { _, _ in replies.withLock { $0.isEmpty ? Catalog(state: .timeout) : $0.removeFirst() } },
                                 services: inert)
         await quiet.refresh()
         check(quiet.catalog.state == .timeout && quiet.status == "oMLX is not responding", "A first check that times out says so")
@@ -682,7 +683,8 @@ struct Tests {
         var told = TerminalApp.snapshot(result, store)
         check(told.first == "status\tready\tOnline" && told.contains("model\t\(large)\t1M · Loaded · default\t1\t")
               && told.contains("model\tmini\t16K · On disk · Requires 48K\t0\t") && told.contains("saved\t\(one)\t\(large)")
-              && told.filter { !$0.hasPrefix("tool\t") }.count == 7 && !told.contains { $0.hasPrefix("notice") || $0.hasPrefix("issue") },
+              && told.filter { !$0.hasPrefix("tool\t") }.count == 8 && told[1] == "engine\tomlx\toMLX\tomlx"
+              && !told.contains { $0.hasPrefix("notice") || $0.hasPrefix("issue") },
               "The snapshot lists the status, the models and the saved choices, one tab-separated line each")
         // The menu reads a line with a shell that takes two tabs in a row for one, so no field is empty.
         check(told.contains("tool\tclaude\tClaude Code\t--continue\t--resume\tnpm install -g @anthropic-ai/claude-code\t--resume")
@@ -700,7 +702,7 @@ struct Tests {
         try garbage.write(to: broken.file(Store.models))
         try "5\t\(one)\n".write(to: broken.file("recent-folders"), atomically: true, encoding: .utf8)
         check(broken.assignments().isEmpty && broken.savedModels() == nil, "A damaged model file counts as empty")
-        let recovering = PickerState(store: broken, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in result }, services: inert)
+        let recovering = PickerState(store: broken, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert)
         recovering.reload()
         check(recovering.projects.map(\.path) == [one] && recovering.path == one && recovering.saved.isEmpty
               && recovering.notice.contains("saved models"), "The project list still loads, and says the models could not be read")
@@ -802,7 +804,7 @@ struct Tests {
             opened.update { $0.append([path, editor]) }
             return editorWorks.get()
         }
-        let picker = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+        let picker = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _, _ in result },
                                  services: around)
         let project = temp.appendingPathComponent("Demo")
         try fm.createDirectory(at: project, withIntermediateDirectories:false)
@@ -1022,7 +1024,7 @@ struct Tests {
         // A folder that goes away while the window is open: an unplugged drive, or a folder moved to the Trash.
         var started = 0, left = 0
         let fading = PickerState(store: Store(temp.appendingPathComponent("fading")), handoff: { _ in started += 1 }, chats: { _ in sample },
-                                 fetch: { _ in result }, services: inert)
+                                 fetch: { _, _ in result }, services: inert)
         fading.quit = { left += 1 }
         fading.catalog = result
         let fleeting = [temp.appendingPathComponent("Fleeting"), temp.appendingPathComponent("Fleeting too")]
@@ -1084,7 +1086,7 @@ struct Tests {
             do { try impatient.setTerminal(true) } catch LauncherError.locked { refused = true } catch {}
         }
         check(refused && waited >= .milliseconds(300) && waited < .seconds(2) && !store.terminal, "A lock held elsewhere is given up on after a bounded wait")
-        let blocked = PickerState(store: impatient, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+        let blocked = PickerState(store: impatient, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _, _ in result },
                                   services: inert)
         blocked.catalog = result
         blocked.choose(project.path)
@@ -1284,7 +1286,7 @@ struct Tests {
         picker.show(.projects)
         check(opened.get().count == 3, "E typed into a search or over a sheet opens nothing")
         let bare = PickerState(store: Store(temp.appendingPathComponent("bare")), handoff: { _ in }, chats: { _ in [] },
-                               fetch: { _ in result }, services: inert)
+                               fetch: { _, _ in result }, services: inert)
         bare.catalog = result
         bare.choose(project.path)
         bare.perform(.editor)
@@ -1306,6 +1308,7 @@ struct Tests {
         try await claudeSettings(temp)
         try await watching(temp)
         try await updater(temp)
+        try await engines(temp)
         try await terminal(temp)
         try await settingsWindow(temp)
         try await browser(temp)
@@ -1453,7 +1456,7 @@ struct Tests {
             questions.update { $0.append(package) }
             return latest.get()[package]
         }
-        let window = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] }, fetch: { _ in result },
+        let window = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] }, fetch: { _, _ in result },
                                  services: services, setup: setup)
         window.catalog = result
         window.reload()
@@ -1673,7 +1676,7 @@ struct Tests {
             return nil
         }
         func window() -> PickerState {
-            let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in sample }, fetch: { _ in result },
+            let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in sample }, fetch: { _, _ in result },
                                     services: services, setup: setup)
             state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
             state.catalog = result
@@ -2258,7 +2261,7 @@ struct Tests {
         let shared = services
         func opened() -> PickerState {
             let made = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in fatalError("Claude Code's transcripts are not asked") },
-                                   fetch: { _ in result }, services: shared, setup: setup)
+                                   fetch: { _, _ in result }, services: shared, setup: setup)
             made.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
             made.catalog = result
             made.reload()
@@ -2541,7 +2544,7 @@ struct Tests {
         setup.release = "1.0.0"
         setup.environment = ["HOME": temp.path, "PATH": "/usr/bin:/bin", "SHELLSTAR_EMBEDDED": "1", "TERM_PROGRAM": "Apple_Terminal", "SHELLSTAR_KEEP": "kept"]
         var commands: [[String]] = []
-        let window = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+        let window = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _, _ in result },
                                  services: services, setup: setup)
         window.catalog = result
         window.reload()
@@ -2743,7 +2746,7 @@ struct Tests {
         }
         let a = paths[0], b = paths[1], c = paths[2]
         var commands: [[String]] = []
-        let window = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in catalog },
+        let window = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _, _ in catalog },
                                  services: inert)
         window.catalog = catalog
         window.reload()
@@ -2845,7 +2848,7 @@ struct Tests {
         }
         let asked = Shared(0)
         func state(_ store: Store) -> PickerState {
-            PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in asked.update { $0 += 1 }; return catalog },
+            PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in asked.update { $0 += 1 }; return catalog },
                         services: inert)
         }
         func wait(until done: () -> Bool) async throws {
@@ -3144,7 +3147,7 @@ struct Tests {
         let folder = temp.appendingPathComponent("Memory")
         try fm.createDirectory(at: folder, withIntermediateDirectories: false)
         let window = PickerState(store: Store(temp.appendingPathComponent("memory-settings")), handoff: { _ in }, chats: { _ in [] },
-                                 fetch: { _ in fake.fetch() }, services: fake.services(inert))
+                                 fetch: { _, _ in fake.fetch() }, services: fake.services(inert))
         await window.refresh()
         window.choose(folder.path)
         window.pickModel("idle")
@@ -3419,7 +3422,7 @@ struct Tests {
             .write(to: URL(fileURLWithPath: env["SHELLSTAR_OMLX_CLI"]!), atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env["SHELLSTAR_OMLX_CLI"]!)
         let window = PickerState(store: Store(temp.appendingPathComponent("server-settings")), handoff: { _ in }, chats: { _ in [] },
-                                 fetch: { _ in Catalog(state: .offline) }, services: inert)
+                                 fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         window.startServer()
         window.startServer()
         check(window.starting, "Start oMLX says that it is starting")
@@ -3735,7 +3738,7 @@ struct Tests {
         let a = repo, b = root.appendingPathComponent("plain").path, c = root.appendingPathComponent("detached").path
         known.set([a: (Repository(branch: "main"), 3), c: (Repository(branch: "8f3b2a9", detached: true), nil)])
         let window = PickerState(store: Store(temp.appendingPathComponent("git-settings")), handoff: { _ in }, chats: { _ in [] },
-                                 fetch: { _ in Catalog(state: .offline) }, services: services)
+                                 fetch: { _, _ in Catalog(state: .offline) }, services: services)
         window.open([a, b, c].map { URL(fileURLWithPath: $0) })
         await window.settled()
         check(window.path == a && window.repository == Repository(branch: "main", changes: 3)
@@ -3885,9 +3888,9 @@ struct Tests {
               "And without a history that can be read there is no speed for right now either")
 
         var services = inert
-        services.speeds = { Usage.speeds(at: history, since: week) }
+        services.speeds = { _ in Usage.speeds(at: history, since: week) }
         let window = PickerState(store: Store(dir.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] },
-                                 fetch: { _ in catalog }, services: services)
+                                 fetch: { _, _ in catalog }, services: services)
         window.catalog = catalog
         window.reload()
         await window.settled()
@@ -4343,13 +4346,13 @@ extension Tests {
         let pace = Shared<[String: Speed]>([:]), looks = Shared(0)
         let live = Shared<[String: Pace]?>(nil), inquiries = Shared(0)
         var watching = inert
-        watching.pace = { inquiries.update { $0 += 1 }; return live.get() }
+        watching.pace = { _ in inquiries.update { $0 += 1 }; return live.get() }
         watching.session = { looks.update { $0 += 1 }; return LiveSession.facts(of: $0, registry: registry, root: transcripts) }
-        watching.recent = { pace.get() }
+        watching.recent = { _ in pace.get() }
         // Claude Code's settings files that send a chat elsewhere, as the window would read them. None until a check says.
         let overrides = Shared<[ClaudeOverride]>([])
         watching.claudeSettings = { _ in overrides.get() }
-        let picker = PickerState(store: config, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+        let picker = PickerState(store: config, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _, _ in result },
                                  services: watching, setup: setup)
         picker.quit = { quits += 1 }
         let terminals = picker.terminals
@@ -5401,7 +5404,7 @@ extension Tests {
 
         var scriptless = setup
         scriptless.script = { nil }
-        let orphan = PickerState(store: config, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _ in result },
+        let orphan = PickerState(store: config, handoff: { commands.append($0) }, chats: { _ in sample }, fetch: { _, _ in result },
                                  services: inert, setup: scriptless)
         orphan.catalog = result
         orphan.choose(first.path)
@@ -5615,7 +5618,7 @@ extension Tests {
         let deskStore = Store(root.appendingPathComponent("desk"))
         try deskStore.setMenuBar(false)
         let desk = PickerState(store: deskStore, handoff: { commands.append($0) }, chats: { _ in sample },
-                               fetch: { _ in result }, services: inert, setup: setup)
+                               fetch: { _, _ in result }, services: inert, setup: setup)
         let delegate = AppDelegate(forceWindow: true, state: desk)
         var windows: [NSWindow] = [], questions: [String] = [], answer = false
         delegate.front = { window, _ in windows.append(window) }
@@ -5748,7 +5751,7 @@ extension Tests {
 
         let barStore = Store(root.appendingPathComponent("tray"))
         let barState = PickerState(store: barStore, handoff: { commands.append($0) }, chats: { _ in sample },
-                                   fetch: { _ in result }, services: inert, setup: setup)
+                                   fetch: { _, _ in result }, services: inert, setup: setup)
         let barDelegate = AppDelegate(forceWindow: true, state: barState)
         var barWindows: [NSWindow] = [], barForward: [Bool] = [], barQuestions: [String] = []
         barDelegate.front = { barWindows.append($0); barForward.append($1) }
@@ -6000,10 +6003,10 @@ extension Tests {
         var services = inert
         let reading = Shared(first), asked = Shared(0), mute = Shared(false)
         services.sample = { reading.get() }
-        services.pace = { asked.update { $0 += 1 }; return mute.get() ? nil : [:] }
+        services.pace = { _ in asked.update { $0 += 1 }; return mute.get() ? nil : [:] }
         let store = Store(dir)
         let picker = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch") }, chats: { _ in [] },
-                                 fetch: { _ in result }, services: services)
+                                 fetch: { _, _ in result }, services: services)
         picker.catalog = result
         let terminals = picker.terminals
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
@@ -6386,7 +6389,7 @@ extension Tests {
         var services = inert
         services.claudeSettings = { path in asked.update { $0.append(path) }; return overrides.get() }
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
-        let window = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in }, chats: { _ in [] }, fetch: { _ in result },
+        let window = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result },
                                  services: services)
         window.catalog = result
         overrides.set(Array(found.suffix(1)))
@@ -6423,10 +6426,10 @@ extension Tests {
         let server = FakeServer(result)
         let health = Shared(Catalog.State.ready), asked = Shared(0), level = Shared(MemoryPressure.normal), fetched = Shared(0)
         var services = server.services(inert)
-        services.health = { asked.update { $0 += 1 }; return health.get() }
+        services.health = { _ in asked.update { $0 += 1 }; return health.get() }
         services.pressure = { level.get() }
         let window = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in }, chats: { _ in [] },
-                                 fetch: { _ in fetched.update { $0 += 1 }; return server.fetch() }, services: services)
+                                 fetch: { _, _ in fetched.update { $0 += 1 }; return server.fetch() }, services: services)
         window.catalog = result
         var notices: [ChatNotice] = [], withdrawn: [UUID] = []
         let looking = Shared(false)

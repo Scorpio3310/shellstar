@@ -12,11 +12,14 @@ enum TerminalApp {
         return "#!/bin/bash\n/bin/rm -f -- \"$0\"\nexec \(invocation)\n"
     }
     /// What `--snapshot` prints for the Terminal menu: one line per fact, a kind and then its values, with tabs between.
-    static func snapshot(_ result: Catalog, _ store: Store) -> [String] {
+    /// `engine` is the engine that gave `result`: the saved models are that engine's.
+    static func snapshot(_ result: Catalog, _ store: Store, engine: EngineKind = .standard) -> [String] {
         var lines = ["status\t\(result.state.rawValue)\t\(result.message)"]
+        // Which engine the models are of, its name, and the engine of projects that have none of their own.
+        lines.append(["engine", engine.rawValue, engine.name, store.engine.rawValue].joined(separator: "\t"))
         if !result.issue.isEmpty { lines.append("issue\t\(result.issue)") }
         // A models file that cannot be read counts as no choices, and the menu says so once, as the window does.
-        let saved = store.savedModels()
+        let saved = store.savedModels(engine)
         if saved == nil { lines.append("notice\t" + Store.unreadable) }
         for model in result.models {
             let star = model.id == result.defaultID ? " · default" : ""
@@ -98,14 +101,18 @@ struct Launcher {
         let store = Store()
         do {
             switch first {
-            case "--snapshot" where args.count == 2:
+            // The harness, and the engine whose models are asked for: without one, that of new projects.
+            case "--snapshot" where args.count == 2 || args.count == 3:
+                guard let kind = args.count == 3 ? EngineKind(rawValue: args[2]) : store.engine else { throw LauncherError.invalid }
+                let engine = Engines.make(kind, store: store)
                 Task.detached {
-                    for line in TerminalApp.snapshot(await Catalog.fetch(args[1]), store) { print(line) }
+                    for line in TerminalApp.snapshot(await engine.catalog(for: args[1]), store, engine: kind) { print(line) }
                     exit(0)
                 }
                 dispatchMain()
+            // The model is one of the folder's engine.
             case "--assign" where args.count == 3:
-                try store.assign(args[1], model: args[2].isEmpty ? nil : args[2])
+                try store.assign(args[1], model: args[2].isEmpty ? nil : args[2], engine: store.engine(for: args[1]))
             case "--harness" where args.count == 3:
                 try store.assign(args[1], harness: args[2].isEmpty ? nil : args[2])
             case "--record" where args.count == 4:
@@ -259,8 +266,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-browser").path
         state.browsers.start(store: state.store, helper: fm.isExecutableFile(atPath: helper) ? helper : nil,
                              resources: Bundle.main.resourcePath, chats: { [state] in state.terminals.chats })
-        // Read when a chat prints an address, so that a port changed in oMLX counts. Only the port is kept.
-        state.browsers.modelPort = { (try? LocalSettings.load())?.port }
+        // Read when a chat prints an address, so that a port changed in the engine counts. Only the port is kept.
+        state.browsers.modelPort = { [state] in state.engine.port() }
         hooks = HookControl.start(store: state.store, helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-hook").path,
                                   chats: { [state] in state.terminals.chats })
         #endif

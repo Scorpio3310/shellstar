@@ -500,7 +500,7 @@ extension Tests {
               "Always Allow says it is for this project")
 
         let config = Store(root.appendingPathComponent("settings"))
-        let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         // Whatever the hub saves goes into this folder. The helper is named and never run: with one, the hub tells
         // new chats of the browser, and the checks can see what it tells them.
         let helper = "/Applications/Shellstar.app/Contents/Helpers/shellstar-browser"

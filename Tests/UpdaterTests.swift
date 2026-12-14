@@ -389,7 +389,7 @@ extension Tests {
 
         // The switch in Settings, through the window's state.
         let picker = PickerState(store: Store(root.appendingPathComponent("switch")), handoff: { _ in }, chats: { _ in [] },
-                                 fetch: { _ in Catalog(state: .offline) }, services: inert)
+                                 fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         picker.reload()
         check(picker.updates.automatic, "The window starts with the daily look on")
         picker.setAutomaticUpdates(false)
@@ -881,7 +881,7 @@ extension Tests {
         try tinyApp(installed, version: "1.0.0")
         let store = Store(folder.appendingPathComponent("settings"))
         try store.setMenuBar(false)
-        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         let updates = picker.updates
         updates.running = "1.0.0"
         updates.setup = UpdateSetup(feed: server.url("/feed"), identity: UpdateIdentity(identifier: updateIdentifier, team: nil), trust: .adhoc,
@@ -1029,7 +1029,7 @@ extension Tests {
               "About has Software Update above Settings, with a footer on what the request says")
 
         let store = Store(root.appendingPathComponent("settings-pane"))
-        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         picker.reload()
         let asked = Shared(0)
         picker.updates.fetch = { _, _ in asked.update { $0 += 1 }; return .none }

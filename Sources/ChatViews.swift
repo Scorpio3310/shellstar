@@ -468,8 +468,8 @@ struct InstallNote: ViewModifier {
             Button("OK", role: .cancel) { state.dismissInstall() }
         } message: { harness in
             Text(harness.install.isEmpty
-                 ? "oMLX does not find it. Install it, then choose it here again."
-                 : "oMLX does not find it. To install it, run this in Terminal, then choose it here again:\n\n\(harness.install)")
+                 ? "\(state.engine.name) does not find it. Install it, then choose it here again."
+                 : "\(state.engine.name) does not find it. To install it, run this in Terminal, then choose it here again:\n\n\(harness.install)")
         }
     }
 }

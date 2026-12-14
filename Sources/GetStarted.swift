@@ -13,10 +13,12 @@ struct Requirement: Identifiable, Equatable {
     let text: String
     let met: Bool
     var remedy = Remedy.none
+    /// The engine's name, for the row that is about it.
+    var engine = EngineKind.standard.name
 
     var title: String {
         switch kind {
-        case .server: "oMLX"
+        case .server: engine
         case .harness: "Harness"
         case .models: "Models"
         case .settings: "Claude Code Settings"
@@ -30,15 +32,14 @@ struct Requirement: Identifiable, Equatable {
         case .settings: "doc.badge.gearshape"
         }
     }
-    /// Where oMLX is to be had.
-    static let source = URL(string: "https://github.com/jundot/omlx")!
-
-    /// `listed` is what oMLX found of the harnesses, nil until it has said. `standard` is the one a
-    /// project starts with. `absent` says that oMLX's own tool is not where it is looked for. `overrides` are
+    /// `listed` is what the engine found of the harnesses, nil until it has said. `standard` is the one a
+    /// project starts with. `absent` says that the engine's own tool is not where it is looked for. `overrides` are
     /// Claude Code's settings files that send its chats elsewhere: a fourth check, only when there are any.
+    /// `startable`: the app can start the engine's server.
     static func list(catalog: Catalog, starting: Bool = false, absent: Bool = false, listed: [Harness]?,
-                     standard: Harness, overrides: [ClaudeOverride] = []) -> [Requirement] {
-        let server: Requirement
+                     standard: Harness, overrides: [ClaudeOverride] = [], startable: Bool = true) -> [Requirement] {
+        var server: Requirement
+        let engine = catalog.engine
         switch catalog.state {
         case .ready, .empty, .loading:
             server = Requirement(kind: .server, text: "Running", met: true)
@@ -48,10 +49,11 @@ struct Requirement: Identifiable, Equatable {
             server = Requirement(kind: .server, text: "Checking…", met: false)
         case .offline:
             server = absent ? Requirement(kind: .server, text: "Not installed", met: false, remedy: .download)
-                : Requirement(kind: .server, text: "Not running", met: false, remedy: .start)
+                : Requirement(kind: .server, text: "Not running", met: false, remedy: startable ? .start : .none)
         case .timeout, .auth, .invalid, .localOnly:
             server = Requirement(kind: .server, text: catalog.message, met: false)
         }
+        server.engine = engine
 
         let harness: Requirement
         if let listed {
@@ -65,8 +67,8 @@ struct Requirement: Identifiable, Equatable {
                 harness = Requirement(kind: .harness, text: "\(standard.name) is not installed", met: false, remedy: .install)
             }
         } else {
-            // oMLX has not said, and it is oMLX that finds them.
-            harness = absent ? Requirement(kind: .harness, text: "Needs oMLX", met: false)
+            // The engine has not said, and it is the engine's launcher that finds them.
+            harness = absent ? Requirement(kind: .harness, text: "Needs \(engine)", met: false)
                 : Requirement(kind: .harness, text: standard.name, met: true)
         }
 
@@ -79,7 +81,7 @@ struct Requirement: Identifiable, Equatable {
         case .empty:
             models = Requirement(kind: .models, text: "None yet", met: false)
         default:
-            models = Requirement(kind: .models, text: "Waiting for oMLX", met: false)
+            models = Requirement(kind: .models, text: "Waiting for \(engine)", met: false)
         }
         guard standard.id == Harness.standard, let first = overrides.first else { return [server, harness, models] }
         let settings = Requirement(kind: .settings, text: first.line, met: false, remedy: .reveal(overrides))
@@ -136,7 +138,7 @@ struct GetStarted: View {
                 .frame(width: 92, height: 92).accessibilityHidden(true)
             Text(state.projects.isEmpty ? "Welcome to \(appName)" : "Open a Project")
                 .font(.title.bold()).foregroundStyle(.primary)
-            Text("Start a coding harness in a folder, on a model that oMLX runs on this Mac.")
+            Text("Start a coding harness in a folder, on a model that \(state.engine.name) runs on this Mac.")
                 .font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(.bottom, 14)
@@ -152,11 +154,11 @@ struct GetStarted: View {
                 switch item.remedy {
                 case .none: EmptyView()
                 case .start:
-                    Button("Start oMLX") { state.startServer() }
-                        .help("Starts the oMLX server, as its own app does")
+                    Button("Start \(state.engine.name)") { state.startServer() }
+                        .help("Starts the \(state.engine.name) server, as its own app does")
                 case .download:
-                    Link("Get oMLX", destination: Requirement.source)
-                        .help("Opens oMLX's page in your browser. It serves the models and sets up each harness.")
+                    Link("Get \(state.engine.name)", destination: state.engine.source)
+                        .help("Opens \(state.engine.name)'s page in your browser. It serves the models\(state.engine.kind == .omlx ? " and sets up each harness" : "").")
                 case .install: installMenu
                 case .reveal: EmptyView()
                 }
@@ -198,6 +200,6 @@ struct GetStarted: View {
             }
         }
         .fixedSize()
-        .help("Shows the command that installs a harness. oMLX finds it once it is on your PATH.")
+        .help("Shows the command that installs a harness. \(state.engine.kind == .omlx ? "oMLX finds" : "\(appName) finds") it once it is on your PATH.")
     }
 }

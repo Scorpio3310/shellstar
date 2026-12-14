@@ -321,7 +321,7 @@ struct StatusItem: Identifiable, Equatable {
             items.append(StatusItem(kind: .speed, text: Speed.rounded(now.generation) + " tok/s",
                                     help: "Tokens generated a second right now, over every reply the model is writing", live: true))
         } else if let measured {
-            items.append(StatusItem(kind: .speed, text: measured.text, help: "Tokens generated a second, as oMLX measured \(span)"))
+            items.append(StatusItem(kind: .speed, text: measured.text, help: "Tokens generated a second, as \(catalog.engine) measured \(span)"))
         }
         if let now, now.prompt > 0 {
             items.append(StatusItem(kind: .prefill, text: "prefill " + Speed.rounded(now.prompt) + " tok/s",
@@ -334,7 +334,7 @@ struct StatusItem: Identifiable, Equatable {
             let memory = catalog.memory(known)
             if !memory.isEmpty {
                 items.append(StatusItem(kind: .modelMemory, text: memory, help: "Memory the model takes"
-                    + (catalog.ceiling == nil ? "" : ", of what oMLX allows its models")))
+                    + (catalog.ceiling == nil ? "" : ", of what \(catalog.engine) allows its models")))
             }
         }
         return items

@@ -317,7 +317,7 @@ extension Tests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let chat = OpenChat.still(folder: folder.path, model: "m", tool: "codex", phase: .running)
         let state = PickerState(store: Store(temp.appendingPathComponent("cursor-config")), handoff: { _ in }, chats: { _ in [] },
-                                fetch: { _ in fatalError("Unexpected request to oMLX") }, services: inert)
+                                fetch: { _, _ in fatalError("Unexpected request to oMLX") }, services: inert)
         let hub = BrowserHub(persistent: false)
         let strip = BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name)
         check(NSHostingView(rootView: BrowserControlBar(state: state, chat: chat)).fittingSize.height == 0

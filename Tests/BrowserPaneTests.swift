@@ -88,7 +88,7 @@ extension Tests {
         // MARK: Show Browser and Hide Browser
 
         let state = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in fatalError("Unexpected launch") },
-                                chats: { _ in [] }, fetch: { _ in fatalError("Unexpected request") }, services: inert)
+                                chats: { _ in [] }, fetch: { _, _ in fatalError("Unexpected request") }, services: inert)
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
         let target = Target()
@@ -287,7 +287,7 @@ extension Tests {
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
 
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
-                                chats: { _ in sample }, fetch: { _ in fatalError("Unexpected request during render") }, services: inert)
+                                chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") }, services: inert)
         state.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         let stamp = Int(Date().timeIntervalSince1970)
         state.projects = ["shellstar", "design-system", "coffee-store", "studio-site"].enumerated().map {

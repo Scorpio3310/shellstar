@@ -474,7 +474,7 @@ extension Tests {
         }
 
         let config = Store(root.appendingPathComponent("settings"))
-        let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         let bench = HubBench(project)
         bench.sites["http://localhost:5173/"] = "Shop"
         bench.sites["http://localhost:3000/"] = "API"

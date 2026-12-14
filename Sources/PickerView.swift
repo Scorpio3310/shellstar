@@ -43,10 +43,11 @@ struct PickerView: View {
                         if let chat = state.terminals.shown {
                             KeepAwakeToggle(state: state, chat: chat).help(KeepAwakeToggle.help)
                         }
-                        // There is nothing to start while oMLX is not installed. Reload looks again.
-                        if !waiting && state.catalog.state == .offline && !state.absent {
-                            Button("Start oMLX", systemImage: "play.fill") { state.startServer() }
-                                .help("Start oMLX")
+                        // There is nothing to start while the engine is not installed, or not one the app starts.
+                        // Reload looks again.
+                        if !waiting && state.catalog.state == .offline && !state.absent && state.engine.has(.start) {
+                            Button("Start \(state.engine.name)", systemImage: "play.fill") { state.startServer() }
+                                .help("Start \(state.engine.name)")
                         } else if !waiting && state.catalog.state != .ready {
                             Button("Reload", systemImage: "arrow.clockwise") { state.perform(.reload) }
                                 .help("Reload (⌘R)")
@@ -177,9 +178,9 @@ struct PickerView: View {
             Text(state.status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("oMLX status")
+        .accessibilityLabel("\(state.engine.name) status")
         .accessibilityValue(state.status)
-        .help(state.unresponsive ? "oMLX has not answered for a while. It may be busy with a long prompt." : state.catalog.message)
+        .help(state.unresponsive ? "\(state.engine.name) has not answered for a while. It may be busy with a long prompt." : state.catalog.message)
     }
 }
 

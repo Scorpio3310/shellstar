@@ -164,12 +164,15 @@ struct Catalog {
         var defaultID: String
     }
     var source: Source? = nil
+    /// The name of the engine that answered, for the words about it.
+    var engine = EngineKind.standard.name
     /// The same answer as another harness sees it: each has its own smallest context window, and
     /// only Claude Code has tier models. Nothing is asked of oMLX. Without an answer to read again,
     /// or when it no longer reads, this one stays.
     func adapted(to tool: String) -> Catalog {
         guard tool != self.tool, let source,
               var next = try? Catalog.read(source, tool: tool) else { return self }
+        next.engine = engine
         // What this window changed since the answer came: a load or unload that oMLX confirmed.
         for model in models {
             guard let index = next.models.firstIndex(where: { $0.id == model.id }) else { continue }
@@ -184,13 +187,13 @@ struct Catalog {
         switch state {
         case .ready: return "Online"
         case .loading: return "Loading models"
-        case .offline: return "oMLX offline"
-        case .timeout: return "oMLX is not responding"
-        case .auth: return "Check the oMLX API key"
-        case .invalid: return "Check oMLX settings and server response"
+        case .offline: return "\(engine) offline"
+        case .timeout: return "\(engine) is not responding"
+        case .auth: return "Check the \(engine) API key"
+        case .invalid: return "Check \(engine) settings and server response"
         case .empty: return "No visible chat models"
-        case .localOnly: return "Use a local oMLX server"
-        case .checking: return "Checking oMLX"
+        case .localOnly: return "Use a local \(engine) server"
+        case .checking: return "Checking \(engine)"
         }
     }
     func model(_ id: String) -> Model? {

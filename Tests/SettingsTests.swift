@@ -82,7 +82,7 @@ extension Tests {
 
     private static func settingsPanes(_ root: URL) async throws {
         let store = Store(root.appendingPathComponent("panes"))
-        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         picker.reload()
         let navigation = picker.settingsNavigation
         let remembered = UserDefaults.standard.string(forKey: SettingsNavigation.key)
@@ -195,7 +195,7 @@ extension Tests {
 
         // A change that cannot be saved says so at the foot of the window, until it is dismissed.
         let impatient = Store(store.dir, patience: .milliseconds(100))
-        let held = PickerState(store: impatient, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        let held = PickerState(store: impatient, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         held.reload()
         let other = LauncherWindow.make(root: SettingsView(state: held), size: LauncherLayout.settings, minimum: LauncherLayout.settingsMinimum)
         defer { other.contentViewController = nil; other.close() }
@@ -218,7 +218,7 @@ extension Tests {
     /// ⌘F with Settings in front goes to its search field. The app delegate's own Settings window is used, never shown.
     private static func settingsFind(_ root: URL) async throws {
         let store = Store(root.appendingPathComponent("find"))
-        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         let delegate = AppDelegate(forceWindow: true, state: picker)
         var fronted: [NSWindow] = []
         delegate.front = { window, _ in fronted.append(window) }
@@ -276,7 +276,7 @@ extension Tests {
         try store.setMenuBar(false)
         try store.setTool("codex")
         try store.setHarnessUpdates(false)
-        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _ in Catalog(state: .offline) }, services: inert)
+        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         picker.browsers.start(store: store, helper: nil, resources: nil, chats: { [] })
         defer { picker.browsers.stop() }
         var policy = BrowserPolicy()

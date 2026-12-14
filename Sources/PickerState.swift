@@ -29,13 +29,14 @@ enum KeyFocus {
     }
 }
 
-/// What the window asks of oMLX, git and the editor beyond the model list. It is handed in, so that
-/// the checks and the renders use stand-ins and cannot reach a real server, repository or app.
+/// What the window asks of the engine, git and the editor beyond the model list. It is handed in, so that
+/// the checks and the renders use stand-ins and cannot reach a real server, repository or app. What goes
+/// to the engine names the engine: the selected project's.
 struct Services: Sendable {
-    var load: @Sendable (String) async -> Outcome = { await Catalog.change(.load, $0) }
-    var unload: @Sendable (String) async -> Outcome = { await Catalog.change(.unload, $0) }
-    /// Requests oMLX is answering or holding. Nil when it does not say.
-    var activity: @Sendable () async -> Int? = { await Catalog.activity() }
+    var load: @Sendable (any Engine, String) async -> Outcome = { await $0.change(.load, $1) }
+    var unload: @Sendable (any Engine, String) async -> Outcome = { await $0.change(.unload, $1) }
+    /// Requests the engine is answering or holding. Nil when it does not say.
+    var activity: @Sendable (any Engine) async -> Int? = { await $0.activity() }
     var repository: @Sendable (String) -> Repository? = { Git.repository($0) }
     /// Makes a branch and its worktree. Nil when it worked, else what went wrong.
     var worktree: @Sendable (WorktreePlan) async -> String? = { await Git.addWorktree($0) }
@@ -47,11 +48,11 @@ struct Services: Sendable {
     /// The editor to use, given `EDITOR_APP` from the config.
     var editor: @Sendable (String?) -> String? = { Editor.choose($0) }
     var open: @Sendable (_ path: String, _ editor: String) async -> Bool = { await Editor.open($0, with: $1) }
-    var speeds: @Sendable () -> [String: Speed] = { Usage.speeds() }
+    var speeds: @Sendable (any Engine) -> [String: Speed] = { $0.speeds() }
     /// Each model's speed in the hours that just passed.
-    var recent: @Sendable () -> [String: Speed] = { Usage.recent() }
-    /// How fast each model works at this moment, from oMLX itself. Nil when it does not say.
-    var pace: @Sendable () async -> [String: Pace]? = { await Catalog.pace() }
+    var recent: @Sendable (any Engine) -> [String: Speed] = { $0.recent() }
+    /// How fast each model works at this moment, from the engine itself. Nil when it does not say.
+    var pace: @Sendable (any Engine) async -> [String: Pace]? = { await $0.pace() }
     /// What Claude Code's records say about the chat whose shell this is. Nil when it does not run there.
     var session: @Sendable (ProcessEntry) -> ChatFacts? = { LiveSession.facts(of: $0) }
     /// Which conversation runs under a chat's shell, by the name its harness gives it. Nil when the
@@ -74,15 +75,15 @@ struct Services: Sendable {
         default: nil
         }
     }
-    /// The harnesses oMLX lists and whether it finds each, asked with this command line. Nil when it cannot say.
-    /// Whether oMLX's own tool is where it is looked for.
-    var present: @Sendable (_ cli: String) -> Bool = { fm.isExecutableFile(atPath: $0) }
+    /// Whether the engine's own program is where it is looked for.
+    var present: @Sendable (any Engine) -> Bool = { $0.present() }
     /// Which version a harness's own program says it is. The command line is whole, shell included.
     var version: @Sendable (_ command: [String], _ environment: [String: String]) async -> String? = {
         await Harness.version($0, environment: $1)
     }
     /// The newest version of a package, as the registry says. Nil when it does not say.
     var newest: @Sendable (_ package: String) async -> String? = { await HarnessRegistry.newest(of: $0) }
+    /// The harnesses the engine lists and whether it finds each, asked with this command line. Nil when it cannot say.
     var harnesses: @Sendable (_ command: [String], _ environment: [String: String]) async -> [Harness]? = {
         await Harness.list($0, environment: $1)
     }
@@ -94,8 +95,8 @@ struct Services: Sendable {
     }
     /// Claude Code's settings files that send a chat in this folder elsewhere than oMLX. Names of variables only.
     var claudeSettings: @Sendable (_ project: String?) -> [ClaudeOverride] = { ClaudeSettings.scan(project: $0) }
-    /// Whether oMLX answers at all, for the watch over running chats. See `ChatWatch`.
-    var health: @Sendable () async -> Catalog.State = { await Catalog.health() }
+    /// Whether the engine answers at all, for the watch over running chats. See `ChatWatch`.
+    var health: @Sendable (any Engine) async -> Catalog.State = { await $0.health() }
     /// How hard macOS is pressed for memory right now.
     var pressure: @Sendable () -> MemoryPressure = { LoadReader.pressure() }
     /// Whether the watch listens for macOS's word about memory. The checks hand in their own words instead.
@@ -118,10 +119,12 @@ struct UnloadOthers: Equatable {
     let kept: [String]
     /// Of those that go, the ones another running chat uses.
     let shared: [String]
+    /// The engine's name.
+    var engine = EngineKind.standard.name
     var title: String { models.count == 1 ? "Unload \(models[0])?" : "Unload \(models.count) other models?" }
     var message: String {
         let one = models.count == 1
-        var text = "\(Phrase.list(models)) \(one ? "leaves" : "leave") oMLX's memory, and a reply \(one ? "it is" : "one of them is") giving stops."
+        var text = "\(Phrase.list(models)) \(one ? "leaves" : "leave") \(engine)'s memory, and a reply \(one ? "it is" : "one of them is") giving stops."
         if !kept.isEmpty { text += " \(Phrase.list(kept)) \(kept.count == 1 ? "stays" : "stay") loaded for this chat." }
         if !shared.isEmpty { text += " Another open chat uses \(Phrase.list(shared))." }
         return text
@@ -131,15 +134,17 @@ struct UnloadOthers: Equatable {
 /// An unload that would stop something, waiting for a yes or a no.
 struct UnloadRequest: Equatable {
     let id: String
-    /// Requests oMLX is answering or holding, for whichever model. Nil when it did not say.
+    /// Requests the engine is answering or holding, for whichever model. Nil when it did not say.
     let active: Int?
     /// Another model is loaded as well, so a request may be that one's and not be stopped at all.
     var shared = false
+    /// The engine's name.
+    var engine = EngineKind.standard.name
     var message: String {
         let busy = switch active {
-        case nil: "oMLX did not say whether it is answering a request."
-        case 1: "oMLX is answering a request right now."
-        case let count?: "oMLX is answering \(count) requests right now."
+        case nil: "\(engine) did not say whether it is answering a request."
+        case 1: "\(engine) is answering a request right now."
+        case let count?: "\(engine) is answering \(count) requests right now."
         }
         let effect = !shared ? "Unloading the model stops any reply in progress"
             : "If \(active == 1 ? "it" : active == nil ? "one" : "any") is for this model, unloading stops that reply"
@@ -152,8 +157,16 @@ final class PickerState {
     let store: Store
     private let handoff: @MainActor ([String]) async throws -> Void
     private let chatSource: @Sendable (String) -> [Chat]
-    private let fetch: @Sendable (String) async -> Catalog
+    private let fetch: @Sendable (any Engine, String) async -> Catalog
     private let services: Services
+    /// The engine of each kind, as the settings folder describes it. The checks hand in engines of their own.
+    private let engines: @Sendable (EngineKind, Store) -> any Engine
+    /// The engine the selected project's chats run on, and whose models the window shows.
+    private(set) var engine: any Engine {
+        didSet { current.engine = engine }
+    }
+    /// The same, for what asks away from the main actor.
+    @ObservationIgnored private let current: EngineHolder
     /// The chats that run in this window.
     let terminals = OpenChats()
     /// The chats' browsers. See `BrowserHub`.
@@ -164,17 +177,25 @@ final class PickerState {
     private let setup: ChatSetup
     init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await TerminalApp.open($0) },
          chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
-         fetch: @escaping @Sendable (String) async -> Catalog = { await Catalog.fetch($0) }, services: Services = Services(),
-         setup: ChatSetup = ChatSetup()) {
+         fetch: @escaping @Sendable (any Engine, String) async -> Catalog = { await $0.catalog(for: $1) }, services: Services = Services(),
+         setup: ChatSetup = ChatSetup(), engines: @escaping @Sendable (EngineKind, Store) -> any Engine = Engines.make) {
         self.store = store
         self.handoff = handoff
         chatSource = chats
         self.fetch = fetch
         self.services = services
+        self.engines = engines
+        let first = engines(store.engine, store)
+        engine = first
+        catalog = Catalog(state: .checking, engine: first.name)
         self.setup = setup
         updates = SoftwareUpdate(store: store)
         load = LoadMonitor(sample: services.sample)
-        watch = ChatWatch(ask: services.health, level: services.pressure, listens: services.listens)
+        let current = EngineHolder(first)
+        self.current = current
+        // The watch asks whichever engine the selected project is on when it asks.
+        watch = ChatWatch(ask: { [health = services.health] in await health(current.engine) }, level: services.pressure,
+                          listens: services.listens)
         watch.tell = { [weak self] in await self?.tell($0) ?? false }
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
@@ -202,7 +223,7 @@ final class PickerState {
     /// git is at work on a worktree. The sheet waits for it.
     private(set) var worktreeBusy = false
     var path = "" {
-        didSet { if path != oldValue { fit(); loadChats(); readClaudeSettings(); inspect(); versionSoon() } }
+        didSet { if path != oldValue { adoptEngine(); fit(); loadChats(); readClaudeSettings(); inspect(); versionSoon() } }
     }
     var chats: [Chat] = []
     var highlightedChat = ""
@@ -263,12 +284,12 @@ final class PickerState {
     var modelSearching = false
     /// The harness of a project that has none of its own: `TOOL` in the config.
     var fallbackTool = Harness.standard
-    /// What oMLX lists, and whether it finds each. Nil until it has been asked, and when it cannot say.
+    /// What the engine lists, and whether it finds each. Nil until it has been asked, and when it cannot say.
     private(set) var listed: [Harness]?
     private var surveying = false
     /// A harness that was asked for and is not installed. The window says how it is installed.
     private(set) var installRequest: Harness?
-    /// oMLX's own tool is not where it is looked for, so oMLX is most likely not installed.
+    /// The engine's own program is not where it is looked for, so the engine is most likely not installed.
     private(set) var absent = false
     /// Whether the registry is asked which version of a harness is the newest.
     private(set) var updateChecks = true
@@ -497,8 +518,9 @@ final class PickerState {
         switch trouble {
         case .server:
             // Starting it is offered as the window offers it: when nothing answers, and oMLX's own tool is there.
-            let start = watch.found == .offline && !absent && !starting && services.present(omlxTool)
-            terminals.effects.notify(ChatNotice(id: trouble.id, project: "oMLX stopped responding", call: ChatCall(headline: serverWords(), stopped: true),
+            // The notification's button says "Start oMLX", so it is offered for oMLX alone.
+            let start = engine.kind == .omlx && watch.found == .offline && !absent && !starting && services.present(engine)
+            terminals.effects.notify(ChatNotice(id: trouble.id, project: "\(engine.name) stopped responding", call: ChatCall(headline: serverWords(), stopped: true),
                                                 sound: true, action: start ? .startServer : nil))
         case .memory:
             // The models in memory are named as oMLX lists them now. The list of a window that was closed is old.
@@ -543,7 +565,8 @@ final class PickerState {
             projects = try store.projects()
             projects.insert(contentsOf: staged.filter { item in !projects.contains { $0.path == item.path } }, at: 0)
         } catch { notice = "Could not read project history." }
-        let models = store.savedModels()
+        adoptEngine(refreshing: false)
+        let models = store.savedModels(engine.kind)
         saved = models ?? [:]
         if models == nil && !warned {
             warned = true
@@ -580,7 +603,8 @@ final class PickerState {
             newestVersions[id] = seen.version
             newestAsked[id] = seen.asked
         }
-        fallback = config["MODEL"] ?? ""
+        // The config's model is the Terminal menu's from before there were other engines: an oMLX model.
+        fallback = engine.kind == .omlx ? config["MODEL"] ?? "" : ""
         editor = services.editor(config["EDITOR_APP"])
         if selected == nil {
             // A sheet was opened for a project. If that project is gone, it must not act on the next one.
@@ -681,9 +705,9 @@ final class PickerState {
     /// oMLX writes to its usage history every few seconds, so it is read away from the main thread.
     private func measure() {
         guard measuring == nil else { return }
-        let source = services.speeds
+        let source = services.speeds, engine = engine
         measuring = Task {
-            let found = await Task.detached { source() }.value
+            let found = await Task.detached { source(engine) }.value
             measuring = nil
             if speeds != found { speeds = found }
         }
@@ -698,7 +722,7 @@ final class PickerState {
               !chat.over, chat.mode != .update, let leader = chat.process else { return }
         observing = true
         defer { observing = false }
-        let services = services, id = chat.id, tool = chat.tool, place = sole(chat), opened = chat.session
+        let services = services, id = chat.id, tool = chat.tool, place = sole(chat), opened = chat.session, engine = engine
         // Claude Code lists its running sessions with their transcripts. Of the others that keep
         // records, the conversation is found first and then looked up: the one the harness writes
         // now, and until it has written, the one the chat was opened with. The rest show what oMLX measures.
@@ -716,7 +740,7 @@ final class PickerState {
         // A reply just ended, so oMLX has new numbers. Otherwise they are read now and then.
         observed += 1
         guard changed || observed % 5 == 1 else { return }
-        let speeds = await Task.detached { services.recent() }.value
+        let speeds = await Task.detached { services.recent(engine) }.value
         if recent != speeds { recent = speeds }
     }
     /// Asks oMLX how fast its models are right now, for the line under the shown chat. Nothing is
@@ -731,7 +755,9 @@ final class PickerState {
         guard !following else { return }
         following = true
         defer { following = false }
-        let found = await services.pace()
+        let asked = engine
+        let found = await services.pace(asked)
+        guard asked.identity == engine.identity else { return }
         silent = found == nil ? silent + 1 : 0
         // oMLX's figures change a little with every answer. One that reads the same as before is not
         // handed on, or the line would be drawn again each second for nothing.
@@ -763,7 +789,9 @@ final class PickerState {
         if let retrieval { return await retrieval.value }
         // The task clears its own slot, so that whoever waited for it and asks again gets a new answer.
         let task = Task {
-            apply(await fetch(tool))
+            let asked = engine, answer = await fetch(asked, tool)
+            // An answer from the engine of a project that is no longer selected says nothing of this one's.
+            if asked.identity == engine.identity { apply(answer) }
             retrieval = nil
         }
         retrieval = task
@@ -1008,29 +1036,47 @@ final class PickerState {
         guard catalog.tool != tool else { return }
         catalog = catalog.adapted(to: tool)
     }
-    /// Asks oMLX which harnesses it finds. What is installed depends on the `PATH`, and a chat gets
-    /// its `PATH` from the account's shell, so that shell is what asks.
-    /// Where oMLX's own command-line tool is looked for.
-    private var omlxTool: String {
-        env["SHELLSTAR_OMLX_CLI"] ?? store.config["OMLX_CLI"] ?? "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
+    /// Takes the engine of the selected project, or of new projects while none is. Another engine's models,
+    /// harnesses and figures say nothing of this one's, so they go, and the new engine is asked at once.
+    private func adoptEngine(refreshing: Bool = true) {
+        let next = engines(store.engine(for: path), store)
+        guard next.identity != engine.identity else { return }
+        engine = next
+        catalog = Catalog(state: .checking, engine: next.name)
+        saved = store.savedModels(next.kind) ?? [:]
+        fallback = next.kind == .omlx ? store.config["MODEL"] ?? "" : ""
+        listed = nil
+        absent = false
+        pace = [:]
+        speeds = [:]
+        recent = [:]
+        transitions = [:]
+        guard refreshing, began else { return }
+        Task {
+            await refresh()
+            await survey()
+        }
     }
-    /// oMLX may be installed while the window is open, as the first start suggests. Once its tool is
+    /// The engine may be installed while the window is open, as the first start suggests. Once its tool is
     /// there it is asked what it finds, without a reload.
     func noticeInstall() async {
-        guard absent, attended, services.present(omlxTool) else { return }
+        guard absent, attended, services.present(engine) else { return }
         await survey()
     }
+    /// Asks the engine which harnesses it finds. What is installed depends on the `PATH`, and a chat gets
+    /// its `PATH` from the account's shell, so that shell is what asks.
     func survey() async {
         guard !surveying else { return }
         surveying = true
         defer { surveying = false }
-        let cli = omlxTool
-        let command = [setup.shell.path] + setup.shell.arguments([cli, "launch", "list"])
+        let asked = engine
+        let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         values["SHELLSTAR_EMBEDDED"] = nil
         let found = await services.harnesses(command, values)
+        guard asked.identity == engine.identity else { return }
         if listed != found { listed = found }
-        let gone = found == nil && !services.present(cli)
+        let gone = found == nil && !services.present(asked)
         if absent != gone { absent = gone }
         if let asked = installRequest, harness(asked.id).installed { installRequest = nil }
     }
@@ -1365,10 +1411,10 @@ final class PickerState {
         guard !harness.installed else { return }
         installRequest = harness
     }
-    /// What a chat needs before a folder is chosen: oMLX, a harness, a model.
+    /// What a chat needs before a folder is chosen: the engine, a harness, a model.
     var requirements: [Requirement] {
         Requirement.list(catalog: catalog, starting: starting, absent: absent, listed: listed, standard: harness(fallbackTool),
-                         overrides: claudeOverrides)
+                         overrides: claudeOverrides, startable: engine.has(.start))
     }
     /// The end of what a notice says when the harness has no such way to start.
     private static let unfit = "from the launcher."
@@ -1503,10 +1549,9 @@ final class PickerState {
     func startServer() {
         guard !starting else { return }
         starting = true
-        let process = Process()
-        let cli = omlxTool
-        process.executableURL = URL(fileURLWithPath: cli)
-        process.arguments = ["start"]
+        let process = Process(), name = engine.name, command = engine.runner + ["start"]
+        process.executableURL = URL(fileURLWithPath: command[0])
+        process.arguments = Array(command.dropFirst())
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -1516,11 +1561,11 @@ final class PickerState {
                 guard let self else { return }
                 self.starting = false
                 await self.refresh()
-                if failed && self.catalog.state == .offline { self.notice = "Start oMLX in Applications, then retry." }
+                if failed && self.catalog.state == .offline { self.notice = "Start \(name) in Applications, then retry." }
             }
         }
         do { try process.run() }
-        catch { starting = false; notice = "Open oMLX in Applications." }
+        catch { starting = false; notice = "Open \(name) in Applications." }
     }
 
     // MARK: Saving and launching
@@ -1580,7 +1625,7 @@ final class PickerState {
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
     func hint(_ model: Model, load: String = "Load the model now (L)") -> String {
         guard model.loaded else { return load }
-        return transitions[model.id] == nil && loadingAny ? "oMLX is loading a model. Unload this one when that has finished."
+        return transitions[model.id] == nil && loadingAny ? "\(engine.name) is loading a model. Unload this one when that has finished."
             : "Free the memory this model uses (L)"
     }
     /// Why an unload that was asked for is not sent after all. The model stays loaded and can be asked again.
@@ -1588,7 +1633,7 @@ final class PickerState {
         transitions[id] = nil
         notice = "\(id) is still loaded: " + reason
     }
-    private static let loadFirst = "oMLX began to load a model. Unload when that has finished."
+    private var loadFirst: String { "\(engine.name) began to load a model. Unload when that has finished." }
     /// The state of a model, then its memory, then its speed. A narrow window shows as many as fit.
     func facts(_ model: Model) -> [String] {
         let state = model.blocked ? "Unavailable" : !model.loaded && !catalog.fits(model) ? "Too large" : model.availability
@@ -1601,9 +1646,9 @@ final class PickerState {
             parts.append(model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")
         }
         if let ceiling = catalog.ceiling {
-            parts.append("oMLX allows its models \(Catalog.bytes(ceiling)) and has \(Catalog.bytes(catalog.used)) in use")
+            parts.append("\(engine.name) allows its models \(Catalog.bytes(ceiling)) and has \(Catalog.bytes(catalog.used)) in use")
             if !model.loaded, let size = model.size, size <= ceiling, size > ceiling - catalog.used {
-                parts.append("Loading it makes oMLX unload another model")
+                parts.append("Loading it makes \(engine.name) unload another model")
             }
         }
         if let speed = speed(model) {
@@ -1631,21 +1676,21 @@ final class PickerState {
         guard model.loaded else { start(.load, id); return }
         // Unloading stops whatever oMLX is answering, so find out first whether anything is.
         transitions[id] = .checking
-        let activity = services.activity, asked = touched
+        let activity = services.activity, asked = touched, engine = engine
         changes[id] = Task {
-            let active = await activity()
+            let active = await activity(engine)
             // oMLX can take seconds to say, and the window is not held meanwhile.
-            if loadingAny { hold(id, Self.loadFirst) }
+            if loadingAny { hold(id, loadFirst) }
             else if active == 0 { await carryOut(.unload, id) }
             // One question at a time. A second unload that needs one is dropped, not left hanging.
             else if unloadRequest != nil { transitions[id] = nil }
             else if touched == asked {
                 let loaded = catalog.models.filter(\.loaded).count + catalog.unlisted
-                unloadRequest = UnloadRequest(id: id, active: active, shared: loaded > 1)
+                unloadRequest = UnloadRequest(id: id, active: active, shared: loaded > 1, engine: engine.name)
             } else {
                 // The question belongs over the screen and the project it was asked from. Those have gone:
                 // another sheet has no place for it, and would lose its keys to a question nobody sees.
-                hold(id, "oMLX may be answering a request. Choose Unload again to decide.")
+                hold(id, "\(engine.name) may be answering a request. Choose Unload again to decide.")
             }
         }
     }
@@ -1655,7 +1700,7 @@ final class PickerState {
         unloadRequest = nil
         // An answer that comes twice, or after the model was given other work, starts nothing.
         guard [nil, .checking].contains(transitions[request.id]) else { return }
-        if loadingAny { hold(request.id, Self.loadFirst) } else { start(.unload, request.id) }
+        if loadingAny { hold(request.id, loadFirst) } else { start(.unload, request.id) }
     }
     func cancelUnload() {
         guard let request = unloadRequest else { return }
@@ -1671,7 +1716,7 @@ final class PickerState {
     private func carryOut(_ change: Catalog.Change, _ id: String) async {
         transitions[id] = change == .load ? .loading : .unloading
         if change == .load { loadStarts[id] = Date() }
-        let outcome = await (change == .load ? services.load : services.unload)(id)
+        let outcome = await (change == .load ? services.load : services.unload)(engine, id)
         switch outcome {
         case .done: catalog.mark(id, loaded: change == .load)
         case .failed(let message): notice = message
@@ -1783,7 +1828,7 @@ final class PickerState {
         let elsewhere = Set(terminals.chats.filter { $0 !== chat && !$0.over }.flatMap(own))
         unloadOthersRequest = UnloadOthers(chat: chat.id, models: models,
                                            kept: own(chat).filter { catalog.model($0)?.loaded == true },
-                                           shared: models.filter(elsewhere.contains))
+                                           shared: models.filter(elsewhere.contains), engine: engine.name)
     }
     /// The answer names its request, because the question may have been taken down a moment before it arrives.
     func confirmUnloadOthers(_ answered: UnloadOthers? = nil) {
@@ -1792,7 +1837,7 @@ final class PickerState {
         // A model that has gone since, or that has other work now, is left alone.
         let models = request.models.filter { transitions[$0] == nil && catalog.model($0)?.loaded == true }
         guard !models.isEmpty else { return }
-        if loadingAny { notice = Self.loadFirst; return }
+        if loadingAny { notice = loadFirst; return }
         // oMLX takes one change at a time. All are marked at once, so that their buttons wait meanwhile.
         for id in models { transitions[id] = .unloading }
         let task = Task { for id in models { await carryOut(.unload, id) } }

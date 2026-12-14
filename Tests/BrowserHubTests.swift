@@ -954,7 +954,7 @@ extension Tests {
         check(BrowserWiring.active == nil && hub.tabs.isEmpty, "Stopping the hub tells new chats there is no browser")
 
         let state = PickerState(store: Store(root.appendingPathComponent("picker")), handoff: { _ in }, chats: { _ in [] },
-                                fetch: { _ in fatalError("Unexpected request to oMLX") }, services: inert)
+                                fetch: { _, _ in fatalError("Unexpected request to oMLX") }, services: inert)
         let chat = OpenChat.still(folder: project.path, model: "mini", phase: .ended(0))
         state.terminals.add(chat)
         state.browsers.makePage = { HubTestPage($0) }

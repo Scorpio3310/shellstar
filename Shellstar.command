@@ -42,6 +42,11 @@ SAVED_PATHS=(); SAVED_IDS=()
 # (USES_*), else DEFAULT_TOOL from the config. NATIVE_TOOL is the app's word, which overrides both.
 DEFAULT_TOOL="claude"; NATIVE_TOOL=""; WANT="claude"; USES_SIG=""
 USES_PATHS=(); USES_IDS=()
+# The engine that serves the models: of new projects, of the models last read, and of a folder that has its
+# own (ON_*). RUNNER is the command with omlx-cli's interface for ENGINE: omlx-cli itself for oMLX, and
+# the app's helper for every other engine, which sets the harness up for it and then becomes the harness.
+DEFAULT_ENGINE="omlx"; ENGINE="omlx"; ENGINE_NAME="oMLX"; WANT_ENGINE="omlx"
+ON_PATHS=(); ON_IDS=(); RUNNER=()
 # The extra words a folder starts a harness with, one word each: o for oMLX's own, h for the harness's.
 OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=()
 PRE_WORDS=(); POST_WORDS=()
@@ -186,6 +191,12 @@ init_config() {
     . "$CONFIG_FILE"
   fi
   LEGACY_MODEL=$MODEL
+  # The engine of new projects, as the app keeps it. No file, or a word it does not know, is oMLX.
+  local engine=""
+  if [ -r "$CONFIG_DIR/engine" ]; then IFS= read -r engine < "$CONFIG_DIR/engine" || :; fi
+  case $engine in omlx|ollama|endpoint) DEFAULT_ENGINE=$engine ;; esac
+  ENGINE=$DEFAULT_ENGINE; WANT_ENGINE=$DEFAULT_ENGINE
+  case $ENGINE in ollama) ENGINE_NAME="Ollama" ;; endpoint) ENGINE_NAME="Custom Endpoint" ;; esac
   # The app keeps the harness chosen there for new projects in a file of its own, which goes before TOOL.
   local chosen=""
   if [ -r "$CONFIG_DIR/harness" ]; then IFS= read -r chosen < "$CONFIG_DIR/harness" || :; fi
@@ -476,8 +487,18 @@ open_editor() {
 }
 
 # ════════════════════════════════════════════════════════════════════════════
-#  oMLX
+#  The engine: oMLX, or another the app sets up
 # ════════════════════════════════════════════════════════════════════════════
+
+set_runner() {
+  case $ENGINE in
+    omlx) RUNNER=("$OMLX_CLI"); ENGINE_NAME="oMLX" ;;
+    ollama) RUNNER=("$HELPER" --run "$ENGINE"); ENGINE_NAME="Ollama" ;;
+    *) RUNNER=("$HELPER" --run "$ENGINE"); ENGINE_NAME="Custom Endpoint" ;;
+  esac
+}
+# What the header says the menu is for: the engine whose models it shows, in few enough letters.
+engine_tag() { if [ "$ENGINE" = endpoint ]; then printf 'your endpoint'; else printf '%s' "$ENGINE_NAME"; fi; }
 
 check_server() {
   local data kind a b c d e was="" sig=""
@@ -486,24 +507,29 @@ check_server() {
   SERVER_STATE="invalid"; STATUS_TEXT="Check launcher settings"; SERVER_UP=0; MODEL_ISSUE=""
   if [ -e "$MODELS_FILE" ]; then was=$(models_id); fi
   # The helper's own complaints go to stderr and would be drawn over the menu.
-  if ! data=$("$HELPER" --snapshot "$TOOL" 2>/dev/null); then
+  set_runner
+  if ! data=$("$HELPER" --snapshot "$TOOL" "$ENGINE" 2>/dev/null); then
     # It gives up when it cannot read the per-folder models, and the menu must not hang on that file.
     # Whether the helper reads it is the only test: a check of the JSON made here could disagree.
     [ -n "$was" ] && ((!MODELS_TRIED)) || return 1
     if ! park_models "$was"; then STATUS_TEXT="Cannot read project-models.json"; return 1; fi
-    data=$("$HELPER" --snapshot "$TOOL" 2>/dev/null) || { unpark_models; return 1; }
+    data=$("$HELPER" --snapshot "$TOOL" "$ENGINE" 2>/dev/null) || { unpark_models; return 1; }
     if [ -n "$MODELS_KEPT" ]; then
       MODELS_NOTE="Saved models unreadable, kept as ${MODELS_KEPT##*/}"; TOAST="${WARN}${MODELS_NOTE}${RST}"
     fi
   fi
   # What the helper says of the harnesses replaces what was known. When it says nothing, that stays.
   case $data in *$'\ntool\t'*)
-    USES_PATHS=(); USES_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=(); TOOL_OPENS=()
+    USES_PATHS=(); USES_IDS=(); ON_PATHS=(); ON_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=(); TOOL_OPENS=()
     OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=() ;;
   esac
   while IFS=$'\t' read -r kind a b c d e f; do
     case $kind in
       status) SERVER_STATE=$a; STATUS_TEXT=$b ;;
+      # The engine the models are of, its name, and the engine of new projects. An older helper says none: oMLX.
+      engine) case $a in omlx|ollama|endpoint) ENGINE=$a; ENGINE_NAME=$b ;; esac
+              case $c in omlx|ollama|endpoint) DEFAULT_ENGINE=$c ;; esac ;;
+      on) ON_PATHS+=("$a"); ON_IDS+=("$b") ;;   # a folder whose chats run on an engine of their own
       model) MODEL_IDS+=("$a"); MODEL_INFOS+=("$b"); MODEL_OK+=("$c"); MODEL_ALIASES+=("$d") ;;
       saved) SAVED_PATHS+=("$a"); SAVED_IDS+=("$b") ;;
       # A harness: its name, then what follows "--" to go on with the newest conversation and to
@@ -520,6 +546,7 @@ check_server() {
     esac
   done <<< "$data"
   if [ "$SERVER_STATE" = ready ]; then SERVER_UP=1; fi
+  set_runner
   # The window chose another harness for some folder: what the menu says of each folder is stale.
   if [ "$sig" != "$USES_SIG" ]; then USES_SIG=$sig; DCACHE=(); DCACHE_P=(); fi
   return 0
@@ -559,7 +586,8 @@ unpark_models() {
 
 resolve_model() {
   local p=$1 i
-  MODEL=$LEGACY_MODEL
+  # The config's MODEL is from before there were other engines: an oMLX model.
+  MODEL=""; [ "$ENGINE" = omlx ] && MODEL=$LEGACY_MODEL
   for ((i=0; i<${#SAVED_PATHS[@]}; i++)); do
     if [ "${SAVED_PATHS[i]}" = "$p" ]; then MODEL=${SAVED_IDS[i]}; break; fi
   done
@@ -567,11 +595,15 @@ resolve_model() {
 }
 
 # The harness of a folder: the one saved for it, else the one from the config.
-resolve_tool() {  # PATH → WANT
+resolve_tool() {  # PATH → WANT WANT_ENGINE
   local p=$1 i
   WANT=$DEFAULT_TOOL
   for ((i=0; i<${#USES_PATHS[@]}; i++)); do
     if [ "${USES_PATHS[i]}" = "$p" ]; then WANT=${USES_IDS[i]}; break; fi
+  done
+  WANT_ENGINE=$DEFAULT_ENGINE
+  for ((i=0; i<${#ON_PATHS[@]}; i++)); do
+    if [ "${ON_PATHS[i]}" = "$p" ]; then WANT_ENGINE=${ON_IDS[i]}; break; fi
   done
 }
 
@@ -661,11 +693,15 @@ model_info() {
 ensure_server() {
   check_server
   ((SERVER_UP)) && return 0
-  if [ "$SERVER_STATE" = offline ]; then
-    printf '\n  %s○ oMLX is offline%s\n' "$WARN" "$RST"
+  # A folder of its own may run on oMLX while new projects run on another engine.
+  [ "$ENGINE" != omlx ] || [ -x "$OMLX_CLI" ] || fatal "oMLX's command-line tool isn't at $OMLX_CLI" \
+    "Install oMLX in /Applications, or point OMLX_CLI in $CONFIG_FILE at it."
+  # A custom endpoint is someone else's server: there is nothing here to start.
+  if [ "$SERVER_STATE" = offline ] && [ "$ENGINE" != endpoint ]; then
+    printf '\n  %s○ %s is offline%s\n' "$WARN" "$ENGINE_NAME" "$RST"
     if ask_yn "Start it now?" y; then
-      printf '  Starting oMLX…\n'
-      "$OMLX_CLI" start
+      printf '  Starting %s…\n' "$ENGINE_NAME"
+      "${RUNNER[@]}" start
       check_server
       ((SERVER_UP)) && return 0
     fi
@@ -789,7 +825,7 @@ build_keys() {  # "key|label" … → KEYLINES, wrapped to the window width
 subtitle_line() {
   local left=$1 right width gap
   strip_ansi "$left"; width=${#STRIPPED}
-  if ((SERVER_UP)); then right="${GOOD}●${RST} ${TXT}oMLX${RST}  ${MUT}·  ${SEL_NAME}${RST}"
+  if ((SERVER_UP)); then right="${GOOD}●${RST} ${TXT}${ENGINE_NAME}${RST}  ${MUT}·  ${SEL_NAME}${RST}"
   else right="${WARN}○ ${STATUS_TEXT}${RST}"; fi
   strip_ansi "$right"; gap=$(( COLS - 4 - width - ${#STRIPPED} ))
   if ((gap < 2)); then emit "  $left"; emit "  $right"; return; fi
@@ -803,7 +839,7 @@ header_full() {
     side=""
     if ((COLS >= BW + 2 + 6 + 18)); then
       case $i in
-        2) side="      ${ACC2}${BOLD}for oMLX${RST}" ;;
+        2) side="      ${ACC2}${BOLD}for $(engine_tag)${RST}" ;;
         3) side="      ${MUT}project launcher${RST}" ;;
         4) side="      ${FAINT}v${VERSION}${RST}" ;;
       esac
@@ -818,7 +854,7 @@ header_full() {
 header_compact() {
   ((ROWS >= 12)) || return 0   # a window this low keeps its rows for the list
   emit ""
-  subtitle_line "${ACC}❯${RST}${BOLD}* Shellstar${RST} ${ACC2}for oMLX${RST}"
+  subtitle_line "${ACC}❯${RST}${BOLD}* Shellstar${RST} ${ACC2}for $(engine_tag)${RST}"
   emit ""
 }
 
@@ -839,7 +875,9 @@ main_keys() {
   resolve_tool "${IT_P[SEL]:-}"
   # The model line under the list is about that folder too, and which models can be used depends
   # on the harness. So the models are read again when the selection moves to a folder with another.
-  if [ "$WANT" != "$TOOL" ]; then TOOL=$WANT; check_server; resolve_tool "${IT_P[SEL]:-}"; fi
+  if [ "$WANT" != "$TOOL" ] || [ "$WANT_ENGINE" != "$ENGINE" ]; then
+    TOOL=$WANT; ENGINE=$WANT_ENGINE; check_server; resolve_tool "${IT_P[SEL]:-}"
+  fi
   tool_info "$WANT"
   SEL_NAME=$TI_NAME; SEL_CONT=$TI_CONT; SEL_RES=$TI_RES
   [ -n "$SEL_CONT" ] && keys+=("c|continue")
@@ -1330,7 +1368,7 @@ pick_model() {
   local path=$1 i cur=0 id info
   if [ -z "$path" ]; then TOAST="Choose a project first"; return 1; fi
   # Which models can be used depends on the folder's harness, so the list is read for that one.
-  if [ "${2:-}" != cached ]; then resolve_tool "$path"; TOOL=$WANT; check_server; fi
+  if [ "${2:-}" != cached ]; then resolve_tool "$path"; TOOL=$WANT; ENGINE=$WANT_ENGINE; check_server; fi
   if ((SERVER_UP == 0)); then TOAST="${WARN}$STATUS_TEXT${RST}"; return 1; fi
   resolve_model "$path"
   PL_LABEL=(); PL_INFO=()
@@ -1349,14 +1387,15 @@ pick_model() {
   TOAST="${GOOD}✓${RST} Saved for $DNAME"
 }
 
-# The harness for one folder. oMLX says which ones it finds. One that is not installed is listed
-# with how it is installed, and cannot be chosen.
+# The harness for one folder. The engine's launcher says which ones it finds. One that is not installed
+# is listed with how it is installed, and cannot be chosen.
 pick_tool() {  # PATH
   local path=$1 name disp state i=0 cur=0
   local -a ok=()
   if [ -z "$path" ]; then TOAST="Choose a project first"; return 1; fi
-  TOAST="${MUT}Asking oMLX which harnesses are installed…${RST}"; draw_menu; TOAST=""
   resolve_tool "$path"
+  ENGINE=$WANT_ENGINE; set_runner
+  TOAST="${MUT}Asking ${ENGINE_NAME} which harnesses are installed…${RST}"; draw_menu; TOAST=""
   PL_LABEL=(); PL_INFO=(); PL_VAL=()
   while IFS='|' read -r name disp state; do
     [ -n "$name" ] || continue
@@ -1370,11 +1409,11 @@ pick_tool() {  # PATH
       ok+=(0); PL_INFO+=("not installed${TI_HINT:+ · $TI_HINT}")
     fi
     i=$((i+1))
-  done < <("$OMLX_CLI" launch list 2>/dev/null |
+  done < <("${RUNNER[@]}" launch list 2>/dev/null |
            sed -n -E 's/^ +([a-z][a-z0-9_]*) +(.*) \((installed|not installed)\)$/\1|\2|\3/p')
-  if ((i == 0)); then TOAST="${WARN}oMLX listed no harnesses${RST}"; return 1; fi
+  if ((i == 0)); then TOAST="${WARN}${ENGINE_NAME} listed no harnesses${RST}"; return 1; fi
   dname "$path"; PL_START=$cur
-  pick_list "Harness" "for $DNAME · what oMLX starts in the folder" "use" 0 || return 1
+  pick_list "Harness" "for $DNAME · what starts in the folder on ${ENGINE_NAME}" "use" 0 || return 1
   name=${PL_VAL[PL_PICK]}
   if [ "${ok[PL_PICK]}" != 1 ]; then
     tool_info "$name"
@@ -1489,17 +1528,21 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   local -a args words
   if [ ! -d "$dir" ] || [[ $dir != /* || $dir == *[[:cntrl:]]* ]]; then TOAST="Can't open that folder"; return 1; fi
   # The model list is read for the harness that will run: the app's word, else the folder's own.
-  if [ -n "$NATIVE_TOOL" ]; then TOOL=$NATIVE_TOOL; else resolve_tool "$dir"; TOOL=$WANT; fi
+  resolve_tool "$dir"; ENGINE=$WANT_ENGINE
+  if [ -n "$NATIVE_TOOL" ]; then TOOL=$NATIVE_TOOL; else TOOL=$WANT; fi
   ui_leave
   if ! ensure_server; then
     any_key "to go back"
     return 1
   fi
-  # The window may have chosen another harness for the folder since the menu last looked.
-  if [ -z "$NATIVE_TOOL" ]; then
-    resolve_tool "$dir"
-    if [ "$WANT" != "$TOOL" ]; then TOOL=$WANT; check_server; fi
-  fi
+  # The window may have chosen another harness for the folder since the menu last looked, or another
+  # engine. Which engine a folder has is known only now, from what the helper has just said.
+  resolve_tool "$dir"
+  [ -z "$NATIVE_TOOL" ] || WANT=$NATIVE_TOOL
+  if [ "$WANT_ENGINE" != "$ENGINE" ]; then
+    TOOL=$WANT; ENGINE=$WANT_ENGINE
+    if ! ensure_server; then any_key "to go back"; return 1; fi
+  elif [ "$WANT" != "$TOOL" ]; then TOOL=$WANT; check_server; fi
   tool_info "$TOOL"; RUN_NAME=$TI_NAME; RUN_CONT=$TI_CONT; RUN_RES=$TI_RES; RUN_OPEN=$TI_OPEN
   resolve_model "$dir"
   if [ -n "$preferred" ]; then MODEL=$preferred; model_info; fi
@@ -1546,7 +1589,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
-    ( cd "$dir" && exec "$OMLX_CLI" "${args[@]}" )
+    ( cd "$dir" && exec "${RUNNER[@]}" "${args[@]}" )
     rc=$?
     trap on_int INT; trap 'exit 131' QUIT
     set_title "$APP_TITLE"
@@ -1578,7 +1621,7 @@ embedded_chat() {  # DIR ARGS… — does not return
   local rc
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
   TOOL_RUNS=1
-  ( exec /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "$OMLX_CLI" "${@:2}" ) <&0 &
+  ( exec /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${RUNNER[@]}" "${@:2}" ) <&0 &
   wait $! 2>/dev/null   # bash would report a tool that a signal ended as an error in this file
   rc=$?
   TOOL_RUNS=0
@@ -1824,8 +1867,10 @@ main() {
   ((EMBEDDED)) || set_title "$APP_TITLE"   # in the app's window the title is the chat's, see cleanup
   resize_window
 
-  [ -x "$OMLX_CLI" ] || fatal "oMLX's command-line tool isn't at $OMLX_CLI" \
+  # Without oMLX the menu has nothing to show, unless new projects run on another engine.
+  [ "$DEFAULT_ENGINE" != omlx ] || [ -x "$OMLX_CLI" ] || fatal "oMLX's command-line tool isn't at $OMLX_CLI" \
     "Install oMLX in /Applications, or point OMLX_CLI in $CONFIG_FILE at it."
+  set_runner
   local target=""
   if [ "${1:-}" = --native ]; then
     NATIVE_TOOL=$5

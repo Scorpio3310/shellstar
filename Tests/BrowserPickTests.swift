@@ -354,7 +354,7 @@ extension Tests {
               && !BrowserPickMenu.matches(key("x", [.command, .shift])),
               "The page view knows Point at Element's shortcut, with Caps Lock too, so that the menu has it and the agent keeps the browser")
         let state = PickerState(store: Store(root.appendingPathComponent("menu")), handoff: { _ in fatalError("Unexpected launch") },
-                                chats: { _ in [] }, fetch: { _ in fatalError("Unexpected request") }, services: inert)
+                                chats: { _ in [] }, fetch: { _, _ in fatalError("Unexpected request") }, services: inert)
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
         let target = Target()

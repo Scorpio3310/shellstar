@@ -92,7 +92,7 @@ struct ModelBrowser: View {
                 if let ceiling = state.catalog.ceiling {
                     Text("\(Catalog.share(state.catalog.used, of: ceiling)) in use")
                         .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-                        .help("The memory oMLX's loaded models take, and the most it allows them")
+                        .help("The memory \(state.engine.name)'s loaded models take, and the most it allows them")
                 }
                 Spacer()
                 Button("Cancel") { state.show(.projects) }.keyboardShortcut(.cancelAction)

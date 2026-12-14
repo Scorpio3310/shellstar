@@ -82,7 +82,16 @@ struct KeptChat: Codable, Equatable, Sendable {
 
 /// Keep v2's plain-text history. New data never goes into a project or oMLX.
 struct Store {
+    /// oMLX's models per folder. The file keeps the name and the form it had before there were other engines,
+    /// so that nothing of an earlier version's choices moves, and an earlier version still reads them.
     static let models = "project-models.json"
+    /// The models per folder of each engine. Each engine has its own file beside oMLX's: a model of one
+    /// means nothing to another, and switching engines and back keeps every choice.
+    static func models(_ engine: EngineKind) -> String {
+        engine == .omlx ? models : "project-models-\(engine.rawValue).json"
+    }
+    /// The engine a project uses until one is chosen for it. No file is oMLX.
+    static let engine = "engine"
     /// The harness per folder, kept the same way as the models.
     static let harnesses = "project-harnesses.json"
     /// What the registry last said of each harness: its newest version and the time of the answer.
@@ -136,9 +145,9 @@ struct Store {
     }
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
-        ["recent-folders", "pinned-folders", Store.models, Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
-         "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats",
-         Store.appUpdates].map {
+        (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
+          "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats",
+          Store.appUpdates, Store.engine] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -345,15 +354,31 @@ struct Store {
             try encoder.encode(values).write(to: file(name), options: .atomic)
         }
     }
-    /// The model per folder, or nil when the file is there but cannot be read or parsed.
-    func savedModels() -> [String: String]? { choices(Store.models) }
+    /// The model per folder on one engine, or nil when the file is there but cannot be read or parsed.
+    func savedModels(_ engine: EngineKind = .omlx) -> [String: String]? { choices(Store.models(engine)) }
     /// A damaged file counts as empty, so that it costs the saved choices and not the whole launcher.
-    func assignments() -> [String: String] { savedModels() ?? [:] }
-    func assign(_ path: String, model: String?) throws {
+    func assignments(_ engine: EngineKind = .omlx) -> [String: String] { savedModels(engine) ?? [:] }
+    func assign(_ path: String, model: String?, engine: EngineKind = .omlx) throws {
         guard path.hasPrefix("/"), printable(path),
               model.map({ printable($0) && !$0.hasPrefix("-") }) ?? true else { throw LauncherError.invalid }
-        try choose(path, model, in: Store.models)
+        try choose(path, model, in: Store.models(engine))
     }
+    /// The engine of projects that have none of their own. A file that does not name one is oMLX.
+    var engine: EngineKind {
+        EngineKind(rawValue: ((try? read(Store.engine)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .standard
+    }
+    /// oMLX is written as no file at all, which is what every earlier version had.
+    func setEngine(_ kind: EngineKind) throws {
+        try locked {
+            if kind == .standard {
+                if fm.fileExists(atPath: file(Store.engine).path) { try fm.removeItem(at: file(Store.engine)) }
+            } else {
+                try write(kind.rawValue + "\n", Store.engine)
+            }
+        }
+    }
+    /// The engine one folder's chats run on.
+    func engine(for path: String) -> EngineKind { engine }
     /// The harness per folder. A file that cannot be read, and a name in it that oMLX could not take,
     /// count as no choice: the project then uses the one from the config.
     func harnesses() -> [String: String] { (choices(Store.harnesses) ?? [:]).filter { Harness.valid($0.value) } }

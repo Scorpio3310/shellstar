@@ -40,6 +40,8 @@ extension Tests {
         try await engineStore(temp)
         try await engineWindow(temp)
         try await ollama(temp)
+        try await recipes(temp)
+        try await endpoint(temp)
     }
 
     // MARK: The settings folder of today, read by a version with engines
@@ -141,6 +143,24 @@ extension Tests {
               "Get Started names the engine, and offers no start where the app cannot start it")
         check(UnloadRequest(id: "m", active: 1, engine: "Ollama").message.hasPrefix("Ollama is answering a request right now."),
               "The unload question names the engine")
+
+        // An engine that cannot load or unload on request, as a server of one model, has no such buttons.
+        let endpointLog = EngineLog()
+        let served = Catalog(state: .ready, models: [Model(id: "served", alias: "", loaded: false, loading: false, favorite: false,
+                                                           limit: nil, reason: "", blocked: false, estimated: false)], engine: "Custom Endpoint")
+        let plain = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: services, engines: { kind, _ in
+            kind == .endpoint ? FakeEngine(kind: .endpoint, capabilities: [], answer: { _ in served }, log: endpointLog)
+                : FakeEngine(kind: kind, answer: { _ in ready }, log: EngineLog())
+        })
+        try store.setEngine(.endpoint)
+        plain.reload()
+        await plain.refresh()
+        let model = plain.catalog.models.first
+        plain.toggleLoaded("served")
+        try await Task.sleep(for: .milliseconds(200))
+        check(plain.engine.kind == .endpoint && plain.catalog.state == .ready && !plain.loadable && model.map(plain.canChange) == false
+              && !plain.can(.load) && !endpointLog.all.contains { $0.hasPrefix("load") },
+              "Without loading on request there is no Load, by button, menu or key, and nothing is asked of the engine")
         try store.setEngine(.omlx)
     }
 }

@@ -102,9 +102,11 @@ struct ModelStatus: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(facts.joined(separator: ", "))
                 // The button is a little taller than the row's text. The row keeps the height of its neighbours.
-                Button(model.loaded ? "Unload" : "Load") { state.toggleLoaded(model.id) }
-                    .controlSize(.small).padding(.vertical, -2).disabled(!state.canChange(model))
-                    .help(state.hint(model, load: "Load the model now, so that the first reply starts sooner (L)"))
+                if state.loadable {
+                    Button(model.loaded ? "Unload" : "Load") { state.toggleLoaded(model.id) }
+                        .controlSize(.small).padding(.vertical, -2).disabled(!state.canChange(model))
+                        .help(state.hint(model, load: "Load the model now, so that the first reply starts sooner (L)"))
+                }
             }
         }
     }

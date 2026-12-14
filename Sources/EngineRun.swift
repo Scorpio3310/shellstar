@@ -124,7 +124,9 @@ enum EngineRun {
     }
 
     /// What `--run <engine> …` comes to.
-    static func step(_ args: [String], engine: any Engine, store: Store, environment: [String: String]) async -> Step {
+    static func step(_ args: [String], engine given: any Engine, store: Store, environment: [String: String]) async -> Step {
+        var engine = given
+        if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
         switch args.first {
         case "start":
             return await start(engine, store: store, environment: environment)

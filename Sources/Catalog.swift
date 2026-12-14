@@ -57,9 +57,11 @@ struct Model: Identifiable {
     var footprint: Int? = nil
     /// When the load in progress began, if oMLX said so in a clock this app can read.
     var since: Date? = nil
+    /// Served by an engine that says nothing of loading: it answers with it whenever it is asked.
+    var served = false
     var memory: Int? { loaded ? footprint ?? size : size }
     var context: String { limit.map(Catalog.size) ?? "Unknown" }
-    var availability: String { loading ? "Loading" : loaded ? "Loaded" : "On disk" }
+    var availability: String { loading ? "Loading" : loaded ? "Loaded" : served ? "Available" : "On disk" }
     var note: String {
         if blocked { return reason }
         var result: [String] = []
@@ -210,7 +212,9 @@ struct Catalog {
         case .auth: return "Check the \(engine) API key"
         case .invalid: return "Check \(engine) settings and server response"
         case .empty: return "No visible chat models"
-        case .localOnly: return "Use a local \(engine) server"
+        case .localOnly:
+            // Only the custom endpoint may be elsewhere, once the person has said that chats may go there.
+            return engine == EngineKind.endpoint.name ? "Confirm the endpoint's address in Settings" : "Use a local \(engine) server"
         case .checking: return "Checking \(engine)"
         }
     }

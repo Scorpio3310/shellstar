@@ -1632,8 +1632,11 @@ final class PickerState {
     private var loadingAny: Bool { transitions.values.contains(.loading) || catalog.models.contains(where: \.loading) }
     /// Whether Load or Unload can be asked for a model right now. One that is too small for Claude Code
     /// is not worth loading, but it can still be taken out of memory. Unload waits until no model is loading.
+    /// Whether the engine loads and unloads models on request. One that does not, as a server of one model, has
+    /// no Load or Unload buttons at all: the model it serves is the one it has loaded.
+    var loadable: Bool { engine.capabilities.contains(.loadUnload) }
     func canChange(_ model: Model) -> Bool {
-        catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked)
+        loadable && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked)
     }
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
     func hint(_ model: Model, load: String = "Load the model now (L)") -> String {
@@ -1831,6 +1834,7 @@ final class PickerState {
     }
     /// The loaded models a chat does not run on, in oMLX's order: what Unload Other Models offers to unload.
     func others(of chat: OpenChat) -> [String] {
+        guard loadable else { return [] }
         let own = Set(own(chat))
         return catalog.models.filter { $0.loaded && !own.contains($0.id) }.map(\.id)
     }

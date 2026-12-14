@@ -147,7 +147,7 @@ struct Store {
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
           "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats",
-          Store.appUpdates, Store.engine] + EngineKind.allCases.map(Store.models)).map {
+          Store.appUpdates, Store.engine, EndpointSettings.file] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -375,6 +375,19 @@ struct Store {
             } else {
                 try write(kind.rawValue + "\n", Store.engine)
             }
+        }
+    }
+    /// The custom endpoint's address and what it was found to be, or none. Never its key, which the Keychain keeps.
+    func saveEndpoint(_ settings: EndpointSettings?) throws {
+        try locked {
+            let place = file(EndpointSettings.file)
+            guard let settings else {
+                if fm.fileExists(atPath: place.path) { try fm.removeItem(at: place) }
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            try (try encoder.encode(settings) + Data("\n".utf8)).write(to: place, options: .atomic)
         }
     }
     /// The engine one folder's chats run on.

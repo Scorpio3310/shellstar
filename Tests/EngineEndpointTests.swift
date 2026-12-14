@@ -1,0 +1,193 @@
+import Foundation
+import Synchronization
+
+/// A Keychain of the checks' own, in memory: nothing is ever written to the login keychain.
+final class MemoryKeys: KeyStore, Sendable {
+    let keys = Mutex<[String: String]>([:])
+    func key(for account: String) -> String? { keys.withLock { $0[account] } }
+    func set(_ key: String, for account: String) -> Bool {
+        keys.withLock { $0[account] = key.isEmpty ? nil : key }
+        return true
+    }
+}
+
+extension Tests {
+    /// llama-server in its router mode, as it answered in a VM: one model loaded with a 16K window, one on disk.
+    static let llamaModels = #"""
+    {"data":[
+      {"id":"Qwen3-0.6B-Q8_0","object":"model","owned_by":"llamacpp",
+       "status":{"value":"loaded","args":["llama-server","--host","127.0.0.1","--ctx-size","16384","--model","/m/Qwen3-0.6B-Q8_0.gguf"]},
+       "meta":{"n_ctx":16384,"n_ctx_train":40960,"size":633495552}},
+      {"id":"Qwen3-30B-A3B-Q4_K_M","object":"model","owned_by":"llamacpp",
+       "status":{"value":"unloaded","args":["llama-server","--ctx-size","65536"]}}
+    ],"object":"list"}
+    """#
+    /// LM Studio's own model list: a chat model loaded with a 16K window, another on disk, and an embedding model.
+    static let lmstudioModels = #"""
+    {"models":[
+      {"type":"llm","key":"qwen3-0.6b","size_bytes":639446688,"max_context_length":40960,
+       "loaded_instances":[{"id":"qwen3-0.6b","config":{"context_length":16384}}]},
+      {"type":"llm","key":"gemma-4-31b","size_bytes":19000000000,"max_context_length":131072,"loaded_instances":[]},
+      {"type":"embedding","key":"text-embedding-nomic","size_bytes":84000000,"loaded_instances":[]}
+    ]}
+    """#
+
+    static func endpoint(_ temp: URL) async throws {
+        let keys = MemoryKeys()
+        EndpointKeys.current = keys
+
+        // MARK: The address
+        check(EndpointSettings.address("127.0.0.1:8080/v1/")?.absoluteString == "http://127.0.0.1:8080"
+              && EndpointSettings.address(" http://localhost:1234 ")?.absoluteString == "http://localhost:1234"
+              && EndpointSettings.address("https://studio.example.com/v1")?.absoluteString == "https://studio.example.com"
+              && EndpointSettings.address("http://studio.lan:8080/api")?.absoluteString == "http://studio.lan:8080/api",
+              "An address is taken with or without http:// and /v1, and keeps a path of its own")
+        check(["", "ftp://127.0.0.1", "http://user:secret@127.0.0.1:8080", "http://127.0.0.1:8080/?key=1",
+               "http://127.0.0.1:8080/#x", "http://127.0.0.1:99999", "http://", "127.0.0.1 8080"]
+                .allSatisfy { EndpointSettings.address($0) == nil },
+              "An address with a name and password, a query, another scheme or a port that cannot be is refused")
+        var settings = EndpointSettings(url: "http://127.0.0.1:8080")
+        check(settings.loopback && settings.allowed, "An endpoint on this Mac needs no confirmation")
+        settings.url = "http://studio.lan:8080"
+        check(!settings.loopback && !settings.allowed, "An endpoint on another computer is not used until the person agrees")
+        settings.confirmed = "studio.lan"
+        check(settings.allowed, "Once agreed, it is used")
+        settings.url = "http://elsewhere.lan:8080"
+        check(!settings.allowed, "An agreement holds for its own host, not for the next one typed")
+
+        // MARK: The key stays in the Keychain
+        let store = Store(temp.appendingPathComponent("endpoint-settings"))
+        let secret = "sk-endpoint-\(UUID().uuidString)"
+        let saved = EndpointSettings(url: "127.0.0.1:8080/v1", preset: .llama, wires: ["messages", "chat"])
+        try store.saveEndpoint(saved)
+        check(keys.set(secret, for: saved.account) && EndpointSettings.read(store) == saved,
+              "The endpoint's address and what it was found to be are kept in the settings folder")
+        let files = try FileManager.default.subpathsOfDirectory(atPath: store.dir.path)
+        let everything = files.compactMap { try? String(contentsOf: store.dir.appendingPathComponent($0), encoding: .utf8) }.joined()
+        check(!everything.contains(secret) && !everything.contains("sk-"), "The key is never written to the settings folder")
+        let made = EndpointEngine.make(store: store)
+        check(made.key == secret && made.kind == .endpoint && made.name == "Custom Endpoint" && made.target?.key == secret
+              && made.target?.wires == [.messages, .chat] && made.target?.name == "llama-server"
+              && made.target?.base == "http://127.0.0.1:8080" && !made.identity.contains(secret),
+              "The engine takes its key from the Keychain, for its own address, and names it nowhere else")
+        check(EndpointKeys.current.key(for: "http://other:8080") == nil, "A key goes to no other address than its own")
+        try store.saveEndpoint(nil)
+        check(EndpointSettings.read(store) == nil && EndpointEngine.make(store: store).target == nil,
+              "Without an address there is nothing to start harnesses on")
+
+        // MARK: Looking at a server, as a stand-in on a port of its own
+        let stub = try StubServer()
+        defer { stub.stop() }
+        let here = EndpointSettings(url: "http://127.0.0.1:\(stub.port)")
+        stub.answers.withLock {
+            $0["GET /v1/models"] = (200, llamaModels)
+            $0["GET /props"] = (200, #"{"default_generation_settings":{"n_ctx":16384},"build_info":"b12977"}"#)
+            $0["POST /v1/messages"] = (400, #"{"error":{"message":"messages must not be empty"}}"#)
+            $0["POST /v1/chat/completions"] = (400, #"{"error":{"message":"messages must not be empty"}}"#)
+        }
+        var found = await EndpointEngine.examine(here, key: "local-key")
+        check(found.state == .ready && found.preset == .llama && found.wires == [.messages, .chat]
+              && found.models == ["Qwen3-0.6B-Q8_0", "Qwen3-30B-A3B-Q4_K_M"],
+              "llama-server is recognized, and the ways it answers are found: a way it lacks says 404")
+        let asked = stub.asked.withLock { $0 }
+        check(asked.first == "GET /v1/models | Authorization: Bearer local-key" && asked.contains("POST /v1/responses | Authorization: Bearer local-key"),
+              "The key goes along with every request")
+        check(stub.bodies.withLock { $0 }.allSatisfy { $0.contains(#""messages":[]"#) && $0.contains(#""model":"""#) },
+              "Each way is asked with no model and no message, which starts no reply")
+        stub.asked.withLock { $0 = [] }
+        stub.answers.withLock {
+            $0["GET /props"] = nil
+            $0["GET /v1/models"] = (200, #"{"data":[{"id":"qwen3-0.6b","object":"model"}]}"#)
+            $0["GET /api/v1/models"] = (200, lmstudioModels)
+            $0["POST /v1/messages"] = (200, #"{"error":"Unexpected endpoint or method. (POST /v1/messages)"}"#)
+            $0["POST /v1/responses"] = (400, #"{"error":"model is required"}"#)
+        }
+        found = await EndpointEngine.examine(here, key: "")
+        check(found.preset == .lmstudio && found.wires == [.responses, .chat] && !stub.asked.withLock { $0 }.contains { $0.contains("Authorization") },
+              "LM Studio is recognized, and a way it says in words that it lacks is left out; without a key none is sent")
+        stub.answers.withLock { $0["GET /api/v1/models"] = nil; $0["GET /v1/models"] = (401, #"{"error":"unauthorized"}"#) }
+        check(await EndpointEngine.examine(here, key: "wrong").state == .auth, "A refused key is said to be the key")
+        stub.asked.withLock { $0 = [] }
+        let away = EndpointSettings(url: "http://192.0.2.1:9")
+        check(await EndpointEngine.examine(away, key: "").state == .localOnly && stub.asked.withLock { $0 }.isEmpty,
+              "Another computer is not asked anything before the person agrees")
+        let remote = EndpointEngine(settings: away, key: "", helper: "/nowhere", live: EndpointLive())
+        let unconfirmed = await remote.catalog(for: "opencode")
+        check(unconfirmed.state == .localOnly && unconfirmed.message == "Confirm the endpoint's address in Settings" && remote.target == nil,
+              "Until then the window says where to agree, and no harness is set up for it")
+
+        // MARK: Its models
+        var list = EndpointEngine.read(models: Data(llamaModels.utf8), tool: "claude", preset: .llama)
+        let small = list.model("Qwen3-0.6B-Q8_0"), large = list.model("Qwen3-30B-A3B-Q4_K_M")
+        check(list.state == .ready && list.engine == "Custom Endpoint"
+              && small?.loaded == true && small?.limit == 16384 && small?.size == 633495552 && small?.blocked == true
+              && small?.reason == "Requires 48K" && large?.loaded == false && large?.limit == 65536 && large?.blocked == false
+              && large?.estimated == false && large?.availability == "On disk",
+              "llama-server's models show the window each is given, and Claude Code's minimum holds")
+        list = EndpointEngine.read(models: Data(#"{"data":[{"id":"mlx-community/Qwen3-4B"},{"id":"-x"}]}"#.utf8), tool: "claude", preset: .generic)
+        check(list.models.map(\.id) == ["mlx-community/Qwen3-4B"] && list.models[0].availability == "Available"
+              && list.models[0].limit == nil && !list.models[0].blocked
+              && list.issue.contains("does not say how long a context window") && list.issue.contains("48K"),
+              "A server that says only ids has its models available, and the window says what to check")
+        list = EndpointEngine.read(lmstudio: Data(lmstudioModels.utf8), tool: "opencode")
+        check(list.models.map(\.id) == ["qwen3-0.6b", "gemma-4-31b"] && list.model("qwen3-0.6b")?.limit == 16384
+              && list.model("qwen3-0.6b")?.loaded == true && list.model("gemma-4-31b")?.limit == OllamaEngine.context
+              && list.model("gemma-4-31b")?.size == 19000000000,
+              "LM Studio's chat models show their size, and one on disk the window the app loads it with")
+
+        // MARK: Loading, unloading, and what each kind of server can do
+        check(EndpointEngine(settings: here, key: "", helper: "", live: EndpointLive()).capabilities.isEmpty,
+              "A server of an unknown kind gets no Load or Unload, no memory and no speed")
+        var llama = here
+        llama.preset = .llama
+        let router = EndpointEngine(settings: llama, key: "", helper: "", live: EndpointLive())
+        check(router.capabilities.contains(.loadUnload) && router.capabilities.contains(.livePace)
+              && !router.capabilities.contains(.memory) && !router.capabilities.contains(.start),
+              "llama-server loads and unloads and says how fast it writes, but sets no memory limit and is not started by the app")
+        stub.bodies.withLock { $0 = [] }
+        stub.asked.withLock { $0 = [] }
+        stub.answers.withLock { $0["POST /models/load"] = (200, #"{"success":true}"#); $0["POST /models/unload"] = (400, #"{"error":{"message":"model is not loaded"}}"#) }
+        check(await router.change(.load, "Qwen3-30B-A3B-Q4_K_M") == .done
+              && stub.bodies.withLock { $0 } == [#"{"model":"Qwen3-30B-A3B-Q4_K_M"}"#],
+              "llama-server's router loads a model by its id")
+        check(await router.change(.unload, "Qwen3-30B-A3B-Q4_K_M") == .failed("llama-server: model is not loaded"),
+              "What it says when it refuses is shown")
+        var studio = here
+        studio.preset = .lmstudio
+        let lms = EndpointEngine(settings: studio, key: "", helper: "", live: EndpointLive())
+        stub.bodies.withLock { $0 = [] }
+        stub.answers.withLock {
+            $0["GET /api/v1/models"] = (200, lmstudioModels)
+            $0["POST /api/v1/models/load"] = (200, #"{"status":"loaded"}"#)
+            $0["POST /api/v1/models/unload"] = (200, #"{"instance_id":"qwen3-0.6b"}"#)
+        }
+        let loaded = await lms.change(.load, "qwen3-0.6b"), unloaded = await lms.change(.unload, "qwen3-0.6b")
+        let sent = stub.bodies.withLock { $0 }
+        check(loaded == .done && unloaded == .done && sent.count == 2
+              && sent[0].contains(#""context_length":40960"#) && sent[0].contains(#""model":"qwen3-0.6b""#)
+              && sent[1] == #"{"instance_id":"qwen3-0.6b"}"#,
+              "LM Studio loads a model with as long a window as it takes up to the app's, and unloads each of its instances")
+        check(await EndpointEngine(settings: here, key: "", helper: "", live: EndpointLive()).change(.load, "x")
+                == .failed("Custom Endpoint does not load or unload models on request."),
+              "A server of an unknown kind is not asked to load anything")
+
+        // MARK: What it is doing
+        stub.answers.withLock {
+            $0["GET /v1/models"] = (200, llamaModels)
+            $0["GET /slots?model=Qwen3-0.6B-Q8_0"] = (200, #"[{"id":0,"is_processing":true,"next_token":{"n_decoded":40}},{"id":1,"is_processing":false}]"#)
+        }
+        check(await router.activity() == 1, "llama-server's slots say how many replies are under way")
+        _ = await router.pace()
+        stub.answers.withLock { $0["GET /slots?model=Qwen3-0.6B-Q8_0"] = (200, #"[{"id":0,"is_processing":true,"next_token":{"n_decoded":120}}]"#) }
+        try await Task.sleep(for: .milliseconds(500))
+        let pace = await router.pace()?["Qwen3-0.6B-Q8_0"]?.generation ?? 0
+        check(pace > 40 && pace < 200, "Two looks at the slots make a speed, by the model that writes")
+        check(await EndpointEngine(settings: here, key: "", helper: "", live: EndpointLive()).pace() == nil,
+              "A server that does not say leaves the speed out")
+        let live = EndpointLive(), now = Date()
+        _ = live.rates(["a": 10], at: now)
+        check(live.rates(["a": 30, "b": 5], at: now.addingTimeInterval(2)) == ["a": Pace(generation: 10)]
+              && live.rates(["a": 30], at: now.addingTimeInterval(4)).isEmpty,
+              "A model that wrote nothing since the last look has no speed")
+    }
+}

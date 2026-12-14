@@ -1,0 +1,412 @@
+import Foundation
+import Security
+import Synchronization
+
+/// The kinds of server the custom endpoint recognizes, for what they can say beyond a list of model ids.
+enum EndpointPreset: String, Codable, Sendable, CaseIterable {
+    /// Any server with OpenAI's model list: mlx-lm, vLLM, Jan, LocalAI, Osaurus, exo and the like.
+    case generic
+    /// llama.cpp's llama-server: each model's context window, loading and unloading in its router mode, and
+    /// the replies under way from `/slots`.
+    case llama
+    /// LM Studio: each model's context window and size, and loading with a context window of the app's choosing.
+    case lmstudio
+    var name: String {
+        switch self {
+        case .generic: "Custom Endpoint"
+        case .llama: "llama-server"
+        case .lmstudio: "LM Studio"
+        }
+    }
+}
+
+/// Where the custom endpoint is, as the person set it in Settings. Its key is not here: the Keychain holds it.
+struct EndpointSettings: Codable, Equatable, Sendable {
+    /// The address as typed, e.g. `http://127.0.0.1:8080`. A `/v1` at its end is left out when it is used.
+    var url: String
+    /// The host the person agreed that chats may go to, when it is not this Mac. Empty for this Mac.
+    var confirmed = ""
+    /// What the server was found to be, and the ways it answers, when it was last examined.
+    var preset = EndpointPreset.generic
+    var wires: [String] = []
+
+    static let file = "endpoint"
+
+    /// The address the app asks, without a slash or `/v1` at its end. Nil for one that is not an http or https
+    /// address of a host, or that carries a name, a password, a query or a fragment.
+    static func address(_ text: String) -> URL? {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, printable(text), !text.contains(" ") else { return nil }
+        if !text.contains("://") { text = "http://" + text }
+        while text.hasSuffix("/") { text.removeLast() }
+        if text.lowercased().hasSuffix("/v1") { text.removeLast(3) }
+        while text.hasSuffix("/") { text.removeLast() }
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              (1 ... 65535).contains(url.port ?? (scheme == "https" ? 443 : 80)) else { return nil }
+        return url
+    }
+    var address: URL? { EndpointSettings.address(url) }
+    var host: String { address?.host?.lowercased() ?? "" }
+    /// Whether it is on this Mac.
+    var loopback: Bool { address.map { ServerLink.loopback($0.host ?? "") } ?? true }
+    /// Whether the app may talk to it: on this Mac, or on a host the person confirmed.
+    var allowed: Bool { address != nil && (loopback || (!confirmed.isEmpty && confirmed == host)) }
+    var answers: Recipe.Wires {
+        var result: Recipe.Wires = []
+        for wire in wires {
+            switch wire {
+            case "messages": result.insert(.messages)
+            case "responses": result.insert(.responses)
+            case "chat": result.insert(.chat)
+            default: break
+            }
+        }
+        return result
+    }
+    /// The key's place in the Keychain: the address, so that a key goes to no other server than its own.
+    var account: String { address?.absoluteString ?? "" }
+
+    static func read(_ store: Store) -> EndpointSettings? {
+        guard let data = try? Data(contentsOf: store.file(file)) else { return nil }
+        return try? JSONDecoder().decode(EndpointSettings.self, from: data)
+    }
+}
+
+/// Where the endpoint's key is kept: the Keychain, in the app. The checks hand in a store of their own.
+protocol KeyStore: Sendable {
+    func key(for account: String) -> String?
+    /// Saves the key, or removes it when it is empty. False when the Keychain refused.
+    func set(_ key: String, for account: String) -> Bool
+}
+
+/// The login keychain, as a generic password of the app's, one for each endpoint address. Nothing about the
+/// key is ever written to the settings folder or to a log.
+struct Keychain: KeyStore {
+    var service = (Bundle.main.bundleIdentifier ?? appName) + ".endpoint"
+    private func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+    func key(for account: String) -> String? {
+        guard !account.isEmpty else { return nil }
+        var found: CFTypeRef?
+        var asked = query(account)
+        asked[kSecReturnData as String] = true
+        asked[kSecMatchLimit as String] = kSecMatchLimitOne
+        guard SecItemCopyMatching(asked as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    func set(_ key: String, for account: String) -> Bool {
+        guard !account.isEmpty else { return false }
+        let status = SecItemDelete(query(account) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
+        if key.isEmpty { return true }
+        var item = query(account)
+        item[kSecValueData as String] = Data(key.utf8)
+        item[kSecAttrLabel as String] = "\(appName) custom endpoint key"
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+}
+
+enum EndpointKeys {
+    private static let store = Mutex<any KeyStore>(Keychain())
+    static var current: any KeyStore {
+        get { store.withLock { $0 } }
+        set { store.withLock { $0 = newValue } }
+    }
+}
+
+/// What a look at an endpoint found.
+struct EndpointExamination: Equatable, Sendable {
+    var state: Catalog.State
+    var preset = EndpointPreset.generic
+    var wires: Recipe.Wires = []
+    var models: [String] = []
+}
+
+/// A server the person names by its address. The app asks it for model ids, and where it recognizes the server
+/// as llama-server or LM Studio, for what those say beyond that. Harnesses are set up by the app's recipes, for
+/// the ways of asking it was found to answer.
+struct EndpointEngine: Engine {
+    let settings: EndpointSettings
+    let key: String
+    let helper: String
+    /// What `/slots` said last, for the speed between two looks.
+    let live: EndpointLive
+
+    var kind: EngineKind { .endpoint }
+    var name: String { kind.name }
+    var capabilities: EngineCapabilities {
+        switch settings.preset {
+        case .generic: []
+        case .llama: [.details, .loadUnload, .busy, .livePace]
+        case .lmstudio: [.details, .loadUnload]
+        }
+    }
+    var source: URL { URL(string: "https://github.com/ggml-org/llama.cpp")! }
+    var runner: [String] { [helper, "--run", kind.rawValue] }
+    var identity: String {
+        [kind.rawValue, settings.url, settings.confirmed, settings.preset.rawValue, settings.wires.joined(separator: ","),
+         key.isEmpty ? "" : "key"].joined(separator: " ")
+    }
+    func present() -> Bool { true }
+    func port() -> Int? { settings.address.flatMap { $0.port ?? ($0.scheme == "https" ? 443 : 80) } }
+    var target: Recipe.Target? {
+        guard let base = settings.address, settings.allowed else { return nil }
+        return Recipe.Target(base: base.absoluteString, name: settings.preset.name, wires: settings.answers, key: key)
+    }
+
+    static func make(store: Store) -> EndpointEngine {
+        let settings = EndpointSettings.read(store) ?? EndpointSettings(url: "")
+        return EndpointEngine(settings: settings, key: EndpointKeys.current.key(for: settings.account) ?? "",
+                              helper: Engines.helper, live: EndpointLive())
+    }
+
+    /// The same endpoint, looked at now when it has not been: the ways it answers decide which harnesses can start.
+    func examined() async -> EndpointEngine {
+        guard settings.wires.isEmpty else { return self }
+        let found = await EndpointEngine.examine(settings, key: key)
+        guard found.state == .ready || found.state == .empty else { return self }
+        var settings = settings
+        settings.preset = found.preset
+        settings.wires = found.wires.names
+        return EndpointEngine(settings: settings, key: key, helper: helper, live: live)
+    }
+
+    private func link(wait: TimeInterval = 2, total: TimeInterval = 4) -> ServerLink? {
+        guard settings.allowed else { return nil }
+        return ServerLink(base: settings.address, token: key, wait: wait, total: total, remote: !settings.loopback)
+    }
+
+    // MARK: Looking at it
+
+    /// Finds what the server at an address is and which ways of asking it answers. Each way is asked with a
+    /// request that names no model and has no message, which every server refuses without starting a reply:
+    /// one that does not have the way says so with 404, or as LM Studio does, in words.
+    static func examine(_ settings: EndpointSettings, key: String) async -> EndpointExamination {
+        guard settings.address != nil else { return EndpointExamination(state: .invalid) }
+        guard settings.allowed, let link = ServerLink(base: settings.address, token: key, wait: 4, total: 8, remote: !settings.loopback)
+        else { return EndpointExamination(state: .localOnly) }
+        defer { link.close() }
+        do {
+            let (code, data) = try await link.send("/v1/models")
+            if [401, 403].contains(code) { return EndpointExamination(state: .auth) }
+            guard code == 200, let ids = modelIDs(data) else { return EndpointExamination(state: .invalid) }
+            var result = EndpointExamination(state: ids.isEmpty ? .empty : .ready, models: ids)
+            if let props = try? await link.send("/props"), let found = object(props.1),
+               found["default_generation_settings"] != nil || found["build_info"] != nil {
+                result.preset = .llama
+            } else if let listed = try? await link.send("/api/v1/models"), listed.0 == 200, object(listed.1)?["models"] is [Any] {
+                result.preset = .lmstudio
+            }
+            let empty = Data(#"{"model":"","max_tokens":1,"messages":[],"input":[]}"#.utf8)
+            for (path, wire) in [("/v1/messages", Recipe.Wires.messages), ("/v1/responses", .responses), ("/v1/chat/completions", .chat)] {
+                guard let answer = try? await link.send(path, method: "POST", body: empty) else { continue }
+                let text = String(decoding: answer.1.prefix(2048), as: UTF8.self)
+                if ![404, 405, 501].contains(answer.0) && !text.contains("Unexpected endpoint") { result.wires.insert(wire) }
+            }
+            return result
+        } catch { return EndpointExamination(state: Catalog.failure(error)) }
+    }
+
+    private static func object(_ data: Data) -> [String: Any]? { try? JSONSerialization.jsonObject(with: data) as? [String: Any] }
+    private static func modelIDs(_ data: Data) -> [String]? {
+        guard let list = object(data)?["data"] as? [[String: Any]] else { return nil }
+        return list.compactMap { $0["id"] as? String }.filter { printable($0) && !$0.isEmpty && !$0.hasPrefix("-") }
+    }
+
+    // MARK: Its models
+
+    func health() async -> Catalog.State {
+        guard settings.address != nil else { return .invalid }
+        guard let link = link(wait: 10, total: 10) else { return .localOnly }
+        defer { link.close() }
+        do {
+            let (code, _) = try await link.send("/v1/models")
+            return [401, 403].contains(code) ? .auth : code == 200 ? .ready : .invalid
+        } catch { return Catalog.failure(error) }
+    }
+
+    func catalog(for tool: String) async -> Catalog {
+        guard settings.address != nil else { return Catalog(state: .invalid, engine: name) }
+        guard let link = link() else { return Catalog(state: .localOnly, engine: name) }
+        defer { link.close() }
+        do {
+            if settings.preset == .lmstudio {
+                let (code, data) = try await link.send("/api/v1/models")
+                if [401, 403].contains(code) { return Catalog(state: .auth, engine: name) }
+                guard code == 200 else { return Catalog(state: .invalid, engine: name) }
+                return EndpointEngine.read(lmstudio: data, tool: tool)
+            }
+            let (code, data) = try await link.send("/v1/models")
+            if [401, 403].contains(code) { return Catalog(state: .auth, engine: name) }
+            guard code == 200 else { return Catalog(state: .invalid, engine: name) }
+            return EndpointEngine.read(models: data, tool: tool, preset: settings.preset)
+        } catch { return Catalog(state: Catalog.failure(error), engine: name) }
+    }
+
+    /// OpenAI's model list, with what llama-server adds to it: each model's state, its size and its context window,
+    /// from the server's own figures or from the `--ctx-size` it starts the model with.
+    static func read(models data: Data, tool: String, preset: EndpointPreset) -> Catalog {
+        let name = EngineKind.endpoint.name
+        guard let list = object(data)?["data"] as? [[String: Any]] else { return Catalog(state: .invalid, engine: name) }
+        let harness = Harness.named(tool)
+        var items: [Model] = [], unknown = false, ids = Set<String>()
+        for entry in list {
+            guard let id = entry["id"] as? String, printable(id), !id.isEmpty, !id.hasPrefix("-"), ids.insert(id).inserted else { continue }
+            let status = (entry["status"] as? [String: Any])?["value"] as? String
+            let meta = entry["meta"] as? [String: Any]
+            let args = (entry["status"] as? [String: Any])?["args"] as? [String] ?? []
+            let given = args.firstIndex { $0 == "--ctx-size" || $0 == "-c" }.flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil }
+            let window = (meta?["n_ctx"] as? Int) ?? given ?? (entry["max_model_len"] as? Int)
+            let trained = (meta?["n_ctx_train"] as? Int) ?? (entry["context_length"] as? Int)
+            let limit = (window ?? trained).flatMap { $0 > 0 ? $0 : nil }
+            if limit == nil { unknown = true }
+            var reason = "", blocked = false
+            if let floor = harness.minimum, let limit, limit < floor { blocked = true; reason = "Requires " + Catalog.size(floor) }
+            let size = (meta?["size"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+            var model = Model(id: id, alias: "", loaded: status == "loaded", loading: status == "loading", favorite: false, limit: limit,
+                              reason: reason, blocked: blocked, estimated: window == nil && limit != nil, size: size)
+            // Without a state of its own, a model the server lists is one it serves.
+            model.served = status == nil
+            items.append(model)
+        }
+        var catalog = Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: name)
+        if unknown, let floor = harness.minimum {
+            catalog.issue = "\(preset.name) does not say how long a context window its models have. "
+                + "\(harness.name) needs \(Catalog.size(floor)): set the server's context window to that or more."
+        }
+        return catalog
+    }
+
+    /// LM Studio's own list: chat models with their size, and the context window of a loaded one, else the most it takes.
+    static func read(lmstudio data: Data, tool: String) -> Catalog {
+        let name = EngineKind.endpoint.name
+        guard let list = object(data)?["models"] as? [[String: Any]] else { return Catalog(state: .invalid, engine: name) }
+        let harness = Harness.named(tool)
+        var items: [Model] = []
+        for entry in list where (entry["type"] as? String ?? "llm") == "llm" {
+            guard let id = entry["key"] as? String, printable(id), !id.isEmpty, !id.hasPrefix("-") else { continue }
+            let instances = entry["loaded_instances"] as? [[String: Any]] ?? []
+            let given = (instances.first?["config"] as? [String: Any])?["context_length"] as? Int
+            let most = entry["max_context_length"] as? Int
+            // A model it loads is given the app's window, as far as it takes one that long.
+            let limit = given ?? most.map { min($0, OllamaEngine.context) }
+            var reason = "", blocked = false
+            if let floor = harness.minimum, let limit, limit < floor { blocked = true; reason = "Requires " + Catalog.size(floor) }
+            items.append(Model(id: id, alias: "", loaded: !instances.isEmpty, loading: false, favorite: false, limit: limit, reason: reason,
+                               blocked: blocked, estimated: false, size: (entry["size_bytes"] as? Int).flatMap { $0 > 0 ? $0 : nil }))
+        }
+        return Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: name)
+    }
+
+    // MARK: Loading and unloading
+
+    func change(_ change: Catalog.Change, _ id: String) async -> Outcome {
+        let patience: TimeInterval = change == .load ? 1800 : 30
+        guard let link = link(wait: patience, total: patience) else { return .failed(Catalog(state: .localOnly, engine: name).message) }
+        defer { link.close() }
+        do {
+            switch settings.preset {
+            case .generic:
+                return .failed("\(name) does not load or unload models on request.")
+            case .llama:
+                // Its router answers at once and loads in the background: the list then says "loading".
+                let body = try JSONSerialization.data(withJSONObject: ["model": id])
+                let (code, data) = try await link.send("/models/\(change.rawValue)", method: "POST", body: body)
+                return code == 200 ? .done : failure(change, code, data)
+            case .lmstudio:
+                if change == .load {
+                    // LM Studio would load it with a window of its own choosing. The app asks for one long enough.
+                    let (_, listed) = try await link.send("/api/v1/models")
+                    let most = ((EndpointEngine.object(listed)?["models"] as? [[String: Any]])?
+                        .first { $0["key"] as? String == id }?["max_context_length"] as? Int) ?? OllamaEngine.context
+                    let body = try JSONSerialization.data(withJSONObject: ["model": id, "context_length": min(most, OllamaEngine.context)])
+                    let (code, data) = try await link.send("/api/v1/models/load", method: "POST", body: body)
+                    return code == 200 ? .done : failure(change, code, data)
+                }
+                let (_, listed) = try await link.send("/api/v1/models")
+                let instances = ((EndpointEngine.object(listed)?["models"] as? [[String: Any]])?
+                    .first { $0["key"] as? String == id }?["loaded_instances"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+                for instance in instances {
+                    let body = try JSONSerialization.data(withJSONObject: ["instance_id": instance])
+                    let (code, data) = try await link.send("/api/v1/models/unload", method: "POST", body: body)
+                    if code != 200 { return failure(change, code, data) }
+                }
+                return .done
+            }
+        } catch { return .failed(Catalog(state: Catalog.failure(error), engine: name).message) }
+    }
+    private func failure(_ change: Catalog.Change, _ code: Int, _ data: Data) -> Outcome {
+        let said = EndpointEngine.object(data)
+        let text = (said?["error"] as? String) ?? ((said?["error"] as? [String: Any])?["message"] as? String)
+        if let text, printable(text), !text.isEmpty { return .failed("\(settings.preset.name): " + String(text.prefix(280))) }
+        return .failed("\(settings.preset.name) could not \(change.rawValue) this model (HTTP \(code)).")
+    }
+
+    // MARK: What it is doing
+
+    /// llama-server's slots: how many replies are under way, and how many tokens each has written. In its router
+    /// mode each loaded model has slots of its own.
+    private func slots() async -> [String: [[String: Any]]]? {
+        guard settings.preset == .llama, let link = link(wait: 1, total: 2) else { return nil }
+        defer { link.close() }
+        guard let listed = try? await link.send("/v1/models"),
+              let models = EndpointEngine.object(listed.1)?["data"] as? [[String: Any]] else { return nil }
+        var result: [String: [[String: Any]]] = [:]
+        // A router has a state for each model, and asks which model's slots are meant. A server of one model has one list.
+        let router = models.contains { $0["status"] != nil }
+        let asked = router ? models.filter { ($0["status"] as? [String: Any])?["value"] as? String == "loaded" }.compactMap { $0["id"] as? String }
+            : [models.first?["id"] as? String ?? ""]
+        for id in asked {
+            guard let name = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))),
+                  let answer = try? await link.send(router ? "/slots?model=" + name : "/slots"), answer.0 == 200,
+                  let list = (try? JSONSerialization.jsonObject(with: answer.1)) as? [[String: Any]] else { continue }
+            result[id] = list
+        }
+        return result
+    }
+    func activity() async -> Int? {
+        guard let all = await slots() else { return nil }
+        return all.values.joined().filter { $0["is_processing"] as? Bool == true }.count
+    }
+    func pace() async -> [String: Pace]? {
+        guard let all = await slots() else { return nil }
+        var written: [String: Int] = [:]
+        for (id, list) in all {
+            for slot in list where slot["is_processing"] as? Bool == true {
+                written[id, default: 0] += EndpointEngine.decoded(slot)
+            }
+        }
+        return live.rates(written, at: Date())
+    }
+    /// The tokens a slot has written of its reply. llama-server has put the count in an object and in a list.
+    static func decoded(_ slot: [String: Any]) -> Int {
+        if let next = slot["next_token"] as? [String: Any] { return next["n_decoded"] as? Int ?? 0 }
+        if let next = slot["next_token"] as? [[String: Any]] { return next.compactMap { $0["n_decoded"] as? Int }.reduce(0, +) }
+        return slot["n_decoded"] as? Int ?? 0
+    }
+    func speeds() -> [String: Speed] { [:] }
+    func recent() -> [String: Speed] { [:] }
+}
+
+/// The counts of written tokens at the last look, so that two looks make a speed.
+final class EndpointLive: Sendable {
+    private let last = Mutex<(Date, [String: Int])?>(nil)
+    /// Tokens a second for each model whose count grew since the last look. A model is named by its id, or by
+    /// the empty string when the server serves one.
+    func rates(_ counts: [String: Int], at now: Date) -> [String: Pace] {
+        last.withLock { last in
+            defer { last = (now, counts) }
+            guard let (then, before) = last else { return [:] }
+            let seconds = now.timeIntervalSince(then)
+            guard seconds > 0.2 else { return [:] }
+            var result: [String: Pace] = [:]
+            for (id, count) in counts {
+                guard let earlier = before[id], count > earlier else { continue }
+                result[id] = Pace(generation: Double(count - earlier) / seconds)
+            }
+            return result
+        }
+    }
+}

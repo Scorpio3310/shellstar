@@ -15,6 +15,10 @@ enum Recipe {
         /// OpenAI's chat completions, `/v1/chat/completions`: OpenCode, Pi and Copilot CLI.
         static let chat = Wires(rawValue: 1 << 2)
         static let all: Wires = [.messages, .responses, .chat]
+        /// As the settings folder keeps them.
+        var names: [String] {
+            [(Wires.messages, "messages"), (.responses, "responses"), (.chat, "chat")].filter { contains($0.0) }.map(\.1)
+        }
     }
 
     /// What an engine offers a harness.

@@ -1,0 +1,42 @@
+{
+ "name": "pi-tools-sandbox",
+ "harness": "pi",
+ "model": "qwen3-q8:0.6b",
+ "exit": 0,
+ "wall": 116.64,
+ "timedOut": false,
+ "sandbox": true,
+ "usageDelta": {
+  "requests": 3.0,
+  "prompt": 6387.0,
+  "completion": 1391.0,
+  "cached": 4095.0,
+  "prefill": 5.41,
+  "generation": 110.581
+ },
+ "settleSeconds": 10.8,
+ "stdoutLines": 1335,
+ "nonJSONLines": [
+  "Launching Pi with model qwen3-q8:0.6b...",
+  "Backup: /Users/tester/.pi/agent/models.1797290122.bak",
+  "Config written: /Users/tester/.pi/agent/models.json",
+  "Backup: /Users/tester/.pi/agent/settings.1797290122.bak",
+  "Config written: /Users/tester/.pi/agent/settings.json"
+ ],
+ "stderrTail": "",
+ "fixtureTrimmed": "dropped 1269 of 1289 message_update events after the first 20 of each kind",
+ "command": "/usr/bin/sandbox-exec -f /Users/tester/bench/spike/runs/pi-tools-sandbox/profile.sb /Users/tester/bench/omlx/omlx-cli launch pi --model qwen3-q8:0.6b -- --mode json --no-session --offline First\\ run\\ \\`python3\\ -m\\ unittest\\`\\ with\\ your\\ shell\\ tool\\ to\\ see\\ the\\ failure.\\ Then\\ read\\ calc.py,\\ fix\\ the\\ bug\\ in\\ it\\ with\\ your\\ edit\\ tool,\\ and\\ run\\ \\`python3\\ -m\\ unittest\\`\\ again.\\ Work\\ on\\ your\\ own\\ until\\ the\\ task\\ is\\ done\\;\\ there\\ is\\ no\\ one\\ to\\ answer\\ questions.\\ When\\ you\\ are\\ done,\\ stop.",
+ "envSet": {},
+ "setByOmlxCli": [
+  "writes ~/.pi/agent/models.json and settings.json, backups; runs pi --model omlx/M"
+ ],
+ "argvAfterDashDash": [
+  "--mode",
+  "json",
+  "--no-session",
+  "--offline",
+  "First run `python3 -m unittest` with your shell tool to see the failure. Then read calc.py, fix the bug in it with your edit tool, and run `python3 -m unittest` again. Work on your own until the task is done; there is no one to answer questions. When you are done, stop."
+ ],
+ "stdin": "/dev/null",
+ "shell": "/bin/zsh -l -i -c 'exec \"$@\"' zsh <omlx-cli launch ...>"
+}

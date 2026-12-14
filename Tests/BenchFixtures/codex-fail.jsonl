@@ -1,0 +1,12 @@
+Launching Codex with model no-such-model:1b...
+Starting with no-such-model:1b; /model switches among 1 models
+{"type":"thread.started","thread_id":"01a276df-ffc6-7fa1-819a-89f5a1255e4f"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `no-such-model:1b` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5 (stream disconnected before completion: model 'no-such-model:1b' not found)"}
+{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion: model 'no-such-model:1b' not found)"}
+{"type":"error","message":"Reconnecting... 3/5 (stream disconnected before completion: model 'no-such-model:1b' not found)"}
+{"type":"error","message":"Reconnecting... 4/5 (stream disconnected before completion: model 'no-such-model:1b' not found)"}
+{"type":"error","message":"Reconnecting... 5/5 (stream disconnected before completion: model 'no-such-model:1b' not found)"}
+{"type":"error","message":"stream disconnected before completion: model 'no-such-model:1b' not found"}
+{"type":"turn.failed","error":{"message":"stream disconnected before completion: model 'no-such-model:1b' not found"}}

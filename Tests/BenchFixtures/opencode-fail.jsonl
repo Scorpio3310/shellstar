@@ -1,0 +1,4 @@
+Launching OpenCode with model no-such-model:1b...
+Backup: /Users/tester/.config/opencode/opencode.1797289756.bak
+Config written: /Users/tester/.config/opencode/opencode.json
+{"type":"error","timestamp":1797289757867,"sessionID":"ses_d892eb652ffeqbNQSq2VK17sIW","error":{"name":"APIError","data":{"message":"model 'no-such-model:1b' not found","statusCode":404,"isRetryable":false,"responseHeaders":{"content-type":"application/json","date":"Mon, 14 Dec 2026 23:09:17 GMT, Mon, 14 Dec 2026 23:09:17 GMT","server":"BaseHTTP/0.6 Python/3.9.6","transfer-encoding":"chunked"},"responseBody":"{\"error\":{\"message\":\"model 'no-such-model:1b' not found\",\"type\":\"not_found_error\",\"param\":null,\"code\":null}}\n","metadata":{"url":"http://127.0.0.1:11500/v1/chat/completions"}}}}

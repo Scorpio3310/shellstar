@@ -1,0 +1,44 @@
+{
+ "name": "opencode-tools",
+ "harness": "opencode",
+ "model": "qwen3-q8:0.6b",
+ "exit": 0,
+ "wall": 76.29,
+ "timedOut": false,
+ "sandbox": false,
+ "usageDelta": {
+  "requests": 2.0,
+  "prompt": 7213.0,
+  "completion": 601.0,
+  "cached": 2369.0,
+  "prefill": 48.047,
+  "generation": 55.439
+ },
+ "settleSeconds": 7.4,
+ "stdoutLines": 6,
+ "nonJSONLines": [
+  "Launching OpenCode with model qwen3-q8:0.6b...",
+  "Backup: /Users/tester/.config/opencode/opencode.1797289623.bak",
+  "Config written: /Users/tester/.config/opencode/opencode.json"
+ ],
+ "stderrTail": "",
+ "command": "/Users/tester/bench/omlx/omlx-cli launch opencode --model qwen3-q8:0.6b -- run --format json --auto -m omlx/qwen3-q8:0.6b First\\ run\\ \\`python3\\ -m\\ unittest\\`\\ with\\ your\\ shell\\ tool\\ to\\ see\\ the\\ failure.\\ Then\\ read\\ calc.py,\\ fix\\ the\\ bug\\ in\\ it\\ with\\ your\\ edit\\ tool,\\ and\\ run\\ \\`python3\\ -m\\ unittest\\`\\ again.\\ Work\\ on\\ your\\ own\\ until\\ the\\ task\\ is\\ done\\;\\ there\\ is\\ no\\ one\\ to\\ answer\\ questions.\\ When\\ you\\ are\\ done,\\ stop.",
+ "envSet": {
+  "OPENCODE_DISABLE_MODELS_FETCH": "1",
+  "OPENCODE_DISABLE_AUTOUPDATE": "1"
+ },
+ "setByOmlxCli": [
+  "writes ~/.config/opencode/opencode.json (provider omlx, model omlx/M), backup <name>.<unixtime>.bak"
+ ],
+ "argvAfterDashDash": [
+  "run",
+  "--format",
+  "json",
+  "--auto",
+  "-m",
+  "omlx/qwen3-q8:0.6b",
+  "First run `python3 -m unittest` with your shell tool to see the failure. Then read calc.py, fix the bug in it with your edit tool, and run `python3 -m unittest` again. Work on your own until the task is done; there is no one to answer questions. When you are done, stop."
+ ],
+ "stdin": "/dev/null",
+ "shell": "/bin/zsh -l -i -c 'exec \"$@\"' zsh <omlx-cli launch ...>"
+}

@@ -1,0 +1,44 @@
+{
+ "name": "opencode-fail",
+ "harness": "opencode",
+ "model": "no-such-model:1b",
+ "exit": 1,
+ "wall": 1.75,
+ "timedOut": false,
+ "sandbox": false,
+ "usageDelta": {
+  "requests": 0.0,
+  "prompt": 0.0,
+  "completion": 0.0,
+  "cached": 0.0,
+  "prefill": 0.0,
+  "generation": 0.0
+ },
+ "settleSeconds": 6.4,
+ "stdoutLines": 4,
+ "nonJSONLines": [
+  "Launching OpenCode with model no-such-model:1b...",
+  "Backup: /Users/tester/.config/opencode/opencode.1797289756.bak",
+  "Config written: /Users/tester/.config/opencode/opencode.json"
+ ],
+ "stderrTail": "",
+ "command": "/Users/tester/bench/omlx/omlx-cli launch opencode --model no-such-model:1b -- run --format json --auto -m omlx/no-such-model:1b Reply\\ with\\ OK.",
+ "envSet": {
+  "OPENCODE_DISABLE_MODELS_FETCH": "1",
+  "OPENCODE_DISABLE_AUTOUPDATE": "1"
+ },
+ "setByOmlxCli": [
+  "writes ~/.config/opencode/opencode.json (provider omlx, model omlx/M), backup <name>.<unixtime>.bak"
+ ],
+ "argvAfterDashDash": [
+  "run",
+  "--format",
+  "json",
+  "--auto",
+  "-m",
+  "omlx/no-such-model:1b",
+  "Reply with OK."
+ ],
+ "stdin": "/dev/null",
+ "shell": "/bin/zsh -l -i -c 'exec \"$@\"' zsh <omlx-cli launch ...>"
+}

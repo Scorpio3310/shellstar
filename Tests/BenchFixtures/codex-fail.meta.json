@@ -1,0 +1,38 @@
+{
+ "name": "codex-fail",
+ "harness": "codex",
+ "model": "no-such-model:1b",
+ "exit": 1,
+ "wall": 7.13,
+ "timedOut": false,
+ "sandbox": false,
+ "usageDelta": {
+  "requests": 0.0,
+  "prompt": 0.0,
+  "completion": 0.0,
+  "cached": 0.0,
+  "prefill": 0.0,
+  "generation": 0.0
+ },
+ "settleSeconds": 6.6,
+ "stdoutLines": 12,
+ "nonJSONLines": [
+  "Launching Codex with model no-such-model:1b...",
+  "Starting with no-such-model:1b; /model switches among 1 models"
+ ],
+ "stderrTail": "Reading additional input from stdin...\n",
+ "command": "/Users/tester/bench/omlx/omlx-cli launch codex --model no-such-model:1b -- exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox Reply\\ with\\ OK.",
+ "envSet": {},
+ "setByOmlxCli": [
+  "OMLX_API_KEY; -c model_provider=omlx ... -m M"
+ ],
+ "argvAfterDashDash": [
+  "exec",
+  "--json",
+  "--skip-git-repo-check",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "Reply with OK."
+ ],
+ "stdin": "/dev/null",
+ "shell": "/bin/zsh -l -i -c 'exec \"$@\"' zsh <omlx-cli launch ...>"
+}

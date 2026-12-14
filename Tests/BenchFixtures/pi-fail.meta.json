@@ -1,0 +1,41 @@
+{
+ "name": "pi-fail",
+ "harness": "pi",
+ "model": "no-such-model:1b",
+ "exit": 0,
+ "wall": 0.93,
+ "timedOut": false,
+ "sandbox": false,
+ "usageDelta": {
+  "requests": 0.0,
+  "prompt": 0.0,
+  "completion": 0.0,
+  "cached": 0.0,
+  "prefill": 0.0,
+  "generation": 0.0
+ },
+ "settleSeconds": 6.7,
+ "stdoutLines": 17,
+ "nonJSONLines": [
+  "Launching Pi with model no-such-model:1b...",
+  "Backup: /Users/tester/.pi/agent/models.1797289715.bak",
+  "Config written: /Users/tester/.pi/agent/models.json",
+  "Backup: /Users/tester/.pi/agent/settings.1797289715.bak",
+  "Config written: /Users/tester/.pi/agent/settings.json"
+ ],
+ "stderrTail": "",
+ "command": "/Users/tester/bench/omlx/omlx-cli launch pi --model no-such-model:1b -- --mode json --no-session --offline Reply\\ with\\ OK.",
+ "envSet": {},
+ "setByOmlxCli": [
+  "writes ~/.pi/agent/models.json and settings.json, backups; runs pi --model omlx/M"
+ ],
+ "argvAfterDashDash": [
+  "--mode",
+  "json",
+  "--no-session",
+  "--offline",
+  "Reply with OK."
+ ],
+ "stdin": "/dev/null",
+ "shell": "/bin/zsh -l -i -c 'exec \"$@\"' zsh <omlx-cli launch ...>"
+}

@@ -94,6 +94,12 @@ struct Services: Sendable {
     }
     /// Claude Code's settings files that send a chat in this folder elsewhere than oMLX. Names of variables only.
     var claudeSettings: @Sendable (_ project: String?) -> [ClaudeOverride] = { ClaudeSettings.scan(project: $0) }
+    /// Whether oMLX answers at all, for the watch over running chats. See `ChatWatch`.
+    var health: @Sendable () async -> Catalog.State = { await Catalog.health() }
+    /// How hard macOS is pressed for memory right now.
+    var pressure: @Sendable () -> MemoryPressure = { LoadReader.pressure() }
+    /// Whether the watch listens for macOS's word about memory. The checks hand in their own words instead.
+    var listens = true
 }
 
 /// A change to a model that this window asked for and has not seen the end of.
@@ -101,6 +107,25 @@ enum Transition {
     /// Finding out whether an unload would stop a reply.
     case checking
     case loading, unloading
+}
+
+/// Unload Other Models over a chat that stopped for want of memory, waiting for a yes or a no.
+struct UnloadOthers: Equatable {
+    let chat: OpenChat.ID
+    /// The loaded models the chat does not run on, in oMLX's order. These go.
+    let models: [String]
+    /// The chat's own models that are loaded. These stay.
+    let kept: [String]
+    /// Of those that go, the ones another running chat uses.
+    let shared: [String]
+    var title: String { models.count == 1 ? "Unload \(models[0])?" : "Unload \(models.count) other models?" }
+    var message: String {
+        let one = models.count == 1
+        var text = "\(Phrase.list(models)) \(one ? "leaves" : "leave") oMLX's memory, and a reply \(one ? "it is" : "one of them is") giving stops."
+        if !kept.isEmpty { text += " \(Phrase.list(kept)) \(kept.count == 1 ? "stays" : "stay") loaded for this chat." }
+        if !shared.isEmpty { text += " Another open chat uses \(Phrase.list(shared))." }
+        return text
+    }
 }
 
 /// An unload that would stop something, waiting for a yes or a no.
@@ -146,6 +171,9 @@ final class PickerState {
         self.services = services
         self.setup = setup
         load = LoadMonitor(sample: services.sample)
+        watch = ChatWatch(ask: services.health, level: services.pressure, listens: services.listens)
+        watch.tell = { [weak self] in await self?.tell($0) ?? false }
+        watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
         terminals.turnEnd = services.turnEnd
@@ -295,6 +323,12 @@ final class PickerState {
     private var removed: (Project, Int)?
     private(set) var transitions: [String: Transition] = [:]
     private(set) var unloadRequest: UnloadRequest?
+    /// Unload Other Models, until the person has said yes or no.
+    private(set) var unloadOthersRequest: UnloadOthers?
+    /// The chat that the model sheet's launch takes the place of: Resume with Another Model under a chat that stopped.
+    private var requestedReplacing: OpenChat.ID?
+    /// Keeps an eye on oMLX and on memory while chats run. See `ChatWatch`.
+    let watch: ChatWatch
     /// When each load in progress began or was first seen, for the estimate of what is left.
     private var loadStarts: [String: Date] = [:]
     private var changes: [String: Task<Void, Never>] = [:]
@@ -426,6 +460,7 @@ final class PickerState {
             }
         }
         watchLoad()
+        watchChats()
     }
     /// Starts and stops the readings of the Mac's load as `loadWanted` changes.
     func watchLoad() {
@@ -439,6 +474,54 @@ final class PickerState {
     var loadWanted: Bool {
         guard statusBar, attended, onScreen, statusItems.contains(where: \.load), let chat = terminals.shown else { return false }
         return !chat.over && chat.mode != .update
+    }
+    /// Starts and stops the watch over running chats as `watchWanted` changes.
+    func watchChats() {
+        let wanted = withObservationTracking { watchWanted } onChange: { [weak self] in
+            Task { @MainActor in self?.watchChats() }
+        }
+        watch.run(wanted)
+    }
+    /// A chat that runs a conversation needs oMLX and memory. An update run needs neither.
+    var watchWanted: Bool { terminals.chats.contains { !$0.over && $0.mode != .update } }
+    /// What the watch over running chats has to say, as a notification beside those about chats. Nothing while the
+    /// person looks at the window in the app in front, where the toolbar and the status bar say it already, and
+    /// nothing with notifications switched off.
+    private func tell(_ trouble: ChatWatch.Trouble) async -> Bool {
+        guard terminals.notifies, !terminals.effects.active() else { return false }
+        switch trouble {
+        case .server:
+            // Starting it is offered as the window offers it: when nothing answers, and oMLX's own tool is there.
+            let start = watch.found == .offline && !absent && !starting && services.present(omlxTool)
+            terminals.effects.notify(ChatNotice(id: trouble.id, project: "oMLX stopped responding", call: ChatCall(headline: serverWords(), stopped: true),
+                                                sound: true, action: start ? .startServer : nil))
+        case .memory:
+            // The models in memory are named as oMLX lists them now. The list of a window that was closed is old.
+            if (watch.heard.map { Date().timeIntervalSince($0.at) >= ChatWatch.every }) ?? true { await refresh() }
+            guard watch.running, terminals.notifies else { return false }
+            terminals.effects.notify(ChatNotice(id: trouble.id, project: "Memory is critical", call: ChatCall(headline: memoryWords(), stopped: true),
+                                                sound: true))
+        }
+        return true
+    }
+    /// The chats that need oMLX, as the watch sees them.
+    private var watched: [OpenChat] { terminals.chats.filter { !$0.over && $0.mode != .update } }
+    func serverWords() -> String {
+        let chats = watched
+        return chats.count == 1 ? "The chat in \(chats[0].name) gets no reply until it answers again."
+            : "\(chats.count) chats get no reply until it answers again."
+    }
+    func memoryWords() -> String {
+        let chats = watched
+        var used: [String] = []
+        for chat in chats { for id in own(chat) where catalog.model(id)?.loaded != false && !used.contains(id) { used.append(id) } }
+        let others = catalog.models.filter { $0.loaded && !used.contains($0.id) }.map(\.id)
+        let models = chats.map { catalog.model($0.model)?.id ?? $0.model }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        var text = chats.count == 1 ? "\(models.first ?? "") is loaded for your chat in \(chats[0].name)."
+            : "\(Phrase.list(models)) \(models.count == 1 ? "is" : "are") loaded for your \(chats.count) chats."
+        text += others.isEmpty ? " No other model is loaded: quitting apps you do not need frees memory."
+            : " Unloading \(Phrase.list(others)) frees memory."
+        return text
     }
     /// While oMLX starts or a model loads or unloads, the window follows closely.
     private var watching: Bool {
@@ -683,7 +766,13 @@ final class PickerState {
     }
     func apply(_ result: Catalog) {
         // A timeout says the server is there and busy, so what it last reported still stands.
-        if result.state == .timeout && [.ready, .loading].contains(catalog.state) { misses += 1; return }
+        if result.state == .timeout && [.ready, .loading].contains(catalog.state) {
+            misses += 1
+            // Until the window calls it not responding, the watch over running chats takes it as an answer.
+            watch.heard = (Date(), unresponsive ? .timeout : catalog.state)
+            return
+        }
+        watch.heard = (Date(), result.state)
         misses = 0
         if result.state == .ready {
             starting = false
@@ -714,6 +803,7 @@ final class PickerState {
         chatSearch = ""
         requestedMode = nil
         requestedChat = nil
+        requestedReplacing = nil
         pendingPath = nil
         cancelUnload()
         screen = next
@@ -1280,9 +1370,10 @@ final class PickerState {
     private func assign(_ model: Model) {
         guard !model.blocked, selected != nil else { notice = model.reason; return }
         // Taken now, so that a second Return while the first is being saved cannot launch twice.
-        let target = path, mode = requestedMode, chat = requestedChat, asked = touched
+        let target = path, mode = requestedMode, chat = requestedChat, replacing = requestedReplacing, asked = touched
         requestedMode = nil
         requestedChat = nil
+        requestedReplacing = nil
         enqueue { [self] in
             do {
                 try await save { try $0.assign(target, model: model.id) }
@@ -1291,9 +1382,9 @@ final class PickerState {
                 // only if that sheet is still the one on screen, not another opened since.
                 guard touched == asked else { return }
                 show(.projects)
-                if let mode, path == target { launch(mode, chat: chat) }
+                if let mode, path == target { launch(mode, chat: chat, replacing: terminals.chats.first { $0.id == replacing }) }
             } catch {
-                if touched == asked && screen == .models { requestedMode = mode; requestedChat = chat }
+                if touched == asked && screen == .models { requestedMode = mode; requestedChat = chat; requestedReplacing = replacing }
                 notice = explain(error, "Could not save this model.")
             }
         }
@@ -1322,6 +1413,7 @@ final class PickerState {
             show(.models)
             requestedMode = mode
             requestedChat = chat
+            requestedReplacing = replacing?.id
             // When a tier model blocks them all, the model list explains it and there is nothing to choose.
             notice = !catalog.issue.isEmpty ? ""
                 : gone ? "Saved model unavailable. Choose another to launch." : "Choose a model to launch this project."
@@ -1568,12 +1660,13 @@ final class PickerState {
 
     // MARK: Open chats
 
-    /// Starts a chat in the window, in the place of `replacing` when that chat has ended and is still open.
+    /// Starts a chat in the window, in the place of `replacing` when that chat is still open and has ended, or has
+    /// stopped and is to go on with another model. A program that still runs there is ended first.
     @discardableResult
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, replacing: OpenChat?) throws -> OpenChat {
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, setup: setup)
         notice = ""
-        if let replacing, replacing.over, terminals.chats.contains(where: { $0 === replacing }) {
+        if let replacing, replacing.over || replacing.trouble != nil, terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session)
             return replacing
@@ -1615,6 +1708,69 @@ final class PickerState {
         if let own { launch("resume", chat: own, replacing: chat) } else { launch("continue", replacing: chat) }
     }
     func restart(_ chat: OpenChat) { if adopt(chat) { launch("new", replacing: chat) } }
+
+    // MARK: After a chat stopped
+
+    /// Types the harness's command that compacts the conversation into the chat, and gives the chat the keyboard,
+    /// for the person to send it with Return.
+    func compact(_ chat: OpenChat) {
+        guard chat.compact() else { return }
+        if terminals.shown === chat { terminals.focus() }
+    }
+    /// Whether Resume with Another Model is offered: under a chat that ended by itself, or over one whose turn
+    /// stopped while its program runs, when the project's harness can go on with a conversation.
+    func resumesElsewhere(_ chat: OpenChat) -> Bool {
+        guard chat.mode != .update, !chat.dormant, !harness(in: chat.folder).continues.isEmpty else { return false }
+        return chat.running ? chat.trouble != nil : chat.stop != nil
+    }
+    /// Resume with Another Model: the model sheet, and with the model chosen there the chat's conversation goes on
+    /// in its place, as Resume does. A program that still runs in it ends then, not before.
+    func resumeElsewhere(_ chat: OpenChat) {
+        guard resumesElsewhere(chat) else { return }
+        let own = resumes(chat) ? chat.session : nil
+        guard adopt(chat) else { return }
+        show(.models)
+        guard screen == .models else { return }
+        requestedMode = own == nil ? "continue" : "resume"
+        requestedChat = own
+        requestedReplacing = chat.id
+    }
+    /// The models a chat runs on, by oMLX's names: the one it was started with, the one that gave its newest
+    /// reply, and for Claude Code the tier models oMLX sets for it.
+    func own(_ chat: OpenChat) -> [String] {
+        var names = [catalog.model(chat.model)?.id ?? chat.model]
+        if let reply = StatusItem.model(launched: chat.model, facts: chatFacts[chat.id], catalog: catalog) { names.append(reply.id) }
+        if chat.tool == Harness.standard { names += (catalog.source?.roles ?? []).map { catalog.model($0.1)?.id ?? $0.1 } }
+        return names.reduce(into: [String]()) { if !$1.isEmpty && !$0.contains($1) { $0.append($1) } }
+    }
+    /// The loaded models a chat does not run on, in oMLX's order: what Unload Other Models offers to unload.
+    func others(of chat: OpenChat) -> [String] {
+        let own = Set(own(chat))
+        return catalog.models.filter { $0.loaded && !own.contains($0.id) }.map(\.id)
+    }
+    /// Asks before the models a chat does not run on are unloaded, naming them.
+    func requestUnloadOthers(_ chat: OpenChat) {
+        let models = others(of: chat)
+        guard catalog.state == .ready, !models.isEmpty, terminals.chats.contains(where: { $0 === chat }) else { return }
+        let elsewhere = Set(terminals.chats.filter { $0 !== chat && !$0.over }.flatMap(own))
+        unloadOthersRequest = UnloadOthers(chat: chat.id, models: models,
+                                           kept: own(chat).filter { catalog.model($0)?.loaded == true },
+                                           shared: models.filter(elsewhere.contains))
+    }
+    /// The answer names its request, because the question may have been taken down a moment before it arrives.
+    func confirmUnloadOthers(_ answered: UnloadOthers? = nil) {
+        guard let request = answered ?? unloadOthersRequest else { return }
+        unloadOthersRequest = nil
+        // A model that has gone since, or that has other work now, is left alone.
+        let models = request.models.filter { transitions[$0] == nil && catalog.model($0)?.loaded == true }
+        guard !models.isEmpty else { return }
+        if loadingAny { notice = Self.loadFirst; return }
+        // oMLX takes one change at a time. All are marked at once, so that their buttons wait meanwhile.
+        for id in models { transitions[id] = .unloading }
+        let task = Task { for id in models { await carryOut(.unload, id) } }
+        for id in models { changes[id] = task }
+    }
+    func cancelUnloadOthers() { unloadOthersRequest = nil }
     /// A running chat is asked about first. One that has ended just goes.
     func requestClose(_ chat: OpenChat) {
         if chat.over { close(chat) } else { closeRequest = chat.id }

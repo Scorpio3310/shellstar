@@ -64,6 +64,28 @@ enum TurnError {
     private static let records = 64
     /// How long a reason may be: a line in a notification and in a row.
     static let limit = 120
+    /// The app's own words for the errors it knows. Anything else is the server's own line.
+    static let memoryAborted = "The Mac ran short of memory while the model read the prompt"
+    static let memoryExceeded = "The prompt is too long for this Mac's memory"
+    static let connection = "The connection to the model server failed"
+    static let timedOut = "The model server did not answer in time"
+
+    /// What a stop's reason says went wrong, for what is offered under it.
+    enum Cause: Equatable {
+        /// oMLX's memory guard refused the prompt: less memory in use, or a shorter conversation, can help.
+        case memory
+        /// The request got no answer: the server is not running, or the Mac slept.
+        case connection
+        /// Another error of the server, or one that did not say which.
+        case server
+    }
+    static func cause(of reason: String) -> Cause {
+        switch reason {
+        case memoryAborted, memoryExceeded: .memory
+        case connection: .connection
+        default: .server
+        }
+    }
 
     /// How the newest turn of a chat's conversation ended. A running chat's conversation is the one Claude Code lists
     /// for the chat's processes, else the one last known to run in it, `session`, in its folder.
@@ -151,16 +173,16 @@ enum TurnError {
         // also when the body was cut short and does not read as JSON.
         let all = (raw + " " + code).lowercased()
         if all.contains("prefill_memory_aborted") || all.contains("memory guard aborted") {
-            return "The Mac ran short of memory while the model read the prompt"
+            return memoryAborted
         }
         if all.contains("prefill_memory_exceeded") || all.contains("prefill memory guard") {
-            return "The prompt is too long for this Mac's memory"
+            return memoryExceeded
         }
         let line = TerminalText.plain(message.split(whereSeparator: \.isNewline).first.map(String.init) ?? "", limit: limit)
         // What Claude Code writes when the request got no answer at all: the server is not running, or the connection
         // went while the Mac slept.
-        if line.lowercased().hasPrefix("connection error") { return "The connection to the model server failed" }
-        if line.lowercased().hasPrefix("request timed out") { return "The model server did not answer in time" }
+        if line.lowercased().hasPrefix("connection error") { return connection }
+        if line.lowercased().hasPrefix("request timed out") { return timedOut }
         guard !line.isEmpty else {
             return status.map { $0 >= 500 ? "The model server had an error (\($0))" : "The model server refused the request (\($0))" }
         }

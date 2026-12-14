@@ -7,6 +7,8 @@ import UserNotifications
 final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// Someone clicked the notification about this chat.
     var open: (OpenChat.ID) -> Void = { _ in }
+    /// Someone chose a notification's button.
+    var act: (NoticeAction) -> Void = { _ in }
     private let center: UNUserNotificationCenter
     private var asked = false
     private nonisolated static let key = "chat"
@@ -20,6 +22,11 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
         center = .current()
         super.init()
         center.delegate = self
+        // A notification's buttons are a category's, registered with macOS before the first one is posted.
+        let start = NoticeAction.startServer
+        center.setNotificationCategories([UNNotificationCategory(
+            identifier: start.rawValue, actions: [UNNotificationAction(identifier: start.rawValue, title: start.title, options: [])],
+            intentIdentifiers: [], options: [])])
     }
 
     /// macOS asks the person once, the first time, and remembers the answer. The badge is asked for
@@ -37,6 +44,7 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.body = notice.body
         content.sound = notice.sound ? .default : nil
         content.userInfo = [ChatNotifier.key: notice.id.uuidString]
+        if let action = notice.action { content.categoryIdentifier = action.rawValue }
         center.add(UNNotificationRequest(identifier: notice.id.uuidString, content: content, trigger: nil))
     }
     func withdraw(_ id: OpenChat.ID) {
@@ -58,6 +66,10 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
+        if let action = NoticeAction(rawValue: response.actionIdentifier) {
+            await MainActor.run { self.act(action) }
+            return
+        }
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
               let text = response.notification.request.content.userInfo[ChatNotifier.key] as? String,
               let id = UUID(uuidString: text) else { return }

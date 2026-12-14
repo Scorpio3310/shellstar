@@ -28,6 +28,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var attention = false
     /// Why it asked for attention. Nil while it has no mark.
     var call: ChatCall?
+    /// Why its program's last turn stopped, while the program still runs and has not gone on since. Unlike the mark,
+    /// this stays when the chat is looked at: the bar over its terminal offers what can help.
+    private(set) var trouble: ChatCall?
     /// The conversation takes most of its model's context window, as the line under the chat last read it.
     var crowded = false
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
@@ -114,13 +117,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, tool: String = Harness.standard, mode: ChatMode = .new, phase: Phase, title: String = "",
-                      attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil) -> OpenChat {
+                      attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil) -> OpenChat {
         let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, tool: tool, font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
         chat.title = TerminalText.plain(title)
         chat.attention = attention
         chat.call = call
         chat.activity = activity
+        chat.trouble = trouble
         return chat
     }
 
@@ -265,6 +269,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         failure = ""
         attention = false
         call = nil
+        trouble = nil
         crowded = false
         activity = nil
         phase = .starting
@@ -312,6 +317,19 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         view.pasteText(text)
         return true
     }
+    /// Whether Compact can be offered: the program still runs after a turn that stopped, and the launcher knows
+    /// its command for certain.
+    var compacts: Bool { running && trouble != nil && !harness.compact.isEmpty }
+    /// Types the harness's own command that shortens the conversation, as if from the keyboard, for the person to
+    /// send with Return. The bar over the terminal goes: what it offered has been taken up.
+    func compact() -> Bool {
+        guard compacts else { return false }
+        view.send(txt: harness.compact)
+        trouble = nil
+        return true
+    }
+    /// The person put the bar over the terminal away.
+    func dismissTrouble() { trouble = nil }
     /// Shift+Return for a program that has not asked the terminal to report the Shift key.
     func intercept(_ event: NSEvent) -> Bool {
         guard running, TerminalKeys.lineFeed(keyCode: event.keyCode, modifiers: event.modifierFlags,
@@ -326,6 +344,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// reported something since, or the run is over.
     func conclude(_ call: ChatCall, after count: Int) {
         guard running, count == reports else { return }
+        trouble = call.stopped ? call.said(of: harness.name) : nil
         signal(call)
     }
 
@@ -346,6 +365,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // A program that was killed has put nothing back, and the terminal stays to be read.
         view.feed(text: TerminalReset.sequence(alternate: view.terminalInputStateSnapshot()?.isAlternateBuffer ?? false))
         activity = nil
+        trouble = nil
         phase = .ended(exitCode)
         ended(self)
     }
@@ -373,6 +393,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let before = activity
         activity = next
         reports &+= 1
+        // A program that is at work again, or asks something, has got past the stop.
+        if case .working = next { trouble = nil }
+        if case .waiting = next { trouble = nil }
         switch next {
         case .waiting(let call): signal(call)
         // A turn that the model's server refused ends as any other does. Whether it did is in the transcript.

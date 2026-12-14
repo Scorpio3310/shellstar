@@ -68,6 +68,7 @@ struct PickerView: View {
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .modifier(CloseConfirmation(state: state))
+        .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }

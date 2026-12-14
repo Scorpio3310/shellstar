@@ -1,17 +1,26 @@
 import AppKit
 import SwiftTerm
 
-/// What a notification about a waiting chat says.
+/// What a notification about a waiting chat says, or about oMLX and memory while chats run (see `ChatWatch`).
 struct ChatNotice: Equatable, Sendable {
     let id: OpenChat.ID
-    /// The project's name: the notification's title.
+    /// The notification's title: the project's name, or what happened when the notice is the watch's.
     let project: String
     let call: ChatCall
     /// Whether it arrives with a sound. A bell does not, and neither does a second word from a chat that waits already.
     let sound: Bool
+    /// What it offers besides bringing the window: only the watch's notice that oMLX stopped has anything.
+    var action: NoticeAction? = nil
     /// The line under the title, when the program's own words fill the body.
     var subtitle: String { call.text.isEmpty ? "" : call.headline }
     var body: String { call.line }
+}
+
+/// A button on a notification, by its name for macOS.
+enum NoticeAction: String, Sendable {
+    /// Starts oMLX, as Start oMLX in the window does.
+    case startServer = "start-omlx"
+    var title: String { "Start oMLX" }
 }
 
 /// What open chats do outside the window. It is handed in, so that the checks neither beep, nor

@@ -100,6 +100,11 @@ struct ChatEndBar: View {
                 Button(state.title(.newChat)) { state.restart(chat) }
                     .help("Start a new chat in \(chat.name), here")
             }
+            // A chat that stopped by itself may have stopped for its model: too large for memory, or failing.
+            if state.resumesElsewhere(chat) {
+                Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
+                    .help("Choose a model, then go on with this conversation, here")
+            }
             // What starts is the project's harness as it is set now, which may be another than the one that ended.
             if chat.mode != .update, !state.harness(in: chat.folder).continues.isEmpty {
                 Button(chat.dormant ? "Continue" : "Resume") { state.resume(in: chat) }
@@ -141,6 +146,10 @@ struct ChatDetail: View {
         return VStack(spacing: 0) {
             if let found = state.startWarnings[chat.id], let first = found.first {
                 ClaudeOverrideBar(state: state, chat: chat, item: first, more: found.count - 1)
+                Divider()
+            }
+            if chat.running, let trouble = chat.trouble {
+                ChatStopBar(state: state, chat: chat, trouble: trouble)
                 Divider()
             }
             if let standIn { standIn } else {
@@ -187,6 +196,106 @@ struct ClaudeOverrideBar: View {
         }
         .font(.callout)
         .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+}
+
+/// Over a chat whose turn stopped in an error while its program goes on: why, and what can help. Compacting makes the
+/// conversation smaller, other models' memory can be freed, and the conversation can go on with another model. The bar
+/// goes when the program is at work again, when one of these is taken up, or when it is put away.
+struct ChatStopBar: View {
+    let state: PickerState
+    let chat: OpenChat
+    let trouble: ChatCall
+
+    var body: some View {
+        let cause = TurnError.cause(of: trouble.text)
+        let others = cause == .memory && state.catalog.state == .ready ? state.others(of: chat) : []
+        // One row where the reason and the buttons fit beside each other, else the buttons go under the reason.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                mark
+                words(cause, freeing: !others.isEmpty)
+                Spacer(minLength: 8)
+                actions(cause, others: others)
+                dismiss
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(alignment: .top, spacing: 10) {
+                    mark
+                    words(cause, freeing: !others.isEmpty)
+                    Spacer(minLength: 8)
+                    dismiss
+                }
+                actions(cause, others: others)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
+    private var mark: some View {
+        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+    }
+    private func words(_ cause: TurnError.Cause, freeing: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(trouble.line).lineLimit(2)
+            Text(Self.advice(cause, compacting: chat.compacts, freeing: freeing)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(trouble.headline + ": " + trouble.line)
+    }
+    private func actions(_ cause: TurnError.Cause, others: [String]) -> some View {
+        // A lost connection is the server's, not the conversation's or the model's: only oMLX coming back helps.
+        let helps = cause != .connection
+        return HStack(spacing: 8) {
+            if helps && chat.compacts {
+                Button("Compact") { state.compact(chat) }
+                    .help("Types \(chat.harness.compact) into the chat, which has \(chat.harness.name) summarize the conversation so far. Press Return to send it.")
+            }
+            if !others.isEmpty {
+                Button("Unload Other Models…") { state.requestUnloadOthers(chat) }
+                    .help("Unloads \(Phrase.list(others)) to free memory. This chat's model stays loaded.")
+            }
+            if helps && state.resumesElsewhere(chat) {
+                Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
+                    .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
+            }
+        }
+        .fixedSize()
+    }
+    private var dismiss: some View {
+        Button("Dismiss", systemImage: "xmark") { chat.dismissTrouble() }
+            .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+            .help("Hide this for this chat")
+    }
+
+    /// What can help, in a line under the reason: what the buttons beside it do.
+    static func advice(_ cause: TurnError.Cause, compacting: Bool, freeing: Bool) -> String {
+        let compact = compacting ? "compact the conversation, " : ""
+        switch cause {
+        case .memory:
+            return freeing ? "Unload other models to free memory, \(compact)or go on with a smaller model."
+                : (compact.isEmpty ? "Go on" : "Compact the conversation, or go on") + " with a model that needs less memory."
+        case .connection: return "oMLX did not answer. Send the prompt again once it runs."
+        case .server: return "Send the prompt again, \(compact)or go on with another model."
+        }
+    }
+}
+
+/// Asks before Unload Other Models unloads anything, naming what goes and what stays.
+struct UnloadOthersConfirmation: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert(state.unloadOthersRequest?.title ?? "Unload other models?", isPresented: Binding(
+            get: { state.unloadOthersRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.cancelUnloadOthers() } }), presenting: state.unloadOthersRequest) { request in
+            // The button hands back the request it was shown for, as the question before one unload does.
+            Button("Unload", role: .destructive) { state.confirmUnloadOthers(request) }
+            Button("Cancel", role: .cancel) { state.cancelUnloadOthers() }
+        } message: { request in
+            Text(request.message)
+        }
     }
 }
 

@@ -1,0 +1,178 @@
+import Foundation
+
+/// Keeps an eye on oMLX and on the Mac's memory while chats run in the window, also while the window is closed and
+/// the app waits in the menu bar. A chat whose server has gone, or a Mac that has run out of memory, says nothing by
+/// itself until the next prompt fails. This tells the person before they write one.
+///
+/// It runs only while a chat runs. Once a round it asks oMLX's `/health`, unless the window has had an answer of its
+/// own in that time, which it takes instead: an open window does not double the requests. Memory is not polled at
+/// all: macOS says when its pressure changes.
+@MainActor
+final class ChatWatch {
+    /// What the watch tells the person about. Each has a notification of its own, under a name that never changes,
+    /// so that a second word takes the place of the first and the word can be taken back.
+    enum Trouble: CaseIterable, Sendable {
+        /// oMLX did not answer two rounds in a row.
+        case server
+        /// macOS says that memory is critical.
+        case memory
+
+        var id: UUID {
+            switch self {
+            case .server: UUID(uuidString: "5E11E57A-0000-4000-8000-000000000001")!
+            case .memory: UUID(uuidString: "5E11E57A-0000-4000-8000-000000000002")!
+            }
+        }
+    }
+
+    /// A round. Long enough that a request a minute or two costs nothing, short enough that a server that has
+    /// gone is told within a minute.
+    static let every: TimeInterval = 30
+    /// A third of a round, so that macOS can wake the app together with others.
+    static let leeway: TimeInterval = 10
+    /// Rounds in a row without an answer before the person is told. One may be a server that is busy for a moment.
+    static let patience = 2
+
+    /// A request of the watch's own: whether oMLX answers. See `Catalog.health`.
+    private let ask: @Sendable () async -> Catalog.State
+    /// How hard macOS is pressed for memory right now.
+    private let level: @Sendable () -> MemoryPressure
+    /// Whether macOS's own word about memory is listened for. The checks hand in their events themselves.
+    private let listens: Bool
+
+    /// The window's newest answer from oMLX: when it came, and what it said. The window sets it with every answer.
+    var heard: (at: Date, state: Catalog.State)?
+    /// Tells the person. False when nothing was said, because nobody is to be told just now: the next round
+    /// tries again, as long as the trouble lasts.
+    var tell: @MainActor (Trouble) async -> Bool = { _ in false }
+    /// Takes back what was said about a trouble that is over.
+    var untell: @MainActor (Trouble) -> Void = { _ in }
+
+    private var timer: Timer?
+    private var source: DispatchSourceMemoryPressure?
+    private var checking = false
+    /// Rounds in a row in which oMLX did not answer.
+    private(set) var misses = 0
+    /// What the last round found oMLX to be. Nil before the first.
+    private(set) var found: Catalog.State?
+    /// How hard macOS was pressed for memory at its last word.
+    private(set) var pressure = MemoryPressure.normal
+    /// What the person has been told about, and still holds. Each is told once, until it is over.
+    private(set) var told: Set<Trouble> = []
+    /// Requests the watch sent itself, for the checks.
+    private(set) var requests = 0
+    var running: Bool { timer != nil }
+
+    init(ask: @escaping @Sendable () async -> Catalog.State, level: @escaping @Sendable () -> MemoryPressure, listens: Bool) {
+        self.ask = ask
+        self.level = level
+        self.listens = listens
+    }
+
+    /// Starts or stops the watch: it runs while a chat does.
+    func run(_ wanted: Bool) {
+        if wanted, timer == nil {
+            let timer = Timer(timeInterval: Self.every, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    Task { await self.round() }
+                }
+            }
+            timer.tolerance = Self.leeway
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+            if listens { listen() }
+            // A Mac that is short of memory already says so only at its next change. It is asked once now.
+            let now = level()
+            Task { await felt(now) }
+        } else if !wanted, timer != nil {
+            timer?.invalidate()
+            timer = nil
+            source?.cancel()
+            source = nil
+            misses = 0
+            found = nil
+            pressure = .normal
+            // What was said was about chats that ran. With none left it no longer holds.
+            for trouble in Trouble.allCases where told.contains(trouble) { untell(trouble) }
+            told = []
+        }
+    }
+    private func listen() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+        // The event says which level macOS has reached. The kernel's own figure says the same, and is what the
+        // status bar shows, so it is read here too.
+        let level = level
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let now = level()
+                Task { await self.felt(now) }
+            }
+        }
+        source.resume()
+        self.source = source
+    }
+
+    /// macOS says how hard it is pressed for memory. Critical while a chat runs is told once, until it is normal again.
+    func felt(_ level: MemoryPressure) async {
+        guard running else { return }
+        pressure = level
+        switch level {
+        case .critical: await report(.memory)
+        case .normal: clear(.memory)
+        // Short of critical, macOS still makes room by itself.
+        case .warning: break
+        }
+    }
+
+    /// One round: whether oMLX answers, from the window's answer when it is fresh, else from a request of its own.
+    func round(now: Date = Date()) async {
+        guard running, !checking else { return }
+        checking = true
+        defer { checking = false }
+        let state: Catalog.State
+        if let heard, now.timeIntervalSince(heard.at) < Self.every {
+            state = heard.state
+        } else {
+            requests += 1
+            state = await ask()
+        }
+        // The last chat may have ended while oMLX was asked.
+        guard running else { return }
+        found = state
+        if Catalog.answered(state) {
+            misses = 0
+            clear(.server)
+        } else {
+            misses += 1
+            if misses >= Self.patience { await report(.server) }
+        }
+        // Memory that stays critical is told once there is somebody to tell.
+        if pressure == .critical { await report(.memory) }
+    }
+
+    private func report(_ trouble: Trouble) async {
+        guard !told.contains(trouble) else { return }
+        // Marked before the word goes out, so that a round in the meantime does not say it twice.
+        told.insert(trouble)
+        if await !tell(trouble) {
+            told.remove(trouble)
+        } else if !told.contains(trouble) {
+            // It was over before the word was out.
+            untell(trouble)
+        }
+    }
+    private func clear(_ trouble: Trouble) {
+        guard told.remove(trouble) != nil else { return }
+        untell(trouble)
+    }
+}
+
+/// Names in a sentence: "a", "a and b", "a, b and c".
+enum Phrase {
+    static func list(_ names: [String]) -> String {
+        guard let last = names.last else { return "" }
+        return names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " and " + last
+    }
+}

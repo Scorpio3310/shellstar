@@ -28,6 +28,10 @@ struct Harness: Identifiable, Equatable, Sendable {
     var update: [String] = []
     /// Its package in the npm registry, which says what the newest version is. Empty when it is not there.
     var package = ""
+    /// What is typed in it to have it shorten its conversation into a summary and go on from there, freeing
+    /// context. Empty when the launcher does not know it for certain: a command it does not have would be
+    /// sent to the model as a prompt.
+    var compact = ""
 
     /// The one the launcher began with, and what a project uses until another is chosen for it.
     static let standard = "claude"
@@ -37,12 +41,16 @@ struct Harness: Identifiable, Equatable, Sendable {
     static let known: [Harness] = [
         Harness(id: "claude", name: "Claude Code", continues: ["--continue"], resumes: ["--resume"], opens: ["--resume"],
                 minimum: Catalog.minimum, install: "npm install -g @anthropic-ai/claude-code",
-                update: ["claude", "update"], package: "@anthropic-ai/claude-code"),
+                update: ["claude", "update"], package: "@anthropic-ai/claude-code", compact: "/compact"),
+        // Its /compact is `SlashCommand::Compact` in codex-rs/tui/src/slash_command.rs: "summarize conversation to
+        // prevent hitting the context limit".
         Harness(id: "codex", name: "Codex", continues: ["resume", "--last"], resumes: ["resume"], opens: ["resume"],
-                install: "npm install -g @openai/codex", update: ["codex", "update"], package: "@openai/codex"),
-        // It has no list to open from the command line. One conversation is opened by its id.
+                install: "npm install -g @openai/codex", update: ["codex", "update"], package: "@openai/codex", compact: "/compact"),
+        // It has no list to open from the command line. One conversation is opened by its id. Its /compact is the slash
+        // name of the command `session.compact`, "Compact session", in packages/tui/src/routes/session/index.tsx.
         Harness(id: "opencode", name: "OpenCode", continues: ["--continue"], opens: ["--session"],
-                install: "curl -fsSL https://opencode.ai/install | bash", update: ["opencode", "upgrade"], package: "opencode-ai"),
+                install: "curl -fsSL https://opencode.ai/install | bash", update: ["opencode", "upgrade"], package: "opencode-ai",
+                compact: "/compact"),
         Harness(id: "openclaw", name: "OpenClaw", install: "npm install -g openclaw",
                 update: ["openclaw", "update"], package: "openclaw"),
         // Its --resume takes a session's id or title and shows no list. The list is `hermes sessions`,

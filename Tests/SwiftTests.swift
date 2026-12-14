@@ -184,7 +184,9 @@ struct Tests {
         // A Mac that says nothing of its load. The checks that need some hand it in.
         sample: { LoadSample() },
         // No transcript and no settings file of Claude Code's is read unless a check hands in its own.
-        turnEnd: { _, _, _ in .replied }, claudeSettings: { _ in [] })
+        turnEnd: { _, _, _ in .replied }, claudeSettings: { _ in [] },
+        // The watch over running chats finds oMLX answering and the Mac's memory fine, and does not listen to macOS.
+        health: { .ready }, pressure: { .normal }, listens: false)
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -1293,6 +1295,7 @@ struct Tests {
         try await application(temp, catalog: result)
         try await stops(temp)
         try await claudeSettings(temp)
+        try await watching(temp)
         try await terminal(temp)
         try await settingsWindow(temp)
         try await browser(temp)
@@ -4821,6 +4824,58 @@ extension Tests {
         check(await until { other.activity == .idle } && !other.attention, "It is idle and clear again")
         terminals.turnEnd = watching.turnEnd
 
+        // MARK: What helps a chat whose turn stopped
+
+        let recovering = try project("Recovering", console)
+        let sick = try open(recovering)
+        check(await until { screen(sick).contains("READY") }, "A chat whose turns will stop")
+        picker.show(shownChat)
+        terminals.turnEnd = { _, folder, _ in folder == recovering.path ? .failed(TurnError.memoryExceeded) : .unknown }
+        /// A turn that oMLX's memory guard refuses.
+        func stall() async -> Bool {
+            guard await report(sick, "s-work", .working) else { return false }
+            sick.view.send(txt: "s-done\n")
+            return await until { sick.trouble != nil }
+        }
+        check(sick.trouble == nil && !sick.compacts && !picker.resumesElsewhere(sick), "A chat that runs well offers nothing of the sort")
+        check(await stall() && sick.trouble == ChatCall.stopped(TurnError.memoryExceeded) && sick.running && sick.compacts && sick.attention
+              && picker.resumesElsewhere(sick),
+              "A turn that oMLX's memory guard refused leaves the program running, and the bar over its terminal offers Compact and another model")
+        picker.show(sick)
+        check(!sick.attention && sick.trouble != nil, "Looking at the chat clears its mark. The bar stays until it has helped")
+        _ = terminals.takeFocusRequest()
+        picker.compact(sick)
+        check(sick.trouble == nil && !sick.compacts && terminals.takeFocusRequest() && !sick.compact(),
+              "Compact puts the bar away and gives the chat the keyboard. A second one types nothing")
+        sick.view.send(txt: "\n")
+        check(await until { screen(sick).contains("did:/compact") }, "It typed /compact into the program's input, for Return to send")
+        check(await stall(), "The next turn stops as well")
+        check(await report(sick, "s-work", .working) && sick.trouble == nil, "A program that is at work again by itself has got past the stop, and the bar goes")
+        check(await stall(), "And another")
+        sick.dismissTrouble()
+        check(sick.trouble == nil && sick.running && !sick.compacts, "Put away, the bar goes and the chat runs on")
+        check(await stall(), "Once more")
+        let sickLeader = number(recovering, "pid")
+        picker.resumeElsewhere(sick)
+        check(picker.screen == .models && picker.pendingLaunch && picker.path == recovering.path && sick.running && sick.trouble != nil,
+              "Resume with Another Model opens the model sheet for the chat's project, and the chat runs on meanwhile")
+        picker.pickModel(medium)
+        await picker.settled()
+        check(terminals.chats.count(where: { $0 === sick }) == 1 && sick.model == medium && sick.mode == .continue && sick.trouble == nil
+              && terminals.shown === sick && picker.saved[recovering.path] == medium,
+              "The model chosen there is saved for the project, and the conversation goes on with it in the chat's own row")
+        check(await until { sick.running && screen(sick).contains("READY") && number(recovering, "pid") != sickLeader } && gone(sickLeader),
+              "The program that ran in it has ended, and a new one runs")
+        let goneOn = (try? Data(contentsOf: recovering.appendingPathComponent("args"))).map { String(decoding: $0, as: UTF8.self) }
+        check(goneOn == ["--native", "continue", recovering.path, medium, "claude"].map { $0 + "\0" }.joined(),
+              "It goes on with the folder's newest conversation, as Resume does when the chat's own is not known")
+        picker.requestClose(sick)
+        picker.confirmClose()
+        terminals.turnEnd = watching.turnEnd
+        picker.choose(first.path)
+        await picker.settled()
+        picker.show(shownChat)
+
         // A program that quits with an error, or that something kills, while nobody looks.
         let failing = try project("Failing", console), struck = try project("Struck", console)
         let stopping = try open(failing), striking = try open(struck)
@@ -6054,7 +6109,8 @@ extension Tests {
                                      call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm test"))
         // A turn that oMLX refused, while nobody looked.
         let stopped = OpenChat.still(folder: folders[1], model: medium, phase: .running, title: "Summarise the logs", attention: true,
-                                     call: .stopped("The prompt is too long for this Mac's memory"))
+                                     call: .stopped("The prompt is too long for this Mac's memory"),
+                                     trouble: .stopped("The prompt is too long for this Mac's memory"))
         let failed = OpenChat.still(folder: folders[2], model: large, mode: .resume, phase: .ended(1))
         let done = OpenChat.still(folder: folders[0], model: large, phase: .ended(0), title: "Explain the build script")
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
@@ -6096,8 +6152,14 @@ extension Tests {
         try render(window, "OpenChat-Full-" + suffix)
         state.chatFacts[running.id] = ChatFacts(model: large, effort: "high", tokens: 38 * 1024)
         running.crowded = false
+        // The chat whose turn oMLX refused, looked at: the bar over its terminal offers what can help.
+        state.show(stopped)
+        check(stopped.trouble != nil && stopped.compacts && state.resumesElsewhere(stopped) && state.others(of: stopped) == [large],
+              "Over a chat whose turn stopped for want of memory: Compact, Unload Other Models and Resume with Another Model · " + suffix)
+        try render(window, "OpenChat-Stopped-" + suffix)
         state.show(failed)
-        check(failed.outcome == "Claude Code quit with an error (code 1)" && done.outcome == "Chat ended", "What the bar under an ended chat says · " + suffix)
+        check(failed.outcome == "Claude Code quit with an error (code 1)" && done.outcome == "Chat ended" && state.resumesElsewhere(failed)
+              && !state.resumesElsewhere(done), "What the bar under an ended chat says, and that one which stopped by itself can go on with another model · " + suffix)
         try render(window, "OpenChat-Ended-" + suffix)
         state.show(kept)
         check(kept.outcome == "Open when Shellstar last quit" && state.resumes(kept), "What the bar under a chat from the last run says · " + suffix)
@@ -6334,5 +6396,241 @@ extension Tests {
         window.reload()
         try await Task.sleep(for: .milliseconds(100))
         check(asked.get().count == reads, "And its folder's settings are not read")
+    }
+}
+
+// MARK: - The watch over running chats, and what helps a chat that stopped
+//
+// A stand-in for oMLX answers or does not, and the words of macOS about memory are handed in. No request reaches a
+// real server, and the watch does not listen to this Mac's memory.
+
+extension Tests {
+    static func watching(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("watch"), site = root.appendingPathComponent("site")
+        try fm.createDirectory(at: site, withIntermediateDirectories: true)
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let server = FakeServer(result)
+        let health = Shared(Catalog.State.ready), asked = Shared(0), level = Shared(MemoryPressure.normal), fetched = Shared(0)
+        var services = server.services(inert)
+        services.health = { asked.update { $0 += 1 }; return health.get() }
+        services.pressure = { level.get() }
+        let window = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in }, chats: { _ in [] },
+                                 fetch: { _ in fetched.update { $0 += 1 }; return server.fetch() }, services: services)
+        window.catalog = result
+        var notices: [ChatNotice] = [], withdrawn: [UUID] = []
+        let looking = Shared(false)
+        window.terminals.effects = ChatEffects(active: { looking.get() }, bounce: {}, badge: { _ in }, bell: { _ in },
+                                               notify: { notices.append($0) }, withdraw: { withdrawn.append($0) })
+        let watch = window.watch, offline = ChatWatch.Trouble.server.id, memory = ChatWatch.Trouble.memory.id
+
+        // MARK: While chats run, and only then
+
+        window.watchChats()
+        check(!watch.running && !window.watchWanted, "With no chat open nothing is watched")
+        let ended = OpenChat.still(folder: site.path, model: large, phase: .ended(0))
+        let updating = OpenChat.still(folder: site.path, model: "", mode: .update, phase: .running)
+        window.terminals.add(ended)
+        window.terminals.add(updating)
+        try await Task.sleep(for: .milliseconds(50))
+        check(!watch.running && !window.watchWanted, "Nor while the only chats have ended or run a harness's update, which need no model")
+        let chat = OpenChat.still(folder: site.path, model: large, phase: .running)
+        window.terminals.add(chat)
+        check(await until { watch.running } && asked.get() == 0 && notices.isEmpty, "A chat that runs starts the watch, which asks nothing at once")
+
+        // MARK: oMLX that stops answering
+
+        await watch.round()
+        check(asked.get() == 1 && watch.requests == 1 && watch.misses == 0 && watch.found == .ready && notices.isEmpty,
+              "A round asks oMLX once whether it answers")
+        health.set(.offline)
+        await watch.round()
+        check(asked.get() == 2 && watch.misses == 1 && notices.isEmpty, "One round without an answer tells nobody: a server can be busy for a moment")
+        await watch.round()
+        check(notices.count == 1 && notices[0].id == offline && notices[0].project == "oMLX stopped responding"
+              && notices[0].body == "The chat in site gets no reply until it answers again." && notices[0].subtitle.isEmpty
+              && notices[0].sound && notices[0].action == .startServer && notices[0].action?.title == "Start oMLX",
+              "The second in a row tells the person, with a sound, and offers to start oMLX, whose tool is there")
+        await watch.round()
+        await watch.round()
+        check(notices.count == 1 && watch.misses == 4, "Once told, more rounds without an answer say nothing new")
+        health.set(.ready)
+        await watch.round()
+        check(notices.count == 1 && withdrawn == [offline] && watch.misses == 0, "Once oMLX answers again its notification goes, and nothing is said about that")
+        health.set(.timeout)
+        await watch.round()
+        await watch.round()
+        check(notices.count == 2 && notices[1].id == offline && notices[1].action == nil,
+              "A server that is there and does not answer in time is told as well. Starting it is offered only when nothing listens")
+        health.set(.ready)
+        await watch.round()
+        check(withdrawn == [offline, offline], "And taken back once it answers")
+
+        // The window's own answers, while it asks oMLX itself.
+        let before = asked.get()
+        window.apply(result)
+        await watch.round()
+        check(asked.get() == before && watch.found == .ready, "While the window has an answer of the round, the watch takes it and asks nothing")
+        window.apply(Catalog(state: .timeout))
+        await watch.round()
+        check(asked.get() == before && watch.misses == 0 && window.catalog.state == .ready,
+              "A timeout that the window takes for a busy server is an answer for the watch too")
+        window.apply(Catalog(state: .offline))
+        await watch.round()
+        window.apply(Catalog(state: .offline))
+        await watch.round()
+        check(asked.get() == before && notices.count == 3 && notices[2].id == offline, "Two rounds in which the window heard nothing tell the person, without a request of the watch's own")
+        window.apply(result)
+        await watch.round(now: Date().addingTimeInterval(ChatWatch.every + 1))
+        check(asked.get() == before + 1 && withdrawn.count == 3, "An answer older than a round is not taken: the watch asks for itself")
+
+        // Nobody to tell: the person looks at the window, or has switched notifications off. The window's answers are
+        // left out of it: as if it asked nothing meanwhile.
+        watch.heard = nil
+        health.set(.offline)
+        looking.set(true)
+        await watch.round()
+        await watch.round()
+        check(notices.count == 3 && watch.misses == 2 && watch.told.isEmpty, "Nothing is notified while the person looks at the window, which says so itself")
+        looking.set(false)
+        await watch.round()
+        check(notices.count == 4 && watch.told == [.server], "Once they look away the next round tells them")
+        health.set(.ready)
+        await watch.round()
+        window.setNotifications(false)
+        await window.settled()
+        health.set(.offline)
+        for _ in 0 ..< 3 { await watch.round() }
+        check(notices.count == 4 && watch.told.isEmpty, "With notifications switched off nothing is notified")
+        window.setNotifications(true)
+        await window.settled()
+        health.set(.ready)
+        await watch.round()
+
+        // MARK: Memory
+
+        let stillAsked = fetched.get()
+        await watch.felt(.warning)
+        check(notices.count == 4 && watch.pressure == .warning, "High memory pressure is the Mac's own business: macOS still makes room")
+        // As if the window had been closed a while: its list of models is old.
+        watch.heard = nil
+        await watch.felt(.critical)
+        check(notices.count == 5 && notices[4].id == memory && notices[4].project == "Memory is critical"
+              && notices[4].body == "\(large) is loaded for your chat in site. Unloading \(medium) frees memory." && fetched.get() == stillAsked + 1,
+              "Critical pressure tells the person which model is loaded for the chat, and which other one to unload, as oMLX lists them now")
+        await watch.felt(.critical)
+        await watch.round()
+        check(notices.count == 5, "It is told once for as long as it lasts")
+        await watch.felt(.normal)
+        check(withdrawn.last == memory && watch.told.isEmpty, "Back to normal, the notification goes")
+        looking.set(true)
+        await watch.felt(.critical)
+        check(notices.count == 5, "Critical while the person looks at the window is not notified")
+        looking.set(false)
+        await watch.round()
+        check(notices.count == 6 && notices[5].id == memory, "If it lasts, the next round tells them once they look away")
+        let other = OpenChat.still(folder: root.path, model: medium, tool: "codex", phase: .running)
+        window.terminals.add(other)
+        check(window.memoryWords() == "\(large) and \(medium) are loaded for your 2 chats. No other model is loaded: quitting apps you do not need frees memory."
+              && window.serverWords() == "2 chats get no reply until it answers again.",
+              "With two chats on the two loaded models, there is nothing to unload: what else frees memory is said")
+
+        // MARK: When the last chat goes
+
+        window.terminals.close(other)
+        window.terminals.close(chat)
+        check(await until { !watch.running } && withdrawn.last == memory && watch.told.isEmpty && watch.misses == 0,
+              "With no chat running the watch stops, and what it said goes with it")
+        let quiet = asked.get()
+        await watch.round()
+        await watch.felt(.critical)
+        check(asked.get() == quiet && notices.count == 6, "A watch that has stopped asks and tells nothing")
+        level.set(.critical)
+        let again = OpenChat.still(folder: site.path, model: large, phase: .running)
+        window.terminals.add(again)
+        check(await until { notices.count == 7 } && notices[6].id == memory, "A Mac that is short of memory already when a chat starts is told at once")
+        window.terminals.close(again)
+        level.set(.normal)
+        check(await until { !watch.running }, "And the watch stops again")
+        // macOS's own word about memory, listened for while a watch runs and let go of after. No event is sent.
+        let listening = ChatWatch(ask: { .ready }, level: { .normal }, listens: true)
+        listening.run(true)
+        check(listening.running, "A watch that listens to macOS starts")
+        listening.run(false)
+        check(!listening.running, "And stops")
+        check(ChatWatch.every >= 30 && ChatWatch.every <= 60 && ChatWatch.leeway > 0 && ChatWatch.patience == 2
+              && Catalog.answered(.ready) && Catalog.answered(.auth) && Catalog.answered(.loading) && !Catalog.answered(.offline) && !Catalog.answered(.timeout),
+              "A round is half a minute to a minute, macOS may move it, and only silence counts against oMLX")
+        check(await Catalog.health() == .offline, "The watch's own request goes where the settings say: in the checks, a port nothing listens on")
+
+        // MARK: What helps a chat that stopped
+
+        let stopped = ChatCall.stopped(TurnError.memoryExceeded)
+        func still(_ tool: String, _ phase: OpenChat.Phase = .running, _ trouble: ChatCall? = stopped) -> OpenChat {
+            OpenChat.still(folder: site.path, model: large, tool: tool, phase: phase, trouble: trouble)
+        }
+        check(Harness.known.filter { !$0.compact.isEmpty }.map(\.id) == ["claude", "codex", "opencode"]
+              && ["claude", "codex", "opencode"].allSatisfy { Harness.named($0).compact == "/compact" },
+              "Claude Code, Codex and OpenCode compact with /compact, as their own sources say")
+        check(["claude", "codex", "opencode"].allSatisfy { still($0).compacts }
+              && !["openclaw", "hermes", "pi", "vibe", "copilot", "newcomer"].contains { still($0).compacts },
+              "Compact is offered for those three. A harness whose command is not known for certain is left out")
+        check(!still("claude", .ended(1)).compacts && !still("claude", .running, nil).compacts && !still("claude", .ended(1)).compact(),
+              "Only while the program runs after a turn that stopped: not after it quit, and not while nothing has stopped")
+        check(TurnError.cause(of: TurnError.memoryExceeded) == .memory && TurnError.cause(of: TurnError.memoryAborted) == .memory
+              && TurnError.cause(of: TurnError.connection) == .connection && TurnError.cause(of: TurnError.timedOut) == .server
+              && TurnError.cause(of: "Internal server error (500)") == .server && TurnError.cause(of: "") == .server,
+              "What a stop's reason says went wrong: memory, the connection, or the server")
+        check(ChatStopBar.advice(.memory, compacting: true, freeing: true) == "Unload other models to free memory, compact the conversation, or go on with a smaller model."
+              && ChatStopBar.advice(.memory, compacting: true, freeing: false) == "Compact the conversation, or go on with a model that needs less memory."
+              && ChatStopBar.advice(.server, compacting: false, freeing: false) == "Send the prompt again, or go on with another model.",
+              "The line under the reason says what the buttons beside it do")
+        let live = still("claude"), over = still("claude", .ended(1), nil), fine = still("claude", .ended(0), nil)
+        check(window.resumesElsewhere(live) && window.resumesElsewhere(over) && !window.resumesElsewhere(fine)
+              && !window.resumesElsewhere(still("claude", .running, nil))
+              && !window.resumesElsewhere(OpenChat.still(folder: site.path, model: "", mode: .update, phase: .ended(1))),
+              "Resume with Another Model is offered over a turn that stopped and under a run that ended by itself, and not after a good end or an update")
+
+        // MARK: Unload Other Models
+
+        var three = result
+        three.mark("Qwen4-35B-A3B-Dflash2", loaded: true)
+        server.catalog.withLock { $0 = three }
+        window.catalog = three
+        let mine = OpenChat.still(folder: site.path, model: large, phase: .running, trouble: stopped)
+        let theirs = OpenChat.still(folder: root.path, model: medium, tool: "codex", phase: .running)
+        window.terminals.add(mine)
+        window.terminals.add(theirs)
+        check(window.own(mine) == [large] && window.own(theirs) == [medium] && window.others(of: mine) == [medium, "Qwen4-35B-A3B-Dflash2"],
+              "The others are the loaded models a chat does not run on, in oMLX's order")
+        window.requestUnloadOthers(mine)
+        guard let request = window.unloadOthersRequest else { fatalError("FAILED: Unload Other Models asks first") }
+        check(request.models == [medium, "Qwen4-35B-A3B-Dflash2"] && request.kept == [large] && request.shared == [medium]
+              && request.title == "Unload 2 other models?"
+              && request.message == "\(medium) and Qwen4-35B-A3B-Dflash2 leave oMLX's memory, and a reply one of them is giving stops. "
+                + "\(large) stays loaded for this chat. Another open chat uses \(medium).",
+              "It asks first, naming what goes, what stays for the chat and what another chat uses")
+        window.cancelUnloadOthers()
+        await window.settled()
+        check(window.unloadOthersRequest == nil && server.calls.withLock { $0 }.isEmpty, "Cancel unloads nothing")
+        window.requestUnloadOthers(mine)
+        window.confirmUnloadOthers(request)
+        check(window.unloading(window.catalog.model(medium)!) && window.unloading(window.catalog.model("Qwen4-35B-A3B-Dflash2")!),
+              "Both are taken at once, so that their buttons wait")
+        await window.settled()
+        check(server.calls.withLock { $0 } == ["unload \(medium)", "unload Qwen4-35B-A3B-Dflash2"] && window.unloadOthersRequest == nil
+              && window.catalog.models.filter(\.loaded).map(\.id) == [large] && window.transitions.isEmpty,
+              "Unload unloads each of them through oMLX, one after the other, and the chat's own model stays")
+        window.requestUnloadOthers(mine)
+        check(window.unloadOthersRequest == nil && window.others(of: mine).isEmpty, "With nothing else loaded there is nothing to ask")
+        // Claude Code's tier models are its own as well: they answer its small requests.
+        var tiers = LocalSettings()
+        tiers.roles = [("Haiku", "Qwen4-35B-A3B-Dflash2")]
+        var tiered = try Catalog.parse(list, tool: "claude", settings: tiers, defaultID: large)
+        tiered.mark("Qwen4-35B-A3B-Dflash2", loaded: true)
+        window.catalog = tiered
+        check(window.own(mine) == [large, "Qwen4-35B-A3B-Dflash2"] && window.others(of: mine) == [medium] && window.own(theirs) == [medium],
+              "A Claude Code chat's tier models stay with it. Another harness has none")
+        for item in [mine, theirs, ended, updating] { window.terminals.close(item) }
+        check(await until { !watch.running } && window.terminals.chats.isEmpty, "The checks leave no chat and no watch behind")
     }
 }

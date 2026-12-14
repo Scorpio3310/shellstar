@@ -347,6 +347,20 @@ struct Catalog {
         } catch { return Catalog(state: failure(error)) }
     }
 
+    /// Whether oMLX answers at all: `/health` alone, which takes no key. The watch over running chats asks this when
+    /// the window has not asked lately. It waits longer than the window does, because nobody waits for it.
+    static func health(settings: LocalSettings? = try? LocalSettings.load(), wait: TimeInterval = 10) async -> State {
+        guard let settings else { return .invalid }
+        guard let link = Link(settings, wait: wait, total: wait) else { return .localOnly }
+        defer { link.close() }
+        do {
+            let (code, body) = try await link.send("/health", authenticated: false)
+            return healthState(code: code, data: body).state
+        } catch { return failure(error) }
+    }
+    /// Whether an answer says that oMLX is there. One that refuses the key or says something odd is still an answer.
+    static func answered(_ state: State) -> Bool { state != .offline && state != .timeout }
+
     // MARK: Loading and unloading
 
     enum Change: String { case load, unload }

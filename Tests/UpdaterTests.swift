@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Network
+import Security
 import Synchronization
 
 /// A stand-in for GitHub on a loopback port: the list of releases, and disk images byte for byte. It writes down each
@@ -169,7 +170,10 @@ extension Tests {
         // The notes, as GitHub has them in Markdown.
         let blocks = ReleaseNotes.blocks("## What's new\r\n\r\n- **Faster** start\n  of chats\n* A fix\n\nPlain `text` here\nand more.\n\n---\n1. First\n```\ncode\n```")
         func plain(_ block: ReleaseNotes.Block) -> String {
-            switch block { case .heading(let text), .bullet(let text), .paragraph(let text): String(text.characters) }
+            switch block {
+            case .heading(let text), .bullet(let text), .paragraph(let text): String(text.characters)
+            case .numbered(let number, let text): number + " " + String(text.characters)
+            }
         }
         check(blocks.map(plain) == ["What's new", "Faster start of chats", "A fix", "Plain text here and more.", "1. First", "code"]
               && blocks.first.map { if case .heading = $0 { true } else { false } } == true
@@ -179,6 +183,20 @@ extension Tests {
               "Release notes keep their headings, bullets and paragraphs, with bold and code within a line")
         check(ReleaseNotes.blocks("").isEmpty && ReleaseNotes.blocks("Just a line").map(plain) == ["Just a line"],
               "Notes without Markdown are their own text")
+        check(blocks[4] == .numbered("1.", ReleaseNotes.inline("First"))
+              && ReleaseNotes.blocks("1. One\n2. Two\n   more\n12. Twelve") == [.numbered("1.", ReleaseNotes.inline("One")),
+                                                                            .numbered("2.", ReleaseNotes.inline("Two more")),
+                                                                            .numbered("12.", ReleaseNotes.inline("Twelve"))],
+              "A numbered list keeps its numbers, with no bullet")
+        let links = ReleaseNotes.inline("[page](https://github.com/x) [file](file:///etc/hosts) [share](smb://host/x) "
+                                        + "[pane](x-apple.systempreferences:com.apple.Settings) [script](javascript:alert(1)) [plain](http://example.com)")
+        check(links.runs.compactMap(\.link) == [URL(string: "https://github.com/x")!] && String(links.characters) == "page file share pane script plain",
+              "Only a link to a web page over https can be clicked in the notes: one to a file, a share, a setting or a script is plain text")
+        let started = Date()
+        let long = ReleaseNotes.blocks(String(repeating: "- An item of the notes\n", count: 10_000))
+        check(long.count < 1000 && long.last == .paragraph(AttributedString(ReleaseNotes.rest)) && long.dropLast().allSatisfy { plain($0) == "An item of the notes" }
+              && Date().timeIntervalSince(started) < 5 && ReleaseNotes.blocks("- One").last == .bullet(ReleaseNotes.inline("One")),
+              "Notes of 230,000 characters are cut at a line after 20,000, and say that the rest is on the release's page")
     }
 
     private static func updateSchedule() {
@@ -229,15 +247,25 @@ extension Tests {
     private static func updateTrust(_ root: URL) {
         let id = "io.github.scorpio3310.shellstar"
         let developer = UpdateIdentity(identifier: id, team: "ABCDE12345"), adhoc = UpdateIdentity(identifier: id, team: nil)
-        let required = "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"ABCDE12345\""
+        let developerID = "certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            + " and certificate leaf[subject.OU] = \"ABCDE12345\""
+        let required = "anchor apple generic and identifier \"\(id)\" and \(developerID) and notarized"
         check(UpdateTrust.developer.requirement(for: developer) == required && UpdateTrust.adhoc.requirement(for: developer) == required,
-              "A copy signed with a Developer ID takes only an app from Apple's chain with its identifier and its team, whatever the test switch says")
+              "A copy signed with a Developer ID takes only an app with its identifier, signed with a Developer ID of its team and notarized, whatever the test switch says")
+        let wrapping = "anchor apple generic and \(developerID) and notarized"
+        check(UpdateTrust.developer.imageRequirement(for: developer) == wrapping && UpdateTrust.adhoc.imageRequirement(for: developer) == wrapping,
+              "and only a disk image signed with that Developer ID and notarized")
+        var compiled: SecRequirement?
+        check([required, wrapping, "always"].allSatisfy { SecRequirementCreateWithString($0 as CFString, [], &compiled) == errSecSuccess },
+              "macOS reads each requirement")
         check(UpdateTrust.developer.requirement(for: adhoc) == nil && UpdateTrust.developer.requirement(for: nil) == nil
-              && UpdateTrust.adhoc.requirement(for: adhoc) == "identifier \"\(id)\"",
-              "A copy signed for this Mac alone takes no update, unless the test switch lets it take one with its identifier")
+              && UpdateTrust.developer.imageRequirement(for: adhoc) == nil
+              && UpdateTrust.adhoc.requirement(for: adhoc) == "identifier \"\(id)\"" && UpdateTrust.adhoc.imageRequirement(for: adhoc) == "always",
+              "A copy signed for this Mac alone takes no update, unless the test switch lets it take one with its identifier, from any signed image")
         check(UpdateTrust.adhoc.requirement(for: UpdateIdentity(identifier: "a\" or anchor apple", team: nil)) == nil
               && UpdateTrust.developer.requirement(for: UpdateIdentity(identifier: id, team: "abc\" or 1")) == nil
-              && UpdateTrust.developer.requirement(for: UpdateIdentity(identifier: "", team: "ABCDE12345")) == nil,
+              && UpdateTrust.developer.requirement(for: UpdateIdentity(identifier: "", team: "ABCDE12345")) == nil
+              && UpdateTrust.developer.imageRequirement(for: UpdateIdentity(identifier: id, team: "abc\" or 1")) == nil,
               "An identifier or team that could change the requirement makes none")
         check(UpdateTrust([:]) == .developer && UpdateTrust(["SHELLSTAR_UPDATE_TRUST": "adhoc"]) == .adhoc
               && UpdateTrust(["SHELLSTAR_UPDATE_TRUST": "yes"]) == .developer, "Only SHELLSTAR_UPDATE_TRUST=adhoc changes whom an update must come from")
@@ -417,6 +445,8 @@ extension Tests {
         let good: URL, size: Int64, digest: String
         /// The same with another identifier, with version 1.0.2, and with no app.
         let other: URL, ahead: URL, empty: URL
+        /// The good one without a signature of its own, and with one byte changed after it was signed.
+        let unsigned: URL, broken: URL
     }
 
     /// A tiny app as release.sh puts one in a disk image: an executable, an Info.plist, signed for this Mac alone.
@@ -432,10 +462,11 @@ extension Tests {
                                    "CFBundleExecutable": "Tiny", "CFBundlePackageType": "APPL", "CFBundleName": "Shellstar", "LSBackgroundOnly": true]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
         let signed = UpdateInstaller.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path], within: .seconds(60))
-        check(signed?.status == 0, "A tiny app \(identifier) \(version) is made and signed for this Mac" + (signed.map { $0.status == 0 ? "" : ": " + $0.output } ?? ""))
+        check(signed?.status == 0, "A tiny app \(identifier) \(version) is made and signed for this Mac" + (signed.map { $0.status == 0 ? "" : ": " + $0.errors } ?? ""))
     }
-    /// A disk image as release.sh makes one: the app as Shellstar.app beside a link to Applications.
-    static func diskImage(of app: URL?, at image: URL) throws {
+    /// A disk image as release.sh makes one: the app as Shellstar.app beside a link to Applications, and the image
+    /// signed, here for this Mac alone.
+    static func diskImage(of app: URL?, at image: URL, signed: Bool = true) throws {
         let stage = image.deletingLastPathComponent().appendingPathComponent("stage-" + UUID().uuidString)
         try fm.createDirectory(at: stage, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stage) }
@@ -443,7 +474,11 @@ extension Tests {
         try fm.createSymbolicLink(atPath: stage.appendingPathComponent("Applications").path, withDestinationPath: "/Applications")
         let made = UpdateInstaller.run("/usr/bin/hdiutil", ["create", "-volname", "Shellstar", "-srcfolder", stage.path, "-ov", "-format", "UDZO", image.path],
                                        within: .seconds(180))
-        check(made?.status == 0 && fm.fileExists(atPath: image.path), "A disk image is made" + (made.map { $0.status == 0 ? "" : ": " + $0.output } ?? ""))
+        check(made?.status == 0 && fm.fileExists(atPath: image.path), "A disk image is made" + (made.map { $0.status == 0 ? "" : ": " + $0.errors } ?? ""))
+        if signed {
+            let signing = UpdateInstaller.run("/usr/bin/codesign", ["--force", "--sign", "-", image.path], within: .seconds(60))
+            check(signing?.status == 0, "and signed" + (signing.map { $0.status == 0 ? "" : ": " + $0.errors } ?? ""))
+        }
     }
 
     private static func updateImages(_ root: URL) throws -> UpdateImages {
@@ -456,17 +491,27 @@ extension Tests {
         try tinyApp(ahead, version: "1.0.2")
         let made = UpdateImages(good: images.appendingPathComponent("Shellstar-1.0.1.dmg"), size: 0, digest: "",
                                 other: images.appendingPathComponent("other.dmg"), ahead: images.appendingPathComponent("ahead.dmg"),
-                                empty: images.appendingPathComponent("empty.dmg"))
+                                empty: images.appendingPathComponent("empty.dmg"), unsigned: images.appendingPathComponent("unsigned.dmg"),
+                                broken: images.appendingPathComponent("broken.dmg"))
         try diskImage(of: good, at: made.good)
         try diskImage(of: other, at: made.other)
         try diskImage(of: ahead, at: made.ahead)
         try diskImage(of: nil, at: made.empty)
+        try diskImage(of: good, at: made.unsigned, signed: false)
+        // One byte of the compressed data, which the signature covers, changed after signing.
+        var bytes = try Data(contentsOf: made.good)
+        bytes[bytes.count / 3] ^= 0xFF
+        try bytes.write(to: made.broken)
         let size = ((try fm.attributesOfItem(atPath: made.good.path))[.size] as? NSNumber)?.int64Value ?? 0
         return UpdateImages(good: made.good, size: size, digest: try UpdateInstaller.sha256(of: made.good),
-                            other: made.other, ahead: made.ahead, empty: made.empty)
+                            other: made.other, ahead: made.ahead, empty: made.empty, unsigned: made.unsigned, broken: made.broken)
     }
 
     static func version(of app: URL) -> String? { UpdateInstaller.info(app)?["CFBundleShortVersionString"] as? String }
+    /// A path as the kernel sees it, with every link followed, as the worker uses it.
+    static func real(_ url: URL) -> URL { UpdateInstaller.real(url.path).map { URL(fileURLWithPath: $0, isDirectory: true) } ?? url }
+    /// Whether macOS has a disk image attached, by its path.
+    static func attached(_ image: URL) -> Bool { !UpdateInstaller.devices(of: image).isEmpty }
     static func device(_ url: URL) -> dev_t {
         var info = stat()
         return stat(url.path, &info) == 0 ? info.st_dev : 0
@@ -478,7 +523,8 @@ extension Tests {
     }
 
     private static func updateInstall(_ root: URL, _ server: ReleaseServer, _ images: UpdateImages) async throws {
-        for (path, image) in [("/Shellstar-1.0.1.dmg", images.good), ("/other.dmg", images.other), ("/ahead.dmg", images.ahead), ("/empty.dmg", images.empty)] {
+        for (path, image) in [("/Shellstar-1.0.1.dmg", images.good), ("/other.dmg", images.other), ("/ahead.dmg", images.ahead), ("/empty.dmg", images.empty),
+                              ("/unsigned.dmg", images.unsigned), ("/broken.dmg", images.broken)] {
             server.answer(path, .init(body: try Data(contentsOf: image), type: "application/octet-stream"))
         }
         server.answer("/via", .init(status: 302, location: server.url("/Shellstar-1.0.1.dmg").absoluteString))
@@ -520,10 +566,33 @@ extension Tests {
               "It cannot where macOS runs it from a copy, in a folder the person cannot change, where it is not, or when it was built here")
         let mount = root.appendingPathComponent("mounted")
         try fm.createDirectory(at: mount, withIntermediateDirectories: true)
-        try UpdateInstaller.attach(images.good, at: mount)
-        let onImage = place(mount.appendingPathComponent("Shellstar.app"))
-        UpdateInstaller.detach(mount)
-        check(onImage == .readOnly && !UpdateInstaller.mounted(mount), "Nor from the disk image it came on")
+        let mounted = try UpdateInstaller.attach(images.good, under: mount)
+        let onImage = mounted.volumes.first.map { place($0.appendingPathComponent("Shellstar.app")) }
+        check(mounted.volumes.count == 1 && !UpdateInstaller.mounts(under: mount).isEmpty && mounted.devices.allSatisfy { $0.hasPrefix("/dev/disk") }
+              && mounted.devices.count >= 2, "An image is attached under the folder it is given, and hdiutil names its disks and its one volume")
+        UpdateInstaller.detach(mounted.devices)
+        check(onImage == .readOnly && UpdateInstaller.mounts(under: mount).isEmpty && !attached(images.good), "Nor from the disk image it came on")
+
+        // Whatever hdiutil makes of an image, every disk of it goes again.
+        check(UpdateInstaller.disk("/dev/disk7s1") == "/dev/disk7" && UpdateInstaller.disk("/dev/disk12") == "/dev/disk12"
+              && UpdateInstaller.disk("/dev/disk3s2s1") == "/dev/disk3" && UpdateInstaller.disk("/dev/disks1") == nil
+              && UpdateInstaller.disk("/dev/disk7 -force") == nil && UpdateInstaller.disk("/tmp/disk1") == nil, "A device stands for its whole disk")
+        let two = try PropertyListSerialization.data(fromPropertyList: ["system-entities": [
+            ["dev-entry": "/dev/disk20", "content-hint": "GUID_partition_scheme"],
+            ["dev-entry": "/dev/disk20s1", "mount-point": "/tmp/a/One"], ["dev-entry": "/dev/disk20s2", "mount-point": "/tmp/a/Two"],
+            ["dev-entry": "-quiet"]]], format: .xml, options: 0)
+        check(UpdateInstaller.entities(two) == UpdateInstaller.Attached(devices: ["/dev/disk20", "/dev/disk20s1", "/dev/disk20s2"],
+                                                                        volumes: [URL(fileURLWithPath: "/tmp/a/One", isDirectory: true),
+                                                                                  URL(fileURLWithPath: "/tmp/a/Two", isDirectory: true)])
+              && UpdateInstaller.entities(Data("not a list".utf8)) == UpdateInstaller.Attached(),
+              "Each disk and each volume of an image is read from hdiutil's list, and nothing from a list that cannot be read")
+        // As after a timeout, when hdiutil said nothing: macOS's own list still has the image's disks.
+        let bare = UpdateInstaller.run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountroot", mount.path, images.good.path],
+                                        within: .seconds(180))
+        let left = UpdateInstaller.devices(of: images.good)
+        UpdateInstaller.detach(left)
+        check(bare?.status == 0 && !left.isEmpty && !attached(images.good) && UpdateInstaller.mounts(under: mount).isEmpty,
+              "The disks of an image that is still attached are found by its path, and detached")
         check([UpdatePlace.translocated, .locked, .readOnly, .unknown, .unsigned].allSatisfy { !$0.installable && $0.reason.hasSuffix(".") }
               && UpdatePlace.installable.installable, "Each place that cannot be updated says why")
 
@@ -570,14 +639,27 @@ extension Tests {
         let before = server.requests.count
         var plain = setup
         plain.trust = .developer
-        let unsigned = await failure(release("/Shellstar-1.0.1.dmg"), plain)
-        check(unsigned as? UpdateFailure == .unsigned && server.requests.count == before, "A copy built here downloads nothing to install")
+        let built = await failure(release("/Shellstar-1.0.1.dmg"), plain)
+        check(built as? UpdateFailure == .unsigned && server.requests.count == before, "A copy built here downloads nothing to install")
         var signed = setup
         signed.identity = UpdateIdentity(identifier: updateIdentifier, team: "ABCDE12345")
+        func image(_ error: Error?) -> Bool { if case .imageSignature? = error as? UpdateFailure { true } else { false } }
         let unsure = await failure(release("/Shellstar-1.0.1.dmg"), signed)
-        let refused: Bool
-        if case .signature? = unsure as? UpdateFailure { refused = true } else { refused = false }
-        check(refused, "A copy signed with a Developer ID refuses an app that is not signed by its team")
+        check(image(unsure), "A copy signed with a Developer ID refuses an image that is not signed with its team's and notarized, before it is attached")
+        let unsigned = await failure(release("/unsigned.dmg"), setup)
+        let logged = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        check(image(unsigned) && logged.contains("The disk image does not meet always"),
+              "An image without a signature of its own is refused before it is attached, even with the test switch, and the log says so")
+        let broken = await failure(release("/broken.dmg"), setup)
+        check(image(broken), "and so is one that was changed after it was signed")
+        // A link out of the app is not sealed by its signature, so an app with one does not pass.
+        let linked = root.appendingPathComponent("linked/Shellstar.app")
+        try tinyApp(linked, version: "1.0.1")
+        try fm.createDirectory(at: linked.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: linked.appendingPathComponent("Contents/Resources/hosts").path, withDestinationPath: "/etc/hosts")
+        let relinked = UpdateInstaller.run("/usr/bin/codesign", ["--force", "--sign", "-", linked.path], within: .seconds(60))
+        check(relinked?.status == 0 && UpdateInstaller.verify(linked, requirement: "identifier \"\(updateIdentifier)\"") != nil,
+              "An app with a link to a file outside it does not pass")
         let away = await failure(release("/away"), setup)
         check(away as? UpdateFailure == .status(302), "A redirect to plain http elsewhere is not followed")
         let slow = Task { try await UpdateInstaller.prepare(release("/slow.dmg"), setup: setup, running: "1.0.0", progress: { _, _ in }, verifying: {}) }
@@ -599,14 +681,14 @@ extension Tests {
         check(downloads().isSubset(of: leftovers) && version(of: installed) == "1.0.0", "Nothing that was refused stays, and the installed app is as it was")
 
         // The worker puts it in place once the app has quit.
-        var opened: [URL] = []
+        var opened: [UpdateWorker.Opening] = []
         let status = UpdateWorker.run(pid: try exited(), staged: staged, installed: installed, log: UpdateLog(url: log), trust: .adhoc,
-                                      open: { opened.append($0); return true })
+                                      identity: UpdateIdentity(identifier: updateIdentifier, team: nil), open: { opened.append($0); return true })
         let said = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
         check(status == 0 && version(of: installed) == "1.0.1" && !fm.fileExists(atPath: staged.path)
-              && !fm.fileExists(atPath: staged.deletingLastPathComponent().path) && opened == [installed]
+              && !fm.fileExists(atPath: staged.deletingLastPathComponent().path) && opened == [.app(real(installed))]
               && UpdateInstaller.verify(installed, requirement: "identifier \"\(updateIdentifier)\"") == nil
-              && said.contains("The new app is in place at \(installed.path)."),
+              && said.contains("The new app is in place at \(real(installed).path)."),
               "The worker swaps the two apps, removes the old one and opens the new one, and says so in the log")
     }
 
@@ -625,70 +707,161 @@ extension Tests {
         let folder = root.appendingPathComponent("worker"), log = UpdateLog(url: folder.appendingPathComponent("Update.log"))
         let installed = folder.appendingPathComponent("Applications/Shellstar.app")
         try tinyApp(installed, version: "1.0.0")
-        /// A new app, beside the installed one as the updater puts it.
+        let home = real(installed), own = UpdateIdentity(identifier: updateIdentifier, team: nil)
+        /// A new app where the updater puts one: in a folder that macOS makes for a replacement of the installed app.
         func staged(_ version: String, identifier: String = updateIdentifier) throws -> URL {
-            let app = folder.appendingPathComponent("staged-" + UUID().uuidString + "/Shellstar.app")
+            let beside = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: installed, create: true)
+            let app = beside.appendingPathComponent("Shellstar.app")
             try tinyApp(app, identifier: identifier, version: version)
             return app
         }
-        var opened: [URL] = []
-        func run(_ pid: pid_t, _ app: URL, trust: UpdateTrust = .adhoc, patience: Duration = .seconds(30)) -> Int32 {
-            UpdateWorker.run(pid: pid, staged: app, installed: installed, log: log, trust: trust, patience: patience,
-                             open: { opened.append($0); return true })
+        /// An app anywhere else, as a command line can name one.
+        func elsewhere(_ version: String) throws -> URL {
+            let app = folder.appendingPathComponent("elsewhere-" + UUID().uuidString + "/Shellstar.app")
+            try tinyApp(app, version: version)
+            return app
+        }
+        func left(_ app: URL) -> Bool { fm.fileExists(atPath: app.appendingPathComponent("Contents/Info.plist").path) }
+        func clear(_ app: URL) {
+            try? fm.removeItem(at: app)
+            rmdir(app.deletingLastPathComponent().path)
+        }
+        var opened: [UpdateWorker.Opening] = []
+        func run(_ pid: pid_t, _ app: URL, trust: UpdateTrust = .adhoc, identity: UpdateIdentity? = own, patience: Duration = .seconds(30),
+                 swapped: () -> Void = {}) -> Int32 {
+            opened = []
+            return UpdateWorker.run(pid: pid, staged: app, installed: installed, log: log, trust: trust, identity: identity, patience: patience,
+                                    open: { opened.append($0); return true }, swapped: swapped)
         }
         let waiting = try staged("1.0.1")
-        check(run(getpid(), waiting, patience: .milliseconds(300)) == 1 && version(of: installed) == "1.0.0" && opened.isEmpty
-              && !fm.fileExists(atPath: waiting.path), "While the app does not quit, the worker gives up, changes nothing and opens nothing")
-        check(run(try exited(), folder.appendingPathComponent("none/Shellstar.app")) == 1 && version(of: installed) == "1.0.0" && opened == [installed],
+        check(run(getpid(), waiting, patience: .milliseconds(300)) == 1 && version(of: installed) == "1.0.0" && opened.isEmpty && !left(waiting),
+              "While the app does not quit, the worker gives up, changes nothing and opens nothing, and the new app, which passed, goes")
+        check(run(try exited(), folder.appendingPathComponent("none/Shellstar.app")) == 1 && version(of: installed) == "1.0.0" && opened == [.app(home)],
               "Without a new app it leaves the old one and opens it again")
-        opened = []
+
+        // It takes nothing on trust from its command line, and removes nothing that it turned down.
+        let victim = folder.appendingPathComponent("victim")
+        try fm.createDirectory(at: victim, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: victim.appendingPathComponent("keep.txt"))
+        check(run(try exited(), victim) == 1 && fm.fileExists(atPath: victim.appendingPathComponent("keep.txt").path) && version(of: installed) == "1.0.0"
+              && opened == [.app(home)], "A folder of the person's named as the new app is refused and left as it was")
+        let outside = try elsewhere("1.0.3")
+        check(run(try exited(), outside) == 1 && left(outside) && version(of: installed) == "1.0.0",
+              "So is a newer app of its own outside a folder that macOS made for a replacement")
+        let beside = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: installed, create: true)
+        let target = try elsewhere("1.0.4")
+        try fm.createSymbolicLink(at: beside.appendingPathComponent("Shellstar.app"), withDestinationURL: target)
+        check(run(try exited(), beside.appendingPathComponent("Shellstar.app")) == 1 && left(target) && version(of: installed) == "1.0.0",
+              "and a link to one in that folder")
+        clear(beside.appendingPathComponent("Shellstar.app"))
+        let older = try staged("0.9.0"), same = try staged("1.0.0"), gone = try exited()
+        check(run(try exited(), older) == 1 && run(gone, same) == 1 && left(older) && left(same) && version(of: installed) == "1.0.0"
+              && opened == [.app(home)], "An app that is not newer than the installed one is refused: no downgrade")
         let foreign = try staged("1.0.1", identifier: "com.example.other")
-        check(run(try exited(), foreign) == 1 && version(of: installed) == "1.0.0" && opened == [installed] && !fm.fileExists(atPath: foreign.path),
-              "A new app of another identifier is refused, and removed")
-        opened = []
+        check(run(try exited(), foreign) == 1 && version(of: installed) == "1.0.0" && opened == [.app(home)] && left(foreign),
+              "An app of another identifier is refused, and left where it is")
         let tampered = try staged("1.0.1")
         try Data("changed".utf8).write(to: tampered.appendingPathComponent("Contents/MacOS/Tiny"), options: .atomic)
-        check(run(try exited(), tampered) == 1 && version(of: installed) == "1.0.0" && opened == [installed],
+        check(run(try exited(), tampered) == 1 && version(of: installed) == "1.0.0" && opened == [.app(home)] && left(tampered),
               "So is one that was changed after it was checked")
+        let unchecked = try staged("1.0.1")
+        check(run(try exited(), unchecked, trust: .developer) == 1 && version(of: installed) == "1.0.0" && opened.isEmpty && left(unchecked),
+              "Without a team to check against, the worker installs nothing and opens nothing")
+        let ended = try exited()
+        check(run(try exited(), unchecked, identity: UpdateIdentity(identifier: "com.example.other", team: nil)) == 1
+              && run(ended, unchecked, identity: UpdateIdentity(identifier: updateIdentifier, team: "ABCDE12345")) == 1
+              && version(of: installed) == "1.0.0" && opened.isEmpty && left(unchecked),
+              "and it replaces only an app of its own identifier and team: another one it neither changes nor opens")
+        for app in [outside, target, older, same, foreign, tampered, unchecked] { clear(app) }
         opened = []
-        check(run(try exited(), try staged("1.0.1"), trust: .developer) == 1 && version(of: installed) == "1.0.0",
-              "Without a team to check against, the worker installs nothing")
-        opened = []
+        let missing = folder.appendingPathComponent("missing/Shellstar.app")
+        let nowhere = try staged("1.0.1")
+        check(UpdateWorker.run(pid: try exited(), staged: nowhere, installed: missing, log: log, trust: .adhoc, identity: own,
+                               open: { opened.append($0); return true }) == 1 && opened == [.identifier(updateIdentifier)] && left(nowhere),
+              "When the app was moved before it quit, the worker opens it where Launch Services knows it is")
+        clear(nowhere)
+
         chmod(installed.deletingLastPathComponent().path, 0o555)
         let blocked = run(try exited(), try staged("1.0.1"))
         chmod(installed.deletingLastPathComponent().path, 0o755)
-        check(blocked == 1 && version(of: installed) == "1.0.0" && opened == [installed], "When the swap fails, the old app stays and opens again")
-        opened = []
+        check(blocked == 1 && version(of: installed) == "1.0.0" && opened == [.app(home)], "When the swap fails, the old app stays and opens again")
+        let changing = try staged("1.0.1")
+        let undone = run(try exited(), changing, swapped: {
+            try? Data("changed".utf8).write(to: installed.appendingPathComponent("Contents/MacOS/Tiny"), options: .atomic)
+        })
+        check(undone == 1 && version(of: installed) == "1.0.0" && UpdateInstaller.verify(installed, requirement: "identifier \"\(updateIdentifier)\"") == nil
+              && version(of: changing) == "1.0.1" && opened == [.app(home)],
+              "An app that is changed as it is swapped in does not pass the check in its place, and the old one goes back")
+        clear(changing)
+
+        // The app moves while it quits.
+        let moved = folder.appendingPathComponent("Moved/Shellstar.app")
+        try fm.createDirectory(at: moved.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let mover = Process()
+        mover.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        mover.arguments = ["1"]
+        try mover.run()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { try? fm.moveItem(at: installed, to: moved) }
+        let away = try staged("1.0.1")
+        check(run(mover.processIdentifier, away) == 1 && version(of: moved) == "1.0.0" && opened == [.identifier(updateIdentifier)],
+              "and the worker opens it where it went")
+        try fm.moveItem(at: moved, to: installed)
+        clear(away)
+
         let sleeper = Process()
         sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sleeper.arguments = ["1"]
         try sleeper.run()
         let started = Date()
         check(run(sleeper.processIdentifier, try staged("1.0.2")) == 0 && Date().timeIntervalSince(started) > 0.5 && version(of: installed) == "1.0.2"
-              && opened == [installed], "It waits for the app to quit, then swaps")
+              && opened == [.app(home)], "It waits for the app to quit, then swaps")
         check(UpdateWorker.main([]) == 64 && UpdateWorker.main(["1", "/a", "/b"]) == 64 && UpdateWorker.main(["12", "a", "/b"]) == 64
               && UpdateWorker.main(["x", "/a", "/b"]) == 64, "Anything but a process and two full paths is refused")
+        // Here the parent is whatever started the checks, never the process named.
+        let other = folder.appendingPathComponent("other")
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: other.appendingPathComponent("keep.txt"))
+        check(UpdateWorker.main([String(try exited()), other.path, installed.path]) == 1 && fm.fileExists(atPath: other.appendingPathComponent("keep.txt").path)
+              && version(of: installed) == "1.0.2", "Started by anyone but the process it names, as Launch Services starts it, the worker does nothing at all")
 
         // The real thing: the app's own program, copied to a folder of its own, started with the hidden argument.
-        let plist = NSDictionary(contentsOfFile: "Info.plist")?["CFBundleShortVersionString"] as? String ?? ""
-        let program = URL(fileURLWithPath: "build/Shellstar-\(plist).app/Contents/MacOS/Launcher")
-        check(fm.isExecutableFile(atPath: program.path), "The app was built, so its worker can be tried")
-        let home = folder.appendingPathComponent("home")
-        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        let plist = NSDictionary(contentsOfFile: "Info.plist")
+        let program = URL(fileURLWithPath: "build/Shellstar-\(plist?["CFBundleShortVersionString"] as? String ?? "").app/Contents/MacOS/Launcher")
+        let identifier = plist?["CFBundleIdentifier"] as? String ?? ""
+        check(fm.isExecutableFile(atPath: program.path) && !identifier.isEmpty, "The app was built, so its worker can be tried")
+        let profile = folder.appendingPathComponent("home"), written = profile.appendingPathComponent("Library/Logs/Shellstar/Update.log")
+        try fm.createDirectory(at: profile, withIntermediateDirectories: true)
         var environment = ProcessInfo.processInfo.environment
-        environment["HOME"] = home.path
-        // Neither app is there, so the worker changes nothing and opens nothing.
-        let worker = try UpdateWorker.launch(UpdateHandOff(staged: folder.appendingPathComponent("nowhere/Shellstar.app"),
-                                                           installed: folder.appendingPathComponent("missing/Shellstar.app")),
-                                             pid: try exited(), executable: program, environment: environment)
+        environment["HOME"] = profile.path
+        environment["SHELLSTAR_UPDATE_TRUST"] = "adhoc"
+        func workers() -> Set<String> { Set(((try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix(UpdateWorker.prefix) }) }
+        let before = workers()
+        // The installed app here is not the program's own identifier, so the worker changes nothing and opens nothing.
+        let candidate = try staged("1.0.3")
+        let worker = try UpdateWorker.launch(UpdateHandOff(staged: candidate, installed: installed), executable: program,
+                                             code: UpdateWorker.code(of: program), environment: environment)
         let copy = worker.executableURL
         for _ in 0 ..< 300 where worker.isRunning { usleep(100_000) }
-        let written = (try? String(contentsOf: home.appendingPathComponent("Library/Logs/Shellstar/Update.log"), encoding: .utf8)) ?? ""
+        var said = (try? String(contentsOf: written, encoding: .utf8)) ?? ""
         check(!worker.isRunning && worker.terminationStatus == 1 && copy?.lastPathComponent == "Shellstar Update"
-              && copy?.deletingLastPathComponent().lastPathComponent.hasPrefix(UpdateWorker.prefix) == true
-              && copy.map { !fm.fileExists(atPath: $0.deletingLastPathComponent().path) } == true
-              && written.contains("missing/Shellstar.app is not there."),
-              "The app's program runs as the worker from a copy of its own, writes to ~/Library/Logs/Shellstar/Update.log, and removes its copy")
+              && copy?.deletingLastPathComponent().lastPathComponent.hasPrefix(UpdateWorker.prefix) == true && workers() == before
+              && said.contains("\(home.path) is not \(identifier) as this copy is signed.") && left(candidate) && version(of: installed) == "1.0.2",
+              "The app's program runs as the worker from a copy of its own, tells this process it is ready, replaces only its own app, "
+              + "writes to ~/Library/Logs/Shellstar/Update.log, and removes its copy")
+        func refused(_ launch: () throws -> Process) -> Bool {
+            do { _ = try launch(); return false } catch { return error as? UpdateFailure == .worker }
+        }
+        let stranger = try exited()
+        check(refused { try UpdateWorker.launch(UpdateHandOff(staged: candidate, installed: installed), pid: stranger, executable: program,
+                                                code: UpdateWorker.code(of: program), environment: environment) } && workers() == before,
+              "Asked to wait for a process that did not start it, the worker refuses, and starting it fails")
+        said = (try? String(contentsOf: written, encoding: .utf8)) ?? ""
+        check(said.contains("Refused: process \(stranger) did not start this one. Nothing was changed."), "and the log says so")
+        check(refused { try UpdateWorker.launch(UpdateHandOff(staged: candidate, installed: installed), executable: program, code: Data([1, 2, 3]),
+                                                environment: environment) } && workers() == before
+              && (try? String(contentsOf: written, encoding: .utf8)) == said,
+              "A copy that is not the app's own code is not run")
+        clear(candidate)
     }
 
     // MARK: The window, the menu item and quitting to install
@@ -805,10 +978,10 @@ extension Tests {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         check(spawned == [handOff], "As the app ends, the worker is started with the new app and the installed one")
         try await wait { app.quits == quits + 2 && updates.progress == .ready }
-        var opened: [URL] = []
+        var opened: [UpdateWorker.Opening] = []
         let status = UpdateWorker.run(pid: try exited(), staged: handOff.staged, installed: installed, log: UpdateLog(url: nil), trust: .adhoc,
-                                      open: { opened.append($0); return true })
-        check(status == 0 && version(of: installed) == "1.0.1" && opened == [installed], "and the worker puts it in place")
+                                      identity: UpdateIdentity(identifier: updateIdentifier, team: nil), open: { opened.append($0); return true })
+        check(status == 0 && version(of: installed) == "1.0.1" && opened == [.app(real(installed))], "and the worker puts it in place")
 
         // An ordinary quit with a new app waiting removes it.
         try await Task.sleep(for: .milliseconds(100))

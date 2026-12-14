@@ -1,16 +1,28 @@
 import AppKit
 import SwiftUI
 
-/// A release's notes as they are written on GitHub, in Markdown: headings, bullets and paragraphs, each with its own
-/// bold, italics, code and links. Anything Markdown has beyond that shows as the text it is.
+/// A release's notes as they are written on GitHub, in Markdown: headings, bullets, numbered items and paragraphs, each
+/// with its own bold, italics, code and links. Anything Markdown has beyond that shows as the text it is.
 enum ReleaseNotes {
     enum Block: Equatable {
         case heading(AttributedString)
         case bullet(AttributedString)
+        /// An item of a numbered list, with its number as it is written, such as "1.".
+        case numbered(String, AttributedString)
         case paragraph(AttributedString)
     }
+    /// The most of the notes that is shown, in characters. A release's notes are a page or two; anything longer is
+    /// cut at a line, so that notes of any length cannot hold the window up. The rest is on the release's page.
+    static let most = 20_000
+    static let rest = "The rest of the notes is on the release's page."
 
     static func blocks(_ text: String) -> [Block] {
+        var text = text
+        let cut = text.count > most
+        if cut {
+            text = String(text.prefix(most))
+            if let end = text.lastIndex(of: "\n") { text = String(text[..<end]) }
+        }
         var blocks: [Block] = [], lines: [String] = []
         var kind: (String) -> Block = { .paragraph(inline($0)) }
         func finish() {
@@ -24,45 +36,63 @@ enum ReleaseNotes {
             } else if let heading = heading(line) {
                 finish()
                 blocks.append(.heading(inline(heading)))
-            } else if let item = bullet(line) {
+            } else if let item = item(line) {
                 finish()
-                kind = { .bullet(inline($0)) }
-                lines = [item]
+                let number = item.number
+                kind = { text in number.map { .numbered($0, inline(text)) } ?? .bullet(inline(text)) }
+                lines = [item.text]
             } else {
-                // A line under a bullet that is not a new one carries the bullet on. Elsewhere lines make a paragraph.
+                // A line under an item that is not a new one carries the item on. Elsewhere lines make a paragraph.
                 if lines.isEmpty { kind = { .paragraph(inline($0)) } }
                 lines.append(line)
             }
         }
         finish()
+        if cut { blocks.append(.paragraph(AttributedString(rest))) }
         return blocks
     }
-    /// One line's bold, italics, code and links. A line that is not Markdown is its own text.
+    /// One line's bold, italics, code and links. A line that is not Markdown is its own text. Only a link to a web
+    /// page over https stays a link: one to a file, a share, a setting or a script is plain text, as it is not
+    /// something a release's notes have reason to open.
     static func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        var found = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        let other = found.runs.compactMap { run in run.link.flatMap { $0.scheme?.lowercased() == "https" ? nil : run.range } }
+        for range in other { found[range].link = nil }
+        return found
+    }
+    /// The blocks of the notes that were shown last. The window is drawn again and again as a download goes on, and
+    /// the notes stay the same.
+    @MainActor private static var last: (notes: String, blocks: [Block])?
+    @MainActor static func shown(_ notes: String) -> [Block] {
+        if let last, last.notes == notes { return last.blocks }
+        let made = blocks(notes)
+        last = (notes, made)
+        return made
     }
     private static func heading(_ line: String) -> String? {
         let marks = line.prefix { $0 == "#" }
         guard (1 ... 6).contains(marks.count), line.dropFirst(marks.count).first == " " else { return nil }
         return line.dropFirst(marks.count + 1).trimmingCharacters(in: .whitespaces)
     }
-    private static func bullet(_ line: String) -> String? {
-        for mark in ["- ", "* ", "+ "] where line.hasPrefix(mark) { return String(line.dropFirst(2)) }
-        // "1. " and the like: the number stays, as the notes count.
-        let digits = line.prefix { $0.isNumber }
-        if !digits.isEmpty, digits.count <= 3, line.dropFirst(digits.count).hasPrefix(". ") { return line }
+    /// A list item: its text, and for "1. " and the like, its number as written.
+    private static func item(_ line: String) -> (number: String?, text: String)? {
+        for mark in ["- ", "* ", "+ "] where line.hasPrefix(mark) { return (nil, String(line.dropFirst(2))) }
+        let digits = line.prefix { $0.isASCII && $0.isNumber }
+        if !digits.isEmpty, digits.count <= 3, line.dropFirst(digits.count).hasPrefix(". ") {
+            return (digits + ".", String(line.dropFirst(digits.count + 2)))
+        }
         return nil
     }
 }
 
-/// The notes in a scroll view of their own, as a text that can be selected.
+/// The notes in a scroll view of their own, as a text that can be selected. Only what is scrolled to is laid out.
 struct ReleaseNotesView: View {
     let notes: String
 
     var body: some View {
-        let blocks = ReleaseNotes.blocks(notes)
+        let blocks = ReleaseNotes.shown(notes)
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            LazyVStack(alignment: .leading, spacing: 8) {
                 if blocks.isEmpty { Text("This release has no notes.").foregroundStyle(.secondary) }
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                     switch block {
@@ -70,6 +100,11 @@ struct ReleaseNotesView: View {
                     case .bullet(let text):
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text("•").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Text(text)
+                        }
+                    case .numbered(let number, let text):
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(number).foregroundStyle(.secondary).monospacedDigit()
                             Text(text)
                         }
                     case .paragraph(let text): Text(text)

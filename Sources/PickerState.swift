@@ -711,7 +711,7 @@ final class PickerState {
         let changed = chatFacts[id] != found
         if changed { chatFacts[id] = found }
         // The row says so as well when the context is almost full. See `StatusItem.almostFull`.
-        let crowded = StatusItem.crowded(launched: chat.model, facts: found, catalog: catalog)
+        let crowded = StatusItem.crowded(launched: chat.model, facts: found, catalog: catalog, usage: chat.usage)
         if chat.crowded != crowded { chat.crowded = crowded }
         // A reply just ended, so oMLX has new numbers. Otherwise they are read now and then.
         observed += 1
@@ -754,7 +754,7 @@ final class PickerState {
         guard statusBar, !chat.over, chat.mode != .update else { return [] }
         let kinds = statusItems
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
-            launched: chat.model, facts: chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds)
+            launched: chat.model, facts: chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds, usage: chat.usage)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }

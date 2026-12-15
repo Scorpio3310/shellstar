@@ -47,6 +47,8 @@ OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=()
 PRE_WORDS=(); POST_WORDS=()
 # What tells the harness of the chat's browser, from the app: only a chat in its window has one.
 BROWSER_WORDS=()
+# What gives the harness the app's hooks, which tell the app what the chat is doing. Also only in its window.
+HOOK_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
 # and from a helper that says nothing of it, Claude Code is the one that is known.
 TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-); TOOL_OPENS=(--resume)
@@ -598,6 +600,20 @@ browser_words() {  # → BROWSER_WORDS
     done <<< "$SHELLSTAR_BROWSER_WORDS"
   fi
   unset SHELLSTAR_BROWSER_WORDS
+}
+
+# The app's words that give the harness its hooks, one a line, on the same terms as the browser's.
+hook_words() {  # → HOOK_WORDS
+  local line
+  HOOK_WORDS=()
+  if ((EMBEDDED)) && [ -n "${SHELLSTAR_HOOK_WORDS:-}" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      if [[ $line == *[[:cntrl:]]* ]]; then HOOK_WORDS=(); break; fi
+      HOOK_WORDS+=("$line")
+    done <<< "$SHELLSTAR_HOOK_WORDS"
+  fi
+  unset SHELLSTAR_HOOK_WORDS
 }
 
 # The app's BROWSER for the chat, which opens pages on this Mac beside it. The person's shell files ran after the
@@ -1515,13 +1531,14 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     args=(launch "$TOOL" --model "$MODEL")
     ((${#PRE_WORDS[@]})) && args+=("${PRE_WORDS[@]}")
     # What follows "--" goes to the harness as it is: first the launcher's own words for going on
-    # with a conversation, then the app's for the browser, then the folder's.
+    # with a conversation, then the app's for the browser and its hooks, then the folder's.
     words=()
     case $mode in
       continue) read -r -a words <<< "$RUN_CONT" ;;
       resume)   if [ -n "$session" ]; then read -r -a words <<< "$RUN_OPEN"; words+=("$session"); else read -r -a words <<< "$RUN_RES"; fi ;;
     esac
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
+    ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
     ((${#words[@]})) && args+=(-- "${words[@]}")
     session=""  # Resuming again from the end-of-session menu opens the harness's own list.
@@ -1750,7 +1767,7 @@ resize_window() {
 # nothing is resized or reopened, the script ends with the tool and with the tool's exit status, and
 # when nothing can be started it says why and ends with status 78 (a tool's own failure is never
 # mistaken for that), without waiting for a key. There SHELLSTAR_BROWSER_WORDS, one word a line, tells the
-# harness of the chat's browser (see browser_words).
+# harness of the chat's browser (see browser_words), and SHELLSTAR_HOOK_WORDS of its hooks (see hook_words).
 check_native() {
   (( $# == 5 || $# == 6 )) || return 1
   case $2 in new|resume|continue) ;; *) return 1 ;; esac
@@ -1781,6 +1798,7 @@ main() {
       if [ "${SHELLSTAR_EMBEDDED:-}" = 1 ]; then EMBEDDED=1; unset SHELLSTAR_EMBEDDED; fi ;;
   esac
   browser_words
+  hook_words
   browser_opener
   if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
 

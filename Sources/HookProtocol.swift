@@ -1,0 +1,267 @@
+import Foundation
+
+// What the harnesses' hooks tell the app about the chats they run in. The helper `shellstar-hook` reads a harness's
+// own payload, keeps the little the app shows and sends that as one line to the app's hook socket. This file is
+// compiled into the app and into the helper: Foundation only.
+
+/// What a hook says about its chat: a state in the words of the program status protocol that Claude Code speaks through
+/// the terminal, one short line, and token counts. Nothing else of a harness's payload leaves the helper.
+struct HookReport: Codable, Equatable, Sendable {
+    /// `idle`: nothing runs and nothing is asked, as after a question that came between turns.
+    enum State: String, Codable, Sendable { case working, waiting, done, failed, idle }
+    var version = HookWire.version
+    var state: State?
+    /// For `waiting`: "permission", "question" or "auth", as in the protocol.
+    var kind: String?
+    /// What it waits for ("approve Bash: npm test"), or why a turn failed.
+    var text: String?
+    /// Tokens the conversation takes after its newest request to the model.
+    var context: Int?
+    /// Tokens the newest request read and wrote, to be added up over the chat.
+    var input: Int?
+    var output: Int?
+    /// What the chat has read and written so far, where the harness adds it up itself.
+    var totalInput: Int?
+    var totalOutput: Int?
+
+    /// Says nothing the app would show.
+    var empty: Bool { state == nil && [context, input, output, totalInput, totalOutput].allSatisfy { $0 == nil } }
+}
+
+/// What a chat's hooks have said about its tokens so far.
+struct HookUsage: Equatable, Sendable {
+    /// Tokens the conversation takes after its newest request.
+    var context = 0
+    /// Tokens read and written over the whole chat, every request's own counted.
+    var input = 0, output = 0
+
+    var known: Bool { context > 0 || input > 0 || output > 0 }
+    /// With a report counted in: a total the harness keeps itself replaces the count, a request's own adds to it.
+    func adding(_ report: HookReport) -> HookUsage {
+        var next = self
+        if let context = report.context { next.context = context }
+        if let total = report.totalInput { next.input = total } else if let input = report.input { next.input = min(next.input + input, Int.max / 2) }
+        if let total = report.totalOutput { next.output = total } else if let output = report.output { next.output = min(next.output + output, Int.max / 2) }
+        return next
+    }
+}
+
+enum HookWire {
+    static let version = 1
+    static let socketName = "hooks.sock"
+    /// Where a chat's hooks find the app and the helper. Set for a chat whose harness has hooks, and only then.
+    static let socketVariable = "SHELLSTAR_HOOK_SOCKET", helperVariable = "SHELLSTAR_HOOK_HELPER"
+    /// The words that go after "--" for the harness, one a line, for the launcher script.
+    static let wordsVariable = "SHELLSTAR_HOOK_WORDS"
+    /// Set for the person's own status line command, which the helper runs for Claude Code.
+    static let statuslineVariable = "SHELLSTAR_HOOK_STATUSLINE"
+    /// The longest report on the wire. A report is a few dozen bytes; this leaves room for a long line of text.
+    static let lineLimit = 4096
+    /// The most the helper reads of a harness's payload. Codex sends a whole tool's output after it ran.
+    static let inputLimit = 4 << 20
+    /// The longest line of text a report carries, in characters.
+    static let textLimit = 160
+    /// The largest token count taken as one: more than any context window, less than overflows.
+    static let mostTokens = 1 << 40
+}
+
+/// A harness's payload as a report. Each harness has its own events and its own field names; what they mean for the
+/// chat is the same. Nil: the event says nothing the app shows.
+enum HookEvents {
+    static func report(harness: String, event: String, payload: Data) -> HookReport? {
+        guard payload.count <= HookWire.inputLimit,
+              let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return nil }
+        let report: HookReport? = switch harness {
+        case "codex": codex(event, object)
+        case "copilot": copilot(event, object)
+        case "opencode": opencode(event, object)
+        case "pi": pi(event, object)
+        case "claude": claude(object)
+        default: nil
+        }
+        return report.flatMap { $0.empty ? nil : $0 }
+    }
+
+    /// Codex's hooks, as `codex` 0.177 sends them. A failed request is retried by Codex: the chat shows the failure at
+    /// once, and a retry that gets through puts it back to work. A turn the person interrupted ends without a word.
+    static func codex(_ event: String, _ payload: [String: Any]) -> HookReport? {
+        switch event {
+        case "UserPromptSubmit", "PostToolUse": return HookReport(state: .working)
+        case "PermissionRequest":
+            return HookReport(state: .waiting, kind: "permission", text: approve(payload["tool_name"], payload["tool_input"]))
+        case "Stop": return HookReport(state: .done)
+        case "Interrupt": return HookReport(state: .idle)
+        case "PostModelRequest":
+            switch payload["status"] as? String {
+            case "failed": return HookReport(state: .failed, text: line(payload["error"]))
+            case "completed":
+                // Codex runs this hook beside the next one, so a request's end can reach the app after the approval
+                // or the turn's end that followed it. It says "working" only for a request that went through after a
+                // failed attempt, which is the one way back from "failed" before the next tool or turn. Codex's own
+                // requests, such as a summary of the conversation, are not the turn's.
+                let retried = payload["kind"] as? String == "sampling" && (count(payload["attempt_number"]) ?? 1) > 1
+                var report = HookReport(state: retried ? .working : nil)
+                if let usage = payload["token_usage"] as? [String: Any] {
+                    // OpenAI's counts: the input includes what the cache held, the output the reasoning.
+                    report.input = count(usage["input_tokens"])
+                    report.output = count(usage["output_tokens"])
+                    report.context = positive(count(usage["total_tokens"]) ?? sum(report.input, report.output))
+                }
+                return report
+            default: return nil
+            }
+        default: return nil
+        }
+    }
+
+    /// Copilot CLI's hooks, in its own (camelCase) events. It retries a failed request too, and says so for each try.
+    static func copilot(_ event: String, _ payload: [String: Any]) -> HookReport? {
+        switch event {
+        case "userPromptSubmitted", "postToolUse", "postToolUseFailure": return HookReport(state: .working)
+        case "permissionRequest":
+            return HookReport(state: .waiting, kind: "permission", text: approve(payload["toolName"], payload["toolInput"]))
+        case "agentStop": return HookReport(state: .done)
+        case "errorOccurred":
+            let error = payload["error"] as? [String: Any]
+            return HookReport(state: .failed, text: line(error?["message"] ?? payload["error"]))
+        default: return nil
+        }
+    }
+
+    /// OpenCode's events, as the app's plugin passes them on: those of the conversation the person sees, not of the
+    /// agents it starts. `error` on `session.idle` is what the turn's last reply ended in, which the plugin keeps,
+    /// since OpenCode tries to make room in the context after an error and goes idle only after that.
+    static func opencode(_ event: String, _ payload: [String: Any]) -> HookReport? {
+        switch event {
+        case "session.status":
+            return (payload["status"] as? [String: Any])?["type"] as? String == "busy" ? HookReport(state: .working) : nil
+        case "permission.asked":
+            let metadata = payload["metadata"] as? [String: Any] ?? [:]
+            var input = metadata
+            if input["command"] == nil, let patterns = payload["patterns"] as? [String] { input["command"] = patterns.joined(separator: " ") }
+            return HookReport(state: .waiting, kind: "permission", text: approve(payload["permission"], input))
+        case "permission.replied": return HookReport(state: .working)
+        case "session.idle":
+            if let error = line(payload["error"]), !error.isEmpty { return HookReport(state: .failed, text: error) }
+            return HookReport(state: .done)
+        case "message.updated":
+            guard let info = payload["info"] as? [String: Any], info["role"] as? String == "assistant",
+                  let tokens = info["tokens"] as? [String: Any] else { return nil }
+            let cache = tokens["cache"] as? [String: Any]
+            let read = sum(count(tokens["input"]), count(cache?["read"]), count(cache?["write"]))
+            let written = sum(count(tokens["output"]), count(tokens["reasoning"]))
+            return HookReport(context: positive(count(tokens["total"]) ?? sum(read, written)), input: read, output: written)
+        default: return nil
+        }
+    }
+
+    /// Pi's extension events, as the app's extension passes them on: `error` on `agent_settled` is the error the
+    /// run's last reply ended in, and `running` on `ui_prompt_end` whether Pi still works. Pi asks nothing of its
+    /// own; a question comes from an extension of the person's, such as one that asks before a command runs.
+    static func pi(_ event: String, _ payload: [String: Any]) -> HookReport? {
+        switch event {
+        case "agent_start": return HookReport(state: .working)
+        case "agent_settled":
+            if let error = line(payload["error"]), !error.isEmpty { return HookReport(state: .failed, text: error) }
+            return HookReport(state: .done)
+        case "ui_prompt_start": return HookReport(state: .waiting, kind: "question", text: line(payload["title"]))
+        case "ui_prompt_end": return HookReport(state: payload["running"] as? Bool == true ? .working : .idle)
+        case "message_end":
+            guard let usage = payload["usage"] as? [String: Any] else { return nil }
+            let read = sum(count(usage["input"]), count(usage["cacheRead"]), count(usage["cacheWrite"]))
+            let written = count(usage["output"])
+            return HookReport(context: positive(count(usage["totalTokens"]) ?? sum(read, written)), input: read, output: written)
+        default: return nil
+        }
+    }
+
+    /// Claude Code's status line input: what the newest request took of the context, and what the chat read and wrote.
+    static func claude(_ payload: [String: Any]) -> HookReport? {
+        guard let window = payload["context_window"] as? [String: Any] else { return nil }
+        var report = HookReport(totalInput: count(window["total_input_tokens"]), totalOutput: count(window["total_output_tokens"]))
+        if let usage = window["current_usage"] as? [String: Any] {
+            report.context = sum(count(usage["input_tokens"]), count(usage["cache_creation_input_tokens"]),
+                                 count(usage["cache_read_input_tokens"]), count(usage["output_tokens"]))
+        }
+        return report
+    }
+
+    /// "approve Bash: npm test", as Claude Code words a permission it waits for. The detail is the command, or else
+    /// the path or address the tool is about.
+    static func approve(_ tool: Any?, _ input: Any?) -> String {
+        let name = line(tool) ?? ""
+        let fields = input as? [String: Any] ?? [:]
+        let detail = ["command", "cmd", "file_path", "path", "filePath", "url", "description"].lazy
+            .compactMap { key -> String? in
+                if let text = fields[key] as? String { return text }
+                // Codex's shell takes its command as a list of words.
+                if let words = fields[key] as? [String] { return words.joined(separator: " ") }
+                return nil
+            }.first.flatMap(line) ?? ""
+        let text = name.isEmpty ? "approve" : "approve " + name
+        return detail.isEmpty ? text : line(text + ": " + detail) ?? text
+    }
+
+    /// One line of text, without control characters and cut short. An error that is a JSON object of its own, as
+    /// servers send them, gives its message.
+    static func line(_ value: Any?) -> String? {
+        guard var text = value as? String else { return nil }
+        // "500: {"type":"api_error","message":"…"}" says "500: …".
+        if let brace = text.firstIndex(of: "{"), text.distance(from: text.startIndex, to: brace) <= 16, text.hasSuffix("}"),
+           let inner = try? JSONSerialization.jsonObject(with: Data(text[brace...].utf8)) as? [String: Any] {
+            let error = inner["error"] as? [String: Any]
+            if let message = (inner["message"] ?? error?["message"]) as? String { text = String(text[..<brace]) + message }
+        }
+        var result = "", space = false
+        for scalar in text.unicodeScalars.prefix(HookWire.textLimit * 8) {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) || CharacterSet.controlCharacters.contains(scalar) {
+                space = !result.isEmpty
+                continue
+            }
+            if space { result += " "; space = false }
+            result.unicodeScalars.append(scalar)
+        }
+        guard result.count > HookWire.textLimit else { return result }
+        return String(result.prefix(HookWire.textLimit - 1)) + "…"
+    }
+    /// A token count, when it is one.
+    static func count(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let double = number.doubleValue
+        guard double.isFinite, double >= 0, double < Double(HookWire.mostTokens) else { return nil }
+        return Int(double)
+    }
+    /// A count that says something: none is no context.
+    private static func positive(_ value: Int?) -> Int? { value.flatMap { $0 > 0 ? $0 : nil } }
+    private static func sum(_ values: Int?...) -> Int? {
+        let known = values.compactMap { $0 }
+        return known.isEmpty ? nil : known.reduce(0, +)
+    }
+}
+
+/// The person's own status line for Claude Code, which the app's status line runs and shows in its place. Claude Code
+/// takes one status line, from the most specific settings that have one: the project's local file, the project's
+/// file, then the person's own. The app's comes from the command line, which goes before all of these, so theirs is
+/// looked up where Claude Code would have found it.
+enum TheirStatusline {
+    static func command(payload: [String: Any], environment: [String: String], home: String) -> String? {
+        let workspace = payload["workspace"] as? [String: Any]
+        let project = (workspace?["project_dir"] as? String) ?? (payload["cwd"] as? String)
+        var files: [String] = []
+        if let project, project.hasPrefix("/") {
+            files += [project + "/.claude/settings.local.json", project + "/.claude/settings.json"]
+        }
+        let folder = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? home + "/.claude"
+        files.append(folder + "/settings.json")
+        for file in files {
+            guard let data = FileManager.default.contents(atPath: file), data.count <= 1 << 20,
+                  let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let line = settings["statusLine"] as? [String: Any] else { continue }
+            // The first file that has one decides, as in Claude Code, even with a kind this cannot run.
+            guard (line["type"] as? String ?? "command") == "command", let command = line["command"] as? String,
+                  !command.allSatisfy(\.isWhitespace), !command.contains("\0") else { return nil }
+            return command
+        }
+        return nil
+    }
+}

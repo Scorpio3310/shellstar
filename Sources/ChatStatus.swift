@@ -267,9 +267,18 @@ struct StatusItem: Identifiable, Equatable {
         guard let limit, limit > 0, tokens > 0 else { return false }
         return Double(tokens) >= Double(limit) * almostFull
     }
-    static func crowded(launched: String, facts: ChatFacts?, catalog: Catalog) -> Bool {
-        guard let facts else { return false }
-        return crowded(tokens: facts.tokens, limit: model(launched: launched, facts: facts, catalog: catalog)?.limit)
+    static func crowded(launched: String, facts: ChatFacts?, catalog: Catalog, usage: HookUsage? = nil) -> Bool {
+        crowded(tokens: tokens(facts: facts, usage: usage), limit: model(launched: launched, facts: facts, catalog: catalog)?.limit)
+    }
+    /// What the conversation takes. The harness's hooks say it after every request, its records only after a reply.
+    static func tokens(facts: ChatFacts?, usage: HookUsage?) -> Int {
+        usage.flatMap { $0.context > 0 ? $0.context : nil } ?? facts?.tokens ?? 0
+    }
+
+    /// ". The chat has read 1.2M tokens and written 34K so far", where a harness's hooks counted them.
+    static func totals(_ usage: HookUsage?) -> String {
+        guard let usage, usage.input > 0 || usage.output > 0 else { return "" }
+        return ". The chat has read \(Chat.size(usage.input)) tokens and written \(Chat.size(usage.output)) so far"
     }
 
     /// The facts about a chat, in the bar's own order.
@@ -277,7 +286,7 @@ struct StatusItem: Identifiable, Equatable {
     /// which is another one after `/model`. `live` holds what oMLX does at this moment, `recent` the
     /// speeds of the last hours, `typical` those of a week.
     static func line(launched: String, facts: ChatFacts?, catalog: Catalog, live: [String: Pace] = [:],
-                     recent: [String: Speed] = [:], typical: [String: Speed] = [:]) -> [StatusItem] {
+                     recent: [String: Speed] = [:], typical: [String: Speed] = [:], usage: HookUsage? = nil) -> [StatusItem] {
         let said = facts?.model ?? ""
         let known = model(launched: launched, facts: facts, catalog: catalog)
         let name = known?.id ?? (said.isEmpty ? launched : said)
@@ -289,12 +298,13 @@ struct StatusItem: Identifiable, Equatable {
         if let facts, !facts.effort.isEmpty {
             items.append(StatusItem(kind: .effort, text: facts.effort, help: "Reasoning effort of the newest reply"))
         }
-        if let facts, facts.tokens > 0 {
+        let tokens = Self.tokens(facts: facts, usage: usage)
+        if tokens > 0 {
             let limit = known?.limit.map { " of " + Catalog.size($0) } ?? ""
-            let full = crowded(tokens: facts.tokens, limit: known?.limit)
-            items.append(StatusItem(kind: .context, text: Chat.size(facts.tokens) + limit, help: "Tokens the conversation takes"
+            let full = crowded(tokens: tokens, limit: known?.limit)
+            items.append(StatusItem(kind: .context, text: Chat.size(tokens) + limit, help: "Tokens the conversation takes"
                 + (limit.isEmpty ? "" : ", of the model's context window")
-                + (full ? ", which is almost full" : ""),
+                + (full ? ", which is almost full" : "") + totals(usage),
                 pressure: full ? .warning : .normal))
         }
         // oMLX files its numbers under the name it was asked by.

@@ -36,9 +36,23 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
     /// with the chat when the chat ends, for the next run in the same row.
     var keepsAwake = false
-    /// What the program says it is doing, when it says so. Claude Code does. The others ring the
-    /// bell or post a notification when they want the person, and say nothing in between.
+    /// What the program says it is doing, when it says so: through the terminal, as Claude Code, Codex, Pi, Hermes
+    /// and Mistral Vibe do, or through its hooks, as Copilot CLI and OpenCode do. The others ring the bell or post a
+    /// notification when they want the person, and say nothing in between.
     private(set) var activity: ChatActivity?
+    /// What the harness's hooks have said about the chat's tokens. Nil until they say anything.
+    private(set) var usage: HookUsage?
+    /// Why the newest turn stopped, as a harness's hooks said it. Claude Code's comes from its transcript instead.
+    @ObservationIgnored private(set) var turnReason: String?
+    /// When the hook that last said what the chat does was started (mach absolute time). A harness may start its
+    /// hooks for two events at once, and their reports then race: one started earlier says something older.
+    @ObservationIgnored private var hookStarted: UInt64 = 0
+    /// The program has reported through the terminal (OSC 7501). Codex, Pi, Hermes and Mistral Vibe do, as Claude
+    /// Code does, and their reports come in step with what the terminal shows, so they say what the chat does.
+    @ObservationIgnored private var speaks = false
+    /// What the harness's hooks said it waits for, while it speaks for itself. Codex says that it waits for an
+    /// approval, but not for which.
+    @ObservationIgnored private var hookCall: ChatCall?
     /// Why nothing could be started, when nothing could.
     private(set) var failure = ""
     /// The conversation that runs in it, by its harness's own name for it, once that is known. It is
@@ -272,6 +286,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         trouble = nil
         crowded = false
         activity = nil
+        usage = nil
+        turnReason = nil
+        hookStarted = 0
+        speaks = false
+        hookCall = nil
         phase = .starting
         view = OpenChat.makeView(font: font)
         adopt(view, theme: theme)
@@ -382,13 +401,60 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard source === view else { return }
         signal(ChatCall(text: TerminalNote.text(title: title, body: body)))
     }
-    /// Claude Code reports what it is doing. Waiting for an answer, finishing and stopping in an error are worth
+    /// The program reports what it is doing. Waiting for an answer, finishing and stopping in an error are worth
     /// telling the person. Going back to work takes the mark away again: nothing is waiting any more.
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         guard source === view, running else { return }
-        let next = ChatActivity.of(records.map {
+        speaks = true
+        var next = ChatActivity.of(records.map {
             ChatActivity.Report(id: $0.id, state: $0.state.rawValue, kind: $0.kind?.rawValue, message: $0.message ?? $0.title)
         })
+        if case .waiting(let call) = next {
+            if call.text.isEmpty, let hookCall, hookCall.headline == call.headline { next = .waiting(hookCall) }
+        } else {
+            hookCall = nil
+        }
+        move(to: next)
+    }
+    /// What the harness's hooks say (see `HookWiring`): the tokens, and for a harness that says nothing through the
+    /// terminal, what it is doing, which then counts as Claude Code's own reports do. `started` is when the hook
+    /// that sent it began: a report that comes after a newer one has said what the chat does is late, and its state
+    /// is left out.
+    func hookReported(_ report: HookReport, started: UInt64? = nil) {
+        guard running else { return }
+        let counted = (usage ?? HookUsage()).adding(report)
+        if counted.known && counted != usage { usage = counted }
+        guard HookWiring.reportsState(tool), let state = report.state else { return }
+        if let started {
+            guard started >= hookStarted else { return }
+            hookStarted = started
+        }
+        let word = switch state {
+        case .waiting: "blocked"
+        case .failed: "error"
+        default: state.rawValue
+        }
+        let said = ChatActivity.of([ChatActivity.Report(state: word, kind: report.kind, message: report.text)])
+        guard speaks else {
+            turnReason = state == .failed ? report.text ?? "" : nil
+            move(to: said)
+            return
+        }
+        // The program says itself what it does. Its hooks add only what it leaves out: what it waits for, and why
+        // a turn failed. Codex runs a request's hook beside the turn, so the failure may come after the turn's end.
+        switch said {
+        case .waiting(let call) where !call.text.isEmpty:
+            hookCall = call
+            if case .waiting(let shown) = activity, shown.text.isEmpty, shown.headline == call.headline { move(to: said) }
+        case .failed:
+            turnReason = report.text ?? ""
+            if activity == .done { conclude(ChatCall.turn(failed: true, reason: turnReason), after: reports) }
+        case .working:
+            turnReason = nil
+        default: break
+        }
+    }
+    private func move(to next: ChatActivity?) {
         guard next != activity else { return }
         let before = activity
         activity = next

@@ -587,6 +587,8 @@ struct Tests {
         // Tests/browser.sh runs the browser's checks alone, and SHELLSTAR_TEST_ONLY=updater the app's own updates.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browser" { try await browser(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
+        // Tests/hooks.sh runs the hooks' checks alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "hooks" { try await hooks(temp); return }
         let store = Store(temp)
         // The checks below are about the hand-off to Terminal. A chat opens in the window unless
         // this setting says Terminal. `terminal(_:)` at the end has the checks for chats in the window.
@@ -1307,6 +1309,7 @@ struct Tests {
         try await terminal(temp)
         try await settingsWindow(temp)
         try await browser(temp)
+        try await hooks(temp)
     }
 
     // MARK: Which version a harness is, and its update

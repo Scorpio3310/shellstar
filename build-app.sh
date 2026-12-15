@@ -34,6 +34,10 @@ helper="$app/Contents/Helpers/shellstar-browser"
 mkdir -p "$app/Contents/Helpers"
 swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     Helper/*.swift Sources/BrowserProtocol.swift -o "$helper"
+# shellstar-hook is what a chat's harness runs from the hooks the app gives it: it reports what the chat does.
+hook="$app/Contents/Helpers/shellstar-hook"
+swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+    Hook/*.swift Sources/HookProtocol.swift -o "$hook"
 cp Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
 # Every path is absolute. actool hands the work to a daemon that outlives it, and that daemon reads
@@ -81,12 +85,15 @@ plutil -lint Launcher.entitlements > /dev/null
 # entitlements, and a name of its own keeps the two apart.
 identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Info.plist)
 codesign --force --sign "${SHELLSTAR_SIGN_IDENTITY:--}" --options runtime "${stamp[@]}" --identifier "$identifier.shellstar-browser" "$helper"
+codesign --force --sign "${SHELLSTAR_SIGN_IDENTITY:--}" --options runtime "${stamp[@]}" --identifier "$identifier.shellstar-hook" "$hook"
 codesign --force --sign "${SHELLSTAR_SIGN_IDENTITY:--}" --options runtime "${stamp[@]}" --entitlements Launcher.entitlements "$app"
 codesign --verify --strict "$helper"
+codesign --verify --strict "$hook"
 codesign --verify --deep --strict "$app"
 # Signed as it ships, the helper must still start and find the app around it.
 [[ "$("$helper" --version)" == "shellstar-browser $version (protocol "* ]] \
     || { echo "The helper in the app does not start or does not say version $version" >&2; exit 1; }
+[[ "$("$hook" --version)" == "shellstar-hook "* ]] || { echo "The hook helper in the app does not start" >&2; exit 1; }
 dest="$PWD/build/Shellstar-$version.app"
 if [[ -e "$dest" ]]; then mv "$dest" "$work/previous.app"; fi
 mv "$app" "$dest" || { mv "$work/previous.app" "$dest"; exit 1; }

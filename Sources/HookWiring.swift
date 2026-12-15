@@ -1,0 +1,254 @@
+import Foundation
+import Synchronization
+
+/// How a chat's harness is given the hooks that tell the app what the chat does: in each harness's own words, for
+/// that run only, with files in the app's own folder. No file of the harness's own is written or changed, and a
+/// hook, plugin or extension of the person's own goes on working beside the app's.
+///
+/// Each hook runs `shellstar-hook` (see Hook/main.swift), which hands a short report to the app's hook socket. The
+/// harness names the helper through `SHELLSTAR_HOOK_HELPER`, so that what a harness is given stays the same when the
+/// app is moved: Codex asks the person to trust a hook once, and asks again when its command changes.
+///
+/// Claude Code reports its state through the terminal already, so it is given only a status line, for the tokens.
+/// Mistral Vibe, Hermes and OpenClaw have no hooks that can be given for one run, and get nothing.
+enum HookWiring {
+    struct Setup: Sendable, Equatable {
+        /// The `shellstar-hook` binary.
+        var helper: String
+        var socket: String
+        /// A folder of the app's own for the files a harness reads its hooks from.
+        var files: String
+    }
+    private static let current = Mutex<Setup?>(nil)
+    /// What new chats are started with. Nil while the hook socket does not listen, and in the checks unless one sets it.
+    static var active: Setup? { current.withLock { $0 } }
+    static func activate(_ setup: Setup?) { current.withLock { $0 = setup } }
+
+    /// The harnesses that are given hooks, by oMLX's names for them.
+    static let harnesses: Set<String> = ["claude", "codex", "copilot", "opencode", "pi"]
+    /// Harnesses whose state comes from the hooks. Claude Code's comes from the terminal.
+    static func reportsState(_ tool: String) -> Bool { harnesses.contains(tool) && tool != Harness.standard }
+
+    static let claudeFile = "claude-settings.json", copilotFolder = "copilot", opencodeFile = "opencode-hooks.js", piFile = "pi-hooks.js"
+    /// How a hook names the helper: through the variable, quoted, for the shell that runs the hook.
+    static let command = "\"$" + HookWire.helperVariable + "\""
+    /// Codex's events, and the ones of Copilot CLI that the app reads.
+    static let codexEvents = ["UserPromptSubmit", "PermissionRequest", "PostToolUse", "PostModelRequest", "Stop", "Interrupt"]
+    static let copilotEvents = ["userPromptSubmitted", "permissionRequest", "postToolUse", "agentStop", "errorOccurred"]
+    /// Seconds a harness gives one hook. The helper is done in a few milliseconds, or gives up when the app does not
+    /// answer. Codex holds its Interrupt hook to three and warns at every start about a longer one.
+    static let timeout = 3
+
+    /// The variables a chat of this harness starts with, beside `base`: the socket and the helper, and
+    /// `SHELLSTAR_HOOK_WORDS` for what follows "--", or the harness's own variable where it reads plugins from one.
+    /// A harness without hooks, or a setup that cannot be said safely, gets nothing.
+    static func environment(tool: String, setup: Setup, base: [String: String]) -> [String: String] {
+        guard harnesses.contains(tool), plain(setup.helper), plain(setup.socket), plain(setup.files) else { return [:] }
+        var words: [String] = [], result: [String: String] = [:]
+        switch tool {
+        case "claude":
+            // One word with "=", so that a word of the folder's own after it is not read as the file.
+            guard let file = BrowserWiring.save(claude(), as: claudeFile, in: setup.files) else { return [:] }
+            words = ["--settings=" + file]
+        case "codex":
+            words = codex().flatMap { ["-c", $0] }
+        case "copilot":
+            guard let folder = copilot(in: setup.files) else { return [:] }
+            words = ["--plugin-dir", folder]
+        case "opencode":
+            guard let file = BrowserWiring.save(Data(opencodePlugin.utf8), as: opencodeFile, in: setup.files),
+                  let content = opencode(plugin: file, existing: base[BrowserWiring.opencodeVariable]) else { return [:] }
+            result[BrowserWiring.opencodeVariable] = content
+        case "pi":
+            guard let file = BrowserWiring.save(Data(piExtension.utf8), as: piFile, in: setup.files) else { return [:] }
+            words = ["-e", file]
+        default:
+            return [:]
+        }
+        result[HookWire.socketVariable] = setup.socket
+        result[HookWire.helperVariable] = setup.helper
+        if !words.isEmpty { result[HookWire.wordsVariable] = words.joined(separator: "\n") }
+        return result
+    }
+
+    /// Claude Code's `--settings` file: the app's status line, which shows the person's own (see `TheirStatusline`).
+    /// oMLX gives Claude Code settings of its own only when nothing else does, so its one setting comes along.
+    /// Settings of the folder's own with `--settings` come later and take the place of these.
+    static func claude() -> Data? {
+        json(["statusLine": ["type": "command", "command": command + " statusline"], "useAutoModeDuringPlan": false])
+    }
+    /// Codex's `-c` overrides: one hook for each event. Codex keeps the hooks of the command line apart from those of
+    /// its own files, so the person's own run as well.
+    static func codex() -> [String] {
+        codexEvents.map { event in
+            "hooks.\(event)=[{hooks=[{type=\"command\",command=" + BrowserWiring.toml(command + " codex " + event)
+                + ",timeout=\(timeout)}]}]"
+        }
+    }
+    /// Copilot CLI's plugin folder for `--plugin-dir`: a manifest and its hooks. Nil when it cannot be written.
+    static func copilot(in files: String) -> String? {
+        let folder = (files as NSString).appendingPathComponent(copilotFolder)
+        var hooks: [String: Any] = [:]
+        for event in copilotEvents {
+            hooks[event] = [["type": "command", "bash": command + " copilot " + event, "timeoutSec": timeout]]
+        }
+        let manifest: [String: Any] = ["name": "shellstar", "version": "1.0.0", "hooks": "hooks.json",
+                                       "description": "Tells \(appName) what this chat is doing."]
+        guard BrowserWiring.save(json(manifest), as: "plugin.json", in: folder) != nil,
+              BrowserWiring.save(json(["version": 1, "hooks": hooks]), as: "hooks.json", in: folder) != nil else { return nil }
+        return folder
+    }
+    /// OpenCode's inline configuration: the one the chat would have, the browser's included, with the plugin added to
+    /// its plugins. Nil when that one is not a JSON object, or its plugins are not a list: it is left as it is.
+    static func opencode(plugin file: String, existing: String?) -> String? {
+        var config: [OrderedJSON.Member] = []
+        if let existing, !existing.allSatisfy(\.isWhitespace) {
+            guard case .object(let members)? = OrderedJSON.parse(existing) else { return nil }
+            config = members
+        }
+        var plugins: [OrderedJSON] = []
+        if let list = config[member: "plugin"] {
+            guard case .array(let items) = list else { return nil }
+            plugins = items
+        }
+        let entry = OrderedJSON.string(URL(fileURLWithPath: file).absoluteString)
+        if !plugins.contains(entry) { plugins.append(entry) }
+        config[member: "plugin"] = .array(plugins)
+        return OrderedJSON.object(config).text
+    }
+
+    /// The plugin OpenCode loads into its own process. It passes on the events of the conversation the person sees,
+    /// as few as say something new, by starting the helper with the event on its input.
+    static let opencodePlugin = #"""
+    // Shellstar's plugin for OpenCode, given to the chats it starts. It tells Shellstar what this chat is doing:
+    // working, waiting for an approval, done or stopped in an error, and the tokens of each reply. Nothing else of
+    // the conversation leaves OpenCode, and what does goes to Shellstar on this Mac alone.
+    import { spawn } from "node:child_process"
+
+    export const ShellstarHooks = async () => {
+      const helper = process.env.SHELLSTAR_HOOK_HELPER
+      if (!helper) return {}
+      const agents = new Set(), status = new Map(), errors = new Map(), counted = new Set()
+      // One at a time, in order: a report that overtook the one before would leave the chat in the wrong state.
+      let queue = Promise.resolve()
+      const tell = (event, payload) => {
+        queue = queue.then(() => new Promise((done) => {
+          try {
+            const child = spawn(helper, ["opencode", event], { stdio: ["pipe", "ignore", "ignore"] })
+            child.on("error", done)
+            child.on("exit", done)
+            child.stdin.on("error", () => {})
+            child.stdin.end(JSON.stringify(payload))
+          } catch { done() }
+        }))
+      }
+      const said = (error) => (error && ((error.data && error.data.message) || error.message || error.name)) || "error"
+      return {
+        event: async ({ event }) => {
+          const p = event.properties || {}
+          // The agents a conversation starts have conversations of their own. Theirs are not the chat's.
+          if (event.type === "session.created" || event.type === "session.updated") {
+            if (p.info && p.info.parentID) agents.add(p.info.id)
+            return
+          }
+          const session = p.sessionID || (p.info && p.info.sessionID)
+          if (session && agents.has(session)) return
+          switch (event.type) {
+            case "session.status": {
+              const type = p.status && p.status.type
+              if (type === "busy" && status.get(session) !== "busy") tell("session.status", { status: { type } })
+              status.set(session, type)
+              break
+            }
+            case "session.error":
+              errors.set(session, said(p.error))
+              break
+            case "message.updated": {
+              const info = p.info || {}
+              if (info.role !== "assistant" || !info.time || !info.time.completed) break
+              // OpenCode tries to make room after an error, and a reply that comes through clears it.
+              if (info.error) errors.set(session, said(info.error))
+              else if (info.finish && info.finish !== "error") errors.delete(session)
+              const tokens = info.tokens || {}
+              // A reply is counted once, when it says what it took. OpenCode may say it again, or say nothing first.
+              if (counted.has(info.id) || !((tokens.total || 0) + (tokens.input || 0) + (tokens.output || 0))) break
+              if (counted.size > 4096) counted.clear()
+              counted.add(info.id)
+              tell("message.updated", { info: { role: "assistant", tokens } })
+              break
+            }
+            case "permission.asked": {
+              const metadata = p.metadata || {}
+              tell("permission.asked", { permission: p.permission, patterns: p.patterns,
+                                         metadata: { command: metadata.command, filepath: metadata.filepath } })
+              break
+            }
+            case "permission.replied":
+              tell("permission.replied", {})
+              break
+            case "session.idle":
+              status.set(session, "idle")
+              tell("session.idle", { error: errors.get(session) || null })
+              errors.delete(session)
+              break
+          }
+        },
+      }
+    }
+
+    """#
+
+    /// The extension Pi loads. It passes on when Pi works, when it settles and how, when an extension of the person's
+    /// asks something, and the tokens of each reply.
+    static let piExtension = #"""
+    // Shellstar's extension for Pi, given to the chats it starts. It tells Shellstar what this chat is doing:
+    // working, asking you something, done or stopped in an error, and the tokens of each reply. Nothing else of the
+    // conversation leaves Pi, and what does goes to Shellstar on this Mac alone.
+    const { spawn } = require("node:child_process")
+
+    module.exports = function (pi) {
+      const helper = process.env.SHELLSTAR_HOOK_HELPER
+      if (!helper) return
+      let running = false, error = null
+      // One at a time, in order: a report that overtook the one before would leave the chat in the wrong state.
+      let queue = Promise.resolve()
+      const tell = (event, payload) => {
+        queue = queue.then(() => new Promise((done) => {
+          try {
+            const child = spawn(helper, ["pi", event], { stdio: ["pipe", "ignore", "ignore"] })
+            child.on("error", done)
+            child.on("exit", done)
+            child.stdin.on("error", () => {})
+            child.stdin.end(JSON.stringify(payload))
+          } catch { done() }
+        }))
+      }
+      pi.on("agent_start", async () => {
+        running = true
+        error = null
+        tell("agent_start", {})
+      })
+      pi.on("message_end", async (event) => {
+        const message = event && event.message
+        if (!message || message.role !== "assistant") return
+        error = message.stopReason === "error" ? message.errorMessage || "error" : null
+        if (message.usage) tell("message_end", { usage: message.usage })
+      })
+      pi.on("agent_settled", async (event) => {
+        running = false
+        tell("agent_settled", { aborted: !!(event && event.aborted), error })
+        error = null
+      })
+      pi.on("ui_prompt_start", async (event) => tell("ui_prompt_start", { kind: event && event.kind, title: event && event.title }))
+      pi.on("ui_prompt_end", async () => tell("ui_prompt_end", { running }))
+    }
+
+    """#
+
+    /// The same text for the same configuration, so that a file is only written when it changes.
+    private static func json(_ object: Any) -> Data? {
+        try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+    /// An absolute path that a JSON or TOML string and one line of the words can hold.
+    private static func plain(_ path: String) -> Bool { path.hasPrefix("/") && printable(path) }
+}

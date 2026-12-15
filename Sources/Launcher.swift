@@ -173,6 +173,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var asked: [String] = []
     private var watch: NSKeyValueObservation?
     private let state: PickerState
+    /// Where the chats' hooks report to. Nil until the app has started, and when the socket could not.
+    private var hooks: HookControl?
     /// macOS notifications about chats that wait. Nil outside the app's own bundle.
     private let notifier = ChatNotifier.make()
     /// Holds the Mac awake for the chats that ask for it.
@@ -259,6 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                              resources: Bundle.main.resourcePath, chats: { [state] in state.terminals.chats })
         // Read when a chat prints an address, so that a port changed in oMLX counts. Only the port is kept.
         state.browsers.modelPort = { (try? LocalSettings.load())?.port }
+        hooks = HookControl.start(store: state.store, helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-hook").path,
+                                  chats: { [state] in state.terminals.chats })
         #endif
         if !opened { present() }
     }
@@ -578,5 +582,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.updates.terminating()
         notifier?.clear()
         state.browsers.stop()
+        hooks?.stop()
     }
 }

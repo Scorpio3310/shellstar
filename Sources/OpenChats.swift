@@ -192,7 +192,9 @@ final class OpenChats {
     private func finished(_ chat: OpenChat, failed: Bool) {
         let count = chat.reports
         guard chat.tool == Harness.standard else {
-            chat.conclude(failed ? .failed : .done, after: count)
+            // A harness's hooks say why, where they do. They may say that a turn failed when the program says only
+            // that it is done.
+            chat.conclude(ChatCall.turn(failed: failed || chat.turnReason != nil, reason: chat.turnReason), after: count)
             return
         }
         let read = turnEnd, wait = settling, leader = chat.process, folder = chat.folder, session = chat.session

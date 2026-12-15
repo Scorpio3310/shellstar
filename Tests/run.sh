@@ -8,13 +8,16 @@ target="arm64-apple-macosx$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVe
 source TerminalKit/build.sh
 terminal_kit
 swiftc -D TESTING -swift-version 6 -parse-as-library -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/SettingsTests.swift Tests/UpdaterTests.swift Tests/Browser*.swift -o build/SwiftTests
+    "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/SettingsTests.swift Tests/UpdaterTests.swift Tests/Browser*.swift Tests/Hook*.swift -o build/SwiftTests
 # The demo program stands in for omlx-cli with a pretend chat. Both sets of checks start it, and
 # Tests/demo.sh builds it with this same line.
 swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" Tests/Demo.swift -o build/Demo
 # The browser's checks run the helper on its own, outside the app, with this same line as Tests/browser.sh.
 swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     Helper/*.swift Sources/BrowserProtocol.swift -o build/shellstar-browser
+# The hooks' checks run their helper as a harness does, with this same line as Tests/hooks.sh.
+swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+    Hook/*.swift Sources/HookProtocol.swift -o build/shellstar-hook
 ./build/SwiftTests
 /usr/bin/python3 -u Tests/terminal.py
 if [[ "${1:-}" = --render ]]; then

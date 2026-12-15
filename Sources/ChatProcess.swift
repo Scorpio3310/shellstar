@@ -61,6 +61,8 @@ enum ChatEnvironment {
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED",
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS",
+        // And the hooks' from this app's own hook socket, or none.
+        "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS",
     ]
     static let foreignPrefixes = ["KITTY_", "WEZTERM_", "GHOSTTY_", "ALACRITTY_", "WARP_", "KONSOLE_"]
 
@@ -104,6 +106,8 @@ struct ChatSetup: Sendable {
     var release = version
     /// Where the built-in browser is, read as each chat starts: nil while it is off.
     var browser: @Sendable () -> BrowserWiring.Setup? = { BrowserWiring.active }
+    /// Where the hooks report to, read as each chat starts: nil while the hook socket does not listen.
+    var hooks: @Sendable () -> HookWiring.Setup? = { HookWiring.active }
 }
 
 /// Everything that is needed to start one chat, checked before anything runs.
@@ -130,6 +134,10 @@ struct ChatLaunch: Equatable, Sendable {
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         if let browser = setup.browser() {
             values.merge(BrowserWiring.environment(tool: tool, setup: browser, base: values)) { $1 }
+        }
+        // After the browser's: OpenCode's inline configuration then has both.
+        if let hooks = setup.hooks() {
+            values.merge(HookWiring.environment(tool: tool, setup: hooks, base: values)) { $1 }
         }
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),

@@ -62,6 +62,8 @@ struct Model: Identifiable {
     var memory: Int? { loaded ? footprint ?? size : size }
     var context: String { limit.map(Catalog.size) ?? "Unknown" }
     var availability: String { loading ? "Loading" : loaded ? "Loaded" : served ? "Available" : "On disk" }
+    /// Its name in a menu: with why it cannot be chosen, when it cannot.
+    var menuTitle: String { blocked ? "\(id) (\(reason))" : id }
     var note: String {
         if blocked { return reason }
         var result: [String] = []

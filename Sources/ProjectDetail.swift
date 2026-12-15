@@ -136,8 +136,8 @@ struct UnloadConfirmation: ViewModifier {
     }
 }
 
-/// The harnesses the engine cannot set up, at the end of a menu of harnesses: named, and not to be chosen.
-/// The project's own row says why.
+/// The harnesses the engine cannot set up, at the end of a menu of harnesses: named as not available, and not to be
+/// chosen. Where macOS draws a disabled item in a menu as if it could be chosen, choosing one says why it cannot.
 struct HarnessesUnavailable: View {
     let state: PickerState
     let except: String
@@ -147,7 +147,7 @@ struct HarnessesUnavailable: View {
             Divider()
             Section("Not Available on \(state.engine.name)") {
                 ForEach(none) { harness in
-                    Button(harness.name) {}.disabled(true)
+                    Button(harness.menuTitle) { state.notice = harness.unavailable }.disabled(true)
                 }
             }
         }
@@ -367,7 +367,8 @@ struct ProjectDetail: View {
                 Divider()
             }
             ForEach(state.catalog.models) { model in
-                Text(model.id).tag(model.id).disabled(model.blocked)
+                // The reason is in the item itself: macOS may draw a disabled item as if it could be chosen.
+                Text(model.menuTitle).tag(model.id).disabled(model.blocked)
             }
             Divider()
             Button("Browse Models…") { state.show(.models) }

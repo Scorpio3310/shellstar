@@ -1702,8 +1702,10 @@ final class PickerState {
             } catch { notice = explain(error, "Could not save these options.") }
         }
     }
+    /// A model chosen in a menu. One that cannot run with the harness says why, as the item itself does.
     func pickModel(_ id: String) {
-        guard let model = catalog.models.first(where: { $0.id == id }), !model.blocked else { return }
+        guard let model = catalog.models.first(where: { $0.id == id }) else { return }
+        guard !model.blocked else { notice = model.reason; return }
         assign(model)
     }
     private func assign(_ model: Model) {

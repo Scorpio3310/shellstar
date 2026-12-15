@@ -27,6 +27,8 @@ struct Harness: Identifiable, Equatable, Sendable {
     var unavailable = ""
     /// Whether a chat can start with it: it is installed, and the engine can set it up.
     var usable: Bool { installed && unavailable.isEmpty }
+    /// Its name in a menu: said to be not available, when the engine cannot set it up.
+    var menuTitle: String { unavailable.isEmpty ? name : name + " (not available)" }
     /// The program's own command that brings it up to date, as it is typed: the program first.
     /// Empty when it has none. The same program says which version it is, asked with `--version`.
     var update: [String] = []

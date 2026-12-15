@@ -938,10 +938,20 @@ struct Tests {
               "Menu changes a model in place without launching")
         check(store.assignments()[project.path] == large && picker.search == "Demo",
               "Menu persists the model and preserves the project search")
+        picker.notice = ""
         picker.pickModel("mini")
+        let why = picker.notice
+        picker.notice = ""
         picker.pickModel("removed-model")
         await picker.settled()
-        check(picker.modelID == large, "Menu ignores blocked or removed models")
+        let mini = picker.catalog.models.first { $0.id == "mini" }
+        check(picker.modelID == large && why == "Requires 48K" && picker.notice.isEmpty,
+              "Menu keeps the model for a blocked one, and says why, and passes over a removed one")
+        var unserved = Harness.named("codex")
+        unserved.unavailable = "Codex needs the Responses API."
+        check(mini?.menuTitle == "mini (Requires 48K)" && picker.catalog.models.first { $0.id == large }?.menuTitle == large
+              && unserved.menuTitle == "Codex (not available)" && Harness.named("codex").menuTitle == "Codex",
+              "A menu names a model with why it cannot be chosen, and a harness the engine cannot set up as not available")
         await send("m")
         await send("/")
         await send("1")

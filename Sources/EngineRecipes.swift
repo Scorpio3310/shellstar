@@ -95,7 +95,7 @@ enum Recipe {
         case "codex":
             return target.wires.contains(.responses) ? nil
                 : "\(name) needs OpenAI's Responses API at /v1/responses, which \(target.name) does not answer."
-        case "opencode", "pi", "vibe":
+        case "opencode", "pi", "vibe", "qwen":
             return target.wires.contains(.chat) ? nil
                 : "\(name) needs chat completions at /v1/chat/completions, which \(target.name) does not answer."
         case "copilot":
@@ -161,6 +161,8 @@ enum Recipe {
                                   environment: values, removed: asking ? [keyVariable] : [])
         case "vibe":
             return try vibe(launch, target: target, context: context, environment: environment)
+        case "qwen":
+            return try qwen(launch, target: target, context: context, folder: folder, environment: environment)
         case "copilot":
             // Copilot CLI reads its providers from the file the variable names, in place of its own providers.json.
             // The file is the app's, one for each engine's address, and lists every model with its window.
@@ -281,6 +283,77 @@ enum Recipe {
                       "VIBE_ENABLE_TELEMETRY": "false"]
         if !asking { values[keyVariable] = target.key.isEmpty ? noKey : target.key }
         return EngineRun.Plan(program: "vibe", arguments: launch.words, environment: values, removed: asking ? [keyVariable] : [])
+    }
+
+    /// Qwen Code's system settings file, which the app's settings for a run take the place of, and the system defaults
+    /// it looks for beside that file.
+    static let qwenSettingsVariable = "QWEN_CODE_SYSTEM_SETTINGS_PATH", qwenDefaultsVariable = "QWEN_CODE_SYSTEM_DEFAULTS_PATH"
+    static let qwenSystemFolder = "/Library/Application Support/QwenCode"
+    /// Qwen Code's hook events that the app reads.
+    static let qwenEvents = ["UserPromptSubmit", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure"]
+
+    /// Qwen Code through its OpenAI variables, as its docs set up any OpenAI-compatible server, with the model's window,
+    /// and in a chat in the window the app's hooks, in the system settings of this run. Those take the place of the Mac's
+    /// system settings file, which an administrator may have written: what that file says comes along, and wins over the
+    /// app's. The key is in its environment: Qwen Code cannot run a command for one.
+    static func qwen(_ launch: EngineRun.Launch, target: Target, context: Int?, folder: URL,
+                     environment: [String: String]) throws -> EngineRun.Plan {
+        let model = launch.model
+        var values = ["OPENAI_BASE_URL": target.openAI, "OPENAI_MODEL": model, "OPENAI_API_KEY": target.key.isEmpty ? noKey : target.key,
+                      // Usage statistics go to Qwen's servers unless they are switched off; telemetry only where it is set up.
+                      "QWEN_USAGE_STATISTICS_ENABLED": "false", "QWEN_TELEMETRY_ENABLED": "false"]
+        if let context, (environment["QWEN_CODE_MAX_OUTPUT_TOKENS"] ?? "").isEmpty {
+            values["QWEN_CODE_MAX_OUTPUT_TOKENS"] = String(EngineRun.output(context))
+        }
+        // The Mac's system settings: where Qwen Code would read them, and its defaults beside them.
+        let theirs = environment[qwenSettingsVariable].flatMap { $0.isEmpty ? nil : $0 } ?? qwenSystemFolder + "/settings.json"
+        var settings: [String: Any] = [:]
+        var readable = true
+        if fm.fileExists(atPath: theirs) {
+            if let data = fm.contents(atPath: theirs), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                settings = object
+            } else {
+                // One the app cannot read, Qwen Code reads as it always does, and the run goes without the app's settings.
+                readable = false
+            }
+        }
+        if readable {
+            if let context { settings = setting(settings, ["model", "generationConfig", "contextWindowSize"], context) }
+            // The app says when a newer one is out and updates it when asked, not in the middle of a chat.
+            settings = setting(settings, ["general", "enableAutoUpdate"], false)
+            settings = setting(settings, ["privacy", "usageStatisticsEnabled"], false)
+            if [HookWire.helperVariable, HookWire.socketVariable].allSatisfy({ environment[$0]?.hasPrefix("/") == true }) {
+                var hooks = settings["hooks"] as? [String: Any] ?? [:]
+                for event in qwenEvents {
+                    let entry: [String: Any] = ["hooks": [["type": "command", "command": HookWiring.command + " qwen " + event,
+                                                           "timeout": HookWiring.timeout]]]
+                    hooks[event] = (hooks[event] as? [Any] ?? []) + [entry]
+                }
+                settings["hooks"] = hooks
+            }
+            let data = try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
+            let file = folder.appendingPathComponent("qwen-settings-\(digest(String(decoding: data, as: UTF8.self))).json")
+            try write(data, to: file)
+            values[qwenSettingsVariable] = file.path
+            // Qwen Code looks for its system defaults beside its system settings, unless told where they are.
+            if (environment[qwenDefaultsVariable] ?? "").isEmpty {
+                values[qwenDefaultsVariable] = ((theirs as NSString).deletingLastPathComponent as NSString).appendingPathComponent("system-defaults.json")
+            }
+        }
+        return EngineRun.Plan(program: "qwen", arguments: ["--auth-type", "openai", "--model", model] + launch.words, environment: values)
+    }
+
+    /// `settings` with `value` at `path`, unless the settings have something there already: an administrator's wins.
+    static func setting(_ settings: [String: Any], _ path: [String], _ value: Any) -> [String: Any] {
+        guard let first = path.first else { return settings }
+        var result = settings
+        if path.count == 1 {
+            if result[first] == nil { result[first] = value }
+            return result
+        }
+        guard result[first] == nil || result[first] is [String: Any] else { return result }
+        result[first] = setting(result[first] as? [String: Any] ?? [:], Array(path.dropFirst()), value)
+        return result
     }
 
     /// JSON for a variable, the same text for the same content.

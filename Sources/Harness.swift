@@ -76,6 +76,11 @@ struct Harness: Identifiable, Equatable, Sendable {
                 install: "uv tool install mistral-vibe", update: ["vibe", "update"]),
         Harness(id: "copilot", name: "Copilot CLI", continues: ["--continue"], resumes: ["--resume"],
                 install: "npm install -g @github/copilot", update: ["copilot", "update"], package: "@github/copilot"),
+        // Not oMLX's: the app starts these itself, on oMLX as well. Qwen Code's --resume without an id shows its picker,
+        // and its /compress, "Compresses the context by replacing it with a summary", is its /compact (Qwen Code 0.30).
+        Harness(id: "qwen", name: "Qwen Code", continues: ["--continue"], resumes: ["--resume"],
+                install: "npm install -g @qwen-code/qwen-code", update: ["qwen", "update"], package: "@qwen-code/qwen-code",
+                compact: "/compress", integrated: false),
     ]
 
     /// A name oMLX could take: lower-case letters, digits and underscores, and not one of the apps.

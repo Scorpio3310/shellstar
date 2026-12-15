@@ -76,6 +76,7 @@ enum HookEvents {
         case "copilot": copilot(event, object)
         case "opencode": opencode(event, object)
         case "pi": pi(event, object)
+        case "qwen": qwen(event, object)
         case "claude": claude(object)
         default: nil
         }
@@ -171,6 +172,24 @@ enum HookEvents {
             let read = sum(count(usage["input"]), count(usage["cacheRead"]), count(usage["cacheWrite"]))
             let written = count(usage["output"])
             return HookReport(context: positive(count(usage["totalTokens"]) ?? sum(read, written)), input: read, output: written)
+        default: return nil
+        }
+    }
+
+    /// Qwen Code's hooks, from the system settings of the app's run. It says what the chat does through the terminal as
+    /// well, which comes first: these add what an approval is for, why a turn failed, and what the conversation takes.
+    /// Its hooks give no tokens of a reply.
+    static func qwen(_ event: String, _ payload: [String: Any]) -> HookReport? {
+        switch event {
+        case "UserPromptSubmit", "PostToolUse", "PostToolUseFailure": return HookReport(state: .working)
+        case "PermissionRequest":
+            return HookReport(state: .waiting, kind: "permission", text: approve(payload["tool_name"], payload["tool_input"]))
+        // `input_tokens` is the prompt of the turn's last request: what the conversation takes.
+        case "Stop": return HookReport(state: .done, context: positive(count(payload["input_tokens"])))
+        case "StopFailure":
+            // `error` is a kind, such as "rate_limit"; the details are the error's own message.
+            let details = line(payload["error_details"]).flatMap { $0.isEmpty ? nil : $0 }
+            return HookReport(state: .failed, text: details ?? line(payload["error"]))
         default: return nil
         }
     }

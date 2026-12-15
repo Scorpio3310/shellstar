@@ -671,9 +671,18 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     assert (root/"engine-run").read_text() == "ollama\n" and given == ["launch", "claude", "--model", "Qwen3.8"], given
     (config/"project-engines.json").unlink()
     (root/"engine-run").unlink()
+    # A harness that oMLX has no integration for starts on oMLX through the app's helper too.
+    start("--native", "new", str(two), "Qwen3.8", "qwen", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+    wait_for("session ended")
+    press("\r")
+    stop()
+    given = json.loads((root/"probed").read_text())["args"]
+    assert (root/"engine-run").read_text() == "omlx\n" and given == ["launch", "qwen", "--model", "Qwen3.8"], given
+    (root/"engine-run").unlink()
     (root/"probed").unlink()
     print("PASS  On Ollama the menu starts a chat through the app's helper, and on oMLX through omlx-cli with a reply limit for Claude Code")
     print("PASS  A project with an engine of its own starts on it, whatever new projects run on")
+    print("PASS  On oMLX a harness that oMLX does not start goes through the app's helper")
 
     # In the app's window (--native with SHELLSTAR_EMBEDDED=1) the chat is the tool and nothing else.
     def chat(*args, tool="claude", **more):

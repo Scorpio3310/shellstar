@@ -12,6 +12,7 @@ extension Tests {
         ".copilot/providers.json": #"{"providers":[],"models":[]}"#,
         ".hermes/config.yaml": "model: theirs\n",
         ".vibe/config.toml": "active_model = \"theirs\"\n",
+        ".qwen/settings.json": #"{"model":{"name":"theirs"},"security":{"auth":{"selectedType":"qwen-oauth"}}}"#,
     ]
 
     static func recipes(_ temp: URL) async throws {
@@ -23,7 +24,7 @@ extension Tests {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: file)
         }
-        for name in ["claude", "codex", "opencode", "pi", "copilot", "hermes", "vibe", "openclaw"] {
+        for name in ["claude", "codex", "opencode", "pi", "copilot", "hermes", "vibe", "openclaw", "qwen"] {
             let file = bin.appendingPathComponent(name)
             try Data("#!/bin/sh\nexit 0\n".utf8).write(to: file)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
@@ -118,6 +119,62 @@ extension Tests {
         check(unkeyedVibe.environment["SHELLSTAR_ENGINE_KEY"] == "shellstar" && decoded(unkeyedVibe.environment["VIBE_MODELS"]).first?["max_context_length"] == nil,
               "On an engine without a key Vibe sends one that says nothing, and without a known window it gets none")
 
+        // MARK: Qwen Code, through its OpenAI variables and system settings of the app's for the run
+        let admin = root.appendingPathComponent("admin")
+        try FileManager.default.createDirectory(at: admin, withIntermediateDirectories: true)
+        let mac = admin.appendingPathComponent("settings.json")
+        let qwenValues = values.merging([Recipe.qwenSettingsVariable: mac.path]) { $1 }
+        func settings(_ plan: EngineRun.Plan) -> (text: String, object: [String: Any], mode: Int) {
+            let path = plan.environment[Recipe.qwenSettingsVariable] ?? ""
+            let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+            let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
+            let mode = (try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int) ?? 0
+            return (text, object, mode)
+        }
+        func value(_ object: [String: Any], _ path: String...) -> Any? {
+            var current: Any? = object
+            for key in path { current = (current as? [String: Any])?[key] }
+            return current
+        }
+        let qwen = try plan(["qwen", "--model", "qwen3-0.6b", "--", "--continue"], Recipe.Target(base: "http://127.0.0.1:8080", name: "x", key: "s3cret"),
+                            environment: qwenValues)
+        let qwenSettings = settings(qwen)
+        check(qwen.program == "qwen" && qwen.arguments == ["--auth-type", "openai", "--model", "qwen3-0.6b", "--continue"]
+              && qwen.environment["OPENAI_BASE_URL"] == "http://127.0.0.1:8080/v1" && qwen.environment["OPENAI_MODEL"] == "qwen3-0.6b"
+              && qwen.environment["OPENAI_API_KEY"] == "s3cret" && qwen.environment["QWEN_CODE_MAX_OUTPUT_TOKENS"] == "16384"
+              && qwen.environment["QWEN_USAGE_STATISTICS_ENABLED"] == "false" && qwen.environment["QWEN_TELEMETRY_ENABLED"] == "false"
+              && !qwen.arguments.contains { $0.contains("s3cret") }
+              && !qwen.environment.contains { $0.key != "OPENAI_API_KEY" && $0.value.contains("s3cret") },
+              "Qwen Code gets the engine through its OpenAI variables, the key among them and in no argument, with usage statistics off")
+        check(qwen.environment[Recipe.qwenSettingsVariable]?.hasPrefix(folder.path + "/qwen-settings-") == true
+              && qwen.environment[Recipe.qwenDefaultsVariable] == admin.appendingPathComponent("system-defaults.json").path
+              && value(qwenSettings.object, "model", "generationConfig", "contextWindowSize") as? Int == 65536
+              && value(qwenSettings.object, "general", "enableAutoUpdate") as? Bool == false
+              && value(qwenSettings.object, "privacy", "usageStatisticsEnabled") as? Bool == false
+              && qwenSettings.object["hooks"] == nil && !qwenSettings.text.contains("s3cret") && qwenSettings.mode == 0o600,
+              "Its system settings for the run are a file of the app's with the window, no updates and no statistics, and its defaults stay where they were")
+        try Data(#"{"general":{"enableAutoUpdate":true},"model":"fixed","hooks":{"Stop":[{"hooks":[{"type":"command","command":"theirs"}]}]}}"#.utf8).write(to: mac)
+        let hookedQwen = try plan(["qwen", "--model", "qwen3-0.6b"], environment: qwenValues.merging(
+            [HookWire.helperVariable: "/Apps/shellstar-hook", HookWire.socketVariable: "/tmp/hooks.sock"]) { $1 })
+        let hookedSettings = settings(hookedQwen).object
+        let stops = (value(hookedSettings, "hooks", "Stop") as? [[String: Any]] ?? []).compactMap { ($0["hooks"] as? [[String: Any]])?.first }
+        check(value(hookedSettings, "general", "enableAutoUpdate") as? Bool == true && hookedSettings["model"] as? String == "fixed"
+              && value(hookedSettings, "privacy", "usageStatisticsEnabled") as? Bool == false
+              && stops.map { $0["command"] as? String } == ["theirs", #""$SHELLSTAR_HOOK_HELPER" qwen Stop"#] && stops.last?["timeout"] as? Int == 3
+              && Recipe.qwenEvents.allSatisfy { (value(hookedSettings, "hooks", $0) as? [Any])?.isEmpty == false },
+              "What the Mac's system settings say comes along and wins, and in a chat in the window the app's hooks follow theirs")
+        try Data("not json".utf8).write(to: mac)
+        let unread = try plan(["qwen", "--model", "qwen3-0.6b"], environment: qwenValues)
+        check(unread.environment[Recipe.qwenSettingsVariable] == nil && unread.environment[Recipe.qwenDefaultsVariable] == nil
+              && unread.environment["OPENAI_MODEL"] == "qwen3-0.6b",
+              "System settings the app cannot read are left to Qwen Code, and the run goes without the app's")
+        let unkeyedQwen = try plan(["qwen", "--model", "qwen3-0.6b"], context: nil)
+        check(unkeyedQwen.environment["OPENAI_API_KEY"] == "shellstar" && unkeyedQwen.environment["QWEN_CODE_MAX_OUTPUT_TOKENS"] == nil
+              && value(settings(unkeyedQwen).object, "model", "generationConfig") == nil
+              && (unkeyedQwen.environment[Recipe.qwenDefaultsVariable] == Recipe.qwenSystemFolder + "/system-defaults.json"
+                  || unkeyedQwen.environment[Recipe.qwenSettingsVariable] == nil),
+              "Without a key it sends one that says nothing, without a known window it is told none, and its defaults are the Mac's")
+
         // MARK: Copilot CLI, with a providers file of the app's
         let copilot = try plan(["copilot", "--model", "qwen3-0.6b"])
         let registryFile = folder.appendingPathComponent("copilot-providers-\(Recipe.digest(local.base)).json")
@@ -137,6 +194,7 @@ extension Tests {
               && Recipe.refusal("codex", target: chatOnly)?.hasPrefix("Codex needs OpenAI's Responses API") == true
               && Recipe.refusal("opencode", target: chatOnly) == nil && Recipe.refusal("pi", target: chatOnly) == nil
               && Recipe.refusal("copilot", target: chatOnly) == nil && Recipe.refusal("vibe", target: chatOnly) == nil
+              && Recipe.refusal("qwen", target: chatOnly) == nil && Recipe.refusal("qwen", target: Recipe.Target(base: "x", name: "y", wires: .messages)) != nil
               && Recipe.refusal("vibe", target: Recipe.Target(base: "x", name: "y", wires: .responses))?.hasPrefix("Mistral Vibe needs chat completions") == true
               && Recipe.refusal("opencode", target: Recipe.Target(base: "x", name: "y", wires: .messages)) != nil
               && Recipe.refusal("copilot", target: Recipe.Target(base: "x", name: "y", key: "k"))?.contains("Keychain") == true
@@ -176,7 +234,7 @@ extension Tests {
                   "A refused key, when the app gave none, says that only chats in the window are given it")
         } else { check(false, "A refused key, when the app gave none, says that only chats in the window are given it") }
         let listed = Harness.parse(EngineRun.list(engine) { EngineRun.find($0, in: values) })
-        check(listed.filter(\.usable).map(\.id) == ["claude", "codex", "opencode", "pi", "vibe", "copilot"]
+        check(listed.filter(\.usable).map(\.id) == ["claude", "codex", "opencode", "pi", "vibe", "copilot", "qwen"]
               && listed.filter { !$0.unavailable.isEmpty }.map(\.id) == ["openclaw", "hermes"],
               "An endpoint lists the harnesses its recipes serve as installed, and the others with why not")
 
@@ -207,7 +265,8 @@ extension Tests {
             return FileManager.default.fileExists(atPath: home.appendingPathComponent($0).path, isDirectory: &folder) && !folder.boolValue
         }
         let own = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
-        check(unchanged && Set(made) == Set(harnessFiles.keys) && own == [Recipe.piFile, registryFile.lastPathComponent],
+        check(unchanged && Set(made) == Set(harnessFiles.keys)
+              && own.filter { !$0.hasPrefix("qwen-settings-") } == [Recipe.piFile, registryFile.lastPathComponent],
               "No recipe touches a file of the harnesses': what they need is in their environment and in the app's own folder")
 
         // MARK: The app's hooks, as a chat in the window gives them, reach the harness on every engine
@@ -228,7 +287,8 @@ extension Tests {
             return (arguments, environment)
         }
         let claudeHooks = await hooked("claude"), codexHooks = await hooked("codex"), opencodeHooks = await hooked("opencode")
-        let piHooks = await hooked("pi"), copilotHooks = await hooked("copilot")
+        let piHooks = await hooked("pi"), copilotHooks = await hooked("copilot"), qwenHooks = await hooked("qwen")
+        let qwenHooked = (qwenHooks?.environment[Recipe.qwenSettingsVariable]).flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
         let opencodeConfig = opencodeHooks?.environment[BrowserWiring.opencodeVariable] ?? ""
         check(claudeHooks?.arguments.last == "--settings=" + hookFiles.appendingPathComponent(HookWiring.claudeFile).path
               && codexHooks?.arguments.contains { $0.hasPrefix("hooks.Stop=") } == true
@@ -237,7 +297,8 @@ extension Tests {
               && opencodeConfig.contains(#""shellstar-browser""#) && opencodeConfig.contains(#""npm":"@ai-sdk/openai-compatible""#)
               && piHooks?.arguments.filter { $0 == "-e" }.count == 2
               && piHooks?.arguments.contains(hookFiles.appendingPathComponent(HookWiring.piFile).path) == true
-              && copilotHooks?.arguments.contains("--plugin-dir") == true,
+              && copilotHooks?.arguments.contains("--plugin-dir") == true
+              && qwenHooked.contains(#"\"$SHELLSTAR_HOOK_HELPER\" qwen PermissionRequest"#) && qwenHooks?.arguments.contains("--auth-type") == true,
               "The app's hooks reach each harness through the engine's recipe, beside the browser and the engine's own settings")
 
         // MARK: The endpoint's key: Claude Code and Pi in a chat in the window ask the app for it through the helper
@@ -292,6 +353,11 @@ extension Tests {
               && vibeAsking?["credential_command"] as? [String] == [hookSetup.helper, "key"]
               && keyedVibe?.environment[HookWire.helperVariable] == hookSetup.helper,
               "In a chat in the window Vibe runs the app's helper for the key, as its provider's credential command, and no variable carries it")
+        let keyedQwen = await chat("qwen")
+        let keyedQwenSettings = (keyedQwen?.environment[Recipe.qwenSettingsVariable]).flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
+        check(keyedQwen?.environment["OPENAI_API_KEY"] == "s3cret" && keyedQwen?.arguments.contains { $0.contains("s3cret") } == false
+              && keyedQwenSettings.contains("SHELLSTAR_HOOK_HELPER") && !keyedQwenSettings.contains("s3cret"),
+              "Qwen Code, which cannot run a command for its key, gets it in its environment, never in its arguments or its settings")
         let keyedCodex = await chat("codex"), keyedOpencode = await chat("opencode")
         check(keyedCodex?.environment[Recipe.keyVariable] == "s3cret"
               && keyedOpencode?.environment[BrowserWiring.opencodeVariable]?.contains(#""apiKey":"s3cret""#) == true,

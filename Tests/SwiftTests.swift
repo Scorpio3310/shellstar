@@ -750,7 +750,8 @@ struct Tests {
         check(told.first == "status\tready\tOnline"
               && told.contains("model\t\(large)\t1M · Loaded · default\t1\t\(result.model(large)?.limit ?? 0)\t")
               && told.contains("model\tmini\t16K · On disk · Requires 48K\t0\t16384\t") && told.contains("saved\t\(one)\t\(large)")
-              && told.filter { !$0.hasPrefix("tool\t") }.count == 8 && told[1] == "engine\tomlx\toMLX\tomlx"
+              && told.filter { !$0.hasPrefix("tool\t") && !$0.hasPrefix("own\t") }.count == 8 && told[1] == "engine\tomlx\toMLX\tomlx"
+              && told.filter { $0.hasPrefix("own\t") } == Harness.known.filter { !$0.integrated }.map { "own\t" + $0.id }
               && !told.contains { $0.hasPrefix("notice") || $0.hasPrefix("issue") },
               "The snapshot lists the status, the models and the saved choices, one tab-separated line each")
         // The menu reads a line with a shell that takes two tabs in a row for one, so no field is empty.
@@ -1429,7 +1430,8 @@ struct Tests {
                         "hermes|--continue||hermes update|",
                         "pi|--continue|--resume|pi update|@earendil-works/pi-coding-agent",
                         "vibe|--continue|--resume|vibe update|",
-                        "copilot|--continue|--resume|copilot update|@github/copilot"]
+                        "copilot|--continue|--resume|copilot update|@github/copilot",
+                        "qwen|--continue|--resume|qwen update|@qwen-code/qwen-code"]
               && Harness.known.allSatisfy { $0.update.first == $0.id } && Harness.named("newcomer").update.isEmpty,
               "What each harness is asked for is what its own help says: how it goes on, lists, and updates itself")
 
@@ -2452,7 +2454,7 @@ struct Tests {
               && !["", "Codex", "1x", "_x", "co dex", "co-dex", "../claude", "--help", "claude\n", "codex;id", "čaj",
                    String(repeating: "a", count: 41), "claude_desktop", "codex_app", "dsh"].contains(where: Harness.valid),
               "A harness name is lower-case letters, digits and underscores, and not a desktop app")
-        check(Harness.known.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "pi", "vibe", "copilot"]
+        check(Harness.known.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "pi", "vibe", "copilot", "qwen"]
               && Harness.known.allSatisfy { Harness.valid($0.id) && !$0.install.isEmpty && $0.installed }
               && Harness.known.filter(\.tiered).map(\.id) == ["claude"] && Harness.known.filter(\.keepsTranscripts).map(\.id) == ["claude", "codex", "opencode"]
               && Harness.known.filter(\.reportsSession) == Harness.known.filter(\.keepsTranscripts) && Harness.known.filter { !$0.opens.isEmpty } == Harness.known.filter(\.keepsTranscripts)
@@ -6749,12 +6751,12 @@ extension Tests {
         func still(_ tool: String, _ phase: OpenChat.Phase = .running, _ trouble: ChatCall? = stopped) -> OpenChat {
             OpenChat.still(folder: site.path, model: large, tool: tool, phase: phase, trouble: trouble)
         }
-        check(Harness.known.filter { !$0.compact.isEmpty }.map(\.id) == ["claude", "codex", "opencode", "pi"]
-              && ["claude", "codex", "opencode", "pi"].allSatisfy { Harness.named($0).compact == "/compact" },
-              "Claude Code, Codex, OpenCode and Pi compact with /compact, as their own sources say")
-        check(["claude", "codex", "opencode", "pi"].allSatisfy { still($0).compacts }
+        check(Harness.known.filter { !$0.compact.isEmpty }.map(\.id) == ["claude", "codex", "opencode", "pi", "qwen"]
+              && ["claude", "codex", "opencode", "pi"].allSatisfy { Harness.named($0).compact == "/compact" } && Harness.named("qwen").compact == "/compress",
+              "Claude Code, Codex, OpenCode and Pi compact with /compact, and Qwen Code with /compress, as their own sources say")
+        check(["claude", "codex", "opencode", "pi", "qwen"].allSatisfy { still($0).compacts }
               && !["openclaw", "hermes", "vibe", "copilot", "newcomer"].contains { still($0).compacts },
-              "Compact is offered for those four. A harness whose command is not known for certain is left out")
+              "Compact is offered for those. A harness whose command is not known for certain is left out")
         check(!still("claude", .ended(1)).compacts && !still("claude", .running, nil).compacts && !still("claude", .ended(1)).compact(),
               "Only while the program runs after a turn that stopped: not after it quit, and not while nothing has stopped")
         check(TurnError.cause(of: TurnError.memoryExceeded) == .memory && TurnError.cause(of: TurnError.memoryAborted) == .memory

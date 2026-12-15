@@ -3,7 +3,8 @@ import Synchronization
 
 /// What the benchmark knows of a harness beyond what chats know: how it is run headless, with its own JSON events
 /// and every permission, and what it needs at a small context. The words were tried in the macOS 26 VM on
-/// Claude Code 2.1.346, OpenCode 1.19.6 and Pi 1.10.0 (Tests/BenchFixtures has their streams).
+/// Claude Code 2.1.346, OpenCode 1.19.6, Pi 1.10.0, Codex, Qwen Code 0.30.1, Oh My Pi 19.6.1, Goose 1.63.0 and
+/// Mistral Vibe 3.2.3 (Tests/BenchFixtures has their streams).
 struct BenchHarness: Identifiable, Equatable, Sendable {
     let id: String
     /// Whether it takes a limit of turns. The others are bounded by time alone.
@@ -12,8 +13,9 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
     var name: String { self == .oracle ? "Oracle" : Harness.named(id).name }
 
     /// The words after `--`: the instruction as one argument, never pasted into a shell's string.
-    /// `model` is the model as the harness names it in its own words, such as `omlx/M`.
-    func arguments(prompt: String, model: String, turns: Int) -> [String] {
+    /// `model` is the model as the harness names it in its own words, such as `omlx/M`. `options` are the options of
+    /// its headless command that its version has and not every version does (see `options(_:shell:environment:)`).
+    func arguments(prompt: String, model: String, turns: Int, options: Set<String> = []) -> [String] {
         switch id {
         case "claude":
             // The person's MCP servers are left out: they would not reach their network anyway, and they would make
@@ -26,13 +28,27 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
         case "pi":
             ["--mode", "json", "--no-session", "--offline", "--no-extensions", prompt]
         case "codex":
-            // Codex's own sandbox cannot run inside the benchmark's, which fences it in instead.
-            ["exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", prompt]
+            // Codex's own sandbox cannot run inside the benchmark's, which fences it in instead. The model is named
+            // after `exec` too: the launch names it before, where not every version of `exec` reads it.
+            ["exec", "--json", "-m", model, "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]
+                + options.intersection(["--ephemeral"]).sorted() + [prompt]
+        case "qwen":
+            // Headless, Qwen Code asks no question: without yolo a tool that needs a permission is refused.
+            ["-p", prompt, "--output-format", "stream-json", "--approval-mode", "yolo", "--max-session-turns", String(turns)]
+        case "omp":
+            // Its provider is the app's extension, which the launch names; no limit of turns.
+            ["-p", prompt, "--mode", "json", "--no-session", "--approval-mode", "yolo"]
+        case "goose":
+            // `run` is Goose's headless command; the launch then gives it no `session` of its own.
+            ["run", "--with-builtin", "developer", "--no-session", "--output-format", "stream-json", "--max-turns", String(turns),
+             "-t", prompt]
+        case "vibe":
+            ["-p", prompt, "--output", "streaming", "--max-turns", String(turns), "--auto-approve"]
         default: []
         }
     }
 
-    /// What it is given in its environment beyond what oMLX sets. `window` is the model's context window.
+    /// What it is given in its environment beyond what the engine's launch sets. `window` is the model's context window.
     func environment(window: Int?) -> [String: String] {
         switch id {
         case "claude":
@@ -42,16 +58,61 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
         case "opencode":
             // No fetch of models.dev and no update check: neither would get through, and both would cost time.
             ["OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"]
+        case "goose":
+            // Its default, named: every tool call goes ahead without a question. Its key is in its environment, and
+            // it asks the Keychain for none.
+            ["GOOSE_MODE": "auto", "GOOSE_DISABLE_KEYRING": "1"]
+        case "vibe":
+            // Its key is in its environment: it asks the Keychain for none of its own providers' (Vibe's own switch,
+            // named for its tests and scripts), and sends no usage to Mistral, whichever engine starts it.
+            ["VIBE_TEST_DISABLE_KEYRING": "1", "VIBE_ENABLE_TELEMETRY": "false"]
         default: [:]
         }
     }
 
-    /// The harnesses the benchmark runs: the three that run headless through `omlx-cli launch` as they are.
+    /// Where it keeps its files, in the run's own home folder, where a harness names that folder only by the variable
+    /// named here. Oh My Pi takes its folder by a path that it lays under the account's home folder, `user`, as Pi
+    /// does not; its data, state and caches follow it, and the native code it unpacks as it starts goes where its own
+    /// variable says.
+    func folders(home: URL, user: String) -> [String: String] {
+        guard id == "omp" else { return [:] }
+        let folder = home.appendingPathComponent("omp")
+        return ["PI_CONFIG_DIR": BenchHarness.relative(folder.path, from: user), "PI_NATIVES_DIR": folder.appendingPathComponent("natives").path]
+    }
+    /// `path` from the folder `base`, with `..` where it leaves it.
+    static func relative(_ path: String, from base: String) -> String {
+        let to = URL(fileURLWithPath: path).standardizedFileURL.pathComponents, from = URL(fileURLWithPath: base).standardizedFileURL.pathComponents
+        var shared = 0
+        while shared < min(to.count, from.count), to[shared] == from[shared] { shared += 1 }
+        let parts = Array(repeating: "..", count: from.count - shared) + to[shared...]
+        return parts.isEmpty ? "." : parts.joined(separator: "/")
+    }
+
+    /// The harnesses the benchmark runs headless, on every engine: through oMLX's launcher those it has an
+    /// integration for, through the app's helper and its recipes the rest.
     static let supported: [BenchHarness] = [
         BenchHarness(id: "claude", takesTurns: true),
         BenchHarness(id: "opencode"),
         BenchHarness(id: "pi"),
+        BenchHarness(id: "codex"),
+        BenchHarness(id: "qwen", takesTurns: true),
+        BenchHarness(id: "omp"),
+        BenchHarness(id: "goose", takesTurns: true),
+        BenchHarness(id: "vibe", takesTurns: true),
     ]
+
+    /// The options of a harness's headless command that only some versions have, as its help lists them: Codex's
+    /// `--ephemeral`, which keeps no session file. Asked once, outside the sandbox.
+    @concurrent static func options(_ id: String, shell: ChatShell, environment: [String: String], program: String = "codex") async -> Set<String> {
+        guard id == "codex" else { return [] }
+        if let known = asked.withLock({ $0[program] }) { return known }
+        guard let help = await BenchProcess.output([shell.path] + shell.arguments([program, "exec", "--help"]), environment: environment,
+                                                   patience: .seconds(20)) else { return [] }
+        let found: Set<String> = help.contains("--ephemeral") ? ["--ephemeral"] : []
+        asked.withLock { $0[program] = found }
+        return found
+    }
+    private static let asked = Mutex<[String: Set<String>]>([:])
     static func named(_ id: String) -> BenchHarness? { supported.first { $0.id == id } }
     /// Not a harness: the checks' stand-in that solves each task with its reference solution and runs its visible
     /// tests, through the same sandboxes, toolchain settings and verifier as a harness. See `BenchRunner.oracle`.
@@ -435,6 +496,10 @@ struct BenchRunner: Sendable {
     var keeping = BenchSandbox.Keeping.week
     /// How long the engine's count must hold still after a run before it is read.
     var settle = BenchLedger.still
+    /// The options of a harness's headless command that its installed version has. Checks give it a stand-in.
+    var options: @Sendable (_ harness: String, _ shell: ChatShell, _ environment: [String: String]) async -> Set<String> = {
+        await BenchHarness.options($0, shell: $1, environment: $2)
+    }
 
     /// One cell to run.
     struct Cell: Sendable, Equatable {
@@ -479,14 +544,18 @@ struct BenchRunner: Sendable {
         let kept = BenchRunner.keep(outside.files)
         defer { BenchRunner.restore(kept) }
         try BenchSandbox.makeFolders(folders)
-        try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden, outside: outside.files, root: root)
+        try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden + engine.secrets.map { URL(fileURLWithPath: $0) },
+                                      outside: outside.files, root: root)
             .write(to: folders.profile, atomically: true, encoding: .utf8)
-        engine.prepare(harness.id)
-        let words = harness.arguments(prompt: prompt, model: engine.reference(harness.id, model), turns: turns)
-        let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + launch + words)
         var values = agentEnvironment(folders)
         values.merge(outside.environment) { $1 }
         values.merge(harness.environment(window: window)) { $1 }
+        values.merge(harness.folders(home: folders.home, user: values["HOME"] ?? NSHomeDirectory())) { $1 }
+        let start = await engine.prepare(harness.id, model, window, folders, values)
+        values.merge(start.environment) { $1 }
+        let options = await self.options(harness.id, shell, values)
+        let words = harness.arguments(prompt: prompt, model: engine.reference(harness.id, model), turns: turns, options: options)
+        let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + launch + start.words + words)
 
         // The engine's count before, from the start of this hour, so that a run that crosses into the next is whole.
         let started = Date()
@@ -689,8 +758,11 @@ struct BenchRunner: Sendable {
             if let served = execution.served, let server = record.server {
                 record.contended = BenchRunner.contended(served: served, made: server.requests)
             }
-        } else if let server = record.server, let calls = trace.reported.calls {
-            record.contended = BenchRunner.contended(served: server.requests, made: calls)
+        } else if let server = record.server {
+            // A harness that does not count its requests, as Codex and Goose, made one for each of its turns, and one
+            // for each tool call and one more at most: at most, so that only another client's requests can pass it.
+            let made = trace.reported.calls ?? trace.turns ?? (trace.tools.calls + 1)
+            record.contended = BenchRunner.contended(served: server.requests, made: made)
         }
         await BenchSandbox.tidy(folders, passed: outcome == .passed, keeping: keeping)
         return record

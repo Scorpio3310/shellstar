@@ -112,6 +112,11 @@ struct BenchParser: Sendable {
     /// Claude Code sends one event for each part of a reply, all with the reply's id.
     private var replies = Set<String>()
     private var opencodeError = false
+    /// Vibe's tool calls, by id: an effect's entry comes again as it settles. Goose's calls it could not read, whose
+    /// answer is not counted again.
+    private var vibeCalls = Set<String>()
+    /// Whether Vibe's last entry was the model's own message, which it settled.
+    private var vibeEnded = false
     /// The task's `testCommands`.
     private let tests: [String]
     /// The last tool call, and how many times in a row it came.
@@ -143,10 +148,13 @@ struct BenchParser: Sendable {
         }
         trace.events += 1
         switch kind {
-        case "claude": claude(type, object, at: seconds)
+        // Qwen Code's stream is Claude Code's, and Oh My Pi's is Pi's.
+        case "claude", "qwen": claude(type, object, at: seconds)
         case "opencode": opencode(type, object, at: seconds)
-        case "pi": pi(type, object, at: seconds)
+        case "pi", "omp": pi(type, object, at: seconds)
         case "codex": codex(type, object, at: seconds)
+        case "goose": goose(type, object, at: seconds)
+        case "vibe": vibe(type, object, at: seconds)
         case "oracle": oracle(type, object, at: seconds)
         default: break
         }
@@ -163,8 +171,12 @@ struct BenchParser: Sendable {
             // OpenCode has no result event. It ended well when its last step stopped of itself and no error came.
             result.finished = result.stop != nil || opencodeError
             if opencodeError || (result.stop != nil && result.stop != "stop") { result.failed = true }
-        case "pi":
+        case "pi", "omp":
             if ["error", "aborted"].contains(result.stop ?? "") { result.failed = true }
+        case "vibe":
+            // It ended of itself on the model's own message; out of turns, or on an error, it ended too.
+            if vibeEnded || result.failed || result.stop != nil { result.finished = true }
+            if vibeEnded && result.stop == nil && !result.failed { result.stop = "completed" }
         default: break
         }
         if result.steps.count > BenchTrace.kept { result.steps = Array(result.steps.suffix(BenchTrace.kept)) }
@@ -296,16 +308,17 @@ struct BenchParser: Sendable {
             && !text.contains("operation not permitted") { return .denied }
         let invalid = ["validation failed", "invalid input", "invalid argument", "invalidarguments", "invalid_arguments", "schema",
                        "unknown tool", "no such tool", "unavailable tool", "is not a valid", "missing required", "required parameter",
-                       "unexpected parameter", "failed to parse", "could not parse", "malformed", "invalid json", "invalid tool"]
+                       "unexpected parameter", "failed to parse", "could not parse", "malformed", "invalid json", "invalid tool", "invalid call"]
         if invalid.contains(where: text.contains) { return .invalid }
-        let edits = ["edit", "multiedit", "write", "patch", "apply_patch", "str_replace", "notebookedit", "file_change"]
+        let edits = ["edit", "multiedit", "write", "patch", "apply_patch", "str_replace", "notebookedit", "file_change", "search_replace",
+                     "replace", "write_file", "edit_file"]
         let missed = ["not found", "could not find", "no match", "found multiple", "multiple matches", "matches of the string",
                       "has not been read", "must read", "modified since", "has been modified", "no changes", "oldstring",
                       "old_string", "oldtext", "old text", "is identical", "failed to apply", "did not apply", "rejected"]
         if edits.contains(tool) && missed.contains(where: text.contains) { return .edit }
         if edits.contains(tool) && text.contains("<tool_use_error>") { return .edit }
         if text.contains("<tool_use_error>") { return .invalid }
-        if exit != nil || ["bash", "shell", "exec_command", "command_execution", "run"].contains(tool) || text.hasPrefix("exit code") { return .command }
+        if exit != nil || ["bash", "shell", "exec_command", "command_execution", "run", "run_shell_command", "developer__shell"].contains(tool) || text.hasPrefix("exit code") { return .command }
         return .other
     }
 
@@ -328,16 +341,24 @@ struct BenchParser: Sendable {
             return nil
         }
         switch name.lowercased() {
-        case "bash", "shell", "exec_command":
-            let command = (input["command"] as? String) ?? (input["cmd"] as? String) ?? ""
+        case "bash", "shell", "exec_command", "run_shell_command", "developer__shell":
+            let command = Self.command(input) ?? ""
             return (.ran, "Ran `" + line(command, 80) + "`")
-        case "edit", "multiedit", "str_replace", "apply_patch", "patch":
+        case "edit", "multiedit", "str_replace", "apply_patch", "patch", "replace", "search_replace":
             return (.edited, "Edited " + (path("file_path", "filePath", "path") ?? "a file"))
-        case "write":
+        case "write", "write_file":
             return (.edited, "Wrote " + (path("file_path", "filePath", "path") ?? "a file"))
-        case "read", "view", "cat":
-            return (.read, "Read " + (path("file_path", "filePath", "path") ?? "a file"))
-        case "grep", "glob", "find", "ls", "list", "search":
+        case "read", "view", "cat", "read_file", "read_many_files":
+            return (.read, "Read " + (path("file_path", "filePath", "path", "absolute_path") ?? "a file"))
+        case "developer__text_editor", "text_editor":
+            // Goose's one tool for files: what it does is its `command`.
+            let what = path("path") ?? "a file"
+            switch input["command"] as? String {
+            case "view": return (.read, "Read " + what)
+            case "write": return (.edited, "Wrote " + what)
+            default: return (.edited, "Edited " + what)
+            }
+        case "grep", "glob", "find", "ls", "list", "search", "grep_search", "search_file_content", "list_directory", "tree":
             let what = (input["pattern"] as? String) ?? (input["path"] as? String) ?? ""
             return (.searched, "Searched" + (what.isEmpty ? "" : " " + line(what, 60)))
         default:
@@ -359,10 +380,12 @@ struct BenchParser: Sendable {
             guard let message = object["message"] as? [String: Any] else { return }
             // A reply that never reached the model, as when the engine refused, comes from "<synthetic>".
             let synthetic = (message["model"] as? String) == "<synthetic>"
-            if let id = message["id"] as? String, !synthetic, replies.insert(id).inserted {
-                let usage = message["usage"] as? [String: Any]
-                let prompt = usage.map { (Self.int($0["input_tokens"]) ?? 0) + (Self.int($0["cache_read_input_tokens"]) ?? 0)
-                    + (Self.int($0["cache_creation_input_tokens"]) ?? 0) }
+            let usage = message["usage"] as? [String: Any]
+            let prompt = usage.map { (Self.int($0["input_tokens"]) ?? 0) + (Self.int($0["cache_read_input_tokens"]) ?? 0)
+                + (Self.int($0["cache_creation_input_tokens"]) ?? 0) }
+            // Qwen Code begins a reply with a message of no tokens at all, which no request answered.
+            let empty = prompt == 0 && (usage.flatMap { Self.int($0["output_tokens"]) } ?? 0) == 0
+            if let id = message["id"] as? String, !synthetic, !empty, replies.insert(id).inserted {
                 call(prompt: prompt, at: seconds)
             }
             for case let block as [String: Any] in (message["content"] as? [Any]) ?? [] where block["type"] as? String == "tool_use" {
@@ -530,6 +553,114 @@ struct BenchParser: Sendable {
         default: break
         }
     }
+    // MARK: Goose
+
+    /// Goose's `stream-json`: each part of a message as it comes, the reply's text a few tokens at a time, all with the
+    /// message's id; a tool's call in the model's message and its result in the next, by the call's id; and at the end
+    /// one `complete` with the run's tokens, which are the only ones it gives.
+    private mutating func goose(_ type: String, _ object: [String: Any], at seconds: Double) {
+        switch type {
+        case "message":
+            guard let message = object["message"] as? [String: Any] else { return }
+            let content = message["content"] as? [Any] ?? []
+            if message["role"] as? String == "assistant" {
+                // One request of the model's for each of its messages: a message that only goes on is not another.
+                if let id = message["id"] as? String, replies.insert(id).inserted {
+                    call(prompt: nil, at: seconds)
+                    trace.turns = (trace.turns ?? 0) + 1
+                    if trace.firstReply == nil { trace.firstReply = seconds }
+                }
+                for case let part as [String: Any] in content where part["type"] as? String == "toolRequest" {
+                    let request = part["toolCall"] as? [String: Any] ?? [:]
+                    let value = request["value"] as? [String: Any] ?? [:]
+                    let name = value["name"] as? String ?? "tool", input = value["arguments"] as? [String: Any] ?? [:]
+                    let id = part["id"] as? String
+                    let (kind, text) = Self.describe(name, input)
+                    step(kind, text, at: seconds, id: id, name: name, input: input, command: kind == .ran ? Self.command(input) : nil)
+                    // A call the model wrote that Goose could not read comes as an error in place of the call; its
+                    // answer, if one comes, says it again.
+                    if request["status"] as? String == "error" {
+                        result(of: id, error: "invalid call: " + (Self.text(request["error"]) ?? (request["error"] as? String) ?? "error"))
+                        if let id { vibeCalls.insert(id) }
+                    }
+                }
+            } else {
+                for case let part as [String: Any] in content where part["type"] as? String == "toolResponse" {
+                    if let id = part["id"] as? String, vibeCalls.contains(id) { continue }
+                    let outcome = part["toolResult"] as? [String: Any] ?? [:]
+                    let value = outcome["value"] as? [String: Any] ?? [:]
+                    let said = Self.text(value["content"]) ?? Self.text(outcome["error"]) ?? (outcome["error"] as? String) ?? ""
+                    // Its shell says how a command ended in its words: "Command exited with code 1".
+                    var exit: Int?
+                    if let range = said.range(of: "Command exited with code ") {
+                        exit = Int(said[range.upperBound...].prefix { $0.isNumber || $0 == "-" })
+                    }
+                    let failed = outcome["status"] as? String == "error" || value["isError"] as? Bool == true
+                    result(of: part["id"] as? String, error: failed && exit == nil ? (said.isEmpty ? "error" : said) : nil, exit: exit)
+                }
+            }
+        case "complete":
+            trace.finished = true
+            trace.stop = "complete"
+            let input = Self.int(object["input_tokens"]), read = Self.int(object["cache_read_input_tokens"])
+            // Its input counts the tokens read from the cache too, as OpenAI's prompt tokens do.
+            trace.reported.input = input.map { $0 - (read ?? 0) }
+            trace.reported.cacheRead = read
+            trace.reported.cacheWrite = Self.int(object["cache_write_input_tokens"])
+            trace.reported.output = Self.int(object["output_tokens"])
+        case "error":
+            trace.finished = true
+            trace.failed = true
+            trace.stop = "error"
+            trace.error = Self.line(Self.text(object["error"]) ?? (object["error"] as? [String: Any]).flatMap { $0["message"] as? String } ?? "error", 200)
+        default: break
+        }
+    }
+
+    // MARK: Mistral Vibe
+
+    /// Vibe's `--output streaming`: the entries of its session's history as each is settled, a message, the model's
+    /// reasoning, an effect (a tool's call, with its input, its state and its output) or a notice. It gives no tokens
+    /// and no closing event: a run ended of itself when its last entry was the model's own message. Its first line can
+    /// be plain text about the Keychain.
+    private mutating func vibe(_ type: String, _ object: [String: Any], at seconds: Double) {
+        switch type {
+        case "message":
+            guard object["role"] as? String == "assistant" else { return }
+            if trace.firstReply == nil { trace.firstReply = seconds }
+            let outcome = object["outcome"] as? [String: Any]
+            vibeEnded = object["generationStatus"] as? String == "completed" && outcome?["type"] as? String != "discarded"
+        case "effect":
+            vibeEnded = false
+            let detail = object["detail"] as? [String: Any] ?? [:], state = object["state"] as? [String: Any] ?? [:]
+            let id = object["toolCallId"] as? String ?? object["id"] as? String
+            let name = detail["toolName"] as? String ?? "tool", input = detail["input"] as? [String: Any] ?? [:]
+            if let id, !vibeCalls.contains(id) {
+                vibeCalls.insert(id)
+                let (kind, text) = Self.describe(name, input)
+                step(kind, text, at: seconds, id: id, name: name, input: input, command: kind == .ran ? Self.command(input) : nil)
+            }
+            let output = state["output"] as? [String: Any]
+            switch state["status"] as? String {
+            case "completed":
+                result(of: id, error: nil, exit: Self.int(output?["exit_code"]) ?? Self.int(output?["returncode"]))
+            case "failed":
+                let error = (state["error"] as? [String: Any])?["message"] as? String
+                result(of: id, error: error ?? (state["outputText"] as? String) ?? "error", exit: Self.int(output?["exit_code"]))
+            case "cancelled", "skipped":
+                result(of: id, error: "permission denied: " + ((state["reason"] as? String) ?? "not run"))
+            default: break
+            }
+        case "notice":
+            guard object["level"] as? String == "error" else { return }
+            let message = object["message"] as? String ?? "error"
+            if message.lowercased().contains("turn limit") || message.lowercased().contains("max_turns") { trace.stop = "error_max_turns"; return }
+            trace.failed = true
+            trace.error = Self.line(message, 200)
+        default: break
+        }
+    }
+
     // MARK: The oracle
 
     /// The oracle's own events: it applied the solution, ran the visible tests, saw them exit, and ended.

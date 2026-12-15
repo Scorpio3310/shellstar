@@ -172,7 +172,7 @@ enum BenchSandbox {
         return String(cString: resolved)
     }
     /// The folders of `Cell.home`, one for each kind of thing a harness keeps.
-    static let homeFolders = ["claude", "codex", "config", "data", "state", "cache", "npm", "pi"]
+    static let homeFolders = ["claude", "codex", "config", "data", "state", "cache", "npm", "pi", "qwen", "vibe", "omp"]
     /// Where a harness keeps its settings, sessions and caches during a run: in the run's own folder, never in the
     /// person's, so that nothing a run writes there, a hook, a plugin or a server, runs at the person's next session.
     /// HOME stays, for oMLX's own settings. Claude Code's temporary files, zsh's here-documents and everything that
@@ -181,7 +181,8 @@ enum BenchSandbox {
         let home = cell.home.path, temporary = cell.temporary.path
         return ["CLAUDE_CONFIG_DIR": home + "/claude", "CODEX_HOME": home + "/codex", "XDG_CONFIG_HOME": home + "/config",
                 "XDG_DATA_HOME": home + "/data", "XDG_STATE_HOME": home + "/state", "XDG_CACHE_HOME": home + "/cache",
-                "PI_CODING_AGENT_DIR": home + "/pi",
+                // Oh My Pi reads Pi's variable too. Goose keeps its files by the XDG variables.
+                "PI_CODING_AGENT_DIR": home + "/pi", "QWEN_HOME": home + "/qwen", "VIBE_HOME": home + "/vibe",
                 "TMPDIR": temporary + "/", "CLAUDE_CODE_TMPDIR": temporary, "TMPPREFIX": temporary + "/zsh"]
             .merging(toolchains(home: cell.home)) { $1 }
     }

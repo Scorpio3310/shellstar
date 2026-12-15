@@ -1,0 +1,27 @@
+{
+  "models": [
+    {
+      "slug": "qwen3-1.7b",
+      "display_name": "qwen3-1.7b",
+      "description": "Local model served by oMLX.",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 0,
+      "base_instructions": "You are Codex, a coding agent.\n",
+      "shell_type": "shell_command",
+      "supported_reasoning_levels": [],
+      "support_verbosity": false,
+      "apply_patch_tool_type": null,
+      "truncation_policy": {
+        "mode": "bytes",
+        "limit": 10000
+      },
+      "experimental_supported_tools": [],
+      "include_apps_usage_instructions": false,
+      "context_window": 49152,
+      "input_modalities": [
+        "text"
+      ]
+    }
+  ]
+}

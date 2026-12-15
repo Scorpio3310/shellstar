@@ -15,6 +15,7 @@ extension Tests {
         benchSuite(suite, suites: suites)
         benchToolchains()
         try benchParsers()
+        try benchNewStreams()
         benchOutcomes()
         try await benchSandbox(root)
         try await benchProxy(root)
@@ -22,6 +23,7 @@ extension Tests {
         try await benchVerifier(root, suite: suite)
         try await benchRunner(root, suite: suite)
         try await benchMeasures(root, suites: suites)
+        try await benchCodex(root)
         benchStatistics()
         try benchResults(root)
         try await benchCoordinator(root, suite: suite)
@@ -173,6 +175,56 @@ extension Tests {
         return parser.finished()
     }
 
+    /// Qwen Code, Goose and Mistral Vibe, as they ran a warm-up and py-log-triage on Qwen3-1.7B in the macOS 26 VM
+    /// (llama-server, through the proxy, in the app's sandbox), and Oh My Pi's warm-up there.
+    private static func benchNewStreams() throws {
+        let qwenOK = try fixture("qwen-ok"), qwen = try fixture("qwen-task")
+        check(qwenOK.finished && !qwenOK.failed && qwenOK.stop == "success" && qwenOK.reported.calls == 1 && qwenOK.firstPrompt == 7775
+              && qwen.finished && qwen.reported.calls == 2 && qwen.turns == 2 && qwen.firstPrompt == 8121 && qwen.largestPrompt == 16747
+              && qwen.steps.map(\.kind) == [.searched] && qwen.steps.first?.result == "" && qwen.tools.errors == 0
+              && qwen.reported.output == 384,
+              "Qwen Code's stream is read as Claude Code's, its empty opening message is no request, and its tools are named")
+        let gooseOK = try fixture("goose-ok"), goose = try fixture("goose-task")
+        check(gooseOK.finished && !gooseOK.failed && gooseOK.stop == "complete" && gooseOK.reported.calls == 1
+              && gooseOK.reported.input == 4374 && gooseOK.reported.cacheRead == 3 && gooseOK.reported.output == 8 && gooseOK.noise >= 3,
+              "Goose's stream is read: one request for each of its messages, its tokens from the end, its banner passed over")
+        check(goose.finished && goose.reported.calls == 4 && goose.turns == 4 && goose.tools.calls == 3
+              && goose.steps.map(\.kind) == [.ran, .ran, .ran] && goose.steps[0].text == "Ran `cat logs/import-2026-03-14.log`"
+              && goose.steps.allSatisfy { $0.result == "exit 0" && !$0.failed }
+              && goose.reported.input == 32309 - 24576 && goose.reported.cacheRead == 24576 && goose.reported.output == 578,
+              "and its shell's calls are steps, with their results")
+        var failing = BenchParser(harness: "goose", tests: ["python3 -m unittest"])
+        failing.feed(#"{"type":"message","message":{"id":"c1","role":"assistant","content":[{"type":"toolRequest","id":"t1","toolCall":{"status":"success","value":{"name":"shell","arguments":{"command":"python3 -m unittest"}}}}]}}"#)
+        failing.feed(#"{"type":"message","message":{"id":"m1","role":"user","content":[{"type":"toolResponse","id":"t1","toolResult":{"status":"success","value":{"content":[{"type":"text","text":"FAILED (failures=2)\nCommand exited with code 1"}],"isError":true}}}]}}"#)
+        failing.feed(#"{"type":"message","message":{"id":"c2","role":"assistant","content":[{"type":"toolRequest","id":"t2","toolCall":{"status":"error","error":"Could not interpret tool use parameters"}}]}}"#)
+        failing.feed(#"{"type":"message","message":{"id":"m2","role":"user","content":[{"type":"toolResponse","id":"t2","toolResult":{"status":"error","error":"invalid"}}]}}"#)
+        failing.feed(#"{"type":"message","message":{"id":"c3","role":"assistant","content":[{"type":"toolRequest","id":"t3","toolCall":{"status":"success","value":{"name":"edit","arguments":{"path":"/w/calc.py","before":"a","after":"b"}}}}]}}"#)
+        failing.feed(#"{"type":"message","message":{"id":"m3","role":"user","content":[{"type":"toolResponse","id":"t3","toolResult":{"status":"error","error":"The before text was not found in the file"}}]}}"#)
+        let failed = failing.finished()
+        check(failed.steps.map(\.result) == ["exit 1", "invalid call", "not applied"] && failed.tools.commandFailed == 1 && failed.tools.invalid == 1
+              && failed.tools.editFailed == 1 && failed.testRuns == 1 && failed.steps[2].text == "Edited calc.py" && !failed.finished,
+              "A command that fails, a call Goose can't read and an edit that does not apply are told apart; with no end, it did not finish")
+        let vibeOK = try fixture("vibe-ok"), vibe = try fixture("vibe-task")
+        check(vibeOK.finished && !vibeOK.failed && vibeOK.stop == "completed" && vibeOK.firstReply != nil
+              && vibe.finished && vibe.stop == "completed" && vibe.tools.calls == 8 && vibe.steps.allSatisfy { $0.kind == .tool }
+              && vibe.steps.first?.text == "Used search_tool_functions" && vibe.loops == 1 && vibe.reported.calls == nil,
+              "Vibe's stream is read: its effects are steps, it ended on the model's own message, and it says nothing of tokens")
+        var vibeRun = BenchParser(harness: "vibe", tests: ["python3 -m unittest"])
+        vibeRun.feed("Reading API keys from the macOS Keychain (set them as environment variables to skip this)")
+        vibeRun.feed(#"{"type":"effect","toolCallId":"a","detail":{"toolName":"bash","input":{"command":"python3 -m unittest"}},"state":{"status":"running"}}"#)
+        vibeRun.feed(#"{"type":"effect","toolCallId":"a","detail":{"toolName":"bash","input":{"command":"python3 -m unittest"}},"state":{"status":"completed","output":{"exit_code":1}}}"#)
+        vibeRun.feed(#"{"type":"effect","toolCallId":"b","detail":{"toolName":"search_replace","input":{"file_path":"calc.py"}},"state":{"status":"failed","error":{"message":"search text not found"}}}"#)
+        vibeRun.feed(#"{"type":"notice","level":"error","message":"Rate limited"}"#)
+        let vibeFailed = vibeRun.finished()
+        check(vibeFailed.tools.calls == 2 && vibeFailed.steps.map(\.result) == ["exit 1", "not applied"] && vibeFailed.testRuns == 1
+              && vibeFailed.failed && vibeFailed.finished && vibeFailed.error == "Rate limited" && vibeFailed.noise == 1,
+              "An effect that comes again as it settles is one step; a failed command, a failed edit and an error notice are read")
+        let omp = try fixture("omp-ok")
+        check(omp.finished && !omp.failed && omp.tools.calls == 1 && omp.steps.first?.kind == .edited && omp.reported.calls == 2
+              && omp.firstPrompt == 15904 && omp.reported.output == 33,
+              "Oh My Pi's stream is read as Pi's: its warm-up, where the model wrote a file before it said OK")
+    }
+
     private static func benchParsers() throws {
         let claude = try fixture("claude-task")
         check(claude.finished && !claude.failed && claude.stop == "success" && claude.turns == 5 && claude.reported.calls == 3
@@ -272,8 +324,24 @@ extension Tests {
               && BenchHarness.named("claude")!.arguments(prompt: "P", model: "omlx/m", turns: 80).starts(with: ["-p", "P", "--output-format", "stream-json"])
               && BenchHarness.named("opencode")!.arguments(prompt: "P", model: "omlx/m", turns: 80) == ["run", "--format", "json", "--auto", "-m", "omlx/m", "P"]
               && BenchHarness.named("pi")!.arguments(prompt: "-P", model: "omlx/m", turns: 80).last == "-P"
-              && BenchHarness.supported.map(\.id) == ["claude", "opencode", "pi"],
-              "Each harness runs headless in its own words, Claude Code with room for its replies at a small context")
+              && BenchHarness.supported.map(\.id) == ["claude", "opencode", "pi", "codex", "qwen", "omp", "goose", "vibe"]
+              && BenchHarness.named("codex")!.arguments(prompt: "P", model: "m", turns: 80)
+                == ["exec", "--json", "-m", "m", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "P"]
+              && BenchHarness.named("codex")!.arguments(prompt: "P", model: "m", turns: 80, options: ["--ephemeral", "--other"])
+                == ["exec", "--json", "-m", "m", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "--ephemeral", "P"]
+              && BenchHarness.named("qwen")!.arguments(prompt: "P", model: "m", turns: 40)
+                == ["-p", "P", "--output-format", "stream-json", "--approval-mode", "yolo", "--max-session-turns", "40"]
+              && BenchHarness.named("omp")!.arguments(prompt: "P", model: "m", turns: 40) == ["-p", "P", "--mode", "json", "--no-session", "--approval-mode", "yolo"]
+              && BenchHarness.named("goose")!.arguments(prompt: "P", model: "m", turns: 40)
+                == ["run", "--with-builtin", "developer", "--no-session", "--output-format", "stream-json", "--max-turns", "40", "-t", "P"]
+              && BenchHarness.named("goose")!.environment(window: nil) == ["GOOSE_MODE": "auto", "GOOSE_DISABLE_KEYRING": "1"]
+              && BenchHarness.named("vibe")!.arguments(prompt: "P", model: "m", turns: 40) == ["-p", "P", "--output", "streaming", "--max-turns", "40", "--auto-approve"]
+              && BenchHarness.supported.filter(\.takesTurns).map(\.id) == ["claude", "qwen", "goose", "vibe"]
+              && BenchHarness.named("omp")!.folders(home: URL(fileURLWithPath: "/Users/a/Library/S/run/home"), user: "/Users/a")
+                == ["PI_CONFIG_DIR": "Library/S/run/home/omp", "PI_NATIVES_DIR": "/Users/a/Library/S/run/home/omp/natives"]
+              && BenchHarness.relative("/private/var/f/home/omp", from: "/Users/a") == "../../private/var/f/home/omp"
+              && BenchHarness.named("pi")!.folders(home: URL(fileURLWithPath: "/x"), user: "/Users/a").isEmpty,
+              "Each harness runs headless in its own words, Claude Code with room for its replies at a small context, Codex with the options its version has")
         let engine = BenchEngine.omlx(cli: "/opt/omlx-cli", settings: { nil }, history: URL(fileURLWithPath: "/nonexistent"))
         check(engine.launch("claude", "m") == ["/opt/omlx-cli", "launch", "claude", "--model", "m", "--haiku", "m", "--sonnet", "m", "--opus", "m", "--"]
               && engine.launch("pi", "m") == ["/opt/omlx-cli", "launch", "pi", "--model", "m", "--"]
@@ -716,6 +784,112 @@ extension Tests {
     /// The visible tests a run ran, the same call made again and again, code left out, the files it changed against
     /// the reference's, the toolchains' settings, and the oracle, which solves a TypeScript and a Python task of
     /// the Work suite with their reference solutions through the same sandboxes and verifier as a harness.
+    /// Codex on oMLX, oMLX's settings for a run, and the options of a harness's version. Stand-ins only: no Codex and
+    /// no omlx-cli runs here, and no request goes to an oMLX.
+    static func benchCodex(_ root: URL) async throws {
+        let base = root.appendingPathComponent("codex")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let sh = ChatShell(path: "/bin/sh", flags: [])
+        // oMLX's catalog for the same model, written by hand from its codex.py (see the fixture): the app's is the same.
+        let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/codex-catalog-omlx.json")))
+        let made = BenchEngine.codexCatalog(model: "qwen3-1.7b", window: 49152, instructions: "You are Codex, a coding agent.\n")
+        check((fixture as? NSDictionary)?.isEqual(to: made) == true, "Codex's catalog for a run has the fields oMLX's own gives the model")
+        check((BenchEngine.codexCatalog(model: "m", window: nil, instructions: "I")["models"] as? [[String: Any]])?.first?["context_window"] == nil,
+              "and no window where none is known")
+
+        // A stand-in for Codex: it sends its instructions where the provider's address says, once, and counts its starts.
+        let stub = base.appendingPathComponent("codex-stub"), count = base.appendingPathComponent("probes")
+        try """
+            #!/bin/sh
+            echo started >> '\(count.path)'
+            [ "$1" = exec ] || exit 2
+            url=""
+            for word in "$@"; do case "$word" in model_providers.shellstar.base_url=*) url=$(printf %s "${word#*=}" | tr -d '"');; esac; done
+            [ "$CODEX_HOME" != "" ] && [ "$SHELLSTAR_ENGINE_KEY" = probe ] || exit 3
+            /usr/bin/curl -s -m 5 -X POST -H 'Content-Type: application/json' -d '{"model":"x","instructions":"You are Codex, a coding agent.\\n"}' "$url/responses" > /dev/null
+            exit 1
+            """.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        let instructions = BenchEngine.CodexInstructions(shell: sh, program: stub.path)
+        let cell = BenchSandbox.Cell(folder: base.appendingPathComponent("cell"))
+        try BenchSandbox.makeFolders(cell)
+        let inside = BenchSandbox.environment(cell).merging(["PATH": "/usr/bin:/bin"]) { $1 }
+        let start = await BenchEngine.codexStart(model: "qwen3-1.7b", window: 49152, cell: cell, port: 41234, token: "tok-1",
+                                                 environment: inside, instructions: instructions)
+        let catalog = cell.home.appendingPathComponent("codex/shellstar-models.json")
+        let written = (try? JSONSerialization.jsonObject(with: Data(contentsOf: catalog))) as? NSDictionary
+        check(start.words.contains("model_providers.shellstar.base_url=\"http://127.0.0.1:41234/v1\"")
+              && start.words.contains("model_provider=\"shellstar\"") && start.words.contains("model_context_window=49152")
+              && start.words.suffix(2) == ["-c", "model_catalog_json=\"\(catalog.path)\""]
+              && start.words.firstIndex(of: "-m").map { start.words[$0 + 1] } == "qwen3-1.7b"
+              && start.environment[Recipe.keyVariable] == "tok-1" && !start.words.contains("tok-1"),
+              "Codex on oMLX starts with the app's recipe at the proxy, the run's token in its environment and the catalog of the run's CODEX_HOME")
+        check(written?.isEqual(to: made) == true, "and the catalog holds Codex's own instructions, read from it outside the sandbox")
+        _ = await BenchEngine.codexStart(model: "qwen3-1.7b", window: 49152, cell: cell, port: 41234, token: "tok-1",
+                                         environment: inside, instructions: instructions)
+        let starts = (try? String(contentsOf: count, encoding: .utf8))?.split(separator: "\n").count
+        check(starts == 1, "Codex's instructions are read once")
+        let silent = BenchEngine.CodexInstructions(shell: sh, program: "/usr/bin/false")
+        let plain = await BenchEngine.codexStart(model: "m", window: nil, cell: cell, port: 41234, token: "tok-1", environment: inside, instructions: silent)
+        check(!plain.words.contains { $0.hasPrefix("model_catalog_json=") } && plain.words.contains("model_provider=\"shellstar\""),
+              "without them there is no catalog, and Codex runs on its own defaults")
+
+        // oMLX behind the proxy: a run reads its own settings, which name the proxy and its token, never oMLX's.
+        let settings = base.appendingPathComponent("omlx/settings.json")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"server":{"host":"127.0.0.1","port":1},"auth":{"api_key":"omlx-secret"}}"#.utf8).write(to: settings)
+        var found = LocalSettings()
+        found.base = settings.deletingLastPathComponent()
+        found.port = 1
+        found.token = "omlx-secret"
+        let given = found
+        let omlx = BenchEngine.omlx(cli: "/opt/omlx-cli", settings: { given }, history: URL(fileURLWithPath: "/nonexistent"), direct: false,
+                                    helper: "/opt/Shellstar/Launcher", instructions: instructions)
+        guard let proxy = omlx.proxy else { return check(false, "oMLX's runs go through the proxy") }
+        let claude = omlx.launch("claude", "m") ?? []
+        check(claude.prefix(5) == ["/opt/omlx-cli", "launch", "claude", "--model", "m"] && !claude.contains("--api-key") && !claude.contains("--port")
+              && omlx.launch("qwen", "m") == ["/opt/Shellstar/Launcher", "--run", "omlx", "launch", "qwen", "--model", "m", "--"]
+              && omlx.launch("goose", "m")?.first == "/opt/Shellstar/Launcher" && omlx.launch("vibe", "m")?.first == "/opt/omlx-cli"
+              && omlx.launch("codex", "m") == ["codex"] && omlx.reference("codex", "m") == "m" && omlx.reference("pi", "m") == "omlx/m",
+              "On oMLX its launcher starts the harnesses it knows without the key in its words, the app's helper the others, the app Codex")
+        check(omlx.secrets.contains(settings.path), "and oMLX's settings, which hold its key, are among what a run can't read")
+        let run = BenchSandbox.Cell(folder: base.appendingPathComponent("omlx-cell"))
+        try BenchSandbox.makeFolders(run)
+        let prepared = await omlx.prepare("claude", "m", 49152, run, BenchSandbox.environment(run))
+        let own = run.home.appendingPathComponent("omlx/settings.json")
+        let json = (try? JSONSerialization.jsonObject(with: Data(contentsOf: own))) as? [String: Any]
+        check(prepared.environment["OMLX_BASE_PATH"] == own.deletingLastPathComponent().path
+              && prepared.environment["SHELLSTAR_OMLX_SETTINGS"] == own.path && prepared.environment["OMLX_PORT"] == String(proxy.port)
+              && (json?["server"] as? [String: Any])?["port"] as? Int == proxy.port
+              && (json?["auth"] as? [String: Any])?["api_key"] as? String == proxy.token && prepared.words.isEmpty
+              && !((try? String(contentsOf: own, encoding: .utf8)) ?? "").contains("omlx-secret"),
+              "oMLX's launcher and the app's helper read the run's own settings, at the proxy with the run's token")
+        let codex = await omlx.prepare("codex", "m", 49152, run, BenchSandbox.environment(run).merging(["PATH": "/usr/bin:/bin"]) { $1 })
+        check(codex.words.contains("model_providers.shellstar.base_url=\"http://127.0.0.1:\(proxy.port)/v1\"")
+              && codex.environment[Recipe.keyVariable] == proxy.token && codex.environment["OMLX_BASE_PATH"] != nil,
+              "and Codex is told the proxy")
+        let profile = try BenchSandbox.agentProfile(cell: run, port: proxy.port, hidden: omlx.secrets.map { URL(fileURLWithPath: $0) }, root: base)
+        let rules = run.folder.appendingPathComponent("secrets.sb")
+        try profile.write(to: rules, atomically: true, encoding: .utf8)
+        let theirs = await BenchProcess.run([BenchSandbox.sandbox, "-f", rules.path, "/bin/cat", settings.path], environment: [:])
+        let ours = await BenchProcess.run([BenchSandbox.sandbox, "-f", rules.path, "/bin/cat", own.path], environment: [:])
+        check(theirs?.ending.status != 0 && theirs?.output.contains("omlx-secret") == false && ours?.ending.status == 0
+              && ours?.output.contains(proxy.token) == true,
+              "A run can't read oMLX's settings file, and reads its own")
+
+        // The options of Codex's version, from its help.
+        let help = base.appendingPathComponent("codex-help")
+        try "#!/bin/sh\necho '  --ephemeral  Run without persisting session files'\n".write(to: help, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: help.path)
+        let old = base.appendingPathComponent("codex-old")
+        try "#!/bin/sh\necho '  --json'\n".write(to: old, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: old.path)
+        let has = await BenchHarness.options("codex", shell: sh, environment: ["PATH": "/usr/bin:/bin"], program: help.path)
+        let lacks = await BenchHarness.options("codex", shell: sh, environment: ["PATH": "/usr/bin:/bin"], program: old.path)
+        let other = await BenchHarness.options("pi", shell: sh, environment: ["PATH": "/usr/bin:/bin"], program: help.path)
+        check(has == ["--ephemeral"] && lacks.isEmpty && other.isEmpty, "Codex is told --ephemeral when its version has it")
+    }
+
     static func benchMeasures(_ root: URL, suites: URL) async throws {
         let unittest = ["python3 -m unittest", "python -m unittest"], node = ["node --test", "npm test", "npm run test"]
         check(BenchParser.runsTests("cd /Users/x/work && python3 -m unittest discover -s tests 2>&1 | tail -5", patterns: unittest)
@@ -1152,7 +1326,9 @@ extension Tests {
               "A harness starts through the app's engine, as a chat does, and an engine without a count of tokens says so")
         let store = Store(root.appendingPathComponent("window-store"))
         var services = inert
-        let listed = Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)")
+        let listed = Harness.parse("  claude  Claude Code (installed)\n  copilot  Copilot CLI (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"
+                                   + "\n  codex  Codex (not installed)\n  qwen  Qwen Code (not installed)\n  omp  Oh My Pi (not installed)"
+                                   + "\n  goose  Goose (not installed)\n  vibe  Mistral Vibe (not installed)")
         services.harnesses = { _, _ in listed }
         let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: services)
         picker.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
@@ -1171,10 +1347,11 @@ extension Tests {
         await model.look()
         model.model = "mini"
         let offers = model.offers
-        check(offers.map(\.id) == ["pi", "claude", "opencode"] && offers[0].available
-              && offers[1].reason == "Needs \(Catalog.size(Catalog.minimum)) context" && offers[2].reason == "Not installed"
-              && model.others == "Codex is not in the benchmark yet." && model.harnesses.map(\.id) == ["pi"],
-              "The window offers what can run first, and greys the rest with why: Claude Code needs more context than this model has")
+        let offered = offers.map(\.id) == ["pi", "claude", "opencode", "codex", "qwen", "omp", "goose", "vibe"] && offers[0].available
+            && offers[1].reason == "Needs \(Catalog.size(Catalog.minimum)) context" && offers.dropFirst(2).allSatisfy { $0.reason == "Not installed" }
+            && model.others == "Copilot CLI is not in the benchmark yet." && model.harnesses.map(\.id) == ["pi"]
+        check(offered, "The window offers what can run first, and greys the rest with why: Claude Code needs more context than this model has"
+              + (offered ? "" : ": \(offers.map { "\($0.id) \($0.reason ?? "-")" }) | \(model.others) | \(model.harnesses.map(\.id))"))
         model.model = large
         let plan = model.plan
         check(model.harnesses.map(\.id) == ["claude", "pi"] && plan?.model == large && plan?.others == [medium] && plan?.unloadOthers == true
@@ -1605,6 +1782,10 @@ extension Tests {
         check(BenchProxy.usage(records) == BenchUsage(requests: 2, prompt: 1200, completion: 70, cached: 800, prefill: 5, generation: 3)
               && BenchProxy.usage([]) == BenchUsage() && BenchProxy.usage([BenchProxy.Record(started: Date(), method: "POST", path: "/v1/responses", status: 200)]) == nil,
               "The totals count the replies a model made: prefill to a stream's first token, or the whole of one that was not streamed")
+        let left = BenchProxy.Record(started: Date(), method: "POST", path: "/v1/chat/completions", status: 200, stream: true, firstByte: 0.01,
+                                     seconds: 600, aborted: true)
+        check(BenchProxy.usage([records[0], left]) == BenchUsage(requests: 2, prompt: 1000, completion: 50, cached: 800, prefill: 602, generation: 3),
+              "A stream the harness left before its first token counts as the model reading, the whole of it")
 
         // Through a real proxy to an engine that streams.
         let engine = try ReplayServer()
@@ -1685,6 +1866,19 @@ extension Tests {
         let cut = proxy.records.last
         check((gone.withLock { $0 } ?? 9) < 2.5 && cut?.path == "/v1/completions" && cut?.aborted == true,
               "When the harness goes away, the proxy closes the engine's request at once, and says so")
+        // A harness that goes away before the engine has begun its reply, as an engine with one slot holds a second
+        // request: the harness's doing, not the engine's.
+        engine.script.withLock { $0["/v1/messages/count_tokens"] = [ReplayServer.Part(pause: 3, bytes: Array("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".utf8))] }
+        if let fd = Wire.connect("127.0.0.1", proxy.port, patience: 5) {
+            _ = Wire.send(fd, Array(post("/v1/messages/count_tokens", #"{"model":"m"}"#, auth: "x-api-key: " + proxy.token).utf8), within: 5)
+            try await Task.sleep(for: .milliseconds(500))
+            close(fd)
+        }
+        for _ in 0 ..< 60 where proxy.records.last?.path != "/v1/messages/count_tokens" { try await Task.sleep(for: .milliseconds(50)) }
+        let early = proxy.records.last
+        check(early?.path == "/v1/messages/count_tokens" && early?.status == 499 && early?.aborted == true
+              && early?.refused == "The harness went away before the engine answered.",
+              "A harness that goes away before the engine's reply is written down as 499, not as the engine's fault")
         let nowhere = try ReplayServer()
         let deadPort = nowhere.port
         nowhere.stop()
@@ -1719,11 +1913,10 @@ extension Tests {
               && endpoint.outside("claude").environment[Recipe.keyVariable] == behind.token && behind.upstream == "127.0.0.1"
               && ollama.launch("pi", "m") == ["/opt/Shellstar", "--run", "ollama", "launch", "pi", "--model", "m", "--"]
               && direct.proxy == nil && direct.port == engine.port && direct.usage(Date()) == nil && omlx.count != nil
-              && omlx.launch("pi", "m") == ["/opt/omlx-cli", "launch", "pi", "--model", "m", "--host", "127.0.0.1", "--port", String(fronted.port),
-                                            "--api-key", fronted.token, "--"]
+              && omlx.launch("pi", "m") == ["/opt/omlx-cli", "launch", "pi", "--model", "m", "--"] && fronted.upstreamPort == engine.port
               && BenchEngine.omlx(cli: "/opt/omlx-cli", settings: settings, history: URL(fileURLWithPath: "/nonexistent"), direct: true).launch("pi", "m")
                   == ["/opt/omlx-cli", "launch", "pi", "--model", "m", "--"],
-              "Each engine runs behind a proxy of its own: oMLX's launcher is given its port and token, the app's helper the same in the "
+              "Each engine runs behind a proxy of its own: oMLX's launcher reads its port and token from the run's settings, the app's helper the same in the "
               + "environment, and only SHELLSTAR_BENCH_DIRECT=1 for checks reaches the engine directly")
         let cell = BenchSandbox.Cell(run: "proxied", task: "t", harness: "pi", repeat: 1, root: root.appendingPathComponent("proxied"))
         try FileManager.default.createDirectory(at: cell.work, withIntermediateDirectories: true)
@@ -1859,6 +2052,41 @@ extension Tests {
                 say("latency \(stream ? "streamed" : "whole") x\(rounds): " + line("direct", directs) + "; " + line("proxied", proxied)
                     + String(format: "; added %.2f ms to the first byte", (median(proxied.map(\.0)) - median(directs.map(\.0))) * 1000))
             }
+        case "oracle":
+            // Every task of the suites named, solved by its reference solution through the app's sandboxes: each must
+            // pass, with no regression, and end on green tests.
+            guard let suites = given["BENCH_LIVE_SUITES"] else { return say("BENCH_LIVE_SUITES is not set") }
+            var runner = BenchRunner(engine: engine)
+            runner.root = folder.appendingPathComponent("runs")
+            runner.hidden = [URL(fileURLWithPath: suites)]
+            runner.keeping = .week
+            var values = given
+            for name in ["SHELLSTAR_CLAUDE_MANAGED_SETTINGS", "SHELLSTAR_UPDATE_FEED", "GIT_AUTHOR_NAME", "CLAUDE_CONFIG_DIR"] { values[name] = nil }
+            runner.environment = values
+            let tiers = Set((given["BENCH_LIVE_TIERS"] ?? "quick,standard").split(separator: ",").map(String.init))
+            var failed = 0, total = 0
+            for name in (given["BENCH_LIVE_SUITE"] ?? "work").split(separator: ",").map(String.init) {
+                let suite = try BenchSuite.load(URL(fileURLWithPath: suites).appendingPathComponent(name))
+                let toolchains = await BenchToolchains.look(shell: runner.shell, environment: values)
+                for task in suite.tasks where tiers.contains(task.tier?.rawValue ?? "standard") {
+                    total += 1
+                    if let why = toolchains.reason(for: task) {
+                        failed += 1
+                        say("oracle \(name)/\(task.id): SKIPPED \(why)")
+                        continue
+                    }
+                    let run = await runner.run(BenchRunner.Cell(run: "oracle-" + BenchResult.identifier(), task: task, harness: .oracle,
+                                                                model: "oracle", window: nil))
+                    let ok = run.outcome == .passed && (run.regression ?? 0) == 0 && run.testUse?.endedGreen != false
+                    if !ok { failed += 1 }
+                    say("oracle \(name)/\(task.id) [\(task.tier?.rawValue ?? "-")]: \(ok ? "ok" : "FAIL") \(run.outcome) tests \(run.verdict.tests.map(String.init) ?? "-")/"
+                        + "\(run.verdict.total.map(String.init) ?? "-") groups \((run.verdict.groups ?? []).map { "\($0.name) \($0.tests)/\($0.total)" }) "
+                        + "regression \(run.regression.map(String.init) ?? "-") test runs \(run.testUse.map { "\($0.runs) green \($0.endedGreen.map(String.init) ?? "-")" } ?? "-") "
+                        + "scope \(run.scope.map { "hit \($0.hit.count) missed \($0.missed.count) outside \($0.outside)" } ?? "-") elided \(run.elided ?? 0) "
+                        + String(format: "%.1f s", run.wall) + (run.error.map { " | " + $0 } ?? ""))
+                }
+            }
+            say("oracle: \(total - failed)/\(total) passed")
         default:
             guard let suites = given["BENCH_LIVE_SUITES"] else { return say("BENCH_LIVE_SUITES is not set") }
             var suite = try BenchSuite.load(URL(fileURLWithPath: suites).appendingPathComponent(given["BENCH_LIVE_SUITE"] ?? "core"))
@@ -1892,7 +2120,10 @@ extension Tests {
                 let server = run.server
                 say("run \(run.task)/\(run.harness): \(run.outcome) \(String(format: "%.0f", run.wall)) s, tests \(run.verdict.tests.map(String.init) ?? "-")/\(run.verdict.total.map(String.init) ?? "-"), "
                     + "server \(server.map { "\($0.requests) req, prompt \($0.prompt), cached \($0.cached), completion \($0.completion), prefill \(String(format: "%.1f", $0.prefill)) s, generation \(String(format: "%.1f", $0.generation)) s" } ?? "none"), "
-                    + "harness said \(run.reported.calls.map(String.init) ?? "-") calls, contended \(run.contended) \(run.error.map { "| " + $0 } ?? "")")
+                    + "harness said \(run.reported.calls.map(String.init) ?? "-") calls, prompt \(run.reported.prompt.map(String.init) ?? "-"), "
+                    + "output \(run.reported.output.map(String.init) ?? "-"), steps \(run.steps.count), tool calls \(run.tools.calls) "
+                    + "(errors \(run.tools.errors), invalid \(run.tools.invalid)), turns \(run.turns.map(String.init) ?? "-"), stop \(run.stop ?? "-"), "
+                    + "limit \(run.limit ?? "-"), contended \(run.contended) \(run.error.map { "| " + $0 } ?? "")")
             }
             if let proxy = engine.proxy {
                 var tally: [String: Int] = [:]

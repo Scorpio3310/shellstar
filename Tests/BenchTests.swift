@@ -17,6 +17,9 @@ extension Tests {
         try await benchSandbox(root)
         try await benchVerifier(root, suite: suite)
         try await benchRunner(root, suite: suite)
+        benchStatistics()
+        try benchResults(root)
+        try await benchCoordinator(root, suite: suite)
     }
 
     // MARK: The suite
@@ -337,6 +340,234 @@ extension Tests {
         runner.environment["STUB_MODE"] = "hang"
         let stopped = await runner.run(hanging, stop: { true })
         check(stopped.outcome == .infra && stopped.error == "Stopped.", "A stopped run is not scored")
+    }
+}
+
+extension Tests {
+    // MARK: Statistics, results, export and the advisor
+
+    static func benchRun(_ task: String, _ harness: String, _ outcome: BenchOutcome, wall: Double = 100, repeat number: Int = 1,
+                         invalid: Int = 0, editFailed: Int = 0, server: BenchUsage? = nil, firstPrompt: Int? = nil,
+                         largest: Int? = nil, limit: String? = nil) -> BenchRun {
+        BenchRun(task: task, harness: harness, repeat: number, order: 1, outcome: outcome,
+                 verdict: BenchVerdict(passed: outcome == .passed, tests: outcome == .passed ? 4 : 1, total: 4),
+                 wall: wall, server: server, reported: BenchTokens(calls: 3), firstPrompt: firstPrompt, largestPrompt: largest,
+                 tools: BenchTools(calls: 10, errors: invalid + editFailed, invalid: invalid, editFailed: editFailed),
+                 retries: 0, compactions: 0, exit: 0, limit: limit, memory: BenchMemory(modelPeak: 5_000_000_000, macPeak: 12_000_000_000),
+                 thermal: "nominal", contended: false, files: BenchFiles(folder: "/f", events: "/e", errors: "/s", verify: "/v"),
+                 steps: [], nonce: "abcdef", started: Date(timeIntervalSince1970: 1_800_000_000))
+    }
+
+    static func benchSample() -> BenchResult {
+        let tasks = (1 ... 8).map { "t\($0)" }
+        var result = BenchResult(
+            id: "2026-12-14T21-03-11Z-7f3a", started: Date(timeIntervalSince1970: 1_797_282_191),
+            mac: BenchMac(chip: "Apple M5 Max", memoryGB: 128, macOS: "27.2", power: "ac", lowPower: false),
+            setup: BenchSetup(engine: "oMLX", version: "0.8.6", model: "Qwen3-Coder-30B", window: 131072, unloadedOthers: true),
+            suite: .init(id: "core", version: 1, title: "Core", tasks: tasks),
+            settings: .init(repeats: 1, patience: 1, maxTurns: 80),
+            harnesses: [BenchHarnessRecord(id: "pi", name: "Pi", version: "1.10.0", args: ["--mode", "json", "<prompt>"],
+                                           coldStart: BenchColdStart(harness: "pi", seconds: 9, promptTokens: 1314, ok: true)),
+                        BenchHarnessRecord(id: "opencode", name: "OpenCode", version: "1.19.6", args: ["run", "<prompt>"],
+                                           coldStart: BenchColdStart(harness: "opencode", seconds: 20, promptTokens: 6549, ok: true)),
+                        BenchHarnessRecord(id: "claude", name: "Claude Code", version: "2.1.346", args: ["-p", "<prompt>"],
+                                           coldStart: BenchColdStart(harness: "claude", seconds: 41, promptTokens: 12007, ok: true))])
+        let usage = BenchUsage(requests: 5, prompt: 9000, completion: 900, cached: 0, prefill: 20, generation: 60)
+        for (index, task) in tasks.enumerated() {
+            result.runs.append(benchRun(task, "pi", .passed, wall: 100 + Double(index), server: usage, firstPrompt: 1314, largest: 30000))
+            result.runs.append(benchRun(task, "opencode", index < 6 ? .passed : .failed, wall: 150, server: usage, firstPrompt: 6549))
+            result.runs.append(benchRun(task, "claude", index < 2 ? .passed : index == 7 ? .timeout : .failed, wall: 300, invalid: 2, editFailed: 1,
+                                        server: index == 0 ? nil : usage, firstPrompt: 12007, limit: index == 6 ? "turns" : index == 7 ? "time" : nil))
+        }
+        result.runs.append(benchRun("t1", "claude", .infra, wall: 1, repeat: 1))
+        result.state = .finished
+        return result
+    }
+
+    static func benchStatistics() {
+        let seven = BenchStats.wilson(7, of: 8)!, none = BenchStats.wilson(0, of: 8)!
+        check(abs(seven.low - 0.529) < 0.002 && abs(seven.high - 0.978) < 0.002 && none.low == 0 && abs(none.high - 0.324) < 0.002
+              && BenchStats.wilson(1, of: 0) == nil,
+              "The Wilson interval: 7 of 8 is 53–98%, 0 of 8 is 0–32%")
+        check(BenchStats.signTest(6, 0) == 0.03125 && BenchStats.signTest(3, 0) == 0.25 && BenchStats.signTest(0, 0) == 1
+              && abs(BenchStats.signTest(5, 2) - 29.0 / 64) < 1e-9,
+              "The paired sign test, exact and two-sided")
+        check(BenchStats.median([3, 1, 2]) == 2 && BenchStats.median([4, 1, 2, 3]) == 2.5 && BenchStats.median([]) == nil,
+              "Medians of odd and even counts, and none of nothing")
+        let result = benchSample()
+        let clear = BenchStats.compare("pi", "claude", in: result), tie = BenchStats.compare("pi", "opencode", in: result)
+        check(clear.wins == 6 && clear.losses == 0 && clear.confidence == .clear && tie.wins == 2 && tie.confidence == .tie,
+              "Harnesses are compared task by task: 6 to 0 is clear, 2 to 0 in eight tasks is a tie")
+        var three = result
+        three.settings.repeats = 3
+        check(BenchStats.compare("pi", "opencode", in: three).confidence == .tie && BenchStats.compare("opencode", "claude", in: result).confidence == .likely,
+              "With one repeat a gap of fewer than three tasks is never called; four to zero is likely")
+        let rows = BenchSummary.make(result)
+        let pi = rows.first { $0.harness == "pi" }!, claude = rows.first { $0.harness == "claude" }!
+        check(rows.map(\.harness) == ["pi", "opencode", "claude"] && pi.passed == 8 && pi.total == 8 && pi.medianPassed == 103.5
+              && claude.total == 8 && claude.setup == 1 && claude.timeouts == 1 && claude.turnLimits == 1 && claude.prompt == nil
+              && pi.prompt == 9000 && claude.invalid == 2 && claude.editFailed == 1 && claude.firstPrompt == 12007 && pi.largestPrompt == 30000,
+              "The summary counts every run but setup problems, and a figure some runs lack is unknown rather than a guess")
+    }
+
+    static func benchResults(_ root: URL) throws {
+        let archive = BenchArchive(folder: root.appendingPathComponent("results"))
+        let result = benchSample()
+        try archive.save(result)
+        var later = result
+        later.id = "2026-12-15T08-00-00Z-0a1b"
+        later.started = result.started.addingTimeInterval(3600)
+        try archive.save(later)
+        let mode = (try FileManager.default.attributesOfItem(atPath: archive.file(result.id).path)[.posixPermissions] as? NSNumber)?.intValue
+        var bad = result
+        bad.id = "../escape"
+        check(archive.load(result.id) == result && archive.all().map(\.id) == [later.id, result.id] && mode == 0o600
+              && (try? archive.save(bad)) == nil && archive.load("../x") == nil,
+              "A result is written privately, reads back the same, and history lists the newest first")
+        archive.delete(later.id)
+        check(archive.all().map(\.id) == [result.id], "A result can be deleted")
+
+        let csv = BenchExport.csv(result), lines = csv.split(separator: "\n", omittingEmptySubsequences: false)
+        check(lines.count == result.runs.count + 7 && lines[0].hasPrefix("task,harness,repeat,order,outcome,score")
+              && lines[1].hasPrefix("t1,pi,1,1,passed,1.000,4,4,false,100.00,,20.00,60.00,5,9000,0,900,3,")
+              && lines.contains { $0.hasPrefix("t1,claude,1,1,passed,1.000,4,4,false,300.00,,,,,,,,3,") }
+              && lines[result.runs.count + 2].hasPrefix("harness,version,passed,runs,rate") && lines[result.runs.count + 3].hasPrefix("pi,1.10.0,8,8,1.00,"),
+              "CSV: a row per run with unknown figures left empty, then a summary per harness")
+        let markdown = BenchExport.markdown(result)
+        check(markdown.contains("| Pi | 8/8 | 68–100% | 1 min 44 s |") && markdown.contains("Apple M5 Max, 128 GB, macOS 27.2")
+              && markdown.contains("Claude Code 2.1.346") && markdown.contains("Nothing left the Mac but the requests to the engine."),
+              "Markdown: the table, the Mac, the model and the versions, ready for an issue")
+        let json = BenchExport.text(result, as: .json)
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(json.utf8))) == result && json.contains("\"schema\" : 1")
+              && BenchExport.Kind.allCases.map(\.fileExtension) == ["csv", "json", "md"],
+              "JSON is the result itself")
+
+        let advice = BenchAdvisor.advise(result, installed: ["claude": "2.1.347", "pi": "1.10.0"])
+        let texts = advice.map(\.text)
+        check(advice.first?.kind == .best && advice.first?.confidence == .tie && advice.first?.harness == nil
+              && texts.first == "With Qwen3-Coder-30B, Pi solved 8 of 8 in a median 1 min 44 s. OpenCode (6) is not clearly behind: with 8 runs each, that is a tie. Claude Code solved 2.",
+              "The advisor names the best harness, and calls a gap the runs cannot support a tie")
+        check(texts.contains("Claude Code sends a 12K-token prompt before any task: 27 s at this model's prefill of 450 tok/s. Pi sends 1.3K. On the tasks both solved, Claude Code took 3.0× as long.")
+              && texts.contains("With this model, Claude Code made 16 malformed tool calls and 8 edits that did not apply in 8 runs. Pi made none: its tools suit this model better.")
+              && texts.contains("Claude Code stopped at 80 turns in 1 of 8 runs. More turns may help.")
+              && texts.contains("Claude Code changed since this result (2.1.346 → 2.1.347). Run it again to compare.")
+              && texts.contains("No run used more than 30K of the 131K context window: a smaller window would leave room.")
+              && !texts.contains { $0.hasPrefix("Pi changed") },
+              "The advisor speaks of the harness's own prompt, its tool calls, its limits, memory and what changed since")
+        var lone = result
+        lone.runs = lone.runs.filter { $0.harness == "pi" }
+        lone.harnesses = [lone.harnesses[0]]
+        check(BenchAdvisor.advise(lone).first?.confidence == nil && BenchAdvisor.verdict(result).hasPrefix("With Qwen3-Coder-30B: Pi 8/8 in 1 min 44 s, OpenCode 6/8, Claude Code 2/8, "),
+              "With one harness there is nothing to compare; the last verdict fits on one line")
+    }
+
+    // MARK: The coordinator
+
+    static func benchCoordinator(_ root: URL, suite full: BenchSuite) async throws {
+        let base = root.appendingPathComponent("coordinated"), state = root.appendingPathComponent("stub-state")
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        var suite = full
+        suite.tasks = ["py-paginate", "js-ttl-cache", "sh-pipeline"].map { id in full.tasks.first { $0.id == id }! }
+        let stub = root.appendingPathComponent("stub-launcher.sh")
+        try """
+            #!/bin/sh
+            tool=$1; shift
+            task=$(basename "$(dirname "$(dirname "$PWD")")")
+            case "$*" in *"Reply with OK."*) cat "$STUB_FIXTURES/$tool-ok.jsonl"; exit 0 ;; esac
+            if [ "$task" = sh-pipeline ] && [ "$tool" = opencode ] && [ ! -e "$STUB_STATE/down-once" ]; then
+                : > "$STUB_STATE/down-once"
+                echo "oMLX server is not running at http://127.0.0.1:1"
+                exit 1
+            fi
+            case "$STUB_MODE:$tool" in
+            hang:*) echo '{"type":"agent_start"}'; exec /bin/sleep 600 ;;
+            *:pi) cat "$STUB_FIXTURES/pi-task.jsonl"; cp -R "$STUB_SUITE/$task/solution/." . ;;
+            *) cat "$STUB_FIXTURES/opencode-task.jsonl" ;;
+            esac
+            """.write(to: stub, atomically: true, encoding: .utf8)
+        let server = try StubServer(), outside = try StubServer()
+        let asked = Mutex<[String]>([]), busy = Mutex(1)
+        let engine = BenchEngine(
+            name: "Stub", port: server.port,
+            launch: { tool, _ in ["/bin/sh", stub.path, tool, "--"] }, reference: { _, model in "omlx/" + model },
+            catalog: { _ in Catalog(state: .empty) },
+            load: { model in asked.withLock { $0.append("load " + model) }; return .done },
+            unload: { model in asked.withLock { $0.append("unload " + model) }; return .done },
+            busy: { busy.withLock { value in defer { value = 0 }; return value } }, memory: { nil },
+            usage: { _ in BenchUsage(requests: 1) }, version: { "stub 2" })
+        var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
+                                 hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
+        runner.environment = env.merging(["STUB_FIXTURES": FileManager.default.currentDirectoryPath + "/Tests/BenchFixtures",
+                                          "STUB_SUITE": suite.folder.path, "STUB_STATE": state.path, "STUB_MODE": "run"]) { $1 }
+        let archive = BenchArchive(folder: base.appendingPathComponent("results"))
+        let coordinator = BenchCoordinator(runner: runner, archive: archive)
+        coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": nil]) }
+        coordinator.versions = { $0 == "pi" ? "1.10.0" : "1.19.6" }
+        coordinator.outside = ("127.0.0.1", outside.port)
+        coordinator.idleStep = .milliseconds(50)
+        let plan = BenchPlan(suite: suite, harnesses: [BenchHarness.named("pi")!, BenchHarness.named("opencode")!], model: "m",
+                             window: 32768, repeats: 2, others: ["other"], unloadOthers: true)
+        let order = plan.cells(run: "x").map { "\($0.task.id) \($0.repeat) \($0.harness.id)" }
+        check(order.prefix(6) == ["py-paginate 1 pi", "py-paginate 1 opencode", "py-paginate 2 opencode", "py-paginate 2 pi",
+                                  "js-ttl-cache 1 opencode", "js-ttl-cache 1 pi"]
+              && plan.cells(run: "x", skipping: ["js-ttl-cache"]).count == 8 && plan.cells(run: "x").last?.order == 12,
+              "Cells run task by task, the harnesses' order turned one step for each task and each repeat")
+        check(abs(plan.estimate() - (12 * (600.0 / 3 + 15) + 240)) < 1, "Without history a run is estimated at a third of each task's time")
+
+        coordinator.chatsBusy = { true }
+        coordinator.start(plan)
+        check(coordinator.phase == .failed("A chat is working. When it is done, start the benchmark again: both would share oMLX."),
+              "A benchmark does not start while a chat works: both would share oMLX")
+        coordinator.chatsBusy = { false }
+
+        coordinator.start(plan)
+        let clock = ContinuousClock(), began = clock.now
+        while (coordinator.result?.runs.count ?? 0) < 1, clock.now - began < .seconds(60) { try await Task.sleep(for: .milliseconds(20)) }
+        let awake = coordinator.holdingAwake
+        coordinator.pauseAfterThisRun()
+        await coordinator.settle()
+        let paused = coordinator.result!
+        check(coordinator.phase == .paused && paused.state == .paused && paused.runs.count < 9 && archive.load(paused.id)?.state == .paused
+              && awake && !coordinator.holdingAwake && paused.skipped == [BenchSkip(task: "js-ttl-cache", reason: "Needs Node.js")]
+              && paused.harnesses.allSatisfy { $0.coldStart?.ok == true } && paused.harnesses.map(\.coldStart?.promptTokens) == [1247, 6549]
+              && paused.harnesses.map(\.version) == ["1.10.0", "1.19.6"] && paused.setup.version == "stub 2"
+              && paused.setup.missing == ["the model's memory"] && asked.withLock { $0 } == ["unload other", "load m"],
+              "A benchmark checks the Mac, unloads the other models, loads its own, warms each harness up, and pauses after a run"
+              + (paused.state == .paused ? "" : ": \(paused.problem ?? "")"))
+
+        let again = BenchPlan.resuming(paused, suites: [suite])
+        check(again?.harnesses.map(\.id) == ["pi", "opencode"] && again?.repeats == 2 && again?.unloadOthers == false
+              && BenchPlan.resuming(paused, suites: []) == nil,
+              "A paused result is resumed with its own plan, and not at all without its suite")
+        coordinator.resume(paused, plan: again!)
+        await coordinator.settle()
+        let done = coordinator.result!
+        let rows = BenchSummary.make(done)
+        let firsts = done.runs.filter(\.outcome.counts).prefix(4).map { "\($0.task) \($0.repeat) \($0.harness)" }
+        check(coordinator.phase == .finished && done.state == .finished && done.finished != nil && done.counted.count == 8
+              && done.runs.count == 9 && done.runs.filter { $0.outcome == .infra }.map(\.id) == ["sh-pipeline/opencode/1"]
+              && rows.map(\.passed) == [4, 0] && rows.map(\.total) == [4, 4]
+              && firsts == ["py-paginate 1 pi", "py-paginate 1 opencode", "py-paginate 2 opencode", "py-paginate 2 pi"]
+              && Set(done.runs.map(\.order)).count == 9 && asked.withLock { $0.last } == "load m"
+              && archive.load(done.id).map { ($0.state, $0.runs.map(\.id), $0.runs.map(\.outcome)) } ?? (.failed, [], []) == (done.state, done.runs.map(\.id), done.runs.map(\.outcome)),
+              "Resumed, it runs the cells left in order, tries a setup problem once more, and writes the whole result"
+              + (done.state == .finished ? "" : ": \(done.problem ?? "")"))
+
+        coordinator.runner.environment["STUB_MODE"] = "hang"
+        var short = plan
+        short.harnesses = [BenchHarness.named("pi")!]
+        short.repeats = 1
+        coordinator.start(short)
+        let waiting = clock.now
+        while coordinator.phase != .running || coordinator.current == nil, clock.now - waiting < .seconds(60) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        coordinator.stop()
+        await coordinator.settle()
+        check(coordinator.result?.state == .stopped && coordinator.result?.runs.isEmpty == true && !coordinator.holdingAwake
+              && archive.all().count == 2,
+              "Stop ends the run under way at once, without a score, and the result says it was stopped")
     }
 }
 

@@ -63,6 +63,25 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A harness's warm-up: its time and the prompt it sends before any task, at this model, on this Mac.
+struct BenchColdStart: Equatable, Sendable, Codable {
+    var harness: String
+    var seconds: Double?
+    /// The first request's prompt: the harness's system prompt and tools.
+    var promptTokens: Int?
+    var requests: Int?
+    /// Seconds the engine spent reading prompts.
+    var prefill: Double?
+    var ok = false
+    var error: String?
+    /// Whether it failed for want of the engine or the harness, not by the harness's fault.
+    var setup = false
+
+    static let prompt = "Reply with OK."
+    /// Seconds a warm-up has, before Patience: loading a large model and reading a long system prompt take a while.
+    static let timeout = 600.0
+}
+
 /// How a run ended, from the hidden tests and the harness's own stream.
 enum BenchOutcome: String, Equatable, Sendable, Codable, CaseIterable {
     case passed, failed, timeout, crashed, memory, infra
@@ -315,9 +334,27 @@ struct BenchRunner: Sendable {
         var nonce = BenchTask.nonce()
     }
 
-    /// The environment a run starts with: the app's, without another terminal's identity or the app's own words to
-    /// its chats, with temporary files in the run's folder and what the harness needs beside.
-    func environment(for cell: Cell, folders: BenchSandbox.Cell) -> [String: String] {
+    /// What came of starting a harness and watching it to its end.
+    struct Execution: Sendable {
+        var ending: BenchProcess.Ending
+        var trace: BenchTrace
+        var wall: Double
+        var memory: BenchMemory
+        var server: BenchUsage?
+        /// What it wrote to its error output.
+        var errors: String
+    }
+
+    /// Starts a harness in its cell's copy, inside the sandbox, and watches it until it ends or its time is up.
+    /// The engine's count is taken before and, once it holds still, after. A problem before the start is thrown.
+    @concurrent func execute(harness: BenchHarness, model: String, window: Int?, folders: BenchSandbox.Cell, prompt: String,
+                             turns: Int, limit: Duration, stop: @escaping @Sendable () -> Bool,
+                             live: @escaping @Sendable (BenchLive) -> Void) async throws -> Execution {
+        try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden, root: root)
+            .write(to: folders.profile, atomically: true, encoding: .utf8)
+        guard let launch = engine.launch(harness.id, model) else { throw Problem("\(engine.name) can't start \(harness.name).") }
+        let words = harness.arguments(prompt: prompt, model: engine.reference(harness.id, model), turns: turns)
+        let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + launch + words)
         var values = environment.filter { key, _ in
             !ChatEnvironment.foreign.contains(key) && !ChatEnvironment.foreignPrefixes.contains(where: key.hasPrefix)
         }
@@ -325,60 +362,25 @@ struct BenchRunner: Sendable {
         values["NO_COLOR"] = "1"
         values["TMPDIR"] = folders.temporary.path + "/"
         if (values["LANG"] ?? "").isEmpty && (values["LC_ALL"] ?? "").isEmpty { values["LANG"] = "en_US.UTF-8" }
-        values.merge(cell.harness.environment(window: cell.window)) { $1 }
-        return values
-    }
-
-    /// The whole command: the account's login shell, which finds the harness as a chat's does, then the sandbox,
-    /// then the engine's launcher with the harness's own words. Nil when the engine cannot start this harness.
-    func command(for cell: Cell, folders: BenchSandbox.Cell, prompt: String) -> [String]? {
-        guard let launch = engine.launch(cell.harness.id, cell.model) else { return nil }
-        let words = cell.harness.arguments(prompt: prompt, model: engine.reference(cell.harness.id, cell.model), turns: cell.task.maxTurns)
-        return [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + launch + words)
-    }
-
-    @concurrent func run(_ cell: Cell, stop: @escaping @Sendable () -> Bool = { false },
-                         live: @escaping @Sendable (BenchLive) -> Void = { _ in }) async -> BenchRun {
-        let folders = BenchSandbox.Cell(run: cell.run, task: cell.task.id, harness: cell.harness.id, repeat: cell.repeat, root: root)
-        let started = Date()
-        var record = BenchRun(task: cell.task.id, harness: cell.harness.id, repeat: cell.repeat, order: cell.order, outcome: .infra,
-                              verdict: BenchVerdict(), wall: 0, reported: BenchTokens(), tools: BenchTools(), retries: 0, compactions: 0,
-                              exit: -1, memory: BenchMemory(), thermal: BenchRunner.thermal(), contended: false,
-                              files: BenchFiles(folder: folders.folder.path, events: folders.events.path, errors: folders.errors.path,
-                                                verify: folders.verifyLog.path),
-                              steps: [], nonce: cell.nonce, started: started)
-        func failing(_ problem: String) -> BenchRun {
-            record.error = problem
-            return record
-        }
-        let prompt: String
-        do {
-            prompt = BenchTask.prompt(try cell.task.instruction(), nonce: cell.nonce)
-            try await BenchSandbox.prepare(folders, task: cell.task, root: root, git: git)
-            try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden, root: root)
-                .write(to: folders.profile, atomically: true, encoding: .utf8)
-        } catch { return failing(error.localizedDescription) }
-        guard let command = command(for: cell, folders: folders, prompt: prompt) else {
-            return failing("\(engine.name) can't start \(cell.harness.name).")
-        }
+        values.merge(harness.environment(window: window)) { $1 }
 
         // The engine's count before, from the start of this hour, so that a run that crosses into the next is whole.
+        let started = Date()
         let before = engine.usage(started)
         var ends: [Int32] = [0, 0]
-        guard pipe(&ends) == 0 else { return failing("Can't make a pipe.") }
+        guard pipe(&ends) == 0 else { throw Problem("Can't make a pipe.") }
         _ = fcntl(ends[0], F_SETFD, FD_CLOEXEC)
         let errors = open(folders.errors.path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0o600)
         let process: BenchProcess.Started
         do {
-            process = try BenchProcess.spawn(command, environment: environment(for: cell, folders: folders),
-                                             directory: folders.work.path, output: ends[1], errors: errors)
+            process = try BenchProcess.spawn(command, environment: values, directory: folders.work.path, output: ends[1], errors: errors)
         } catch {
             close(ends[0]); close(ends[1]); close(errors)
-            return failing(error.localizedDescription)
+            throw error
         }
         close(ends[1])
         close(errors)
-        let stream = BenchStream(harness: cell.harness.id, reading: ends[0], log: folders.events)
+        let stream = BenchStream(harness: harness.id, reading: ends[0], log: folders.events)
         let peaks = BenchPeaks()
         let clock = ContinuousClock(), began = clock.now
         // The model's memory is asked of the engine over HTTP, every two seconds, beside the run.
@@ -389,7 +391,6 @@ struct BenchRunner: Sendable {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
-        let limit = Duration.seconds(Double(cell.task.timeout) * max(cell.patience, 0.001))
         let ending = await BenchProcess.wait(process, limit: limit, stop: stop) {
             peaks.sample(harness: BenchProcess.footprint(of: process), mac: LoadReader.used(), pressure: LoadReader.pressure())
             let trace = stream.trace
@@ -400,21 +401,48 @@ struct BenchRunner: Sendable {
         let wall = clock.now - began
         watch.cancel()
         let trace = await stream.finish()
-        record.wall = Double(wall.components.seconds) + Double(wall.components.attoseconds) / 1e18
+        var result = Execution(ending: ending, trace: trace, wall: Self.seconds(wall), memory: peaks.memory, server: nil,
+                               errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "")
+        // The engine writes its count every few seconds: it is read again once it holds still.
+        if !ending.stopped, let before, let after = await BenchLedger.settled({ engine.usage(started) }, still: settle) {
+            result.server = after - before
+        }
+        return result
+    }
+
+    @concurrent func run(_ cell: Cell, stop: @escaping @Sendable () -> Bool = { false },
+                         live: @escaping @Sendable (BenchLive) -> Void = { _ in }) async -> BenchRun {
+        let folders = BenchSandbox.Cell(run: cell.run, task: cell.task.id, harness: cell.harness.id, repeat: cell.repeat, root: root)
+        var record = BenchRun(task: cell.task.id, harness: cell.harness.id, repeat: cell.repeat, order: cell.order, outcome: .infra,
+                              verdict: BenchVerdict(), wall: 0, reported: BenchTokens(), tools: BenchTools(), retries: 0, compactions: 0,
+                              exit: -1, memory: BenchMemory(), thermal: BenchRunner.thermal(), contended: false,
+                              files: BenchFiles(folder: folders.folder.path, events: folders.events.path, errors: folders.errors.path,
+                                                verify: folders.verifyLog.path),
+                              steps: [], nonce: cell.nonce, started: Date())
+        let execution: Execution
+        do {
+            let prompt = BenchTask.prompt(try cell.task.instruction(), nonce: cell.nonce)
+            try await BenchSandbox.prepare(folders, task: cell.task, root: root, git: git)
+            let limit = Duration.seconds(Double(cell.task.timeout) * max(cell.patience, 0.001))
+            execution = try await execute(harness: cell.harness, model: cell.model, window: cell.window, folders: folders, prompt: prompt,
+                                          turns: cell.task.maxTurns, limit: limit, stop: stop, live: live)
+        } catch {
+            record.error = error.localizedDescription
+            return record
+        }
+        let trace = execution.trace, ending = execution.ending
+        record.wall = execution.wall
         record.exit = ending.status
-        record.memory = peaks.memory
+        record.memory = execution.memory
+        record.server = execution.server
         record.thermal = BenchRunner.thermal()
         if ending.stopped {
             record.error = "Stopped."
             return record
         }
-
-        // The engine writes its count every few seconds: it is read again once it holds still.
-        let usage = self.engine.usage
-        if let before, let after = await BenchLedger.settled({ usage(started) }, still: settle) { record.server = after - before }
-
-        let verdict = await BenchVerifier.verify(cell.task, cell: folders, shell: shell,
-                                                 environment: environment(for: cell, folders: folders))
+        var values = environment
+        values["TMPDIR"] = folders.temporary.path + "/"
+        let verdict = await BenchVerifier.verify(cell.task, cell: folders, shell: shell, environment: values)
         record.verdict = verdict
         record.diff = await BenchSandbox.diff(folders.work, git: git)
         record.reported = trace.reported
@@ -428,8 +456,7 @@ struct BenchRunner: Sendable {
         record.stop = trace.stop
         record.steps = trace.steps
         record.limit = ending.timedOut ? "time" : (trace.stop == "error_max_turns" ? "turns" : nil)
-        let complaint = (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? ""
-        let (outcome, problem) = BenchRunner.outcome(trace: trace, ending: ending, verdict: verdict, errors: complaint)
+        let (outcome, problem) = BenchRunner.outcome(trace: trace, ending: ending, verdict: verdict, errors: execution.errors)
         record.outcome = outcome
         record.error = problem
         if let server = record.server, let calls = trace.reported.calls {
@@ -437,6 +464,54 @@ struct BenchRunner: Sendable {
         }
         await BenchSandbox.tidy(folders, passed: outcome == .passed, keeping: keeping)
         return record
+    }
+
+    /// A harness's first run, untimed for the table: "Reply with OK." in an empty folder. It loads the model and fills
+    /// the engine's cache with the harness's own prompt, the steady state a person works in. Its time and its first
+    /// prompt are the harness's cold start.
+    @concurrent func warmUp(_ harness: BenchHarness, model: String, window: Int?, run: String, patience: Double = 1,
+                            stop: @escaping @Sendable () -> Bool = { false }) async -> BenchColdStart {
+        let folders = BenchSandbox.Cell(run: run, task: "warm-up", harness: harness.id, repeat: 1, root: root)
+        var cold = BenchColdStart(harness: harness.id)
+        do {
+            guard BenchSandbox.inside(folders.folder, root: root) else { throw BenchSandbox.Fault.outside(folders.folder.path) }
+            try? fm.removeItem(at: folders.folder)
+            for folder in [folders.work, folders.temporary] {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+            let execution = try await execute(harness: harness, model: model, window: window, folders: folders,
+                                              prompt: BenchColdStart.prompt, turns: 3,
+                                              limit: .seconds(BenchColdStart.timeout * max(patience, 0.001)), stop: stop, live: { _ in })
+            let trace = execution.trace
+            cold.seconds = execution.wall
+            cold.promptTokens = trace.firstPrompt ?? execution.server.flatMap { $0.requests == 1 ? $0.prompt : nil }
+            cold.requests = execution.server?.requests
+            cold.prefill = execution.server?.prefill
+            cold.ok = trace.finished && !trace.failed && !execution.ending.timedOut && !execution.ending.stopped
+            if !cold.ok {
+                let fake = BenchVerdict()
+                cold.error = execution.ending.stopped ? "Stopped." : execution.ending.timedOut ? "Ran out of time."
+                    : BenchRunner.outcome(trace: trace, ending: execution.ending, verdict: fake, errors: execution.errors).1
+                    ?? "Ended without a result."
+                cold.setup = BenchRunner.outcome(trace: trace, ending: execution.ending, verdict: fake, errors: execution.errors).0 == .infra
+            }
+        } catch {
+            cold.error = error.localizedDescription
+            cold.setup = true
+        }
+        try? fm.removeItem(at: folders.work)
+        return cold
+    }
+
+    static func seconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    }
+
+    /// A problem in a sentence.
+    struct Problem: LocalizedError {
+        let text: String
+        init(_ text: String) { self.text = text }
+        var errorDescription: String? { text }
     }
 
     /// The outcome, and what went wrong in a line. Setup problems come first: they are not the harness's.

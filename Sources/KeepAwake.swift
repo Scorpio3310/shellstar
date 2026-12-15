@@ -8,7 +8,10 @@ import IOKit.pwr_mgt
 final class KeepAwake {
     /// What `pmset -g assertions` and Activity Monitor say is keeping the Mac awake.
     static let reason = "Shellstar: a chat is set to keep the Mac awake"
+    private let reason: String
     private var assertion: IOPMAssertionID?
+
+    init(reason: String = KeepAwake.reason) { self.reason = reason }
 
     var holding: Bool { assertion != nil }
 
@@ -19,7 +22,7 @@ final class KeepAwake {
             var id = IOPMAssertionID(0)
             let result = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
                                                      IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                                     Self.reason as CFString, &id)
+                                                     reason as CFString, &id)
             if result == kIOReturnSuccess { assertion = id }
         } else if !on, let id = assertion {
             IOPMAssertionRelease(id)

@@ -1,9 +1,9 @@
 import Foundation
 
-/// The helper standing in for `omlx-cli` for every engine but oMLX. The Terminal menu and the window run
-/// `Launcher --run <engine>` with what they would hand `omlx-cli`: `start`, `launch list`, or
-/// `launch <harness> --model <id> [options] [-- words]`. A launch is worked out here, and the helper then
-/// becomes the program that runs the harness, so the chat runs in the process it was started in.
+/// The helper standing in for `omlx-cli` for every engine but oMLX, and on oMLX for the harnesses that oMLX has no
+/// integration for. The Terminal menu and the window run `Launcher --run <engine>` with what they would hand
+/// `omlx-cli`: `start`, `launch list`, or `launch <harness> --model <id> [options] [-- words]`. A launch is worked out
+/// here, and the helper then becomes the program that runs the harness, so the chat runs in the process it was started in.
 enum EngineRun {
     /// What one run of the helper comes to.
     enum Step: Equatable {
@@ -57,6 +57,10 @@ enum EngineRun {
     static func refusal(_ tool: String, on engine: any Engine) -> String? {
         // Ollama's own launcher sets Claude Code up without a file of Claude Code's.
         if engine.kind == .ollama && tool == "claude" { return nil }
+        // oMLX's own launcher starts the harnesses it has an integration for, and only those.
+        if engine.kind == .omlx, Harness.named(tool).integrated {
+            return "\(engine.name) starts \(Harness.named(tool).name) with its own launcher."
+        }
         // Without an address to send chats to, whatever the server answers, a harness that has no recipe has none.
         guard let target = engine.target else { return Recipe.refusal(tool, target: Recipe.Target(base: "", name: engine.name)) }
         return Recipe.refusal(tool, target: target)
@@ -102,10 +106,11 @@ enum EngineRun {
 
     /// The list `omlx-cli launch list` prints. Each harness is installed when its program is on the `PATH`, which
     /// is the account's shell's: that shell asks. One the engine cannot start says why, where oMLX would say
-    /// whether it is installed.
+    /// whether it is installed. On oMLX it lists only the harnesses that oMLX has no integration for: `omlx-cli launch list`
+    /// lists the others, and whoever asks reads both.
     static func list(_ engine: any Engine, find: (String) -> String?) -> String {
         var lines = ["Available integrations:"]
-        for harness in Harness.known {
+        for harness in Harness.known where engine.kind != .omlx || !harness.integrated {
             let state = refusal(harness.id, on: engine).map { "(unavailable: \($0.filter { $0 != "(" && $0 != ")" }))" }
                 ?? (find(harness.id) == nil ? "(not installed)" : "(installed)")
             lines.append("  \(harness.id.padding(toLength: max(12, harness.id.count), withPad: " ", startingAt: 0)) \(harness.name) \(state)")
@@ -138,6 +143,8 @@ enum EngineRun {
         var engine = given
         if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
         switch args.first {
+        case "start" where engine.kind == .omlx:
+            return .say("\(engine.name) is started by its own tool.", 1)
         case "start":
             return await start(engine, store: store, environment: environment)
         case "launch" where args.count == 2 && args[1] == "list":

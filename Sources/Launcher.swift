@@ -40,6 +40,8 @@ enum TerminalApp {
             let opens = harness.opens.isEmpty ? "-" : harness.opens.joined(separator: " ")
             lines.append((["tool", harness.id, harness.name] + words + [harness.install.isEmpty ? "-" : harness.install, opens]).joined(separator: "\t"))
         }
+        // The harnesses oMLX has no integration for: on oMLX the menu starts them through this helper, not `omlx-cli`.
+        for harness in Harness.known where !harness.integrated { lines.append("own\t\(harness.id)") }
         for (path, id) in store.harnesses() where printable(path) { lines.append("uses\t\(path)\t\(id)") }
         // The extra words of a folder and harness, one word a line and in the order they are passed:
         // `o` for oMLX's own, which go before `--`, and `h` for the harness's, which go after it. The
@@ -115,8 +117,10 @@ struct Launcher {
                 dispatchMain()
             // The helper standing in for omlx-cli for another engine: `start`, `launch list`, `launch …`. See `EngineRun`.
             case "--run" where args.count >= 3:
-                guard let kind = EngineKind(rawValue: args[1]), kind != .omlx else { throw LauncherError.invalid }
+                // On oMLX only for a harness that oMLX has no integration for: `EngineRun` refuses the others.
+                guard let kind = EngineKind(rawValue: args[1]) else { throw LauncherError.invalid }
                 // Never the Keychain: the endpoint's key comes from the app, for a chat of its own. See `HookAsk`.
+                // oMLX's is in its own settings, which `omlx-cli` reads as well.
                 let key = kind == .endpoint ? EngineRun.key(store: store, environment: env) : nil
                 let engine = kind == .endpoint ? EndpointEngine.make(store: store, key: key ?? "") : Engines.make(kind, store: store)
                 let rest = Array(args.dropFirst(2))

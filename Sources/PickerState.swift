@@ -1158,7 +1158,13 @@ final class PickerState {
         let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         values["SHELLSTAR_EMBEDDED"] = nil
-        let found = await services.harnesses(command, values)
+        var found = await services.harnesses(command, values)
+        // On oMLX the app's helper lists the harnesses that oMLX has no integration for, which it starts itself. Only
+        // once oMLX has answered: a list says that oMLX is there.
+        if asked.kind == .omlx, let first = found,
+           let more = await services.harnesses([setup.shell.path] + setup.shell.arguments([Engines.helper, "--run", "omlx", "launch", "list"]), values) {
+            found = first + more.filter { item in !first.contains { $0.id == item.id } }
+        }
         guard asked.identity == engine.identity else { return }
         if listed != found { listed = found }
         // oMLX's tool lists the harnesses, so a list says it is there. The helper lists them for any other engine.

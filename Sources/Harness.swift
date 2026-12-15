@@ -38,12 +38,15 @@ struct Harness: Identifiable, Equatable, Sendable {
     /// context. Empty when the launcher does not know it for certain: a command it does not have would be
     /// sent to the model as a prompt.
     var compact = ""
+    /// Whether `omlx-cli launch` sets it up. One that oMLX has no integration for is started with the app's own
+    /// recipe on oMLX too, through the app's helper, as on every other engine (see `EngineRun`).
+    var integrated = true
 
     /// The one the launcher began with, and what a project uses until another is chosen for it.
     static let standard = "claude"
     /// Programs with a window of their own. oMLX sets them up too, but they are not a chat in a folder.
     static let apps: Set<String> = ["claude_desktop", "codex_app", "dsh"]
-    /// The ones oMLX starts in a terminal, in its own order.
+    /// The ones oMLX starts in a terminal, in its own order, then those the app starts itself on every engine.
     static let known: [Harness] = [
         Harness(id: "claude", name: "Claude Code", continues: ["--continue"], resumes: ["--resume"], opens: ["--resume"],
                 minimum: Catalog.minimum, install: "npm install -g @anthropic-ai/claude-code",

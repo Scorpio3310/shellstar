@@ -158,6 +158,25 @@ extension Tests {
               && listed.filter { !$0.unavailable.isEmpty }.count == 3,
               "An endpoint lists the harnesses its recipes serve as installed, and the others with why not")
 
+        // MARK: oMLX: its own launcher starts the harnesses it has an integration for, and the helper only the others
+        let omlxTarget = OMLXEngine(cli: "/nowhere/omlx-cli").target
+        check(omlxTarget == Recipe.Target(base: "http://127.0.0.1:1", name: "oMLX", key: ""),
+              "On oMLX the app's recipes get oMLX's address and key from its settings, as omlx-cli reads them")
+        let omlx = FakeEngine(kind: .omlx, answer: { _ in catalog }, target: Recipe.Target(base: "http://127.0.0.1:8000", name: "oMLX", key: "k"))
+        let integrated = Harness.known.filter(\.integrated)
+        let ownList = Harness.parse(EngineRun.list(omlx) { EngineRun.find($0, in: values) })
+        check(integrated.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "pi", "vibe", "copilot"]
+              && integrated.allSatisfy { EngineRun.refusal($0.id, on: omlx) == "oMLX starts \($0.name) with its own launcher." }
+              && EngineRun.refusal("newcomer", on: omlx) != nil
+              && ownList.map(\.id) == Harness.known.filter { !$0.integrated }.map(\.id),
+              "On oMLX the helper starts no harness that oMLX has an integration for, nor one it does not know, and lists only its own")
+        let omlxClaude = await EngineRun.step(["launch", "claude", "--model", "qwen3-0.6b"], engine: omlx, store: store, environment: values)
+        let omlxStart = await EngineRun.step(["start"], engine: omlx, store: store, environment: values)
+        if case .say(let why, 1) = omlxClaude, case .say(let started, 1) = omlxStart {
+            check(why == "oMLX starts Claude Code with its own launcher." && started == "oMLX is started by its own tool.",
+                  "Asked to start one of oMLX's own harnesses, or oMLX itself, the helper refuses and says who does")
+        } else { check(false, "Asked to start one of oMLX's own harnesses, or oMLX itself, the helper refuses and says who does") }
+
         // Nothing of the harnesses' own changed, and the only new files are the app's.
         var unchanged = true
         for (path, text) in harnessFiles where (try? String(contentsOf: home.appendingPathComponent(path), encoding: .utf8)) != text { unchanged = false }

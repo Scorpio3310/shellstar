@@ -7,8 +7,9 @@ import Foundation
 //
 //     shellstar-hook <harness> <event>    one of a harness's hooks or events
 //     shellstar-hook statusline           Claude Code's status line: reports the tokens, then shows the person's own
-//     shellstar-hook key                  the custom endpoint's key, from the app, for Claude Code's apiKeyHelper
-//                                         and Pi's provider; it fails, and prints nothing, when the app gives none
+//     shellstar-hook key                  the engine's key, from the app, for Claude Code's apiKeyHelper and the
+//                                         providers the app gives other harnesses; it fails, and prints nothing,
+//                                         when the app gives none
 //     shellstar-hook --version
 
 // A reader that has gone answers EPIPE instead of a signal that ends the helper.
@@ -105,11 +106,11 @@ case "statusline":
     if let report = HookEvents.report(harness: "claude", event: "statusline", payload: input) { send(report) }
     theirs(input, payload: object)
 case "key" where arguments.count == 1:
-    // The app answers only a process in one of its own chats on the custom endpoint, and this is one when a harness
-    // runs it. The key goes to standard output, which only the harness that asked reads.
+    // The app answers only a process in one of its own chats on the custom endpoint or on oMLX, and this is one when
+    // a harness runs it. The key goes to standard output, which only the harness that asked reads.
     guard let path = environment[HookWire.socketVariable], path.hasPrefix("/"),
           let key = HookAsk.key(socket: URL(fileURLWithPath: path)), !key.isEmpty else {
-        FileHandle.standardError.write(Data("Shellstar gives the endpoint's key only to chats in its own window.\n".utf8))
+        FileHandle.standardError.write(Data("Shellstar gives the engine's key only to chats in its own window.\n".utf8))
         exit(1)
     }
     FileHandle.standardOutput.write(Data((key + "\n").utf8))

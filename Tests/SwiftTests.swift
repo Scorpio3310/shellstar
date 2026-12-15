@@ -223,6 +223,9 @@ struct Tests {
     /// What the window asked its stand-in for oMLX's list of harnesses, and what that stand-in answers.
     nonisolated static let surveys = Mutex<[(command: [String], environment: [String: String])]>([])
     nonisolated static let found = Mutex<[Harness]?>(nil)
+    /// The same for the app's helper, which lists on oMLX the harnesses that oMLX has no integration for.
+    nonisolated static let ownSurveys = Mutex<[[String]]>([])
+    nonisolated static let ownFound = Mutex<[Harness]?>(nil)
     nonisolated static let sample = [
         Chat(id: "11111111-1111-4111-8111-111111111111", title: "Fix the login redirect loop",
              time: now.addingTimeInterval(-900), model: large, branch: "main", tokens: 300100),
@@ -2611,6 +2614,11 @@ struct Tests {
         let there = Shared(true)
         services.present = { _ in there.get() }
         services.harnesses = { command, environment in
+            // On oMLX the app's helper lists the harnesses oMLX has no integration for. Those questions are kept apart.
+            if command.contains("--run") {
+                ownSurveys.withLock { $0.append(command) }
+                return ownFound.withLock { $0 }
+            }
             surveys.withLock { $0.append((command, environment)) }
             return found.withLock { $0 }
         }
@@ -2641,6 +2649,15 @@ struct Tests {
         check(window.harnesses.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "vibe"]
               && window.harness("codex").name == "Codex CLI" && !window.harness("opencode").installed && window.harness("hermes").installed,
               "Then the choice is what oMLX lists, with what it found")
+        check(ownSurveys.withLock { $0.last } == ["/bin/sh", "-c", "exec \"$@\"", "sh", Engines.helper, "--run", "omlx", "launch", "list"],
+              "Once oMLX has answered, the app's helper is asked which of the harnesses that oMLX has no integration for are there")
+        ownFound.withLock { $0 = Harness.parse("  codex  Codex (installed)\n  newcomer  Newcomer (not installed)") }
+        await window.survey()
+        check(window.harnesses.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "vibe", "newcomer"]
+              && window.harness("codex").name == "Codex CLI" && !window.harness("newcomer").installed,
+              "What the helper lists comes after oMLX's own, which keeps its word for a harness both list")
+        ownFound.withLock { $0 = nil }
+        await window.survey()
 
         window.pickHarness("opencode")
         await window.settled()

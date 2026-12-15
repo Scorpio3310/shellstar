@@ -45,8 +45,10 @@ USES_PATHS=(); USES_IDS=()
 # The engine that serves the models: of new projects, of the models last read, and of a folder that has its
 # own (ON_*). RUNNER is the command with omlx-cli's interface for ENGINE: omlx-cli itself for oMLX, and
 # the app's helper for every other engine, which sets the harness up for it and then becomes the harness.
+# LAUNCHER is what starts one harness: RUNNER, but on oMLX the helper for a harness that oMLX has no
+# integration for (OWN_IDS), which starts it with the app's own recipe and oMLX's address and key.
 DEFAULT_ENGINE="omlx"; ENGINE="omlx"; ENGINE_NAME="oMLX"; WANT_ENGINE="omlx"
-ON_PATHS=(); ON_IDS=(); RUNNER=()
+ON_PATHS=(); ON_IDS=(); RUNNER=(); LAUNCHER=(); OWN_IDS=()
 # The extra words a folder starts a harness with, one word each: o for oMLX's own, h for the harness's.
 OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=()
 PRE_WORDS=(); POST_WORDS=()
@@ -497,6 +499,16 @@ set_runner() {
     *) RUNNER=("$HELPER" --run "$ENGINE"); ENGINE_NAME="Custom Endpoint" ;;
   esac
 }
+# What starts the harness on ENGINE: RUNNER, and on oMLX the app's helper for a harness that oMLX has no
+# integration for. oMLX's own harnesses are started by omlx-cli as they always were.
+set_launcher() {  # TOOL → LAUNCHER
+  local i
+  LAUNCHER=("${RUNNER[@]}")
+  [ "$ENGINE" = omlx ] || return 0
+  for ((i=0; i<${#OWN_IDS[@]}; i++)); do
+    if [ "${OWN_IDS[i]}" = "$1" ]; then LAUNCHER=("$HELPER" --run omlx); return 0; fi
+  done
+}
 # What the header says the menu is for: the engine whose models it shows, in few enough letters.
 engine_tag() { if [ "$ENGINE" = endpoint ]; then printf 'your endpoint'; else printf '%s' "$ENGINE_NAME"; fi; }
 
@@ -521,6 +533,7 @@ check_server() {
   # What the helper says of the harnesses replaces what was known. When it says nothing, that stays.
   case $data in *$'\ntool\t'*)
     USES_PATHS=(); USES_IDS=(); ON_PATHS=(); ON_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=(); TOOL_OPENS=()
+    OWN_IDS=()
     OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=() ;;
   esac
   while IFS=$'\t' read -r kind a b c d e f; do
@@ -539,6 +552,7 @@ check_server() {
       # list the earlier ones, then how it is installed, then what stands before a conversation's
       # id to open that one. A dash is "it has none", and so is a helper that does not say.
       tool) TOOL_IDS+=("$a"); TOOL_NAMES+=("$b"); TOOL_CONTS+=("$c"); TOOL_RESS+=("$d"); TOOL_HINTS+=("$e"); TOOL_OPENS+=("${f:--}") ;;
+      own) OWN_IDS+=("$a") ;;   # a harness oMLX has no integration for: on oMLX the helper starts it
       uses) USES_PATHS+=("$a"); USES_IDS+=("$b"); sig+="$a=$b;" ;;
       # One extra word for a folder and harness, in the order the words are passed. The word is the
       # last thing on the line, so it may be empty or have blanks in it.
@@ -1415,7 +1429,8 @@ pick_tool() {  # PATH
       ok+=(0); PL_INFO+=("not installed${TI_HINT:+ · $TI_HINT}")
     fi
     i=$((i+1))
-  done < <("${RUNNER[@]}" launch list 2>/dev/null |
+  # On oMLX, omlx-cli lists the harnesses it has an integration for, and the app's helper those it starts itself.
+  done < <({ "${RUNNER[@]}" launch list; [ "$ENGINE" != omlx ] || "$HELPER" --run omlx launch list; } 2>/dev/null |
            sed -n -E 's/^ +([a-z][a-z0-9_]*) +(.*) \((installed|not installed|unavailable: [^()]*)\)$/\1|\2|\3/p')
   if ((i == 0)); then TOAST="${WARN}${ENGINE_NAME} listed no harnesses${RST}"; return 1; fi
   dname "$path"; PL_START=$cur
@@ -1604,11 +1619,12 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
     ((${#words[@]})) && args+=(-- "${words[@]}")
     session=""  # Resuming again from the end-of-session menu opens the harness's own list.
+    set_launcher "$TOOL"
     RUN_STAMP=$(date +%s); RUN_T0=$SECONDS; t0=$RUN_T0; RUN_DIR=$dir
     ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
-    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && exec "${RUNNER[@]}" "${args[@]}" )
+    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && exec "${LAUNCHER[@]}" "${args[@]}" )
     rc=$?
     trap on_int INT; trap 'exit 131' QUIT
     set_title "$APP_TITLE"
@@ -1641,7 +1657,7 @@ embedded_chat() {  # DIR ARGS… — does not return
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
   TOOL_RUNS=1
   ( [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
-    exec /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${RUNNER[@]}" "${@:2}" ) <&0 &
+    exec /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}" ) <&0 &
   wait $! 2>/dev/null   # bash would report a tool that a signal ended as an error in this file
   rc=$?
   TOOL_RUNS=0

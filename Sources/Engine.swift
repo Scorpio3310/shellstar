@@ -44,7 +44,8 @@ struct EngineCapabilities: OptionSet, Sendable, Hashable {
 /// `launch list`, and `launch <harness> --model <id> [options] [-- words]`. For oMLX that is `omlx-cli`
 /// itself. For every other engine it is this app's helper, which sets the harness up for the engine
 /// and then becomes it. The Terminal menu runs whichever it is told, and so a chat is started the same
-/// way on every engine.
+/// way on every engine. A harness that oMLX has no integration for is started by the helper on oMLX too,
+/// as `Launcher --run omlx`.
 protocol Engine: Sendable {
     var kind: EngineKind { get }
     var name: String { get }
@@ -70,7 +71,8 @@ protocol Engine: Sendable {
     func recent() -> [String: Speed]
     /// The port it listens on, so that the browser does not take it for a dev server.
     func port() -> Int?
-    /// What the app's own recipes tell a harness of it. Nil for an engine whose own launcher sets every harness up.
+    /// What the app's own recipes tell a harness of it. Nil when there is nothing to tell. oMLX's own launcher sets up
+    /// the harnesses it has an integration for, and the recipes start only the others there.
     var target: Recipe.Target? { get }
     /// Whether it runs on this Mac. Only a custom endpoint can be on another computer.
     var local: Bool { get }
@@ -105,6 +107,12 @@ struct OMLXEngine: Engine {
     func speeds() -> [String: Speed] { Usage.speeds() }
     func recent() -> [String: Speed] { Usage.recent() }
     func port() -> Int? { (try? LocalSettings.load())?.port }
+    /// For a harness that `omlx-cli` does not set up: oMLX's address and key, from its settings as `omlx-cli` reads
+    /// them. Nil when those cannot be read. The harnesses it does set up never get here (see `EngineRun.refusal`).
+    var target: Recipe.Target? {
+        guard let settings = try? LocalSettings.load() else { return nil }
+        return Recipe.Target(base: settings.address, name: name, key: settings.token)
+    }
 }
 
 enum Engines {

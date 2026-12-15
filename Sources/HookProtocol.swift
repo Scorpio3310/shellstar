@@ -274,7 +274,8 @@ enum TheirStatusline {
 /// The custom endpoint's key, asked of the app on the hook socket rather than read from the Keychain: a program that
 /// anyone can start would hand the key to any program called by a harness's name. The app's own launcher, `--run
 /// endpoint launch …` in a chat's shell, asks here, and so does `shellstar-hook key`, which Claude Code's
-/// `apiKeyHelper` and Pi's provider run. The app answers only a process in one of its chats on the endpoint.
+/// `apiKeyHelper` and the providers the app gives other harnesses run. The app answers only a process in one of its
+/// chats on the endpoint, or on oMLX, whose key it reads from oMLX's settings, for a harness that oMLX does not start.
 enum HookAsk {
     /// The question, a line of its own.
     static let line = #"{"version":1,"ask":"key"}"#

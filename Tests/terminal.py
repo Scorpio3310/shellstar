@@ -60,13 +60,15 @@ with tempfile.TemporaryDirectory() as temp:
     script.chmod(0o700)
     # Like the real helper, the stand-in gives no snapshot when the saved models cannot be read.
     executable(root / "Contents/MacOS/Launcher", r'''
+# What the real helper lists on oMLX: the harnesses that oMLX has no integration for, which it starts itself.
+if [ "$*" = "--run omlx launch list" ]; then exec "$SHELLSTAR_TEST_HELPER" "$@"; fi
 # On an engine other than oMLX the helper stands in for omlx-cli. The stand-in notes the engine and hands
 # the rest to the stand-in for omlx-cli, so that what the harness would be given is checked the same way.
 if [ "$1" = --run ]; then printf '%s\n' "$2" >> "$HOME/engine-run"; shift 2; exec "$SHELLSTAR_OMLX_CLI" "$@"; fi
 if [ "$1" != --snapshot ]; then exec "$SHELLSTAR_TEST_HELPER" "$@"; fi
 printf '%s\n' "$2" >> "$HOME/asked"
 # What the real helper says of the harnesses and of each folder's own, whatever the server's state.
-harnesses() { "$SHELLSTAR_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|uses|opt)' || true; }
+harnesses() { "$SHELLSTAR_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|own|uses|opt)' || true; }
 if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; harnesses "$2"; exit; fi
 if [ -e "$HOME/offline" ]; then printf 'status\toffline\toMLX offline\n'; harnesses "$2"; exit; fi
 if [ -e "$HOME/refuse" ]; then exit 1; fi
@@ -81,7 +83,7 @@ printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'
 # Hermes Agent takes no model under 64K, and the stand-in's second model is one of those for it.
 if [ "$2" = hermes ]; then printf 'model\tQwen3.8\t32K · On disk · Requires 64K\t0\n'
 else printf 'model\tQwen3.8\t256K · On disk · estimated\t1\t40000\n'; fi
-printf '%s\n' "$saved" | grep -E '^(engine|on|saved|tool|uses|opt)' || true
+printf '%s\n' "$saved" | grep -E '^(engine|on|saved|tool|own|uses|opt)' || true
 ''')
     env["SHELLSTAR_OMLX_SETTINGS"] = str(root / "fixture")
     (root / "fixture").write_text('{"server":{"port":99999}}')

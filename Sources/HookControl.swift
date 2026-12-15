@@ -9,8 +9,8 @@ import Foundation
     let socket: URL
     private let leaders: @MainActor () -> [BrowserControl.Shell]
     private let deliver: @MainActor (HookReport, UUID, UInt64) -> Void
-    /// The key of the engine a chat runs on: the custom endpoint's, as it was when the chat started. Nil for a chat
-    /// on another engine.
+    /// The key of the engine a chat runs on: the custom endpoint's, as it was when the chat started, or oMLX's, from its
+    /// settings. Nil for a chat on another engine.
     private let keys: @MainActor (UUID) -> String?
 
     private var listener: Int32 = -1
@@ -29,7 +29,13 @@ import Foundation
         self.socket = socket
         leaders = { chats().compactMap { chat in chat.process.map { BrowserControl.Shell(id: chat.id, pid: $0.pid, started: $0.started) } } }
         deliver = { report, id, started in chats().first { $0.id == id }?.hookReported(report, started: started) }
-        keys = { id in (chats().first { $0.id == id }?.engine as? EndpointEngine)?.key }
+        keys = { id in
+            guard let engine = chats().first(where: { $0.id == id })?.engine else { return nil }
+            if let endpoint = engine as? EndpointEngine { return endpoint.key }
+            // oMLX's, from its settings, for a harness the app starts on oMLX itself. `omlx-cli` reads the same.
+            guard engine.kind == .omlx, let token = (try? LocalSettings.load())?.token, !token.isEmpty else { return nil }
+            return token
+        }
     }
     /// Chats as their ids and their shells' numbers. For the checks, which have processes to stand for chats.
     init(socket: URL, leaders: @escaping @MainActor () -> [(id: UUID, leader: pid_t)],

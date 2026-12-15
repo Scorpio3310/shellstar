@@ -22,6 +22,13 @@
 // The stub loads and unloads its models after a short wait and counts their memory against a
 // limit of 48 GB. While the largest model is loaded it reports one request in progress, so
 // unloading then asks first. One model is larger than the limit and is refused.
+//
+// The stub also stands in for GitHub's list of releases, with a newer Shellstar, so that
+// Shellstar › Check for Updates… has something to show; the daily check is off, and a disk image
+// is never there to download. A second stand-in answers as Ollama, with a few models, and one
+// project runs on it. The Harness Benchmark's history holds one finished result, made up here.
+//
+// SHELLSTAR_DEMO_FIRST_START set to anything opens the window as on a first start: no projects yet.
 import Foundation
 import Network
 import SQLite3
@@ -80,9 +87,22 @@ try! fm.createDirectory(at: config, withIntermediateDirectories: true)
 let now = Date()
 let paths = projects.map { home.appendingPathComponent("Sites/" + $0.0).path }
 for path in paths { try! fm.createDirectory(atPath: path, withIntermediateDirectories: true) }
-write(zip(paths, projects).map { "\(Int(now.timeIntervalSince1970) - $1.1)\t\($0)\n" }.joined(), config.appendingPathComponent("recent-folders"))
-write(paths[0] + "\n", config.appendingPathComponent("pinned-folders"))
-try! json([paths[0]: large, paths[1]: small]).write(to: config.appendingPathComponent("project-models.json"))
+let firstStart = !(ProcessInfo.processInfo.environment["SHELLSTAR_DEMO_FIRST_START"] ?? "").isEmpty
+if !firstStart {
+    write(zip(paths, projects).map { "\(Int(now.timeIntervalSince1970) - $1.1)\t\($0)\n" }.joined(), config.appendingPathComponent("recent-folders"))
+    write(paths[0] + "\n", config.appendingPathComponent("pinned-folders"))
+    try! json([paths[0]: large, paths[1]: small]).write(to: config.appendingPathComponent("project-models.json"))
+    // The coffee shop runs on Ollama, with a model of Ollama's.
+    try! json([paths[2]: "ollama"]).write(to: config.appendingPathComponent("project-engines.json"))
+    try! json([paths[2]: OllamaStub.models[0].name]).write(to: config.appendingPathComponent("project-models-ollama.json"))
+    // The update check asks only when asked: Shellstar › Check for Updates… On a first start the welcome screen shows the switch.
+    write("off\n", config.appendingPathComponent("app-updates"))
+    let results = config.appendingPathComponent("benchmark/results")
+    try! fm.createDirectory(at: results, withIntermediateDirectories: true)
+    let result = benchmark()
+    try! JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
+        .write(to: results.appendingPathComponent("\(result["id"]!).json"))
+}
 
 // Two of the projects are git repositories. git only needs these three entries to take them for one.
 for (path, branch, files) in [(paths[0], "main", ["README.md", "build-app.sh"]), (paths[1], "feature/tokens", [])] {
@@ -113,9 +133,12 @@ final class Stub: Sendable {
     static let ceiling = 48 * gigabyte
     /// Seconds a gigabyte takes to load. The real server measures this; here it also sets the wait.
     static let pace = 0.5
-    /// Loaded models, oldest first, and the models on their way in with the time each began.
-    let state = Mutex<(loaded: [String], loading: [String: Double])>(([large], [:]))
+    /// Loaded models, oldest first, and the models on their way in with the time each began. A second model is
+    /// loaded beside the chats' one, so that a chat that runs out of memory has another model to unload.
+    let state = Mutex<(loaded: [String], loading: [String: Double])>((["Gemma-4-12B-oQ8e", large], [:]))
     let models: [Demo]
+    /// The port it listens on, for the addresses in its list of releases.
+    let port = Mutex<UInt16>(0)
     init(_ models: [Demo]) { self.models = models }
     /// oMLX stamps a load with Python's monotonic clock, which on macOS counts from the start of the Mac.
     static var clock: Double { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 }
@@ -149,6 +172,14 @@ final class Stub: Sendable {
             let package = String(path.dropFirst("/-/package/".count).dropLast("/dist-tags".count))
             guard let known = Listed.programs.first(where: { $0.package == package }) else { return refuse(404, "Not Found") }
             return (200, ["latest": known.newest], 0.1)
+        case ("GET", _) where path.hasPrefix("/releases"):
+            // In place of GitHub's list of releases: one newer than the app. Its disk image is not here.
+            let version = "1.0.1", port = port.withLock { $0 }
+            return (200, [["tag_name": "v" + version, "name": "Shellstar " + version, "draft": false, "prerelease": false,
+                           "html_url": "https://github.com/Scorpio3310/shellstar/releases/tag/v" + version,
+                           "body": Stub.notes,
+                           "assets": [["name": "Shellstar-\(version).dmg", "size": 14_680_064,
+                                       "browser_download_url": "http://127.0.0.1:\(port)/Shellstar-\(version).dmg"]]]], 0.2)
         case ("GET", "/admin/api/activity"):
             // What oMLX keeps for its live displays. The largest model is at work while it is loaded:
             // it writes at a speed that wanders, and every twenty seconds it reads a prompt for four.
@@ -183,6 +214,18 @@ final class Stub: Sendable {
             return (200, ["status": "ok", "model_id": id], Double(model.size) / Double(gigabyte) * Stub.pace)
         }
     }
+    /// The notes of the newer release, as GitHub hands over what was written for it.
+    static let notes = """
+        ### Fixed
+
+        - A chat that stopped by itself keeps its reason when the window comes back from the menu bar.
+        - Point at Element gives the keyboard back to the chat after Esc.
+
+        ### Changed
+
+        - The Harness Benchmark remembers the harnesses and tasks you chose last.
+        - Faster start with many projects in the list.
+        """
     /// What a load or an unload leaves behind, once its wait is over.
     func finish(_ path: String) {
         guard let id = path.split(separator: "/").dropFirst(2).first.flatMap({ String($0).removingPercentEncoding }),
@@ -197,30 +240,85 @@ final class Stub: Sendable {
         }
     }
 }
-let stub = Stub(models)
-let parameters = NWParameters.tcp
-parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-let listener = try! NWListener(using: parameters)
-let ready = DispatchSemaphore(value: 0)
-listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
-listener.newConnectionHandler = { [stub] connection in
-    connection.start(queue: .global())
-    connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
-        let request = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").prefix(2).map(String.init)
-        let (method, path) = (request.first ?? "", request.last ?? "")
-        let (code, body, wait) = stub.answer(method, path)
-        // Encoded here, so that the wait is handed finished bytes and nothing it would have to share.
-        let payload = json(body)
-        let head = "HTTP/1.1 \(code) \(code == 200 ? "OK" : "Error")\r\nContent-Type: application/json\r\n"
-            + "Content-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
-        DispatchQueue.global().asyncAfter(deadline: .now() + wait) {
-            if code == 200 && method == "POST" { stub.finish(path) }
-            connection.send(content: Data(head.utf8) + payload, completion: .contentProcessed { _ in connection.cancel() })
+/// A stand-in for Ollama, at an address of its own on this Mac: its version, its models with the context window
+/// each was trained for, the one that is loaded, and loading and unloading through an empty request.
+final class OllamaStub: Sendable {
+    static let models: [(name: String, family: String, context: Int, size: Int, abilities: [String])] = [
+        ("qwen3-coder:30b", "qwen3moe", 262144, 18_556_700_000, ["completion", "tools"]),
+        ("gpt-oss:20b", "gptoss", 131072, 13_780_000_000, ["completion", "tools", "thinking"]),
+        ("gemma4:12b", "gemma4", 131072, 8_120_000_000, ["completion", "vision"]),
+        ("nomic-embed-text", "nomic-bert", 2048, 274_302_450, ["embedding"]),
+    ]
+    /// The loaded models, with the context window the server gave each: Shellstar starts Ollama at 64K.
+    let loaded = Mutex<[String: Int]>([models[0].name: 65536])
+
+    func answer(_ method: String, _ path: String, _ body: Data) -> (code: Int, body: Any) {
+        switch (method, path) {
+        case ("GET", "/api/version"): return (200, ["version": "0.13.5"])
+        case ("GET", "/api/tags"):
+            return (200, ["models": Self.models.map { ["name": $0.name, "model": $0.name, "size": $0.size, "capabilities": $0.abilities,
+                                                       "details": ["family": $0.family, "context_length": $0.context]] as [String: Any] }])
+        case ("GET", "/api/ps"):
+            let loaded = loaded.withLock { $0 }
+            return (200, ["models": Self.models.filter { loaded[$0.name] != nil }.map {
+                ["name": $0.name, "model": $0.name, "size": $0.size * 115 / 100, "context_length": loaded[$0.name]!] as [String: Any]
+            }])
+        case ("POST", "/api/generate"):
+            let asked = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+            guard let name = asked?["model"] as? String, Self.models.contains(where: { $0.name == name }) else {
+                return (404, ["error": "model not found"])
+            }
+            let keep = (asked?["keep_alive"] as? NSNumber)?.intValue ?? 1
+            loaded.withLock { $0[name] = keep == 0 ? nil : 65536 }
+            return (200, ["model": name, "response": "", "done": true])
+        default: return (404, ["error": "not found"])
         }
     }
 }
-listener.start(queue: .global())
-ready.wait()
+
+/// A stand-in server on a loopback port. `respond` gets the method, the path and the body of a request, and gives the
+/// status, the reply, how long to hold it back, and what to do once that wait is over.
+func serve(_ respond: @escaping @Sendable (String, String, Data) -> (code: Int, payload: Data, wait: Double, then: @Sendable () -> Void)) -> NWListener {
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try! NWListener(using: parameters)
+    let ready = DispatchSemaphore(value: 0)
+    listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+    listener.newConnectionHandler = { connection in
+        connection.start(queue: .global())
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+            let bytes = data ?? Data()
+            let request = String(decoding: bytes, as: UTF8.self).split(separator: " ").prefix(2).map(String.init)
+            // The body, when it came with the head: the stand-ins' requests are small enough for that.
+            let body = bytes.range(of: Data("\r\n\r\n".utf8)).map { Data(bytes[$0.upperBound...]) } ?? Data()
+            let (code, payload, wait, then) = respond(request.first ?? "", request.last ?? "", body)
+            let head = "HTTP/1.1 \(code) \(code == 200 ? "OK" : "Error")\r\nContent-Type: application/json\r\n"
+                + "Content-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+            DispatchQueue.global().asyncAfter(deadline: .now() + wait) {
+                then()
+                connection.send(content: Data(head.utf8) + payload, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+    }
+    listener.start(queue: .global())
+    ready.wait()
+    return listener
+}
+
+let stub = Stub(models)
+let listener = serve { (method: String, path: String, _: Data) -> (code: Int, payload: Data, wait: Double, then: @Sendable () -> Void) in
+    let (code, body, wait) = stub.answer(method, path)
+    let finishes = code == 200 && method == "POST"
+    let then: @Sendable () -> Void = { if finishes { stub.finish(path) } }
+    // Encoded here, so that the wait is handed finished bytes and nothing it would have to share.
+    return (code, json(body), wait, then)
+}
+stub.port.withLock { $0 = listener.port!.rawValue }
+let ollama = OllamaStub()
+let ollamaListener = serve { (method: String, path: String, body: Data) -> (code: Int, payload: Data, wait: Double, then: @Sendable () -> Void) in
+    let (code, reply) = ollama.answer(method, path, body)
+    return (code, json(reply), 0.1, {})
+}
 let settings = home.appendingPathComponent("omlx-settings.json")
 try! json(["server": ["host": "127.0.0.1", "port": Int(listener.port!.rawValue)]]).write(to: settings)
 
@@ -279,6 +377,11 @@ if !Listed.real {
 }
 environment["SHELLSTAR_CONFIG_DIR"] = config.path
 environment["SHELLSTAR_OMLX_SETTINGS"] = settings.path
+environment["SHELLSTAR_OLLAMA_URL"] = "http://127.0.0.1:\(ollamaListener.port!.rawValue)"
+// The list of releases is the stub's, so the app never asks GitHub. The app is signed for this Mac alone, and would
+// offer only Download; with this it shows Install and Relaunch, as a release does. There is no disk image to install.
+environment["SHELLSTAR_UPDATE_FEED"] = "http://127.0.0.1:\(listener.port!.rawValue)/releases"
+environment["SHELLSTAR_UPDATE_TRUST"] = "adhoc"
 // Wherever this program was copied to, that is where the window finds its omlx-cli.
 environment["SHELLSTAR_OMLX_CLI"] = Bundle.main.executablePath
 environment["CLAUDE_CONFIG_DIR"] = nil
@@ -306,6 +409,78 @@ fflush(stdout)
 app.waitUntilExit()
 withExtendedLifetime(stops) {}
 listener.cancel()
+ollamaListener.cancel()
+
+// MARK: - A benchmark's result
+
+/// A finished Harness Benchmark, in the form the app saves one: three harnesses on the largest model, the eight core
+/// tasks, three repeats. The figures are made up, and the same at every start.
+func benchmark() -> [String: Any] {
+    let format = ISO8601DateFormatter()
+    format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let started = now.addingTimeInterval(-26 * 3600)
+    let tasks = ["py-paginate", "py-durations", "py-report-groupby", "js-ttl-cache", "py-rename-wide", "py-log-triage", "js-big-file-edit", "sh-pipeline"]
+    // Each harness: its version, its warm-up (seconds, prompt tokens), how many of three runs of each task passed,
+    // and its pace: seconds a run takes, prompt tokens a request, requests a task, malformed calls in all.
+    let harnesses: [(id: String, name: String, version: String, cold: Double, prompt: Int, passes: [Int], pace: Double, context: Int, requests: Int, invalid: Int)] = [
+        ("claude", "Claude Code", "2.1.332", 11.8, 21_300, [3, 3, 3, 3, 2, 3, 1, 3], 1.0, 31_000, 14, 1),
+        ("opencode", "OpenCode", "1.19.6", 6.4, 10_900, [3, 3, 2, 3, 2, 2, 0, 3], 1.25, 17_500, 17, 4),
+        ("pi", "Pi", "1.10.0", 2.9, 2_400, [3, 2, 2, 3, 1, 2, 0, 2], 0.8, 8_200, 12, 2),
+    ]
+    let base = [64.0, 51, 88, 73, 140, 112, 205, 47]
+    var runs: [[String: Any]] = [], order = 0
+    for (place, task) in tasks.enumerated() {
+        for round in 1 ... 3 {
+            // The order of the harnesses turns one step for each task and each repeat, as the app's does.
+            let turned = (0 ..< harnesses.count).map { harnesses[($0 + place + round) % harnesses.count] }
+            for harness in turned {
+                order += 1
+                let passed = round <= harness.passes[place]
+                let timedOut = !passed && task == "js-big-file-edit" && harness.id == "opencode" && round == 2
+                let wall = (base[place] * harness.pace * (1 + 0.07 * Double(round - 2)) * (passed ? 1 : 1.6)).rounded()
+                let requests = harness.requests + place % 3 + (passed ? 0 : 6)
+                let prompt = harness.context * requests, completion = 260 * requests + 900
+                let tests = passed ? 6 : [3, 4, 2][round % 3]
+                runs.append([
+                    "task": task, "harness": harness.id, "repeat": round, "order": order,
+                    "outcome": passed ? "passed" : timedOut ? "timeout" : "failed",
+                    "verdict": ["passed": passed, "tests": tests, "total": 6, "editedTests": false, "seconds": 1.4, "timedOut": timedOut],
+                    "wall": timedOut ? 600.0 : wall, "firstReply": (harness.cold * 0.4 * 10).rounded() / 10,
+                    "server": ["requests": requests, "prompt": prompt, "completion": completion, "cached": prompt * 4 / 5,
+                               "prefill": (Double(prompt) / 9_000 * 10).rounded() / 10, "generation": (Double(completion) / 41 * 10).rounded() / 10],
+                    "reported": ["input": prompt / 5, "cacheRead": prompt * 4 / 5, "output": completion, "calls": requests],
+                    "firstPrompt": harness.prompt, "largestPrompt": harness.context + 9_000 + place * 1_500,
+                    "tools": ["calls": requests - 1, "errors": passed ? 0 : 1, "invalid": order % 9 == 0 ? harness.invalid / 2 : 0,
+                              "editFailed": passed ? 0 : 1, "commandFailed": 2, "denied": 0],
+                    "retries": 0, "compactions": 0, "turns": requests, "stop": timedOut ? "time" : "end_turn", "exit": timedOut ? -1 : 0,
+                    "memory": ["modelPeak": 24 * gigabyte + place * 40_000_000, "harnessPeak": harness.id == "claude" ? 410_000_000 : 230_000_000,
+                               "macPeak": 41 * gigabyte, "pressure": "normal", "swapGrowth": 0],
+                    "thermal": "nominal", "contended": false,
+                    "diff": ["files": passed ? 2 : 1, "added": 24 + place * 6, "removed": 7 + place],
+                    "files": ["folder": "", "events": "", "errors": "", "verify": ""],
+                    "steps": [["kind": "read", "text": "README.md", "result": "", "failed": false], ["kind": "ran", "text": "python3 -m pytest -q", "result": passed ? "exit 0" : "exit 1", "failed": !passed]],
+                    "nonce": String(format: "%04x", order * 2_654_435 % 65_536),
+                    "started": format.string(from: started.addingTimeInterval(Double(order) * 95)),
+                ].merging(timedOut ? ["limit": "time"] : [:]) { $1 })
+            }
+        }
+    }
+    let identifier = format.string(from: started).prefix(19).replacingOccurrences(of: ":", with: "-") + "Z-demo"
+    return [
+        "schema": 1, "id": identifier, "state": "finished", "hot": false,
+        "started": format.string(from: started), "finished": format.string(from: started.addingTimeInterval(Double(order) * 95 + 120)),
+        "mac": ["chip": "Apple M5 Pro", "memoryGB": 64, "macOS": "27.2", "power": "ac", "lowPower": false],
+        "setup": ["engine": "oMLX", "version": "0.8.6", "model": large, "window": 262_144, "sizeBytes": 23 * gigabyte, "unloadedOthers": true, "missing": [String]()],
+        "suite": ["id": "core", "version": 1, "title": "Core", "tasks": tasks],
+        "settings": ["repeats": 3, "patience": 1.0, "order": "rotated", "maxTurns": 80, "keeping": "week"],
+        "harnesses": harnesses.map { harness -> [String: Any] in
+            ["id": harness.id, "name": harness.name, "version": harness.version, "args": ["<prompt>"],
+             "coldStart": ["harness": harness.id, "seconds": harness.cold, "promptTokens": harness.prompt, "requests": 1,
+                           "prefill": (Double(harness.prompt) / 9_000 * 10).rounded() / 10, "ok": true, "setup": false]]
+        },
+        "skipped": [[String: Any]](), "runs": runs,
+    ]
+}
 
 // MARK: - In place of omlx-cli
 
@@ -477,6 +652,10 @@ enum Wake {
     var asking: (due: Double, kind: String, message: String, shown: String)?
     /// Whether the chat waits for an answer to one. Return gives it.
     var blocked = false
+    /// When a turn that the model's server refuses ends, after a moment of pretend work.
+    var failing: Double?
+    /// The pretend agent's steps in the chat's browser, while they run.
+    var browsing: Process?
     var saved = termios()
 
     init(tool: String, model: String, own: [String]) {
@@ -500,7 +679,8 @@ enum Wake {
         try? JSONSerialization.data(withJSONObject: record).write(to: listing)
     }
     /// Adds the newest reply to the transcript: who answered, with what effort, and how full the context is.
-    func record() {
+    /// With `error`, the record Claude Code writes in place of a reply that the model's server refused.
+    func record(error: String? = nil) {
         guard let records else { return }
         let name = String(path.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) && $0.isASCII ? Character($0) : "-" })
         let file = records.appendingPathComponent("projects/\(name)/\(session).jsonl")
@@ -510,9 +690,15 @@ enum Wake {
             lines.append(["type": "user", "entrypoint": "cli", "promptSource": "typed", "isSidechain": false,
                           "message": ["role": "user", "content": topic.isEmpty ? "A pretend chat" : topic]])
         }
-        lines.append(["type": "assistant", "isSidechain": false, "effort": effort,
-                      "message": ["model": model, "usage": ["input_tokens": 420, "cache_read_input_tokens": 12_000 + messages * 6_400,
-                                                             "output_tokens": 380]]])
+        if let error {
+            lines.append(["type": "user", "isSidechain": false, "message": ["role": "user", "content": "Summarise every log in the project"]])
+            lines.append(["type": "assistant", "isSidechain": false, "isApiErrorMessage": true, "apiErrorStatus": 507,
+                          "message": ["model": "<synthetic>", "role": "assistant", "content": [["type": "text", "text": error]]]])
+        } else {
+            lines.append(["type": "assistant", "isSidechain": false, "effort": effort,
+                          "message": ["model": model, "usage": ["input_tokens": 420, "cache_read_input_tokens": 12_000 + messages * 6_400,
+                                                                 "output_tokens": 380]]])
+        }
         guard let handle = FileHandle(forWritingAtPath: file.path) ?? {
             FileManager.default.createFile(atPath: file.path, contents: nil)
             return FileHandle(forWritingAtPath: file.path)
@@ -559,6 +745,7 @@ enum Wake {
             refresh()
             var wait = answer.isEmpty ? -1 : max(Int32((due - uptime()) * 1000), 0)
             if let asking { wait = max(Int32((asking.due - uptime()) * 1000), 0) }
+            if let failing { wait = max(Int32((failing - uptime()) * 1000), 0) }
             // An Esc byte alone is the Esc key once nothing follows it. Otherwise it begins a longer key.
             if pending == [0x1B] { wait = wait < 0 ? 30 : min(wait, 30) }
             var sources = [pollfd(fd: 0, events: Int16(POLLIN), revents: 0), pollfd(fd: Wake.reading, events: Int16(POLLIN), revents: 0)]
@@ -575,6 +762,7 @@ enum Wake {
             }
             if !answer.isEmpty && uptime() >= due { word() }
             if let asking, uptime() >= asking.due { ask(asking.kind, asking.message, asking.shown) }
+            if let failing, uptime() >= failing { refused() }
         }
     }
     /// Tells the terminal what the chat is doing, the way Claude Code does (OSC 7501, the program
@@ -819,7 +1007,8 @@ enum Wake {
             remark("Every answer is the same canned text. /exit or Ctrl+D quits, /fail quits with status 3, "
                 + "/hang stops answering for good, /long prints 300 lines. /ask and /permit wait three "
                 + "seconds and then ask for an answer. /model and /effort with a name change what the "
-                + "next answer is recorded with."),
+                + "next answer is recorded with. /oom ends a turn as oMLX's memory guard does, and "
+                + "/browse uses the browser beside the chat."),
             Paragraph(),
         ]
         // Each harness has its own words for going on: "--continue", or Codex's "resume --last".
@@ -852,7 +1041,8 @@ enum Wake {
         guard !message.isEmpty else { return }
         guard answer.isEmpty, asking == nil else { note = "Esc stops the answer"; return }
         (typed, caret, note) = ([], 0, "")
-        let lines = message.split(separator: "\n", omittingEmptySubsequences: false)
+        // /oom stands for a prompt too long for the Mac's memory, and shows one.
+        let lines = (message == "/oom" ? PretendChat.longPrompt : message).split(separator: "\n", omittingEmptySubsequences: false)
         say(lines.enumerated().map { Paragraph(lead: $0.offset == 0 ? "\u{1B}[1m>\u{1B}[0m " : "  ", pieces: [Piece(text: String($0.element), style: "1")]) })
         switch message {
         case "/exit": quit(0)
@@ -884,6 +1074,18 @@ enum Wake {
             }
             if message.hasPrefix("/model ") { model = name } else { effort = name }
             say([remark("The next answer is recorded with model \(model) and effort \(effort).")])
+        case "/oom":
+            // A turn that oMLX's memory guard refuses: Claude Code writes the error in place of a reply, and says the
+            // turn is done. The window reads that record and marks the chat as stopped.
+            guard records != nil else {
+                say([remark("Only the pretend Claude Code keeps the records that tell a refused turn.")])
+                break
+            }
+            note = "reading the prompt"
+            failing = uptime() + 2
+            report("working")
+        case _ where message == "/browse" || message.hasPrefix("/browse "):
+            browse(message == "/browse" ? "http://127.0.0.1:5173" : String(message.dropFirst("/browse ".count)).trimmingCharacters(in: .whitespaces))
         case "/long":
             say((1...300).map { Paragraph(pieces: [Piece(text: String($0), style: "38;5;\(16 + $0 % 216)")] + words("of 300 pretend lines", "2")) })
         default:
@@ -894,6 +1096,56 @@ enum Wake {
             report("working")
             title()
         }
+    }
+    static let longPrompt = "Summarise every log in the project"
+    /// The end of a turn that oMLX refused for want of memory, as Claude Code shows and records it.
+    func refused() {
+        failing = nil
+        note = ""
+        let error = #"API Error: 507 {"error":{"message":"Prompt needs more memory than the prefill memory guard allows","type":"insufficient_memory","omlx_code":"prefill_memory_exceeded"}}"#
+        record(error: error)
+        say([Paragraph(lead: "  ", pieces: [Piece(text: "⎿", style: "2")] + words(error, "38;5;160")), Paragraph()])
+        title()
+        report("done")
+    }
+    /// The pretend agent's turn in the chat's browser, through `shellstar-browser` as a harness's tools go: it opens the
+    /// address, goes to the products and puts two in the cart. The steps suit the shop of Tests/BrowserBench
+    /// (`node Tests/BrowserBench/serve.js 5173`); on another site the ones it does not find are passed over.
+    func browse(_ address: String) {
+        guard let helper = ProcessInfo.processInfo.environment["SHELLSTAR_BROWSER_HELPER"], FileManager.default.isExecutableFile(atPath: helper),
+              browsing?.isRunning != true else {
+            say([remark(browsing?.isRunning == true ? "The pretend agent is still at work in the browser."
+                        : "This chat has no browser: turn on Let Agents Use a Browser and start a new chat."), Paragraph()])
+            return
+        }
+        let steps = """
+            h="$SHELLSTAR_BROWSER_HELPER" site="${1%/}"
+            ref() { "$h" find "$1" "$2" 2>/dev/null | sed -n 's/.*\\[\\(e[0-9][0-9]*\\)\\].*/\\1/p' | head -n 1; }
+            click() { r=$(ref "$1" "$2"); [ -n "$r" ] && "$h" click "$r"; sleep 1.6; }
+            "$h" show; "$h" open "$site/reset"; sleep 1.6
+            click link Products
+            "$h" wait "Notebook" --timeout 10
+            click button "Add Mug to Cart"
+            click button "Add Notebook to Cart"
+            "$h" console
+            """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", steps, "sh", address]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch {
+            say([remark("The pretend agent could not start: \(error.localizedDescription)"), Paragraph()])
+            return
+        }
+        browsing = process
+        let tool = "\u{1B}[38;5;208m●\u{1B}[0m "
+        say([Paragraph(lead: tool, pieces: words("I'll check the cart in the browser beside this chat.")), Paragraph()]
+            + ["browser_open(\"\(address)/reset\")", "browser_click(link \"Products\")", "browser_wait(\"Notebook\")",
+               "browser_click(button \"Add Mug to Cart\")", "browser_click(button \"Add Notebook to Cart\")", "browser_console()"]
+                .map { Paragraph(lead: tool, pieces: [Piece(text: "shellstar-browser", style: "1")] + words("· " + $0, "2")) }
+            + [Paragraph()])
     }
     /// Brings out the next word of the answer. A paragraph that is complete joins what was said.
     func word() {

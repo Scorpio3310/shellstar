@@ -156,5 +156,35 @@ extension Tests {
         let own = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
         check(unchanged && Set(made) == Set(harnessFiles.keys) && own == [Recipe.piFile, registryFile.lastPathComponent],
               "No recipe touches a file of the harnesses': what they need is in their environment and in the app's own folder")
+
+        // MARK: The app's hooks, as a chat in the window gives them, reach the harness on every engine
+        let hookFiles = root.appendingPathComponent("hooks")
+        try FileManager.default.createDirectory(at: hookFiles, withIntermediateDirectories: true)
+        let hookSetup = HookWiring.Setup(helper: "/Apps/Shellstar.app/Contents/Helpers/shellstar-hook",
+                                         socket: hookFiles.appendingPathComponent("hooks.sock").path, files: hookFiles.path)
+        func hooked(_ tool: String) async -> (arguments: [String], environment: [String: String])? {
+            // What ChatLaunch adds to the chat's environment, and the words the Terminal menu puts after "--".
+            var given = values
+            given.merge(HookWiring.environment(tool: tool, setup: hookSetup, base: values)) { $1 }
+            let words = given.removeValue(forKey: HookWire.wordsVariable)?.split(separator: "\n").map(String.init) ?? []
+            let step = await EngineRun.step(["launch", tool, "--model", "qwen3-0.6b"] + (words.isEmpty ? [] : ["--"] + words),
+                                            engine: engine, store: store, environment: given)
+            guard case .become(_, let arguments, let environment) = step,
+                  environment[HookWire.socketVariable] == hookSetup.socket, environment[HookWire.helperVariable] == hookSetup.helper
+            else { return nil }
+            return (arguments, environment)
+        }
+        let claudeHooks = await hooked("claude"), codexHooks = await hooked("codex"), opencodeHooks = await hooked("opencode")
+        let piHooks = await hooked("pi"), copilotHooks = await hooked("copilot")
+        let opencodeConfig = opencodeHooks?.environment[BrowserWiring.opencodeVariable] ?? ""
+        check(claudeHooks?.arguments.last == "--settings=" + hookFiles.appendingPathComponent(HookWiring.claudeFile).path
+              && codexHooks?.arguments.contains { $0.hasPrefix("hooks.Stop=") } == true
+              && codexHooks?.arguments.contains("model_provider=\"shellstar\"") == true
+              && opencodeConfig.contains(hookFiles.appendingPathComponent(HookWiring.opencodeFile).lastPathComponent)
+              && opencodeConfig.contains(#""shellstar-browser""#) && opencodeConfig.contains(#""npm":"@ai-sdk/openai-compatible""#)
+              && piHooks?.arguments.filter { $0 == "-e" }.count == 2
+              && piHooks?.arguments.contains(hookFiles.appendingPathComponent(HookWiring.piFile).path) == true
+              && copilotHooks?.arguments.contains("--plugin-dir") == true,
+              "The app's hooks reach each harness through the engine's recipe, beside the browser and the engine's own settings")
     }
 }

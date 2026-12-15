@@ -957,7 +957,7 @@ swift -O docs/images/frame.swift main.png docs/images/dialog-light.png --over di
 
 ### Make a release
 
-`./release.sh` builds the app, signs it with your Developer ID certificate, has Apple notarize it and packs it into `build/release/Shellstar-<version>.dmg`. A prerelease version in Info.plist, such as `1.0.0-beta.1`, makes `Shellstar-1.0.0-beta.1.dmg`, and the `gh release create` line the script prints at the end adds `--prerelease`; without a `## 1.0.0-beta.1` section of its own in the CHANGELOG, its notes are those of `## 1.0.0`. The top of the script says what it needs once: the certificate, and a password for Apple's notary service in the Keychain. [How a release is signed](#how-a-release-is-signed) says what it does.
+`./release.sh` builds the app, signs it with your Developer ID certificate, has Apple notarize it and packs it into `build/release/Shellstar-<version>.dmg`. A prerelease version in Info.plist, such as `1.0.0-beta.1`, makes `Shellstar-1.0.0-beta.1.dmg`, and the `gh release create` line the script prints at the end marks it Latest like any release, so that the repository's page shows it (the updater tells a beta by its tag); without a `## 1.0.0-beta.1` section of its own in the CHANGELOG, its notes are those of `## 1.0.0`. The top of the script says what it needs once: the certificate, and a password for Apple's notary service in the Keychain. [How a release is signed](#how-a-release-is-signed) says what it does.
 
 ### Layout
 

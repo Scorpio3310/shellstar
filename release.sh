@@ -19,8 +19,9 @@
 # service; the last lines say how to attach the image to a GitHub release.
 #
 # The version is Info.plist's: 1.0.1, or a prerelease such as 1.0.0-beta.1 (alpha, beta or rc, and a
-# number from 1). A prerelease is published as a GitHub pre-release, which the updater offers only to
-# prerelease builds; a final build is offered final releases only.
+# number from 1). A prerelease is published as an ordinary release, marked Latest, so that the repository's page
+# shows it, as oMLX does with its release candidates. The updater tells a prerelease by its tag, not by GitHub's
+# mark: a copy on Beta, or one that is a prerelease itself, is offered it; a final copy on Stable never is.
 set -euo pipefail
 cd "$(dirname "$0")"
 die() { echo "release: $*" >&2; exit 1; }
@@ -156,10 +157,8 @@ echo "Disk image: $dmg ($(du -h "$dmg" | cut -f1 | tr -d ' '))"
 echo "SHA-256:    $(shasum -a 256 "$dmg" | cut -d' ' -f1)"
 if (( notarize )); then
     echo "Signed with a Developer ID and notarized. To publish it on GitHub:"
-    # A prerelease goes out as a pre-release: only prerelease builds are offered it.
-    flag=""
-    if (( prerelease )); then flag=" --prerelease"; fi
-    echo "    gh release create v$version \"$dmg\" --title \"Shellstar $version\"$flag --notes-file build/release/notes.md"
+    # Every release goes out marked Latest, a prerelease too: the updater goes by the tag.
+    echo "    gh release create v$version \"$dmg\" --title \"Shellstar $version\" --latest --notes-file build/release/notes.md"
 else
     echo "Signed with a Developer ID, NOT notarized: on another Mac, Gatekeeper warns about it."
 fi

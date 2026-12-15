@@ -390,7 +390,14 @@ struct EndpointEngine: Engine {
                 // Its router answers at once and loads in the background: the list then says "loading".
                 let body = try JSONSerialization.data(withJSONObject: ["model": id])
                 let (code, data) = try await link.send("/models/\(change.rawValue)", method: "POST", body: body)
-                return code == 200 ? .done : failure(change, code, data)
+                if code == 200 { return .done }
+                // A server of one model has no router to ask, and the model it serves is loaded as long as it runs.
+                if code == 404, change == .load, let listed = try? await link.send("/v1/models").1,
+                   let models = EndpointEngine.object(listed)?["data"] as? [[String: Any]],
+                   !models.contains(where: { $0["status"] != nil }), models.contains(where: { $0["id"] as? String == id }) {
+                    return .done
+                }
+                return failure(change, code, data)
             case .lmstudio:
                 if change == .load {
                     // LM Studio would load it with a window of its own choosing. The app asks for one long enough.

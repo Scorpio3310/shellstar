@@ -1,0 +1,200 @@
+{
+  "harnesses" : [
+    {
+      "args" : [
+        "--mode",
+        "json",
+        "<prompt>"
+      ],
+      "coldStart" : {
+        "harness" : "pi",
+        "ok" : true,
+        "prefill" : 0.88,
+        "promptTokens" : 1314,
+        "requests" : 1,
+        "seconds" : 9.2,
+        "setup" : false
+      },
+      "id" : "pi",
+      "name" : "Pi",
+      "version" : "1.10.0"
+    }
+  ],
+  "hot" : false,
+  "id" : "2026-12-14T21-03-11Z-7f3a",
+  "mac" : {
+    "chip" : "Apple M5 Max",
+    "lowPower" : false,
+    "macOS" : "27.2",
+    "memoryGB" : 128,
+    "power" : "ac"
+  },
+  "runs" : [
+    {
+      "compactions" : 0,
+      "contended" : false,
+      "diff" : {
+        "added" : 3,
+        "files" : 1,
+        "removed" : 2
+      },
+      "exit" : 0,
+      "files" : {
+        "errors" : "/f/errors.txt",
+        "events" : "/f/events.jsonl",
+        "folder" : "/f",
+        "verify" : "/f/verify.txt"
+      },
+      "firstPrompt" : 1314,
+      "firstReply" : 2.5,
+      "harness" : "pi",
+      "largestPrompt" : 2848,
+      "memory" : {
+        "harnessPeak" : 182000000,
+        "macPeak" : 12000000000,
+        "modelPeak" : 5000000000,
+        "pressure" : "normal",
+        "swapGrowth" : 0
+      },
+      "nonce" : "a1b2c3",
+      "order" : 1,
+      "outcome" : "passed",
+      "repeat" : 1,
+      "reported" : {
+        "cacheRead" : 4095,
+        "calls" : 3,
+        "input" : 2292,
+        "output" : 1391
+      },
+      "retries" : 0,
+      "server" : {
+        "cached" : 4095,
+        "completion" : 1391,
+        "generation" : 21.5,
+        "prefill" : 1.75,
+        "prompt" : 6387,
+        "requests" : 3
+      },
+      "started" : "2026-12-14T21:04:02.125Z",
+      "steps" : [
+        {
+          "at" : 4,
+          "failed" : false,
+          "kind" : "read",
+          "result" : "",
+          "text" : "paginate.py"
+        },
+        {
+          "at" : 52,
+          "failed" : false,
+          "kind" : "ran",
+          "result" : "exit 0",
+          "text" : "python3 -m unittest"
+        }
+      ],
+      "stop" : "stop",
+      "task" : "py-paginate",
+      "thermal" : "nominal",
+      "tools" : {
+        "calls" : 4,
+        "commandFailed" : 0,
+        "denied" : 0,
+        "editFailed" : 0,
+        "errors" : 0,
+        "invalid" : 0
+      },
+      "turns" : 3,
+      "verdict" : {
+        "editedTests" : false,
+        "passed" : true,
+        "seconds" : 1.4,
+        "tests" : 10,
+        "timedOut" : false,
+        "total" : 10
+      },
+      "wall" : 64.5
+    },
+    {
+      "compactions" : 0,
+      "contended" : false,
+      "error" : "3 of 12 tests passed.",
+      "exit" : 0,
+      "files" : {
+        "errors" : "/g/errors.txt",
+        "events" : "/g/events.jsonl",
+        "folder" : "/g",
+        "verify" : "/g/verify.txt"
+      },
+      "harness" : "pi",
+      "memory" : {
+        "pressure" : "warning"
+      },
+      "nonce" : "d4e5f6",
+      "order" : 2,
+      "outcome" : "failed",
+      "repeat" : 1,
+      "reported" : {
+      },
+      "retries" : 1,
+      "started" : "2026-12-14T21:05:40.000Z",
+      "steps" : [
+      ],
+      "task" : "py-durations",
+      "thermal" : "fair",
+      "tools" : {
+        "calls" : 0,
+        "commandFailed" : 0,
+        "denied" : 0,
+        "editFailed" : 0,
+        "errors" : 0,
+        "invalid" : 0
+      },
+      "verdict" : {
+        "editedTests" : false,
+        "passed" : false,
+        "problem" : "3 of 12 tests passed.",
+        "seconds" : 0.9,
+        "tests" : 3,
+        "timedOut" : false,
+        "total" : 12
+      },
+      "wall" : 120
+    }
+  ],
+  "schema" : 1,
+  "settings" : {
+    "keeping" : "week",
+    "maxTurns" : 80,
+    "order" : "rotated",
+    "patience" : 1,
+    "repeats" : 1
+  },
+  "setup" : {
+    "engine" : "oMLX",
+    "missing" : [
+    ],
+    "model" : "Qwen3-Coder-30B",
+    "sizeBytes" : 17200000000,
+    "unloadedOthers" : true,
+    "version" : "0.8.6",
+    "window" : 131072
+  },
+  "skipped" : [
+    {
+      "reason" : "Needs Node.js",
+      "task" : "js-ttl-cache"
+    }
+  ],
+  "started" : "2026-12-14T21:03:11.000Z",
+  "state" : "finished",
+  "suite" : {
+    "id" : "core",
+    "tasks" : [
+      "py-paginate",
+      "py-durations",
+      "js-ttl-cache"
+    ],
+    "title" : "Core",
+    "version" : 1
+  }
+}

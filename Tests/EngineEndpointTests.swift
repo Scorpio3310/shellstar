@@ -182,6 +182,15 @@ extension Tests {
               "llama-server's router loads a model by its id")
         check(await router.change(.unload, "Qwen3-30B-A3B-Q4_K_M") == .failed("llama-server: model is not loaded"),
               "What it says when it refuses is shown")
+        let kept = stub.answers.withLock { $0 }
+        stub.answers.withLock {
+            $0["POST /models/load"] = (404, #"{"error":{"code":404,"message":"File Not Found","type":"not_found_error"}}"#)
+            $0["GET /v1/models"] = (200, #"{"object":"list","data":[{"id":"qwen3-1.7b","object":"model","owned_by":"llamacpp"}]}"#)
+        }
+        let served = await router.change(.load, "qwen3-1.7b"), other = await router.change(.load, "gemma-4-31b")
+        stub.answers.withLock { $0 = kept }
+        check(served == .done && other == .failed("llama-server: File Not Found"),
+              "A llama-server of one model, without a router, has the model it serves loaded already, and no other")
         var studio = here
         studio.preset = .lmstudio
         let lms = EndpointEngine(settings: studio, key: "", helper: "", live: EndpointLive())

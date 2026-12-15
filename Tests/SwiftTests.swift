@@ -656,6 +656,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "hooks" { try await hooks(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); return }
+        // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
         let store = Store(temp)
         // The checks below are about the hand-off to Terminal. A chat opens in the window unless
         // this setting says Terminal. `terminal(_:)` at the end has the checks for chats in the window.

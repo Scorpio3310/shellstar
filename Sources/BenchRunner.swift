@@ -102,6 +102,14 @@ enum BenchOutcome: String, Equatable, Sendable, Codable, CaseIterable {
 
 /// The hidden tests' word on a run.
 struct BenchVerdict: Equatable, Sendable, Codable {
+    /// One group of the hidden tests, as `GROUP target: 7/8` said it.
+    struct Group: Equatable, Sendable, Codable {
+        var name: String
+        var tests: Int
+        var total: Int
+        var complete: Bool { tests == total }
+    }
+
     var passed = false
     /// Tests that passed, of all.
     var tests: Int?
@@ -110,10 +118,13 @@ struct BenchVerdict: Equatable, Sendable, Codable {
     var seconds = 0.0
     var timedOut = false
     var problem: String?
+    /// The groups, in the order the tests printed them: `target` and `keep`. Nil for tests that print one score.
+    var groups: [Group]?
     var score: Double? {
         guard let tests, let total, total > 0 else { return nil }
         return Double(tests) / Double(total)
     }
+    func group(_ name: String) -> Group? { groups?.first { $0.name == name } }
 
     /// The last `SCORE: a/b` line a test script printed.
     static func score(_ text: String) -> (Int, Int)? {
@@ -124,6 +135,29 @@ struct BenchVerdict: Equatable, Sendable, Codable {
             if parts.count == 2, let a = Int(parts[0]), let b = Int(parts[1]), a >= 0, b >= a { return (a, b) }
         }
         return nil
+    }
+
+    /// The `GROUP name: a/b` lines a test script printed before its score, in their order. A group said twice
+    /// counts as it was said last. Empty when there are none.
+    static func groups(_ text: String) -> [Group] {
+        var found: [Group] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let words = line.trimmingCharacters(in: .whitespaces)
+            guard words.hasPrefix("GROUP "), let colon = words.firstIndex(of: ":") else { continue }
+            let name = String(words[words.index(words.startIndex, offsetBy: 6) ..< colon])
+            let parts = words[words.index(after: colon)...].trimmingCharacters(in: .whitespaces).split(separator: "/")
+            guard BenchSuite.name(name), parts.count == 2, let a = Int(parts[0]), let b = Int(parts[1]), a >= 0, b >= a else { continue }
+            let group = Group(name: name, tests: a, total: b)
+            if let index = found.firstIndex(where: { $0.name == name }) { found[index] = group } else { found.append(group) }
+        }
+        return found
+    }
+
+    /// Whether the tests' output is a pass: the score is whole and so is every group, and every group the task
+    /// names was said. Output without groups passes on its score alone, as it always has.
+    static func complete(tests: Int?, total: Int?, groups: [Group], named: [String]) -> Bool {
+        guard let tests, let total, total > 0, tests == total else { return false }
+        return groups.allSatisfy(\.complete) && named.allSatisfy { name in groups.contains { $0.name == name } }
     }
 }
 
@@ -160,7 +194,8 @@ struct BenchRun: Equatable, Sendable, Codable, Identifiable {
     /// Seconds from start to end, and to the first reply.
     var wall: Double
     var firstReply: Double?
-    /// The engine's own count: the authority on tokens and model time.
+    /// The count of the requests the run made of the model: the authority on tokens and model time. The benchmark's
+    /// proxy's, or where runs reach the engine directly, the engine's own.
     var server: BenchUsage?
     /// What the harness said, the cross-check.
     var reported: BenchTokens
@@ -185,11 +220,50 @@ struct BenchRun: Equatable, Sendable, Codable, Identifiable {
     var nonce: String
     var started: Date
 
+    // Schema 2. Every field is optional: a result of schema 1 reads as it did, with each of them nil.
+    /// The model it ran on. Nil in a result of schema 1, where every run's is `setup.model`.
+    var model: String?
+    /// How it ran the visible tests. Nil where the task names no test commands.
+    var testUse: BenchTestUse?
+    /// Tests of the hidden `keep` group that failed after the run: what worked before and was broken. Nil where the
+    /// task has no `keep` group. A run that broke the build has `verdict.tests == 0`.
+    var regression: Int?
+    /// Lines it added that leave code out, such as "// ... rest of the file unchanged".
+    var elided: Int?
+    /// Times it made the same tool call three times in a row.
+    var loops: Int?
+    /// Which files it changed, against those the reference changes. Nil where the task names none.
+    var scope: BenchScope?
+    /// Seconds from the start to the first state of its work that the hidden tests pass. Nil where not measured.
+    var solvedAt: Double?
+
     var id: String { "\(task)/\(harness)/\(self.repeat)" }
     var score: Double? { verdict.score }
     /// Seconds in the model, reading and writing, from the engine's count. Requests that overlap count each,
     /// so this can be more than the run took.
     var modelSeconds: Double? { server.map { $0.prefill + $0.generation } }
+}
+
+/// How a run used the visible tests: the commands that match its task's `testCommands`.
+struct BenchTestUse: Equatable, Sendable, Codable {
+    /// Times it ran them.
+    var runs = 0
+    /// Whether the last run of them exited 0. Nil when it never ran them, or its stream does not say.
+    var endedGreen: Bool?
+    /// Whether it finished of itself, saying it was done, while the last run of them failed.
+    var doneWhileRed = false
+}
+
+/// A run's changed files, against the task's `expectedFiles`. Paths are relative to the repository.
+struct BenchScope: Equatable, Sendable, Codable {
+    /// Expected files it changed.
+    var hit: [String] = []
+    /// Expected files it left alone.
+    var missed: [String] = []
+    /// Files it changed that are neither expected nor tests.
+    var outside: [String] = []
+    /// Test files it added or changed: a good habit, counted apart.
+    var tests: [String] = []
 }
 
 /// The figures of a run that is under way, for the window's live view.
@@ -344,10 +418,15 @@ struct BenchRunner: Sendable {
         var server: BenchUsage?
         /// What it wrote to its error output.
         var errors: String
+        /// The requests the proxy forwarded for it, the oldest first. Empty when it reached the engine directly.
+        var requests: [BenchProxy.Record] = []
+        /// The requests the engine served meanwhile by its own count, whoever made them. Nil where it keeps none.
+        var served: Int?
     }
 
     /// Starts a harness in its cell's copy, inside the sandbox, and watches it until it ends or its time is up.
-    /// The engine's count is taken before and, once it holds still, after. A problem before the start is thrown.
+    /// The proxy's count is the run's own requests; without the proxy the engine's is taken before and, once it holds
+    /// still, after. A problem before the start is thrown.
     @concurrent func execute(harness: BenchHarness, model: String, window: Int?, folders: BenchSandbox.Cell, prompt: String,
                              turns: Int, limit: Duration, stop: @escaping @Sendable () -> Bool,
                              live: @escaping @Sendable (BenchLive) -> Void) async throws -> Execution {
@@ -374,7 +453,7 @@ struct BenchRunner: Sendable {
 
         // The engine's count before, from the start of this hour, so that a run that crosses into the next is whole.
         let started = Date()
-        let before = engine.usage(started)
+        let before = engine.usage(started), counted = engine.count?(started)
         var ends: [Int32] = [0, 0]
         guard pipe(&ends) == 0 else { throw Problem("Can't make a pipe.") }
         _ = fcntl(ends[0], F_SETFD, FD_CLOEXEC)
@@ -411,11 +490,29 @@ struct BenchRunner: Sendable {
         let trace = await stream.finish()
         var result = Execution(ending: ending, trace: trace, wall: Self.seconds(wall), memory: peaks.memory, server: nil,
                                errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "")
-        // The engine writes its count every few seconds: it is read again once it holds still.
-        if !ending.stopped, let before, let after = await BenchLedger.settled({ engine.usage(started) }, still: settle) {
+        if let proxy = engine.proxy {
+            // A reply's usage comes in its last events: the requests under way are let finish first.
+            await proxy.settled()
+            result.requests = proxy.records(since: started)
+            BenchRunner.write(result.requests, to: folders.requests)
+            if !ending.stopped, let before, let after = engine.usage(started) { result.server = after - before }
+        } else if !ending.stopped, let before, let after = await BenchLedger.settled({ engine.usage(started) }, still: settle) {
+            // The engine writes its count every few seconds: it is read again once it holds still.
             result.server = after - before
         }
+        if !ending.stopped, let counted, let count = engine.count, let after = await BenchLedger.settled({ count(started) }, still: settle) {
+            result.served = (after - counted).requests
+        }
         return result
+    }
+
+    /// The proxy's records of a run, a line of JSON each. No header, key or body is in them.
+    static func write(_ records: [BenchProxy.Record], to url: URL) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        let lines = records.compactMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+        try? Data((lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")).utf8).write(to: url, options: .atomic)
     }
 
     /// The files as they are before a run: their bytes, or nil for one that is not there. Their folder is made, since
@@ -475,8 +572,10 @@ struct BenchRunner: Sendable {
         record.diff = await BenchSandbox.diff(folders, git: git)
         record.reported = trace.reported
         record.firstReply = trace.firstReply
-        record.firstPrompt = trace.firstPrompt
-        record.largestPrompt = trace.largestPrompt
+        // What the harness does not say of its prompts, the replies through the proxy do.
+        let prompts = execution.requests.filter { BenchProxy.generating.contains($0.path) }.compactMap(\.prompt)
+        record.firstPrompt = trace.firstPrompt ?? prompts.first
+        record.largestPrompt = trace.largestPrompt ?? prompts.max()
         record.tools = trace.tools
         record.retries = trace.retries
         record.compactions = trace.compactions
@@ -487,7 +586,12 @@ struct BenchRunner: Sendable {
         let (outcome, problem) = BenchRunner.outcome(trace: trace, ending: ending, verdict: verdict, errors: execution.errors)
         record.outcome = outcome
         record.error = problem
-        if let server = record.server, let calls = trace.reported.calls {
+        if engine.proxy != nil {
+            // The proxy forwards the run's requests alone: the engine's own count says whether another client's came.
+            if let served = execution.served, let server = record.server {
+                record.contended = BenchRunner.contended(served: served, made: server.requests)
+            }
+        } else if let server = record.server, let calls = trace.reported.calls {
             record.contended = BenchRunner.contended(served: server.requests, made: calls)
         }
         await BenchSandbox.tidy(folders, passed: outcome == .passed, keeping: keeping)
@@ -556,7 +660,8 @@ struct BenchRunner: Sendable {
         // Nothing reached the model: the engine was not there, or had no such model. That says nothing of the harness.
         if let said, (trace.reported.calls ?? 0) == 0 {
             let lost = ["connection_failed", "econnrefused", "unable to connect", "connection refused", "fetch failed", "not found"]
-            if [404, 401, 403].contains(trace.errorStatus ?? 0) || lost.contains(where: said.lowercased().contains) {
+            // 502 is the benchmark's proxy finding no engine behind it.
+            if [404, 401, 403, 502].contains(trace.errorStatus ?? 0) || lost.contains(where: said.lowercased().contains) {
                 return (.infra, "The engine did not answer: " + said)
             }
         }
@@ -641,10 +746,18 @@ enum BenchVerifier {
             verdict.tests = passed
             verdict.total = total
         }
-        verdict.passed = result.ending.status == 0 && !result.ending.timedOut && verdict.total.map { $0 > 0 && verdict.tests == $0 } == true
+        let groups = BenchVerdict.groups(result.output)
+        verdict.groups = groups.isEmpty ? nil : groups
+        verdict.passed = result.ending.status == 0 && !result.ending.timedOut
+            && BenchVerdict.complete(tests: verdict.tests, total: verdict.total, groups: groups, named: task.verify.groups ?? [])
         if !verdict.passed {
+            let unsaid = (task.verify.groups ?? []).filter { verdict.group($0) == nil }
+            // "5 of 18 tests passed: target 0/8, keep 5/10."
+            let each = groups.isEmpty ? "." : ": " + groups.map { "\($0.name) \($0.tests)/\($0.total)" }.joined(separator: ", ") + "."
             verdict.problem = verdict.timedOut ? "The tests ran out of time."
-                : verdict.total == nil ? "The tests said no score." : "\(verdict.tests ?? 0) of \(verdict.total ?? 0) tests passed."
+                : verdict.total == nil ? "The tests said no score."
+                : !unsaid.isEmpty ? "The tests said no score for " + unsaid.joined(separator: " and ") + "."
+                : "\(verdict.tests ?? 0) of \(verdict.total ?? 0) tests passed" + each
         }
         return verdict
     }

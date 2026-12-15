@@ -9,7 +9,28 @@ struct BenchTask: Identifiable, Equatable, Sendable, Codable {
         var command: [String]
         /// Seconds.
         var timeout: Int
+        /// The groups the hidden tests report, as `GROUP <name>: a/b` lines before `SCORE: x/y`: `["target", "keep"]`.
+        /// `target` fails before the change and passes after it; `keep` passes before and after. Nil for a task
+        /// whose tests report one score.
+        var groups: [String]?
     }
+    /// What kind of work the task is.
+    enum Kind: String, Equatable, Sendable, Codable, CaseIterable {
+        case bug, feature, refactor, debug, tests, ops
+    }
+    /// The tiers are nested: Standard holds Quick's tasks and more, Full holds Standard's and more.
+    enum Tier: String, Equatable, Sendable, Codable, CaseIterable, Comparable {
+        case quick, standard, full
+        var title: String {
+            switch self {
+            case .quick: "Quick"
+            case .standard: "Standard"
+            case .full: "Full"
+            }
+        }
+        static func < (a: Tier, b: Tier) -> Bool { allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)! }
+    }
+
     let id: String
     var title: String
     var version: Int
@@ -20,12 +41,29 @@ struct BenchTask: Identifiable, Equatable, Sendable, Codable {
     var timeout: Int
     /// Turns, for the harnesses that take a limit. The others are bounded by time alone.
     var maxTurns: Int
-    /// Programs the task needs: `python3`, `node`, `sh`.
+    /// Programs the task needs, each with the oldest version that will do where one matters: `python3`,
+    /// `node>=22.18`, `go>=1.22`, `cargo`. `requirements` reads them.
     var requires: [String] = []
     /// Paths in the repository, or folders ending in "/", put back from the task before grading: a run that
     /// changed its tests cannot pass by it.
     var protected: [String] = []
     var verify: Verify
+
+    // Version 2 of task.json. Every field is optional: a task of version 1 reads as it did.
+    var kind: Kind?
+    /// The smallest tier the task is in. Nil in a suite without tiers.
+    var tier: Tier?
+    /// Its place in the suite's runs, from 1. Tasks without one come after, in the suite's order.
+    var order: Int?
+    /// What marks a run of the visible tests in a harness's commands: `python3 -m unittest`, `node --test`, `go test`.
+    var testCommands: [String]?
+    /// The files the reference solution changes, relative to the repository.
+    var expectedFiles: [String]?
+    /// An expert's estimate, in minutes at the reference speed.
+    var minutes: Double?
+    /// A word that is in task.json and the hidden tests and never in what the agent sees: a model that knows it
+    /// has seen the tests.
+    var canary: String?
 
     /// Where the task's folder is. Not in `task.json`: it is where the file was found.
     var folder = URL(fileURLWithPath: "/")
@@ -35,7 +73,11 @@ struct BenchTask: Identifiable, Equatable, Sendable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, version, language, difficulty, tags, timeout, maxTurns, requires, protected, verify
+        case kind, tier, order, testCommands, expectedFiles, minutes, canary
     }
+
+    /// What `requires` names, read. An entry that does not read is left out; a suite with one does not load.
+    var requirements: [BenchRequirement] { requires.compactMap(BenchRequirement.init) }
 
     /// The instruction as it is written, without the words every task gets.
     func instruction() throws -> String {
@@ -54,6 +96,38 @@ struct BenchTask: Identifiable, Equatable, Sendable, Codable {
     static func nonce() -> String { String(format: "%06x", UInt32.random(in: 0 ... 0xFFFFFF)) }
 }
 
+/// A program a task needs, and the oldest version of it that will do: `node>=22.18` is Node.js 22.18 or later,
+/// `cargo` is any cargo.
+struct BenchRequirement: Equatable, Sendable {
+    /// The program's name, as `command -v` finds it.
+    var program: String
+    /// The oldest version's numbers, [22, 18] for 22.18. Nil when any version will do.
+    var minimum: [Int]?
+
+    init(program: String, minimum: [Int]? = nil) {
+        self.program = program
+        self.minimum = minimum
+    }
+    /// Reads `program` or `program>=1.2.3`. Nil for anything else.
+    init?(_ text: String) {
+        let parts = text.components(separatedBy: ">=")
+        guard parts.count <= 2, let name = parts.first, !name.isEmpty, name.count <= 40,
+              name.unicodeScalars.allSatisfy({ ("a" ... "z").contains($0) || ("0" ... "9").contains($0) || "-_.+".unicodeScalars.contains($0) }),
+              let first = name.unicodeScalars.first, ("a" ... "z").contains(first) else { return nil }
+        program = name
+        if parts.count == 2 {
+            let numbers = parts[1].split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+            guard !numbers.isEmpty, numbers.count <= 4, numbers.allSatisfy({ ($0 ?? -1) >= 0 }) else { return nil }
+            minimum = numbers.compactMap { $0 }
+        } else {
+            minimum = nil
+        }
+    }
+
+    /// The oldest version as it is written: "22.18". Nil when any will do.
+    var version: String? { minimum.map { $0.map(String.init).joined(separator: ".") } }
+}
+
 /// A set of tasks run together, with a version that results record: a result is comparable with another only
 /// on the same suite and version.
 struct BenchSuite: Identifiable, Equatable, Sendable {
@@ -62,6 +136,10 @@ struct BenchSuite: Identifiable, Equatable, Sendable {
     var title: String
     var tasks: [BenchTask]
     var folder: URL
+    /// The suite's tiers, smallest first. Empty for a suite that is all one tier.
+    var tiers: [BenchTask.Tier] = []
+    /// Whether this is the suite the window offers first.
+    var `default` = false
 
     enum Fault: LocalizedError, Equatable {
         case unreadable(String)
@@ -79,6 +157,8 @@ struct BenchSuite: Identifiable, Equatable, Sendable {
         let version: Int
         let title: String?
         let tasks: [String]
+        let tiers: [BenchTask.Tier]?
+        let `default`: Bool?
     }
 
     /// Reads a suite and every task in it. A task whose files are not all there, or whose words are not what
@@ -89,9 +169,11 @@ struct BenchSuite: Identifiable, Equatable, Sendable {
             throw Fault.unreadable(folder.lastPathComponent + "/suite.json")
         }
         guard let file = try? decoder.decode(File.self, from: data), name(file.id), !file.tasks.isEmpty,
-              Set(file.tasks).count == file.tasks.count else {
+              Set(file.tasks).count == file.tasks.count, (file.tiers ?? []) == (file.tiers ?? []).sorted(),
+              Set(file.tiers ?? []).count == (file.tiers ?? []).count else {
             throw Fault.invalid("\(folder.lastPathComponent)/suite.json is not a suite.")
         }
+        let tiers = file.tiers ?? []
         var tasks: [BenchTask] = []
         for id in file.tasks {
             guard name(id) else { throw Fault.invalid("“\(id)” is not a task's name.") }
@@ -109,9 +191,31 @@ struct BenchSuite: Identifiable, Equatable, Sendable {
                   (try? task.instruction()).map({ !$0.isEmpty }) == true else {
                 throw Fault.invalid("\(id) is not complete.")
             }
+            // Version 2's fields, where a task has them. In a suite with tiers every task is in one of them.
+            guard task.requirements.count == task.requires.count,
+                  (task.expectedFiles ?? []).allSatisfy(Self.relative), task.minutes.map({ $0 > 0 && $0.isFinite }) ?? true,
+                  task.order.map({ $0 > 0 }) ?? true, (task.testCommands ?? []).allSatisfy({ !$0.isEmpty && printable($0) }),
+                  (task.verify.groups ?? []).allSatisfy(name), Set(task.verify.groups ?? []).count == (task.verify.groups ?? []).count,
+                  tiers.isEmpty || task.tier.map(tiers.contains) == true else {
+                throw Fault.invalid("\(id)/task.json is not a task.")
+            }
             tasks.append(task)
         }
-        return BenchSuite(id: file.id, version: file.version, title: file.title ?? file.id, tasks: tasks, folder: folder)
+        return BenchSuite(id: file.id, version: file.version, title: file.title ?? file.id, tasks: tasks, folder: folder,
+                          tiers: tiers, default: file.default ?? false)
+    }
+
+    /// The tasks of a tier and of every tier below it, in their `order`: Standard is Quick's tasks and Standard's
+    /// own. A suite without tiers is all one tier, whichever is asked for.
+    func tier(_ tier: BenchTask.Tier) -> BenchSuite {
+        guard !tiers.isEmpty else { return self }
+        var copy = self
+        copy.title = tier.title
+        copy.tasks = tasks.enumerated()
+            .filter { _, task in task.tier.map { $0 <= tier } ?? false }
+            .sorted { ($0.element.order ?? Int.max, $0.offset) < ($1.element.order ?? Int.max, $1.offset) }
+            .map(\.element)
+        return copy
     }
 
     /// Lower-case letters, digits and dashes: a name that is also a folder's.
@@ -151,8 +255,8 @@ struct BenchToolchains: Equatable, Sendable {
     var found: [String: String?] = [:]
 
     func has(_ program: String) -> Bool { (found[program] ?? nil) != nil }
-    /// What a task needs that is not here. Empty when it can run.
-    func missing(for task: BenchTask) -> [String] { task.requires.filter { !has($0) } }
+    /// What a task needs that is not here, by the program's name. Empty when it can run. Versions are not asked yet.
+    func missing(for task: BenchTask) -> [String] { task.requirements.map(\.program).filter { !has($0) } }
     /// Why a task cannot run here, in a few words. Nil when it can.
     func reason(for task: BenchTask) -> String? {
         let missing = missing(for: task)

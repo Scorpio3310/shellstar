@@ -79,7 +79,7 @@ struct SettingsSection: Identifiable, Equatable, Sendable {
 }
 
 enum SettingsCatalog {
-    static let tagline = "Coding harnesses on the models oMLX runs on your Mac."
+    static let tagline = "Coding harnesses on the models oMLX, Ollama or another local server runs on your Mac."
     /// The panes whose choices Reset to Defaults puts back: all but About.
     static let resetPanes = BrowserSettings.listed(SettingsPane.allCases.filter { $0 != .about }.map(\.title))
 

@@ -148,6 +148,8 @@ struct GetStarted: View {
             Text(state.projects.isEmpty ? "Welcome to \(appName)" : "Open a Project")
                 .font(.title.bold()).foregroundStyle(.primary)
             Text(state.engine.kind == .endpoint ? "Start a coding harness in a folder, on a model that your endpoint serves."
+                 // oMLX, the engine of everyone who chooses none, is named first, and the others it can be.
+                 : state.engine.kind == .omlx ? "Start a coding harness in a folder, on a model that oMLX, Ollama or another local server runs on this Mac."
                  : "Start a coding harness in a folder, on a model that \(state.engine.name) runs on this Mac.")
                 .font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }

@@ -138,7 +138,9 @@ final class BenchProxy: Sendable {
             usage.cached += record.cached ?? 0
         }
         for record in asked {
-            let first = record.stream ? min(record.firstToken ?? record.firstByte ?? record.seconds, record.seconds) : record.seconds
+            // A stream the harness left before its first token was the model reading, all of it.
+            let reading = record.aborted && record.firstToken == nil
+            let first = record.stream && !reading ? min(record.firstToken ?? record.firstByte ?? record.seconds, record.seconds) : record.seconds
             usage.prefill += first
             usage.generation += max(0, record.seconds - first)
         }
@@ -283,7 +285,7 @@ final class BenchProxy: Sendable {
 
     // MARK: Listening
 
-    private static func listen() throws -> (fd: Int32, port: Int) {
+    static func listen() throws -> (fd: Int32, port: Int) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw Fault("Can't open the proxy's socket.") }
         Wire.prepare(fd)
@@ -511,10 +513,15 @@ final class BenchProxy: Sendable {
                 record.cached = meter.cached
                 record.completion = meter.completion
                 if !meter.events { record.firstToken = nil }
+            } else if record.status == 0 && record.aborted {
+                // The harness went away before the engine began its reply, as when its run ended while the engine still
+                // read an earlier request: nothing to say of the engine. 499, as servers write it down.
+                record.status = 499
+                record.refused = "The harness went away before the engine answered."
             } else if record.status == 0 {
                 record.status = 502
                 record.refused = "The engine closed the connection without a reply."
-                if !record.aborted { _ = Wire.send(client, BenchProxy.answer(502, "The engine closed the connection without a reply."), within: 5) }
+                _ = Wire.send(client, BenchProxy.answer(502, "The engine closed the connection without a reply."), within: 5)
             }
             keep(record)
         }
@@ -854,5 +861,44 @@ enum Wire {
         guard result == 0 else { close(fd); return nil }
         _ = fcntl(fd, F_SETFL, flags)
         return fd
+    }
+}
+
+/// A listener on this Mac's loopback address for one request: it takes the first request's body, answers it with an
+/// error, and closes. What Codex sends as it starts is read so, outside any run (see `BenchEngine.CodexInstructions`).
+final class BenchListener: Sendable {
+    let port: Int
+    private let fd: Int32
+
+    init?() {
+        guard let (fd, port) = try? BenchProxy.listen() else { return nil }
+        self.fd = fd
+        self.port = port
+    }
+    /// Closes it without waiting for a request.
+    func close() { Darwin.close(fd) }
+
+    /// The body of the first request that comes within `patience` seconds, or nil. The listener is closed after.
+    func first(patience: Double) async -> Data? {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread { [self] in continuation.resume(returning: serve(patience)) }
+        }
+    }
+
+    private func serve(_ patience: Double) -> Data? {
+        defer { Darwin.close(fd) }
+        guard Wire.wait(fd, Int16(POLLIN), patience) else { return nil }
+        let client = accept(fd, nil, nil)
+        guard client >= 0 else { return nil }
+        defer { Darwin.close(client) }
+        Wire.prepare(client)
+        var buffer: [UInt8] = []
+        guard case .found(let cut) = Wire.head(client, &buffer, limit: 64 << 10, patience: 5),
+              let head = BenchProxy.Head.parse(buffer[0 ..< cut]) else { return nil }
+        var body = Array(buffer[(cut + 4)...])
+        let length = head.value("content-length").flatMap { Int($0) } ?? 0
+        while body.count < min(length, 8 << 20), let more = Wire.receive(client, patience: 5) { body += more }
+        _ = Wire.send(client, BenchProxy.answer(400, "Shellstar reads Codex's instructions."), within: 5)
+        return Data(body.prefix(length))
     }
 }

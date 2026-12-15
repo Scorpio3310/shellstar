@@ -1,0 +1,27 @@
+{
+ "name": "goose-ok",
+ "harness": "goose",
+ "version": "Goose 1.63.0",
+ "model": "qwen3-1.7b (Qwen3-1.7B Q8_0 GGUF)",
+ "engine": "llama-server as a custom endpoint, through the benchmark's proxy",
+ "machine": "macOS 26.6.2 VM",
+ "task": "warm-up",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 2,
+  "prompt": 4780,
+  "completion": 13,
+  "cached": 4
+ },
+ "stdoutLines": 9,
+ "nonJSONLines": [
+  "",
+  "    __( O)>  ● new session · openai qwen3-1.7b",
+  "   \\____)    20261215_1 · /Users/tester/bench/out/new1/runs/2026-12-15T15-12-07Z-2a6e/warm-up/goose-r1/work",
+  "     L L     goose is ready"
+ ],
+ "stderrTail": "",
+ "command": "<helper> --run custom launch goose --model qwen3-1.7b -- run --with-builtin developer --no-session --output-format stream-json --max-turns <turns> -t <prompt>",
+ "stdin": "/dev/null",
+ "note": "The run's own requests the proxy recorded, with the app helper's three probes of the endpoint (3 tokens each) among them."
+}

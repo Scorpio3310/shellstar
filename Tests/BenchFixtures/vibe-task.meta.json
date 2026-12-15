@@ -1,0 +1,22 @@
+{
+ "name": "vibe-task",
+ "harness": "vibe",
+ "version": "Mistral Vibe 3.2.3",
+ "model": "qwen3-1.7b (Qwen3-1.7B Q8_0 GGUF)",
+ "engine": "llama-server as a custom endpoint, through the benchmark's proxy",
+ "machine": "macOS 26.6.2 VM",
+ "task": "py-log-triage",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 9,
+  "prompt": 84418,
+  "completion": 610,
+  "cached": 77954
+ },
+ "stdoutLines": 16,
+ "nonJSONLines": [],
+ "stderrTail": "",
+ "command": "<helper> --run custom launch vibe --model qwen3-1.7b -- -p <prompt> --output streaming --max-turns <turns> --auto-approve",
+ "stdin": "/dev/null",
+ "note": "The run's own requests the proxy recorded, with the app helper's three probes of the endpoint (3 tokens each) among them."
+}

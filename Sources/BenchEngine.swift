@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import Synchronization
 
 /// Token and time totals of the engine's own count: what it served, whoever asked.
 struct BenchUsage: Equatable, Sendable, Codable {
@@ -24,6 +25,13 @@ struct BenchUsage: Equatable, Sendable, Codable {
 /// nothing the run wrote there reaches the person's next session.
 struct BenchOutside: Equatable, Sendable {
     var files: [String] = []
+    var environment: [String: String] = [:]
+}
+
+/// What one run's start needs beyond the engine's command, which `BenchEngine.prepare` puts in place outside the
+/// sandbox: words that go after `launch`, and variables.
+struct BenchStart: Equatable, Sendable {
+    var words: [String] = []
     var environment: [String: String] = [:]
 }
 
@@ -60,8 +68,14 @@ struct BenchEngine: Sendable {
     var local = true
     /// What a harness's start needs outside the run's own folders. See `BenchOutside`.
     var outside: @Sendable (_ tool: String) -> BenchOutside = { _ in BenchOutside() }
-    /// Done before each run, outside the sandbox: a file of the app's own that the start reads is put in place.
-    var prepare: @Sendable (_ tool: String) -> Void = { _ in }
+    /// Done before each run, outside the sandbox, which lets a run write only to its own folders: what the start reads
+    /// and the run can't write is put in place, a file of the app's own or one in the run's home folder. `window` is
+    /// the model's context window, `environment` the run's. What it returns goes after `launch`, and into the run's
+    /// environment.
+    var prepare: @Sendable (_ tool: String, _ model: String, _ window: Int?, _ cell: BenchSandbox.Cell,
+                            _ environment: [String: String]) async -> BenchStart = { _, _, _, _, _ in BenchStart() }
+    /// Files outside the run's folders that a run must not read: oMLX's settings, which hold its key.
+    var secrets: [String] = []
     /// The benchmark's proxy, which runs reach the engine through: `port` is then its port, and `usage` its count of
     /// the requests it forwarded. Nil when runs reach the engine directly. See `BenchProxy`.
     var proxy: BenchProxy?
@@ -88,8 +102,8 @@ struct BenchEngine: Sendable {
                 guard Harness.valid(tool), printable(model), !model.hasPrefix("-"), EngineRun.refusal(tool, on: engine) == nil else { return nil }
                 return engine.runner + ["launch", tool, "--model", model, "--"]
             },
-            // The app's recipes name their provider for every harness that is told one.
-            reference: { _, model in Recipe.provider + "/" + model },
+            // The app's recipes name their provider for every harness that is told one. Codex is told the model alone.
+            reference: { tool, model in tool == "codex" ? model : Recipe.provider + "/" + model },
             catalog: { await engine.catalog(for: $0) },
             // An engine that loads on the first request has nothing to be asked first.
             load: { loads ? await engine.change(.load, $0) : .done },
@@ -105,10 +119,10 @@ struct BenchEngine: Sendable {
                 guard let key = (engine as? EndpointEngine)?.key, !key.isEmpty else { return BenchOutside() }
                 return BenchOutside(environment: [Recipe.keyVariable: key])
             },
-            // The app's own launcher gives Pi its provider in a file of the app's, which a run cannot write.
-            prepare: { tool in
-                guard tool == "pi" else { return }
-                try? Recipe.write(Data(Recipe.piExtension.utf8), to: Store().dir.appendingPathComponent(Recipe.piFile))
+            // The app's own launcher gives Pi, Oh My Pi and Qwen Code files of the app's, which a run cannot write.
+            prepare: { tool, model, _, _, environment in
+                await BenchEngine.ready(tool, model, engine: engine, environment: environment)
+                return BenchStart()
             })
         guard !direct, made.local, let port = made.port else { return made }
         let host: String, key: String, extra: Set<BenchProxy.Route>
@@ -143,21 +157,40 @@ struct BenchEngine: Sendable {
         return copy
     }
 
-    /// oMLX: its command-line tool starts harnesses as chats do, and its usage history is the count of tokens.
+    /// Writes the files of the app's own that its helper writes as it starts Pi, Oh My Pi or Qwen Code, before the
+    /// run, which can't write them: the helper inside the run finds them as it would write them, and writes nothing.
+    /// The start is worked out as the helper works it out, with the run's environment, and only its files are kept.
+    @concurrent static func ready(_ tool: String, _ model: String, engine given: any Engine, environment: [String: String],
+                                  folder: URL = Store().dir) async {
+        // On oMLX only those its own launcher does not start: it writes theirs as it starts them.
+        guard ["pi", "omp", "qwen"].contains(tool), !(given.kind == .omlx && Harness.named(tool).integrated) else { return }
+        var engine = EngineRun.proxied(given, environment: environment) ?? given
+        if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
+        let catalog = await engine.catalog(for: tool)
+        guard catalog.state == .ready else { return }
+        _ = EngineRun.plan(EngineRun.Launch(tool: tool, model: model), on: engine, context: catalog.model(model)?.limit,
+                           models: catalog.models.map { ($0.id, $0.limit) }, folder: folder, environment: environment)
+    }
+
+    /// oMLX: its command-line tool starts the harnesses it has an integration for as chats do, the app's helper the
+    /// others, and its usage history is the count of tokens.
     static func omlx(cli: String, settings: @escaping @Sendable () -> LocalSettings? = { try? LocalSettings.load() },
-                     history: URL = Usage.database, direct: Bool = BenchEngine.direct) -> BenchEngine {
+                     history: URL = Usage.database, direct: Bool = BenchEngine.direct, helper: String = Engines.helper,
+                     instructions: CodexInstructions = .shared) -> BenchEngine {
         let found = settings()
         let made = BenchEngine(
             name: "oMLX",
             port: found?.port,
             launch: { tool, model in
                 guard Harness.valid(tool), printable(model), !model.hasPrefix("-") else { return nil }
+                // A harness oMLX has no integration for starts through the app's helper, with the app's recipe.
+                guard Harness.named(tool).integrated else { return [helper, "--run", "omlx", "launch", tool, "--model", model, "--"] }
                 // Claude Code's background and sub-agent calls go to the same model as its main one, so that
                 // nothing waits for a second model to load and every token is counted against this one.
                 let tiers = Harness.named(tool).tiered ? ["--haiku", model, "--sonnet", model, "--opus", model] : []
                 return [cli, "launch", tool, "--model", model] + tiers + ["--"]
             },
-            reference: { _, model in "omlx/" + model },
+            reference: { tool, model in tool == "codex" ? model : "omlx/" + model },
             // The app's own requests, outside the runs, go to oMLX itself, by the same settings as the rest.
             catalog: { await Catalog.fetch($0, settings: settings()) },
             load: { await Catalog.change(.load, $0, settings: settings()) },
@@ -166,21 +199,143 @@ struct BenchEngine: Sendable {
             memory: { await BenchEngine.omlxMemory(settings: settings()) },
             usage: { BenchEngine.totals(at: history, since: $0) },
             version: { await BenchEngine.omlxVersion(cli: cli) },
-            outside: omlxOutside)
+            outside: omlxOutside,
+            prepare: { tool, model, _, _, environment in
+                await BenchEngine.ready(tool, model, engine: OMLXEngine(cli: cli), environment: environment)
+                return BenchStart()
+            })
         guard !direct, let found, ServerLink.loopback(found.host) else { return made }
-        // The proxy holds oMLX's key, which also opens its admin routes; a run gets the proxy's token. oMLX's launcher
-        // asks the proxy for the server's health and the model's window, and points the harness at it.
+        // The proxy holds oMLX's key, which also opens its admin routes; a run gets the proxy's token, and never reads
+        // oMLX's settings. oMLX's launcher and the app's helper read the run's own in their place, which name the
+        // proxy and its token, and ask the proxy for the server's health and the model's window.
         var proxied = made.proxied(host: found.host, port: found.port, key: found.token, extra: []) { _ in omlxOutside }
         guard let proxy = proxied.proxy else { return proxied }
+        proxied.secrets = [LocalSettings.location().file.path, found.base.appendingPathComponent("settings.json").path]
+            .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         proxied.launch = { tool, model in
-            guard var words = made.launch(tool, model) else { return nil }
-            words.insert(contentsOf: ["--host", "127.0.0.1", "--port", String(proxy.port), "--api-key", proxy.token], at: 5)
-            return words
+            // Codex starts with the app's own recipe and a catalog of the app's (see `codexStart`).
+            if tool == "codex" { return made.launch(tool, model) == nil ? nil : ["codex"] }
+            return made.launch(tool, model)
+        }
+        proxied.prepare = { tool, model, window, cell, environment in
+            var start = BenchStart(environment: BenchEngine.omlxRun(cell, port: proxy.port, token: proxy.token))
+            let inside = environment.merging(start.environment) { $1 }
+            if tool == "codex" {
+                let codex = await BenchEngine.codexStart(model: model, window: window, cell: cell, port: proxy.port, token: proxy.token,
+                                                         environment: inside, instructions: instructions)
+                start.words = codex.words
+                start.environment.merge(codex.environment) { $1 }
+            } else {
+                _ = await made.prepare(tool, model, window, cell, inside)
+            }
+            return start
         }
         // oMLX's own history still counts every client's requests: more there than through the proxy is another's.
         proxied.count = { BenchEngine.totals(at: history, since: $0) }
         return proxied
     }
+
+    /// oMLX's settings for one run, in its own home folder, which name the proxy and its token: oMLX's launcher reads
+    /// them by `OMLX_BASE_PATH`, as it reads `~/.omlx`, and the app's helper by the same. The variables that point at
+    /// them, and those that would win over them.
+    static func omlxRun(_ cell: BenchSandbox.Cell, port: Int, token: String) -> [String: String] {
+        let folder = cell.home.appendingPathComponent("omlx"), file = folder.appendingPathComponent("settings.json")
+        let settings: [String: Any] = ["version": "1.0", "server": ["host": "127.0.0.1", "port": port], "auth": ["api_key": token]]
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if let data = try? JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .prettyPrinted]) {
+            fm.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600])
+        }
+        return ["OMLX_BASE_PATH": folder.path, "SHELLSTAR_OMLX_SETTINGS": file.path, "OMLX_HOST": "127.0.0.1", "OMLX_PORT": String(port)]
+    }
+    // MARK: Codex on oMLX
+
+    /// Codex on oMLX, as a chat on another engine starts it: the app's own recipe, at the proxy, with a catalog of the
+    /// app's in the run's own CODEX_HOME. The catalog gives the model the fields oMLX's own catalog gives it (its
+    /// window, the shell tool Codex's local models use, output cut at 10,000 bytes, no apply_patch tool) and Codex's own
+    /// instructions, read from Codex outside the sandbox once, as oMLX reads them. oMLX's launcher can't start Codex in
+    /// a run: it writes its catalog to `~/.codex`, which a run can't write, and reads the instructions over a port of its
+    /// own, which the sandbox closes. Without the instructions there is no catalog, and Codex runs on its defaults.
+    @concurrent static func codexStart(model: String, window: Int?, cell: BenchSandbox.Cell, port: Int, token: String,
+                                       environment: [String: String], instructions: CodexInstructions = .shared) async -> BenchStart {
+        let target = Recipe.Target(base: "http://127.0.0.1:\(port)", name: "oMLX", key: token)
+        guard let plan = try? Recipe.plan(EngineRun.Launch(tool: "codex", model: model), target: target, context: window, models: [],
+                                          folder: Store().dir, environment: environment) else { return BenchStart() }
+        var start = BenchStart(words: plan.arguments, environment: plan.environment)
+        guard let text = await instructions.read(environment: environment) else { return start }
+        let file = URL(fileURLWithPath: environment["CODEX_HOME"] ?? cell.home.appendingPathComponent("codex").path)
+            .appendingPathComponent("shellstar-models.json")
+        guard let data = try? JSONSerialization.data(withJSONObject: codexCatalog(model: model, window: window, instructions: text),
+                                                     options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+              (try? fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil,
+              fm.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return start }
+        start.words += ["-c", "model_catalog_json=" + Recipe.toml(file.path)]
+        return start
+    }
+
+    /// The catalog oMLX's launcher writes for Codex (`codex_model_catalog` in its `integrations/codex.py`), for the one
+    /// model a run uses. Tests/BenchFixtures/codex-catalog-omlx.json is oMLX's for the same model.
+    static func codexCatalog(model: String, window: Int?, instructions: String) -> [String: Any] {
+        var entry: [String: Any] = [
+            "slug": model, "display_name": model, "description": "Local model served by oMLX.", "visibility": "list",
+            "supported_in_api": true, "priority": 0, "base_instructions": instructions, "shell_type": "shell_command",
+            "supported_reasoning_levels": [Any](), "support_verbosity": false, "apply_patch_tool_type": NSNull(),
+            "truncation_policy": ["mode": "bytes", "limit": 10_000], "experimental_supported_tools": [Any](),
+            "include_apps_usage_instructions": false, "input_modalities": ["text"]]
+        if let window, window > 0 { entry["context_window"] = window }
+        return ["models": [entry]]
+    }
+
+    /// Codex's own instructions, which it sends with every request: read once, outside the sandbox, from a Codex that
+    /// asks a listener of the app's on this Mac, with a home folder of its own and a model it does not know, so that it
+    /// sends its default instructions, needs no login and keeps no session. The listener answers with an error, and
+    /// Codex ends.
+    final class CodexInstructions: Sendable {
+        static let shared = CodexInstructions()
+        private let found = Mutex<String?>(nil)
+        let shell: ChatShell
+        let program: String
+        init(shell: ChatShell = .account, program: String = "codex") {
+            self.shell = shell
+            self.program = program
+        }
+
+        /// Read once in the app's life; asked again after it could not be read.
+        func read(environment: [String: String]) async -> String? {
+            if let known = found.withLock({ $0 }) { return known }
+            let text = await probe(environment: environment)
+            if let text { found.withLock { $0 = text } }
+            return text
+        }
+
+        private func probe(environment: [String: String]) async -> String? {
+            guard let listener = BenchListener() else { return nil }
+            let home = fm.temporaryDirectory.appendingPathComponent("Shellstar-codex-probe-\(UUID().uuidString)")
+            guard (try? fm.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil else {
+                listener.close()
+                return nil
+            }
+            defer { try? fm.removeItem(at: home) }
+            let provider = "model_providers." + Recipe.provider
+            let words = [program, "exec", "--skip-git-repo-check",
+                         "-c", "model_provider=" + Recipe.toml(Recipe.provider), "-c", provider + ".name=" + Recipe.toml("oMLX"),
+                         "-c", provider + ".base_url=" + Recipe.toml("http://127.0.0.1:\(listener.port)/v1"),
+                         "-c", provider + ".wire_api=" + Recipe.toml("responses"), "-c", provider + ".env_key=" + Recipe.toml(Recipe.keyVariable),
+                         "-c", provider + ".request_max_retries=0", "-c", provider + ".stream_max_retries=0",
+                         "-m", "shellstar-instructions-probe", "probe"]
+            var values = environment
+            values["CODEX_HOME"] = home.path
+            values[Recipe.keyVariable] = "probe"
+            async let body = listener.first(patience: 15)
+            async let ran = BenchProcess.run([shell.path] + shell.arguments(words), environment: values, directory: home.path,
+                                             patience: .seconds(25))
+            let request = await body
+            _ = await ran
+            guard let request, let object = try? JSONSerialization.jsonObject(with: request) as? [String: Any],
+                  let text = object["instructions"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return text
+        }
+    }
+
     /// oMLX writes OpenCode's provider into `~/.config/opencode/opencode.json` before it starts it, as it does for a
     /// chat. OpenCode reads its other settings from the run's own folder, and that file from `OPENCODE_CONFIG`.
     @Sendable static func omlxOutside(_ tool: String) -> BenchOutside {

@@ -1,0 +1,22 @@
+{
+ "name": "omp-ok",
+ "harness": "omp",
+ "version": "Oh My Pi 19.6.1",
+ "model": "qwen3-1.7b (Qwen3-1.7B Q8_0 GGUF)",
+ "engine": "llama-server as a custom endpoint, through the benchmark's proxy",
+ "machine": "macOS 26.6.2 VM",
+ "task": "warm-up",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 2,
+  "prompt": 31853,
+  "completion": 33,
+  "cached": 15905
+ },
+ "stdoutLines": 17,
+ "nonJSONLines": [],
+ "stderrTail": "",
+ "command": "<helper> --run custom launch omp --model qwen3-1.7b -- -p <prompt> --mode json --no-session --approval-mode yolo",
+ "stdin": "/dev/null",
+ "note": "The run's own requests the proxy recorded, with the app helper's three probes of the endpoint (3 tokens each) among them."
+}

@@ -442,7 +442,9 @@ extension Tests {
     private static func benchMatrixWindow(_ root: URL, work: BenchSuite) async throws {
         let store = Store(root.appendingPathComponent("window-store"))
         var services = inert
-        let listed = Harness.parse("  claude  Claude Code (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)")
+        let listed = Harness.parse("  claude  Claude Code (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"
+                                   + "\n  codex  Codex (not installed)\n  qwen  Qwen Code (not installed)\n  omp  Oh My Pi (not installed)"
+                                   + "\n  goose  Goose (not installed)\n  vibe  Mistral Vibe (not installed)")
         services.harnesses = { _, _ in listed }
         let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: services)
         let folders = ["shellstar", "coffee-store"].map { root.appendingPathComponent($0) }

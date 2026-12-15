@@ -326,7 +326,10 @@ enum Recipe {
             values["GOOSE_CONTEXT_LIMIT"] = String(context)
             if (environment["GOOSE_MAX_TOKENS"] ?? "").isEmpty { values["GOOSE_MAX_TOKENS"] = String(EngineRun.output(context)) }
         }
-        return EngineRun.Plan(program: "goose", arguments: ["session", "--with-builtin", "developer"] + launch.words, environment: values)
+        // `goose run`, as the benchmark starts it headless, takes the place of the session.
+        let headless = launch.words.first == "run"
+        return EngineRun.Plan(program: "goose", arguments: (headless ? [] : ["session", "--with-builtin", "developer"]) + launch.words,
+                              environment: values)
     }
 
     /// Mistral Vibe through its `VIBE_*` variables, as oMLX starts it: one provider and one model for this run, over the

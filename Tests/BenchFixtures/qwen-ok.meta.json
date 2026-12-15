@@ -1,0 +1,22 @@
+{
+ "name": "qwen-ok",
+ "harness": "qwen",
+ "version": "Qwen Code 0.30.1",
+ "model": "qwen3-1.7b (Qwen3-1.7B Q8_0 GGUF)",
+ "engine": "llama-server as a custom endpoint, through the benchmark's proxy",
+ "machine": "macOS 26.6.2 VM",
+ "task": "warm-up",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 2,
+  "prompt": 13389,
+  "completion": 51,
+  "cached": 6
+ },
+ "stdoutLines": 4,
+ "nonJSONLines": [],
+ "stderrTail": "Warning: running headless with --yolo / approval-mode=yolo and no sandbox. All tool calls (shell, write, edit) auto-execute at this process's privilege level. Configure tools.executionSandbox on Linux or a supported legacy sandbox via --sandbox / QWEN_SANDBOX, or set QWEN_CODE_SUPPRESS_YOLO_WARNING=1 to silence this notice.\n",
+ "command": "<helper> --run custom launch qwen --model qwen3-1.7b -- -p <prompt> --output-format stream-json --approval-mode yolo --max-session-turns <turns>",
+ "stdin": "/dev/null",
+ "note": "The run's own requests the proxy recorded, with the app helper's three probes of the endpoint (3 tokens each) among them."
+}

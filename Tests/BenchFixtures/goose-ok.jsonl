@@ -1,0 +1,9 @@
+
+    __( O)>  ● new session · openai qwen3-1.7b
+   \____)    20261215_1 · /Users/tester/bench/out/new1/runs/2026-12-15T15-12-07Z-2a6e/warm-up/goose-r1/work
+     L L     goose is ready
+{"type":"message","message":{"id":"chatcmpl-U0ou0SuxcRpRPiBqT6pUOF1ib5sDWNdV","role":"assistant","created":1797347708,"content":[{"type":"text","text":"</think>"}],"metadata":{"userVisible":true,"agentVisible":true,"inference":{"provider":"openai","requestedModel":"qwen3-1.7b"}}}}
+{"type":"message","message":{"id":"chatcmpl-U0ou0SuxcRpRPiBqT6pUOF1ib5sDWNdV","role":"assistant","created":1797347708,"content":[{"type":"text","text":"\n\n"}],"metadata":{"userVisible":true,"agentVisible":true,"inference":{"provider":"openai","requestedModel":"qwen3-1.7b"}}}}
+{"type":"message","message":{"id":"chatcmpl-U0ou0SuxcRpRPiBqT6pUOF1ib5sDWNdV","role":"assistant","created":1797347708,"content":[{"type":"text","text":"OK"}],"metadata":{"userVisible":true,"agentVisible":true,"inference":{"provider":"openai","requestedModel":"qwen3-1.7b"}}}}
+{"type":"message","message":{"id":"chatcmpl-U0ou0SuxcRpRPiBqT6pUOF1ib5sDWNdV","role":"assistant","created":1797347708,"content":[{"type":"text","text":"."}],"metadata":{"userVisible":true,"agentVisible":true,"inference":{"provider":"openai","requestedModel":"qwen3-1.7b"}}}}
+{"type":"complete","total_tokens":4385,"input_tokens":4377,"output_tokens":8,"cache_read_input_tokens":3,"cache_write_input_tokens":0}

@@ -507,7 +507,7 @@ An engine says what it can tell with a set of capabilities, and the window leave
 | `project-engines.json` | The engine of each folder that has one of its own, in the form of `project-harnesses.json` |
 | `project-models.json` | oMLX's model per folder, the file and form of every earlier version |
 | `project-models-ollama.json`, `project-models-endpoint.json` | Each other engine's model per folder, so that a model of one engine is never asked of another |
-| `endpoint` | The custom endpoint's address, the host you agreed chats may go to, and what the server was found to be. Never its key |
+| `endpoint` | The custom endpoint's address, the server (scheme, host and port) you agreed chats may go to, and what the server was found to be. Never its key |
 
 The key is a generic password in the login keychain, its account the endpoint's address, so it goes to no other server. The checks put a keychain in memory in its place.
 
@@ -541,7 +541,7 @@ Ollama has no requests in flight, no live speed, no history of speeds and no mem
 
 ### The custom endpoint
 
-The address is used only when it is on this Mac (`127.0.0.1`, `localhost`, `::1`), or when you agreed that chats may go to its host. Until then nothing is sent there and the window says to confirm the address in Settings. Requests follow no redirect and go through no proxy, as oMLX's do, and carry the key as a bearer token when there is one.
+The address is used only when it is on this Mac (`127.0.0.1`, `localhost`, `::1`), or when you agreed that chats may go to that server: its scheme, host and port, so that another port or https in place of http asks again. Over plain http to another computer the question says that prompts, replies and the key travel unencrypted, and a key typed with such an address is kept only after the yes. Until then nothing is sent there and the window says to confirm the address in Settings. Requests follow no redirect and go through no proxy, as oMLX's do, and carry the key as a bearer token when there is one.
 
 When you save or check the address, the app asks `GET /v1/models`, then tells the server apart: `GET /props` answers on llama-server, `GET /api/v1/models` with a `models` list on LM Studio. Then it sends `POST /v1/messages`, `/v1/responses` and `/v1/chat/completions` each `{"model":"","max_tokens":1,"messages":[],"input":[]}`, which every server refuses without starting a reply. A way the server does not have answers 404, 405 or 501, or, on LM Studio, says "Unexpected endpoint". What was found is kept in `endpoint`; an address that does not answer is kept all the same and looked at again when a chat starts.
 

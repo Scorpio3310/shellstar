@@ -733,7 +733,7 @@ extension Tests {
         let elsewhere = BenchCoordinator(runner: BenchRunner(engine: away), archive: archive)
         if let plan = model.plan { elsewhere.start(plan) }
         check(model.plan != nil && elsewhere.phase == .failed(BenchCoordinator.remote("oMLX")) && elsewhere.result == nil
-              && !BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://192.168.1.20:8080", confirmed: "192.168.1.20"),
+              && !BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://192.168.1.20:8080", confirmed: "http://192.168.1.20:8080"),
                                                   key: "", helper: "/nowhere", live: EndpointLive())).local
               && BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080"), key: "", helper: "/nowhere",
                                                  live: EndpointLive())).local,

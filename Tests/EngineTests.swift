@@ -201,10 +201,14 @@ extension Tests {
         _ = window.setEndpoint(address: "http://studio.invalid:8080", key: other)
         window.confirmEndpoint()
         await window.settled()
-        check(EndpointSettings.read(store)?.confirmed == "studio.invalid" && keys.key(for: "http://studio.invalid:8080") == other
-              && window.endpointQuestion == nil, "A yes keeps the address for that host, with its own key")
-        check(window.setEndpoint(address: "http://studio.invalid:9090", key: ""), "Another port of the same host needs no new yes")
+        check(EndpointSettings.read(store)?.confirmed == "http://studio.invalid:8080" && keys.key(for: "http://studio.invalid:8080") == other
+              && window.endpointQuestion == nil, "A yes keeps the address for that server, with its own key")
+        check(window.setEndpoint(address: "studio.invalid:8080/v1", key: ""), "The same server typed another way needs no new yes")
         await window.settled()
+        check(!window.setEndpoint(address: "http://studio.invalid:9090", key: other) && window.endpointQuestion?.origin == "http://studio.invalid:9090"
+              && keys.key(for: "http://studio.invalid:9090") == nil,
+              "Another port of the same host asks again, and its key waits for the yes")
+        window.endpointQuestion = nil
         window.setEndpoint(address: "", key: "")
         await window.settled()
         check(EndpointSettings.read(store) == nil && keys.key(for: "http://studio.invalid:8080") == other,

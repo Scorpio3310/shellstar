@@ -1236,8 +1236,8 @@ final class PickerState {
             return false
         }
         var next = EndpointSettings(url: typed)
-        // Agreeing once is enough for a host, while it stays the endpoint's.
-        if let endpoint, endpoint.host == next.host { next.confirmed = endpoint.confirmed }
+        // Agreeing once is enough for a server, while it stays the endpoint's: the same scheme, host and port.
+        if let endpoint, endpoint.origin == next.origin { next.confirmed = endpoint.confirmed }
         guard next.allowed else {
             endpointQuestion = next
             pendingKey = key
@@ -1247,12 +1247,13 @@ final class PickerState {
         examine(next)
         return true
     }
-    /// The yes to sending chats to another computer.
+    /// The yes to sending chats to another computer, over plain http too when the question said so. The key typed
+    /// with the address is kept only now.
     func confirmEndpoint() {
         guard var next = endpointQuestion else { return }
         let key = pendingKey
         endpointQuestion = nil
-        next.confirmed = next.host
+        next.confirmed = next.origin
         if keep(key, for: next) { examine(next) }
     }
     /// A key typed for an address goes into the Keychain under it. Nothing typed keeps what is there.

@@ -24,7 +24,8 @@ enum EndpointPreset: String, Codable, Sendable, CaseIterable {
 struct EndpointSettings: Codable, Equatable, Sendable {
     /// The address as typed, e.g. `http://127.0.0.1:8080`. A `/v1` at its end is left out when it is used.
     var url: String
-    /// The host the person agreed that chats may go to, when it is not this Mac. Empty for this Mac.
+    /// The server the person agreed that chats may go to, when it is not this Mac: its scheme, host and port, as
+    /// `origin` says them. Empty for this Mac.
     var confirmed = ""
     /// What the server was found to be, and the ways it answers, when it was last examined.
     var preset = EndpointPreset.generic
@@ -63,10 +64,27 @@ struct EndpointSettings: Codable, Equatable, Sendable {
     }
     var address: URL? { EndpointSettings.address(url) }
     var host: String { address?.host?.lowercased() ?? "" }
+    /// The scheme, host and port, as `http://studio.lan:8080`: what a yes is given to. Another port of the same
+    /// host may be another server, and https in place of http another way of sending.
+    var origin: String {
+        guard let address, let scheme = address.scheme?.lowercased() else { return "" }
+        return scheme + "://" + host + ":" + String(address.port ?? (scheme == "https" ? 443 : 80))
+    }
+    /// What the person is asked before chats go to another computer. Over plain http it says that anyone on the way
+    /// can read them, and the key.
+    static func question(_ settings: EndpointSettings?) -> String {
+        let host = settings?.host ?? "it"
+        let base = "This address is not this Mac. Every prompt, file and reply of a chat on the custom endpoint goes over the network to \(host)."
+        guard settings?.plaintext == true else { return base + " Use it only for a computer you trust." }
+        return base + " The address is http, not https, so they and the endpoint's key travel unencrypted: anyone on the network between "
+            + "can read them. Use it only for a computer you trust, on a network you trust."
+    }
     /// Whether it is on this Mac.
     var loopback: Bool { address.map { ServerLink.loopback($0.host ?? "") } ?? true }
-    /// Whether the app may talk to it: on this Mac, or on a host the person confirmed.
-    var allowed: Bool { address != nil && (loopback || (!confirmed.isEmpty && confirmed == host)) }
+    /// Whether prompts, replies and the key would cross the network unencrypted: plain http to another computer.
+    var plaintext: Bool { !loopback && address?.scheme?.lowercased() == "http" }
+    /// Whether the app may talk to it: on this Mac, or at the scheme, host and port the person confirmed.
+    var allowed: Bool { address != nil && (loopback || (!confirmed.isEmpty && confirmed == origin)) }
     var answers: Recipe.Wires {
         var result: Recipe.Wires = []
         for wire in wires {

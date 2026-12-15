@@ -53,10 +53,22 @@ extension Tests {
         check(settings.loopback && settings.allowed, "An endpoint on this Mac needs no confirmation")
         settings.url = "http://studio.lan:8080"
         check(!settings.loopback && !settings.allowed, "An endpoint on another computer is not used until the person agrees")
-        settings.confirmed = "studio.lan"
-        check(settings.allowed, "Once agreed, it is used")
+        settings.confirmed = settings.origin
+        check(settings.allowed && settings.confirmed == "http://studio.lan:8080", "Once agreed, it is used")
         settings.url = "http://elsewhere.lan:8080"
         check(!settings.allowed, "An agreement holds for its own host, not for the next one typed")
+        settings.url = "http://studio.lan:9090"
+        check(!settings.allowed, "Nor for another port of the same host, which may be another server")
+        settings.url = "https://studio.lan:8080"
+        check(!settings.allowed && !settings.plaintext, "Nor for another scheme")
+        settings.url = "http://studio.lan"
+        check(settings.origin == "http://studio.lan:80" && EndpointSettings(url: "https://studio.lan/v1").origin == "https://studio.lan:443",
+              "A port left out is the scheme's own")
+        let plain = EndpointSettings(url: "http://studio.lan:8080"), sealed = EndpointSettings(url: "https://studio.lan:8443")
+        check(plain.plaintext && !sealed.plaintext && !EndpointSettings(url: "http://127.0.0.1:8080").plaintext
+              && EndpointSettings.question(plain).contains("http, not https, so they and the endpoint's key travel unencrypted")
+              && !EndpointSettings.question(sealed).contains("unencrypted") && EndpointSettings.question(sealed).contains("to studio.lan."),
+              "Before plain http to another computer the question says plainly that the prompts and the key travel unencrypted")
 
         // MARK: The key stays in the Keychain
         let store = Store(temp.appendingPathComponent("endpoint-settings"))

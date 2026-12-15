@@ -520,7 +520,7 @@ struct EndpointSheet: View {
             Button("Send Chats There") { state.confirmEndpoint(); done() }
             Button("Cancel", role: .cancel) { state.endpointQuestion = nil }
         } message: {
-            Text("This address is not this Mac. Every prompt, file and reply of a chat on the custom endpoint goes over the network to \(state.endpointQuestion?.host ?? "it"). Use it only for a computer you trust.")
+            Text(EndpointSettings.question(state.endpointQuestion))
         }
     }
     private func save() {

@@ -1,6 +1,6 @@
 # Audit: py-stockroom-env-config
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked each test against the issue and wrote and ran a third solution of my own (one pass over the schema's variable names, each variable applied as its own layer so its name leads the error, a `source()` on Config), which scores 20/20 with the visible suite green; no change.
 
 The repo is the stockroom base unchanged. Settings come from three layers today (defaults, one INI file,
 `--set`), and `main()` already hands an `environ` mapping to the loader for `STOCKROOM_CONFIG`. The reference

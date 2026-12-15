@@ -11,7 +11,7 @@ rate = 1000/h
 
 **Settings**
 
-- `rate` is `N/s`, `N/m` or `N/h`, with `N` a whole number of at least 1, or `off`. Without a `[ratelimit]` section, or with `rate = off` in it, keys are not limited, and answers carry none of the headers below.
+- `rate` is `N/s`, `N/m` or `N/h`, with `N` a whole number of at least 1, or `off`. Without a `[ratelimit]` section, or with `rate = off` in it, keys are not limited, except one whose own section (below) sets a rate; answers to a key that is not limited carry none of the headers below.
 - `burst` is a whole number of at least 1. When it is not set, it is the `N` of the rate.
 - `[ratelimit.<name>]` sets the `rate`, the `burst` or both for the key called `<name>` in `[keys]`. What it leaves out comes from `[ratelimit]`, and a burst set in neither is the `N` of that key's rate. `rate = off` there lifts the limit for that key alone.
 - A bad rate or burst, an unknown setting, or a `[ratelimit.<name>]` section for a name that is not in `[keys]` is a config error that names the file and the line, like the config's other errors (`shortlink.conf:12: ...`). For an unknown key, the line is the section's.

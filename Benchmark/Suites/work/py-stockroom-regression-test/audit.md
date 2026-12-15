@@ -1,6 +1,6 @@
 # Audit: py-stockroom-regression-test
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked the four variants (the two fixes agree on the whole-stock and bin views; each wrong one breaks a stated expectation) and scored two regression tests of my own, one on `Scope.change` alone and one on the on-hand line alone, 8/8 each; no change.
 
 The task asks for a test, not a fix (SWT-bench's setting), and is scored without judging the test's text: by
 what it does against versions of the code.

@@ -1,6 +1,6 @@
 # Audit: ts-ledger-export-columns
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked each test against the issue, that none reads `sources` or an internal type (so a fix in the CSV writer, as solution-alt's, passes like one in `resolveLayout`), and that the repo's CHANGELOG hints at the cause without naming it; no change.
 
 The base is ledger with the Full layer (`ledger-full`): a reporting module of 23 reports, a column
 registry, account and customer column layouts, saved reports and subscriptions, a dashboard,

@@ -1,6 +1,6 @@
 # Audit: rs-verspec-caret
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked each test against the ticket, that the README and docs still state the right rules for the agent to find, and in the VM that the repo, both solutions and both partials score as stated here; no change.
 
 The base is verspec, a version and range library with a small CLI, correct as it is. repo.patch adds two
 regressions in two modules, each in code that reads as deliberate and has a comment saying why: the caret ceiling

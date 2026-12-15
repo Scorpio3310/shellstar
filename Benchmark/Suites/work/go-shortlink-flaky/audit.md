@@ -1,6 +1,6 @@
 # Audit: go-shortlink-flaky
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked each test against the ticket and, in the VM, that the visible test fails 103 runs in 400 on the repo and none on the solution, that under `go test -count=50` each of the four order tests fails 50 times in 50 with the order bug left in, that the repo and both partials score as stated on 10 runs of 10, and that the solution and solution-alt pass 50 times in 50 with no flake; no change.
 
 The repo is the shortlink base at 1.6.1 (`repo.patch`), with two changes that its CHANGELOG describes as harmless:
 

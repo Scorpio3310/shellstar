@@ -325,6 +325,8 @@ struct BenchmarkView: View {
                     }
                 }
                 .help("Saves the result as a file. Nothing is uploaded.")
+                // Without it, VoiceOver names the toolbar's icon after its symbol: Share.
+                .accessibilityLabel("Export")
                 Button("Run Again…", systemImage: "arrow.clockwise") { model.runAgain(result) }
                     .help("Sets up a new benchmark with the same model, harnesses and tasks.")
             }
@@ -649,7 +651,7 @@ struct BenchLiveView: View {
                             HStack(spacing: 22) {
                                 figure("Time", BenchFormat.duration(live.elapsed))
                                 figure("Model Calls", live.calls.map(String.init) ?? "–")
-                                figure("Harness Memory", BenchFormat.bytes(live.harnessMemory))
+                                figure("Harness Memory", BenchFormat.memory(live.harnessMemory))
                             }
                             Divider()
                             if live.steps.isEmpty {
@@ -824,38 +826,48 @@ struct BenchSummaryTable: View {
     var body: some View {
         Table(rows, sortOrder: $order) {
             TableColumn("Harness", value: \.name) { Text($0.name).fontWeight(.medium) }
-                .width(min: 80, ideal: 95)
+                .width(min: 75, ideal: 85)
             TableColumn("Passed", value: \.passedKey) { row in
                 HStack(spacing: 8) {
                     Text("\(row.summary.passed)/\(row.summary.total)").monospacedDigit().fontWeight(mark("passed", row))
                     BenchIntervalBar(rate: row.summary.rate, interval: row.summary.interval)
                 }
             }
-            .width(min: 100, ideal: 110)
+            .width(min: 95, ideal: 105)
             TableColumn("Time", value: \.timeKey) { row in cell(BenchFormat.duration(row.summary.medianPassed), "time", row) }
-                .width(min: 70, ideal: 80)
+                .width(min: 60, ideal: 70)
             TableColumn("Tokens", value: \.promptKey) { row in
                 cell(row.summary.prompt == nil ? "–" : BenchFormat.tokens(row.summary.prompt) + " · " + BenchFormat.tokens(row.summary.completion), "prompt", row)
                     .help("Per task: the prompt tokens the model read, and the tokens it wrote")
             }
-            .width(min: 80, ideal: 95)
+            .width(min: 75, ideal: 90)
             TableColumn("Requests", value: \.requestsKey) { row in cell(row.summary.requests.map { String(format: "%.0f", $0) } ?? "–", "requests", row) }
-                .width(min: 55, ideal: 60)
+                .width(min: 60, ideal: 65)
             TableColumn("Tool Errors", value: \.toolsKey) { row in
                 cell(BenchRow.errors(row.summary), "tools", row)
                     .help("Per task: malformed tool calls, and edits that did not apply")
             }
-            .width(min: 70, ideal: 85)
+            .width(min: 70, ideal: 80)
             TableColumn("Cold Start", value: \.coldKey) { row in
-                cell(row.summary.coldStart?.seconds.map { BenchFormat.duration($0) + (row.summary.firstPrompt.map { " · " + BenchFormat.tokens($0) } ?? "") } ?? "–", "cold", row)
-                    .help("The first prompt's time, and the tokens the harness sent before any task")
+                cell(BenchFormat.duration(row.summary.coldStart?.seconds), "cold", row)
+                    .help(row.summary.firstPrompt.map { "The first prompt's time. The harness sent \(BenchFormat.tokens($0)) tokens before any task." }
+                          ?? "The first prompt's time")
             }
-            .width(min: 85, ideal: 95)
+            .width(min: 65, ideal: 75)
             TableColumn("Memory", value: \.memoryKey) { row in
-                cell(BenchFormat.bytes(row.summary.modelPeak) + (row.summary.pressure == "normal" ? "" : " · " + row.summary.pressure), "memory", row)
-                    .help("The model's peak in the engine, and how pressed the Mac was for memory")
+                // A mark says the Mac was short of memory in some of the runs: the figures may be slower for it.
+                HStack(spacing: 4) {
+                    cell(BenchFormat.memory(row.summary.modelPeak), "memory", row)
+                    let pressure = row.summary.pressure
+                    if pressure != "normal" {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(pressure == "critical" ? .red : .orange)
+                            .accessibilityLabel("Memory pressure: \(pressure)")
+                    }
+                }
+                .help("The model's peak in the engine"
+                      + (row.summary.pressure == "normal" ? "" : ". The Mac's memory pressure was \(row.summary.pressure) in some runs."))
             }
-            .width(min: 60, ideal: 75)
+            .width(min: 65, ideal: 75)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
     }
@@ -945,11 +957,15 @@ struct BenchRunDetail: View {
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 row("Tests", run.verdict.total.map { "\(run.verdict.tests ?? 0) of \($0) passed" + (run.verdict.editedTests ? ", its tests were edited" : "") } ?? "No score")
-                row("Time", BenchFormat.duration(run.wall) + (run.modelSeconds.map { ", \(BenchFormat.duration($0)) in the model" } ?? ""))
+                // Requests at once, as OpenCode's title beside its work, add up to more than the run took.
+                row("Time", BenchFormat.duration(run.wall) + (run.modelSeconds.map { model in
+                    model >= run.wall * 0.95 ? ", nearly all of it waiting for the model" : ", \(BenchFormat.duration(model)) in the model"
+                } ?? ""))
                 row("Tokens", run.server.map { "\(BenchFormat.tokens($0.prompt)) in (\(BenchFormat.tokens($0.cached)) cached), \(BenchFormat.tokens($0.completion)) out, \($0.requests) requests" } ?? "Unknown")
                 row("Tools", tools)
                 if let diff = run.diff { row("Changes", BenchRunDetail.count(diff.files, "file") + ", +\(diff.added) −\(diff.removed)") }
-                if let error = run.error { row("Ended", error) }
+                // A failed run's problem is often its score again, which the Tests row says already.
+                if let error = run.error, error != run.verdict.problem { row("Ended", error) }
             }
             .font(.callout)
             GroupBox("Steps") {

@@ -392,7 +392,10 @@ struct Tests {
                 // The pictures of open chats, Settings and the benchmark are about the sidebar's rows too, so they take
                 // this path with a display as well: there the glass layer leaves the list out of an off-screen picture.
                 let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings") || name.hasPrefix("Benchmark")
-                if NSScreen.screens.isEmpty || rowsMatter, let list = controls.compactMap({ $0 as? NSOutlineView }).first {
+                // The sidebar's list is the leftmost: a SwiftUI table, as the benchmark's results have, is an outline too.
+                let lists = controls.compactMap { $0 as? NSOutlineView }
+                if NSScreen.screens.isEmpty || rowsMatter,
+                   let list = lists.min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }) {
                     // Cache the source list directly because the glass compositing layer
                     // is transparent when there is no display.
                     let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds)!

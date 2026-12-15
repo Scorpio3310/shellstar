@@ -326,11 +326,17 @@ enum BenchFormat {
         return String(Int(value.rounded()))
     }
     static func tokens(_ value: Int?) -> String { tokens(value.map(Double.init)) }
-    /// "21.5 GB".
+    /// "21.5 GB", in the units of the disk, as Finder says sizes.
     static func bytes(_ value: Int?) -> String {
         guard let value else { return "–" }
         let gigabytes = Double(value) / 1_000_000_000
         return gigabytes >= 1 ? String(format: "%.1f GB", gigabytes) : String(format: "%.0f MB", Double(value) / 1_000_000)
+    }
+    /// "11.8 GB", in the units of memory, as Activity Monitor says it and the Mac's "12 GB" means.
+    static func memory(_ value: Int?) -> String {
+        guard let value else { return "–" }
+        let gigabytes = Double(value) / 1_073_741_824
+        return gigabytes >= 1 ? String(format: "%.1f GB", gigabytes) : String(format: "%.0f MB", Double(value) / 1_048_576)
     }
     static func day(_ date: Date) -> String { date.formatted(.dateTime.day().month(.abbreviated)) }
 }
@@ -412,7 +418,7 @@ enum BenchExport {
             text += "| \(row.name) | \(row.passed)/\(row.total) | \(interval) | \(BenchFormat.duration(row.medianPassed)) | "
                 + "\(BenchFormat.tokens(row.prompt)) | \(BenchFormat.tokens(row.completion)) | \(row.requests.map { String(format: "%.0f", $0) } ?? "–") | "
                 + "\(row.invalid.map { String(format: "%.1f", $0) } ?? "–") | \(row.editFailed.map { String(format: "%.1f", $0) } ?? "–") | "
-                + "\(cold) | \(BenchFormat.bytes(row.modelPeak)) |\n"
+                + "\(cold) | \(BenchFormat.memory(row.modelPeak)) |\n"
         }
         let advice = BenchAdvisor.advise(result)
         if !advice.isEmpty { text += "\n" + advice.map { "- " + $0.text }.joined(separator: "\n") + "\n" }
@@ -522,7 +528,7 @@ enum BenchAdvisor {
         let largest = rows.compactMap(\.largestPrompt).max()
         var parts: [String] = []
         if let peak = rows.compactMap(\.macPeak).max(), pressed > 0 {
-            parts.append("The Mac used up to \(BenchFormat.bytes(peak)) of \(result.mac.memoryGB) GB, with memory pressure in \(pressed) \(pressed == 1 ? "run" : "runs").")
+            parts.append("The Mac used up to \(BenchFormat.memory(peak)) of \(result.mac.memoryGB) GB, with memory pressure in \(pressed) \(pressed == 1 ? "run" : "runs").")
         }
         if let largest, let window = result.setup.window, largest * 2 <= window {
             parts.append("No run used more than \(BenchFormat.tokens(largest)) of the \(BenchFormat.tokens(window)) context window: a smaller window would leave room.")

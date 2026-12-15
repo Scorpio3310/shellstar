@@ -187,7 +187,8 @@ struct BenchRun: Equatable, Sendable, Codable, Identifiable {
 
     var id: String { "\(task)/\(harness)/\(self.repeat)" }
     var score: Double? { verdict.score }
-    /// Seconds in the model, reading and writing, from the engine's count.
+    /// Seconds in the model, reading and writing, from the engine's count. Requests that overlap count each,
+    /// so this can be more than the run took.
     var modelSeconds: Double? { server.map { $0.prefill + $0.generation } }
 }
 

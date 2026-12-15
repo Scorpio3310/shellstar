@@ -462,6 +462,18 @@ extension Tests {
         lone.harnesses = [lone.harnesses[0]]
         check(BenchAdvisor.advise(lone).first?.confidence == nil && BenchAdvisor.verdict(result).hasPrefix("With Qwen3-Coder-30B: Pi 8/8 in 1 min 44 s, OpenCode 6/8, Claude Code 2/8, "),
               "With one harness there is nothing to compare; the last verdict fits on one line")
+        // Memory is said in the units the Mac's own "12 GB" is in, so that a peak never seems more than the Mac has.
+        var pressed = result
+        pressed.mac.memoryGB = 12
+        pressed.runs = pressed.runs.map { run in
+            var copy = run
+            copy.memory.macPeak = 12_240_000_000
+            copy.memory.pressure = "warning"
+            return copy
+        }
+        check(BenchFormat.memory(12 << 30) == "12.0 GB" && BenchFormat.memory(512 << 20) == "512 MB" && BenchFormat.bytes(123_000_000) == "123 MB"
+              && BenchAdvisor.advise(pressed).map(\.text).contains { $0.hasPrefix("The Mac used up to 11.4 GB of 12 GB, with memory pressure in ") },
+              "Memory is said as Activity Monitor says it, and the disk as Finder does")
     }
 
     // MARK: The coordinator

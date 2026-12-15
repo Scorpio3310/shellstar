@@ -18,6 +18,15 @@ struct BenchUsage: Equatable, Sendable, Codable {
     var isEmpty: Bool { requests == 0 && prompt == 0 && completion == 0 }
 }
 
+/// The files outside a run's folders that an engine's launcher writes as it starts a harness, which the run may
+/// therefore write too, and the variables that point the harness at them. oMLX writes OpenCode's settings in the home
+/// folder, whatever XDG_CONFIG_HOME says. The runner puts each file back as it was once the run is over, so that
+/// nothing the run wrote there reaches the person's next session.
+struct BenchOutside: Equatable, Sendable {
+    var files: [String] = []
+    var environment: [String: String] = [:]
+}
+
 /// What the benchmark needs of the engine on this Mac that serves the model, and nothing more: how a harness is started on a
 /// model, loading and unloading, whether it is busy, the model's memory, and the engine's own count of tokens.
 /// `make` fills it in from the app's `Engine`: a harness starts through the engine's command with `omlx-cli`'s
@@ -48,6 +57,10 @@ struct BenchEngine: Sendable {
     /// Whether it runs on this Mac. The sandbox lets a run reach this Mac's port alone, so one on another computer
     /// cannot be measured.
     var local = true
+    /// What a harness's start needs outside the run's own folders. See `BenchOutside`.
+    var outside: @Sendable (_ tool: String) -> BenchOutside = { _ in BenchOutside() }
+    /// Done before each run, outside the sandbox: a file of the app's own that the start reads is put in place.
+    var prepare: @Sendable (_ tool: String) -> Void = { _ in }
 
     /// The app's engine of the moment. oMLX's own figures come from its usage history and its admin routes.
     static func make(_ engine: any Engine, settings: @escaping @Sendable () -> LocalSettings? = { try? LocalSettings.load() },
@@ -71,7 +84,12 @@ struct BenchEngine: Sendable {
             memory: { nil },
             usage: { _ in nil },
             version: { nil },
-            local: engine.local)
+            local: engine.local,
+            // The app's own launcher gives Pi its provider in a file of the app's, which a run cannot write.
+            prepare: { tool in
+                guard tool == "pi" else { return }
+                try? Recipe.write(Data(Recipe.piExtension.utf8), to: Store().dir.appendingPathComponent(Recipe.piFile))
+            })
     }
 
     /// oMLX: its command-line tool starts harnesses as chats do, and its usage history is the count of tokens.
@@ -94,7 +112,15 @@ struct BenchEngine: Sendable {
             busy: { await Catalog.activity() },
             memory: { await BenchEngine.omlxMemory(settings: settings()) },
             usage: { BenchEngine.totals(at: history, since: $0) },
-            version: { await BenchEngine.omlxVersion(cli: cli) })
+            version: { await BenchEngine.omlxVersion(cli: cli) },
+            outside: omlxOutside)
+    }
+    /// oMLX writes OpenCode's provider into `~/.config/opencode/opencode.json` before it starts it, as it does for a
+    /// chat. OpenCode reads its other settings from the run's own folder, and that file from `OPENCODE_CONFIG`.
+    @Sendable static func omlxOutside(_ tool: String) -> BenchOutside {
+        guard tool == "opencode" else { return BenchOutside() }
+        let file = home + "/.config/opencode/opencode.json"
+        return BenchOutside(files: [file], environment: ["OPENCODE_CONFIG": file])
     }
 
     /// Every model's totals in the hours since `since` began, from oMLX's usage history, read only.

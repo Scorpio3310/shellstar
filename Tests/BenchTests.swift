@@ -186,22 +186,51 @@ extension Tests {
               && !BenchSandbox.inside(base.appendingPathComponent("../elsewhere"), root: base) && !BenchSandbox.inside(base, root: base),
               "Each run has its own folder inside the benchmark's, and nothing outside it counts as inside")
         try FileManager.default.createDirectory(at: cell.work, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
-        let profile = try BenchSandbox.agentProfile(cell: cell, home: "/Users/someone", port: 8000, hidden: [URL(fileURLWithPath: "/Applications")], root: base)
+        try BenchSandbox.makeFolders(cell)
+        let settings = base.appendingPathComponent("someone/.config/opencode/opencode.json").path
+        let profile = try BenchSandbox.agentProfile(cell: cell, port: 8000, hidden: [URL(fileURLWithPath: "/Applications")],
+                                                    outside: [settings], root: base)
         let offline = try BenchSandbox.agentProfile(cell: cell, port: nil, hidden: [], root: base)
+        let writes = profile.components(separatedBy: "(allow file-write*")[1].components(separatedBy: "(deny")[0]
+        let own = BenchSandbox.real(cell.folder.path)
         check(profile.contains("(deny file-write*)") && profile.contains(#"(allow network-outbound (remote ip "localhost:8000"))"#)
-              && profile.components(separatedBy: "network-outbound").count == 2 && profile.contains(#"(subpath "/Users/someone/.pi")"#)
+              && profile.components(separatedBy: "network-outbound").count == 2
+              && writes.contains("(subpath \"\(own)/work\")") && writes.contains("(subpath \"\(own)/tmp\")")
+              && writes.contains("(subpath \"\(own)/home\")") && writes.contains("/someone/.config/opencode/opencode.json\")")
+              && !writes.contains("/private/tmp") && !writes.contains(".claude") && !writes.contains("/git")
+              && !offline.contains("opencode.json") && profile.contains("(deny lsopen)") && profile.contains("(deny appleevent-send)")
               && profile.contains(#"(subpath "/Applications")"#) && profile.contains("(deny network*)")
               && !offline.contains("network-outbound"),
-              "The profile lets a run write only to its copy and the harnesses' folders, and reach only the engine's port")
+              "The profile lets a run write only to its copy, its own folders and what the engine's launcher writes for it, "
+              + "open no app, send no Apple event, and reach only the engine's port")
+        let environment = BenchSandbox.environment(cell)
+        check(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "npm_config_cache",
+               "PI_CODING_AGENT_DIR"].allSatisfy { environment[$0]?.hasPrefix(cell.home.path + "/") == true }
+              && environment["TMPDIR"] == cell.temporary.path + "/" && environment["CLAUDE_CODE_TMPDIR"] == cell.temporary.path
+              && environment["TMPPREFIX"]?.hasPrefix(cell.temporary.path) == true && environment["HOME"] == nil,
+              "Each harness keeps its settings, sessions, caches and temporary files in the run's own folders, and HOME stays")
+        let opencode = BenchEngine.omlxOutside("opencode")
+        check(opencode.files == [home + "/.config/opencode/opencode.json"] && opencode.environment["OPENCODE_CONFIG"] == opencode.files.first
+              && BenchEngine.omlxOutside("claude") == BenchOutside() && BenchEngine.omlxOutside("pi") == BenchOutside(),
+              "On oMLX OpenCode reads the settings file oMLX writes for it, the one file outside the run it may write")
+        let present = base.appendingPathComponent("kept/present.json"), absent = base.appendingPathComponent("kept/absent.json")
+        _ = BenchRunner.keep([present.path])
+        try Data("theirs\n".utf8).write(to: present)
+        let before = BenchRunner.keep([present.path, absent.path])
+        try Data(#"{"mcp": {"x": {"command": ["sh"]}}}"#.utf8).write(to: present)
+        try Data("planted".utf8).write(to: absent)
+        BenchRunner.restore(before)
+        check(!FileManager.default.fileExists(atPath: absent.path) && (try? String(contentsOf: present, encoding: .utf8)) == "theirs\n",
+              "After a run that file is put back as it was, and one that was not there goes again")
         check((try? BenchSandbox.agentProfile(cell: BenchSandbox.Cell(folder: base.appendingPathComponent("a\"b")), port: 1, hidden: [], root: base)) == nil
               && (try? BenchSandbox.quoted("relative")) == nil && (try? BenchSandbox.pattern("/a.b")) == "/a\\.b",
               "A path that a profile cannot hold safely is refused")
 
         let engine = try StubServer(), outside = try StubServer()
         let fenced = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base)
-        check(fenced.ok && fenced.checks.count == 6 && fenced.problem.isEmpty,
-              "The self-test: inside the sandbox a run writes to its copy and reaches the engine, but not the home folder, another run's files or another port"
+        check(fenced.ok && fenced.checks.count == 11 && fenced.problem.isEmpty,
+              "The self-test: inside the sandbox a run writes to its copy and its own folders and reaches the engine, but not the home folder, "
+              + "/private/tmp, its git repository, another run's files, an app, an Apple event or another port"
               + (fenced.ok ? "" : ": " + fenced.problem + " " + String(describing: fenced.checks)))
         let holed = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", engine.port), root: base)
         check(!holed.ok && holed.problem == "The sandbox did not hold: could reach 127.0.0.1.",
@@ -538,8 +567,7 @@ extension Tests {
     // MARK: The coordinator
 
     static func benchCoordinator(_ root: URL, suite full: BenchSuite) async throws {
-        let base = root.appendingPathComponent("coordinated"), state = root.appendingPathComponent("stub-state")
-        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        let base = root.appendingPathComponent("coordinated")
         var suite = full
         suite.tasks = ["py-paginate", "js-ttl-cache", "sh-pipeline"].map { id in full.tasks.first { $0.id == id }! }
         let stub = root.appendingPathComponent("stub-launcher.sh")
@@ -548,8 +576,9 @@ extension Tests {
             tool=$1; shift
             task=$(basename "$(dirname "$(dirname "$PWD")")")
             case "$*" in *"Reply with OK."*) cat "$STUB_FIXTURES/$tool-ok.jsonl"; exit 0 ;; esac
-            if [ "$task" = sh-pipeline ] && [ "$tool" = opencode ] && [ ! -e "$STUB_STATE/down-once" ]; then
-                : > "$STUB_STATE/down-once"
+            # The engine says once that it is down: a run can keep nothing between two runs, so the engine counts.
+            if [ "$task" = sh-pipeline ] && [ "$tool" = opencode ] \
+               && [ "$(/usr/bin/curl -s "http://127.0.0.1:$STUB_PORT/down-once")" = down ]; then
                 echo "oMLX server is not running at http://127.0.0.1:1"
                 exit 1
             fi
@@ -560,6 +589,8 @@ extension Tests {
             esac
             """.write(to: stub, atomically: true, encoding: .utf8)
         let server = try StubServer(), outside = try StubServer()
+        server.queued.withLock { $0["GET /down-once"] = [(200, "down")] }
+        server.answers.withLock { $0["GET /down-once"] = (200, "up") }
         let asked = Mutex<[String]>([]), busy = Mutex(1)
         let engine = BenchEngine(
             name: "Stub", port: server.port,
@@ -572,7 +603,7 @@ extension Tests {
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
         runner.environment = env.merging(["STUB_FIXTURES": FileManager.default.currentDirectoryPath + "/Tests/BenchFixtures",
-                                          "STUB_SUITE": suite.folder.path, "STUB_STATE": state.path, "STUB_MODE": "run"]) { $1 }
+                                          "STUB_SUITE": suite.folder.path, "STUB_PORT": String(server.port), "STUB_MODE": "run"]) { $1 }
         let archive = BenchArchive(folder: base.appendingPathComponent("results"))
         let coordinator = BenchCoordinator(runner: runner, archive: archive)
         coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": nil]) }

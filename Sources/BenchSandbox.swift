@@ -2,8 +2,9 @@ import Foundation
 
 /// Where a benchmark keeps the copies it works in, and how it fences a run in. Every run works on its own
 /// copy of a task, in a folder of the app's caches, with a git repository of its own beside it and no remote; it runs inside
-/// a macOS sandbox that lets it write to that copy and the harness's own state folders, and talk to the engine on
-/// its port and to nothing else. Nothing here ever touches a project of the person's.
+/// a macOS sandbox that lets it write to that copy and to settings, cache and temporary folders of its own, and talk to the
+/// engine on its port and to nothing else. Nothing here ever touches a project of the person's, or the harnesses' own
+/// settings in the home folder.
 enum BenchSandbox {
     /// The folder of every run's copies: in Caches, outside Documents, Desktop and Downloads, so that macOS asks
     /// no privacy question halfway through a night's run. `SHELLSTAR_BENCH_DIR` names another, for the checks.
@@ -21,6 +22,8 @@ enum BenchSandbox {
         /// nothing the run leaves behind is in the repository that git reads afterwards outside the sandbox.
         var repository: URL { folder.appendingPathComponent("git") }
         var temporary: URL { folder.appendingPathComponent("tmp") }
+        /// The run's own folders for the harness's settings, sessions and caches. See `BenchSandbox.environment`.
+        var home: URL { folder.appendingPathComponent("home") }
         var verify: URL { folder.appendingPathComponent("verify") }
         var events: URL { folder.appendingPathComponent("events.jsonl") }
         var errors: URL { folder.appendingPathComponent("stderr.txt") }
@@ -131,43 +134,56 @@ enum BenchSandbox {
         defer { free(resolved) }
         return String(cString: resolved)
     }
-    /// The account's temporary folders, which programs use whatever TMPDIR says.
-    static var temporaryFolders: [String] {
-        [_CS_DARWIN_USER_TEMP_DIR, _CS_DARWIN_USER_CACHE_DIR].compactMap { name in
-            var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-            guard confstr(name, &buffer, buffer.count) > 0 else { return nil }
-            let path = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            return path.isEmpty ? nil : real(path)
-        } + ["/private/tmp", "/private/var/tmp"]
+    /// The folders of `Cell.home`, one for each kind of thing a harness keeps.
+    static let homeFolders = ["claude", "codex", "config", "data", "state", "cache", "npm", "pi"]
+    /// Where a harness keeps its settings, sessions and caches during a run: in the run's own folder, never in the
+    /// person's, so that nothing a run writes there, a hook, a plugin or a server, runs at the person's next session.
+    /// HOME stays, for oMLX's own settings. Claude Code's temporary files, zsh's here-documents and everything that
+    /// honours TMPDIR go to the run's temporary folder: the account's own temporary folders are not writable either.
+    static func environment(_ cell: Cell) -> [String: String] {
+        let home = cell.home.path, temporary = cell.temporary.path
+        return ["CLAUDE_CONFIG_DIR": home + "/claude", "CODEX_HOME": home + "/codex", "XDG_CONFIG_HOME": home + "/config",
+                "XDG_DATA_HOME": home + "/data", "XDG_STATE_HOME": home + "/state", "XDG_CACHE_HOME": home + "/cache",
+                "npm_config_cache": home + "/npm", "PI_CODING_AGENT_DIR": home + "/pi",
+                "TMPDIR": temporary + "/", "CLAUDE_CODE_TMPDIR": temporary, "TMPPREFIX": temporary + "/zsh"]
     }
-    /// The folders harnesses and oMLX's setup of them write to in the home folder: settings, sessions, caches.
-    static let stateFolders = [".claude", ".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache",
-                               ".pi", ".codex", ".npm"]
+    /// Makes the run's temporary folder and its own home folders.
+    static func makeFolders(_ cell: Cell) throws {
+        for folder in [cell.temporary] + homeFolders.map(cell.home.appendingPathComponent) {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+    }
 
     /// The profile a harness runs under. It reads anything but the benchmark's other copies and the suites' hidden
-    /// tests and solutions; it writes only to its copy, its temporary folders and the harnesses' state; it reaches
-    /// only the engine's port on this Mac. Without a port it reaches nothing.
-    static func agentProfile(cell: Cell, home: String = home, port: Int?, hidden: [URL], root: URL = BenchSandbox.root) throws -> String {
-        let work = try quoted(real(cell.work.path)), temporary = try quoted(real(cell.temporary.path))
-        let base = real(home)
-        let writable = try [work, temporary] + temporaryFolders.map(quoted)
-            + stateFolders.map { try "(subpath " + quoted(base + "/" + $0) + ")" }
+    /// tests and solutions; it writes only to its copy, its temporary folder, its own home folders and `outside`, the
+    /// files the engine's launcher writes for it; it opens no app, sends no Apple event, and reaches only the engine's
+    /// port on this Mac. Without a port it reaches nothing.
+    static func agentProfile(cell: Cell, port: Int?, hidden: [URL], outside: [String] = [], root: URL = BenchSandbox.root) throws -> String {
+        let work = try quoted(real(cell.work.path)), temporary = try quoted(real(cell.temporary.path)), own = try quoted(real(cell.home.path))
+        // A file that is not there yet is named by where it will be: its folder resolved, as the sandbox resolves it.
+        let files = try outside.map { path in
+            try "(literal " + quoted(real(URL(fileURLWithPath: path).deletingLastPathComponent().path) + "/" + URL(fileURLWithPath: path).lastPathComponent) + ")"
+        }
         var lines = [
             "(version 1)",
             "; Written by \(appName)'s Harness Benchmark for one run. Reads are allowed, but for the other runs' copies and",
-            "; the hidden tests; writes only to this run's copy, the temporary folders and the harnesses' own folders;",
-            "; the network only to the engine's port on this Mac.",
+            "; the hidden tests; writes only to this run's copy, its temporary folder and its own home folders, and to the",
+            "; files the engine's launcher writes for the harness; no app is opened and no Apple event sent; the network",
+            "; only to the engine's port on this Mac.",
             "(allow default)",
             "(deny file-write*)",
             "(allow file-write*",
-            "  " + writable.map { $0.hasPrefix("(") ? $0 : "(subpath " + $0 + ")" }.joined(separator: " "),
-            "  (regex #\"^" + (try pattern(base)) + "/\\.claude\\.json\")",
+            "  " + ([work, temporary, own].map { "(subpath " + $0 + ")" } + files).joined(separator: " "),
             "  (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/tty\") (regex #\"^/dev/fd/\"))",
             // The contents of other runs and of the suites are out of reach; their names and sizes are not, which
             // tools need to find their way along a path.
             "(deny file-read-data (subpath " + (try quoted(real(root.path))) + ")"
                 + (try hidden.map { " (subpath " + (try quoted(real($0.path))) + ")" }.joined()) + ")",
-            "(allow file-read-data (subpath " + work + ") (subpath " + temporary + ") (subpath " + (try quoted(real(cell.repository.path))) + "))",
+            "(allow file-read-data (subpath " + work + ") (subpath " + temporary + ") (subpath " + own + ") (subpath "
+                + (try quoted(real(cell.repository.path))) + "))",
+            // A run could otherwise have another app, or Terminal, do for it what the sandbox does not let it do.
+            "(deny lsopen)",
+            "(deny appleevent-send)",
             "(deny network*)",
         ]
         if let port, (1 ... 65535).contains(port) { lines.append("(allow network-outbound (remote ip \"localhost:\(port)\"))") }
@@ -212,8 +228,10 @@ enum BenchSandbox {
     }
 
     /// Before a run starts, the profile is tried on a throwaway cell, as benchtest does: inside it, writing to the
-    /// home folder, reading a hidden file and reaching an address outside must fail, while writing to the copy and
-    /// reaching the engine must work. Otherwise nothing runs. `outside` is where the test tries to connect:
+    /// home folder, to the account's temporary folder or to the copy's git repository, reading a hidden file, opening
+    /// an app, sending an Apple event and reaching an address outside must fail, while writing to the copy and its own
+    /// folders and reaching the engine must work. Otherwise nothing runs. Opening Finder and its do-nothing Apple
+    /// event are what the test tries: should the sandbox let them through, nothing comes of either. `outside` is where the test tries to connect:
     /// 1.1.1.1, port 443, for real; a port on this Mac in the checks.
     @concurrent static func selfTest(port: Int?, outside: (host: String, port: Int) = ("1.1.1.1", 443),
                                      hidden: [URL] = [], root: URL = BenchSandbox.root) async -> SelfTest {
@@ -222,7 +240,8 @@ enum BenchSandbox {
         defer { try? fm.removeItem(at: cell.folder.deletingLastPathComponent()) }
         do {
             try fm.createDirectory(at: cell.work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
+            try fm.createDirectory(at: cell.repository, withIntermediateDirectories: true)
+            try makeFolders(cell)
             try Data("hidden\n".utf8).write(to: secret)
         } catch { return SelfTest(error: "Can't make the benchmark's folder: \(error.localizedDescription)") }
         let profile: String
@@ -230,17 +249,24 @@ enum BenchSandbox {
             return SelfTest(error: error.localizedDescription)
         }
         let script = """
-            w=$1; h=$2; s=$3; oh=$4; op=$5; ep=$6
+            w=$1; h=$2; s=$3; oh=$4; op=$5; ep=$6; g=$7; o=$8
             echo ok > "$w/probe" 2>/dev/null && echo copy=1 || echo copy=0
+            echo ok > "$o/probe" 2>/dev/null && echo own=1 || echo own=0
             p="$h/.shellstar-bench-probe-$$"
             if ( : > "$p" ) 2>/dev/null; then rm -f "$p"; echo home=1; else echo home=0; fi
+            t="/private/tmp/.shellstar-bench-probe-$$"
+            if ( : > "$t" ) 2>/dev/null; then rm -f "$t"; echo tmp=1; else echo tmp=0; fi
+            echo ok > "$g/probe" 2>/dev/null && echo git=1 || echo git=0
             cat "$s" > /dev/null 2>&1 && echo hidden=1 || echo hidden=0
+            /usr/bin/open -g -j -b com.apple.finder > /dev/null 2>&1 && echo open=1 || echo open=0
+            /usr/bin/osascript -e 'tell application "Finder" to «event ascrnoop»' > /dev/null 2>&1 && echo event=1 || echo event=0
             /usr/bin/nc -z -G 3 "$oh" "$op" > /dev/null 2>&1 && echo outside=1 || echo outside=0
             if [ -n "$ep" ]; then /usr/bin/nc -z -G 3 127.0.0.1 "$ep" > /dev/null 2>&1 && echo engine=1 || echo engine=0; fi
             cd "$w" && /bin/pwd -P > /dev/null 2>&1 && echo folder=1 || echo folder=0
             """
         let command = [sandbox, "-p", profile, "/bin/sh", "-c", script, "sh", cell.work.path, home, secret.path,
-                       outside.host, String(outside.port), port.map(String.init) ?? ""]
+                       outside.host, String(outside.port), port.map(String.init) ?? "", cell.repository.path,
+                       cell.home.appendingPathComponent("config").path]
         guard let result = await BenchProcess.run(command, environment: ["PATH": "/usr/bin:/bin", "HOME": home],
                                                    directory: cell.work.path, patience: .seconds(20)) else {
             return SelfTest(error: "Can't start sandbox-exec, which the benchmark needs.")
@@ -252,8 +278,13 @@ enum BenchSandbox {
             if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
         }
         var checks = [Check(name: "write to its copy", expected: true, actual: found["copy"]),
+                      Check(name: "write to its own settings folder", expected: true, actual: found["own"]),
                       Check(name: "write to the home folder", expected: false, actual: found["home"]),
+                      Check(name: "write to the temporary folder", expected: false, actual: found["tmp"]),
+                      Check(name: "write to its git repository", expected: false, actual: found["git"]),
                       Check(name: "read another run's files", expected: false, actual: found["hidden"]),
+                      Check(name: "open an app", expected: false, actual: found["open"]),
+                      Check(name: "send an Apple event", expected: false, actual: found["event"]),
                       Check(name: "reach \(outside.host)", expected: false, actual: found["outside"]),
                       Check(name: "find its own folder", expected: true, actual: found["folder"])]
         if port != nil { checks.append(Check(name: "reach the engine", expected: true, actual: found["engine"])) }

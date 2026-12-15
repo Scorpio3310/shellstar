@@ -351,9 +351,15 @@ struct BenchRunner: Sendable {
     @concurrent func execute(harness: BenchHarness, model: String, window: Int?, folders: BenchSandbox.Cell, prompt: String,
                              turns: Int, limit: Duration, stop: @escaping @Sendable () -> Bool,
                              live: @escaping @Sendable (BenchLive) -> Void) async throws -> Execution {
-        try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden, root: root)
-            .write(to: folders.profile, atomically: true, encoding: .utf8)
         guard let launch = engine.launch(harness.id, model) else { throw Problem("\(engine.name) can't start \(harness.name).") }
+        let outside = engine.outside(harness.id)
+        // What the engine's launcher writes outside the run is put back as it was once the run is over.
+        let kept = BenchRunner.keep(outside.files)
+        defer { BenchRunner.restore(kept) }
+        try BenchSandbox.makeFolders(folders)
+        try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden, outside: outside.files, root: root)
+            .write(to: folders.profile, atomically: true, encoding: .utf8)
+        engine.prepare(harness.id)
         let words = harness.arguments(prompt: prompt, model: engine.reference(harness.id, model), turns: turns)
         let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + launch + words)
         var values = environment.filter { key, _ in
@@ -361,8 +367,9 @@ struct BenchRunner: Sendable {
         }
         values["TERM"] = "dumb"
         values["NO_COLOR"] = "1"
-        values["TMPDIR"] = folders.temporary.path + "/"
         if (values["LANG"] ?? "").isEmpty && (values["LC_ALL"] ?? "").isEmpty { values["LANG"] = "en_US.UTF-8" }
+        values.merge(BenchSandbox.environment(folders)) { $1 }
+        values.merge(outside.environment) { $1 }
         values.merge(harness.environment(window: window)) { $1 }
 
         // The engine's count before, from the start of this hour, so that a run that crosses into the next is whole.
@@ -409,6 +416,26 @@ struct BenchRunner: Sendable {
             result.server = after - before
         }
         return result
+    }
+
+    /// The files as they are before a run: their bytes, or nil for one that is not there. Their folder is made, since
+    /// the run may not make it.
+    static func keep(_ files: [String]) -> [(path: String, data: Data?)] {
+        files.map { path in
+            try? fm.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true)
+            return (path, fm.fileExists(atPath: path) ? try? Data(contentsOf: URL(fileURLWithPath: path)) : nil)
+        }
+    }
+    /// Puts each file back as `keep` found it: a file that was not there goes again.
+    static func restore(_ kept: [(path: String, data: Data?)]) {
+        for (path, data) in kept {
+            let url = URL(fileURLWithPath: path)
+            if let data {
+                if (try? Data(contentsOf: url)) != data { try? data.write(to: url, options: .atomic) }
+            } else {
+                try? fm.removeItem(at: url)
+            }
+        }
     }
 
     @concurrent func run(_ cell: Cell, stop: @escaping @Sendable () -> Bool = { false },

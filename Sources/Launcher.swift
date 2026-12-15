@@ -268,6 +268,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             // Start oMLX or Ollama on the notice that it stopped responding. The window stays where it is.
             notifier.act = { [weak state] action in state?.startServer(action.engine) }
             notifier.openUpdate = { [weak self] in self?.updateNotificationClicked() }
+            state.askNotifications = { [weak state] in
+                Task { let leave = await notifier.request(); state?.notificationLeave = leave }
+            }
+            state.openNotificationSettings = {
+                let id = Bundle.main.bundleIdentifier ?? ""
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=" + id) {
+                    NSWorkspace.shared.open(url)
+                }
+            }
         }
         let updates = state.updates
         updates.show = { [weak self] in self?.showUpdate(quietly: false) }
@@ -315,6 +324,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func applicationDidBecomeActive(_ notification: Notification) {
         renew()
+        // Leave to notify may have been given or taken in System Settings meanwhile: the welcome screen says it as it is.
+        if let notifier { Task { [state] in state.notificationLeave = await notifier.leave() } }
         // Coming forward for the click on the update notification, the app leaves that window in front.
         if updateJustClicked, let updateWindow, updateWindow.isVisible { front(updateWindow, false) }
     }

@@ -11,7 +11,7 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 - Starts Claude Code, or one of the other harnesses oMLX can set up: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe or Copilot CLI. Each folder remembers its own.
 - Says when a newer version of the harness is out, and runs the harness's own update for you. A harness that oMLX starts does not update itself.
 - Shows the context window Claude Code will get, the memory the model needs, and how fast it is answering, live while a reply is written.
-- On a first start, lists what a chat needs (oMLX, a harness, a model) and offers the next step for whatever is missing.
+- On a first start, lists what a chat needs (an engine, a harness, a model) and offers the next step for whatever is missing, and shows the notifications and the update check with their switches before either is first used.
 - Loads a model ahead of time and unloads it when you need the memory back.
 - Starts a new chat, continues the last one, or resumes any earlier chat in that folder.
 - Brings back the chats that were open when you quit, each one click away from going on.
@@ -100,15 +100,21 @@ The single-letter keys work while neither a text field nor a chat has the keyboa
 
 ### The first start
 
-While the project list is empty, the window shows what a chat needs and where each of the three stands:
+While the project list is empty, the window shows what a chat needs and where each stands:
 
-- **oMLX**: running, starting, not running (with **Start oMLX**) or not installed (with a link to it).
-- **Harness**: which ones oMLX finds. When none is installed, **How to Install** shows the command for the one you choose. The launcher installs nothing itself.
-- **Models**: how many oMLX has that the harness can use, and how many are loaded.
+- **Engine**: the engine new projects run on. It shows up once there is a choice (Ollama installed or answering, or a custom endpoint set) and while the engine does not answer.
+- **oMLX**, or the engine chosen: running, starting, not running (with **Start oMLX**) or not installed (with a link to it).
+- **Harness**: which ones the engine can start. When none is installed, **How to Install** shows the command for the one you choose. The launcher installs nothing itself.
+- **Models**: how many the engine has that the harness can use, and how many are loaded.
 
-A fourth line shows up only when it is needed: when the default harness is Claude Code and Claude Code's own settings send its requests elsewhere than oMLX (see [Claude Code's settings](#claude-codes-settings)).
+Another line shows up only when it is needed: when the default harness is Claude Code and Claude Code's own settings send its requests elsewhere than the engine (see [Claude Code's settings](#claude-codes-settings)). With two harnesses or more and a model, **Compare Harnesses…** under the list opens the Harness Benchmark.
 
-**Default Harness** there, and later in **Settings › Harnesses**, is the harness a new project starts with. Then choose a folder: **Open Folder…**, or drop one on the window.
+Below, two things the app does while you work, each with its switch, before either is first used:
+
+- **Notifications**: whether a chat that waits for you, finishes or stops can say so while you are elsewhere. **Allow…** lets macOS ask now rather than at the first chat; where notifications for Shellstar are off in System Settings, **Open System Settings…** goes there.
+- **Check for Updates Automatically**: the same switch as in **Settings › About**. On a first start the daily question to GitHub waits until the first project is opened, so that this choice comes first.
+
+**Harness** there, and later in **Settings › Harnesses**, is the harness a new project starts with. Each project keeps its own engine, harness and model. Then choose a folder: **Open Folder…**, or drop one on the window.
 
 ### Chats in the window
 

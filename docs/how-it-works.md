@@ -753,7 +753,7 @@ Neither program says which of its processes has which conversation, and a chat c
 
 The app has an updater of its own, in `Sources/SoftwareUpdate.swift`, `UpdateInstall.swift` and `UpdateWindow.swift`. Nothing of it runs in the Terminal menu, in the app's command-line modes or in the checks.
 
-**The check.** Five seconds after the start, and then every hour with some leeway for macOS, the app looks whether a day has passed since GitHub last answered, and if so, and **Settings › About › Check for Updates Automatically** is on, it asks:
+**The check.** Five seconds after the start, and then every hour with some leeway for macOS, the app looks whether a day has passed since GitHub last answered, and if so, and **Settings › About › Check for Updates Automatically** is on, and the project list is not empty (on a first start the welcome screen shows that switch first, and the first project opened lets the check go ahead at once), it asks:
 
 ```
 GET https://api.github.com/repos/Scorpio3310/shellstar/releases?per_page=20

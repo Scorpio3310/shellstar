@@ -242,6 +242,11 @@ final class SoftwareUpdate {
     var place = UpdatePlace.unknown
     /// Whether GitHub is asked once a day. `PickerState` saves it.
     var automatic = true
+    /// On a first start, until the first project is opened: the daily look waits, so that the welcome screen, which
+    /// shows the choice, comes before any question to GitHub. `PickerState` sets it.
+    var held = false {
+        didSet { if oldValue, !held, loop != nil { Task { await tick() } } }
+    }
     /// When GitHub last answered.
     var checked: Date?
     /// The version the person chose to skip.
@@ -325,7 +330,7 @@ final class SoftwareUpdate {
     }
     /// One look at the clock: asks GitHub when a check is due and nothing is being installed.
     func tick() async {
-        guard UpdateSchedule.due(checked: checked, now: clock(), automatic: automatic), phase != .checking,
+        guard !held, UpdateSchedule.due(checked: checked, now: clock(), automatic: automatic), phase != .checking,
               !progress.busy, progress != .ready else { return }
         await check(manual: false)
     }

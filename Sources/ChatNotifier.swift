@@ -38,6 +38,21 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
         asked = true
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
+    /// Asks now, for the welcome screen's Allow…, and says what macOS has answered. macOS shows its question only
+    /// once; after that this changes nothing.
+    func request() async -> PickerState.NotificationLeave {
+        asked = true
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        return await leave()
+    }
+    /// What macOS lets the app do, for the welcome screen's row.
+    func leave() async -> PickerState.NotificationLeave {
+        switch await center.notificationSettings().authorizationStatus {
+        case .notDetermined: .notAsked
+        case .denied: .denied
+        default: .allowed
+        }
+    }
     /// A request with the same name takes the place of the one before it, so a chat has one notification.
     func post(_ notice: ChatNotice) {
         let content = UNMutableNotificationContent()

@@ -95,6 +95,27 @@ struct Requirement: Identifiable, Equatable {
     }
 }
 
+/// What the welcome screen says about notifications: the app's own switch and macOS's leave together. Nil where
+/// the app cannot tell, as in the checks.
+struct NotificationStatus: Equatable {
+    enum Remedy: Equatable { case none, allow, systemSettings, turnOn }
+    /// What there is, in a word or two. Empty where the button says it all.
+    let text: String
+    let on: Bool
+    let remedy: Remedy
+
+    static func of(_ leave: PickerState.NotificationLeave, appOn: Bool) -> NotificationStatus? {
+        switch (leave, appOn) {
+        case (.unknown, _): nil
+        // Turned off in Settings › Chats: the person's own choice, which one click undoes.
+        case (_, false): NotificationStatus(text: "Off", on: false, remedy: .turnOn)
+        case (.allowed, true): NotificationStatus(text: "On", on: true, remedy: .none)
+        case (.notAsked, true): NotificationStatus(text: "", on: false, remedy: .allow)
+        case (.denied, true): NotificationStatus(text: "Off in System Settings", on: false, remedy: .systemSettings)
+        }
+    }
+}
+
 /// The detail area while no project is chosen. On a first start it says what a chat needs and what
 /// of it is there, so that whatever is missing is seen before a chat fails to start.
 struct GetStarted: View {
@@ -121,9 +142,28 @@ struct GetStarted: View {
                 identity
             } footer: {
                 VStack(spacing: 8) {
-                    Text("Each project keeps its own harness and model. You can change both at any time.")
+                    Text(state.choosesEngines ? "Each project keeps its own engine, harness and model. You can change them at any time."
+                         : "Each project keeps its own harness and model. You can change both at any time.")
                         .frame(maxWidth: .infinity, alignment: .center)
+                    if compares {
+                        HStack(spacing: 4) {
+                            Text("Not sure which harness suits your model?")
+                            Button("Compare Harnesses…") { state.openBenchmark() }
+                                .buttonStyle(.link)
+                                .help("Opens the Harness Benchmark, which gives each harness the same tasks on your model")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                    }
                     Feedback(state: state)
+                }
+            }
+            // On a first start, what the app does while you work, each with its choice: before the first chat asks.
+            if state.projects.isEmpty {
+                Section {
+                    if let status = NotificationStatus.of(state.notificationLeave, appOn: state.notifications) {
+                        notificationsRow(status)
+                    }
+                    updatesRow
                 }
             }
         }
@@ -182,6 +222,61 @@ struct GetStarted: View {
             Label(item.title, systemImage: item.symbol)
         }
         .accessibilityValue(item.text + (item.met ? "" : ", needs attention"))
+    }
+
+    /// Two harnesses or more and a model to give them: the benchmark can say which does best on it.
+    private var compares: Bool {
+        state.harnesses.filter(\.usable).count > 1 && state.requirements.contains { $0.kind == .models && $0.met }
+    }
+
+    /// A row with a line under its title, as in Settings.
+    private func titled(_ title: String, _ detail: String, _ symbol: String) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        } icon: {
+            Image(systemName: symbol)
+        }
+    }
+
+    /// Whether a chat that waits, finishes or stops can say so while you are elsewhere, and how to let it.
+    private func notificationsRow(_ status: NotificationStatus) -> some View {
+        LabeledContent {
+            HStack(spacing: 8) {
+                if status.on {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
+                }
+                if !status.text.isEmpty { Text(status.text) }
+                switch status.remedy {
+                case .none: EmptyView()
+                case .allow:
+                    Button("Allow…") { state.askNotifications() }
+                        .help("macOS asks whether \(appName) may show notifications")
+                case .systemSettings:
+                    Button("Open System Settings…") { state.openNotificationSettings() }
+                        .help("Notifications for \(appName) are off in System Settings › Notifications")
+                case .turnOn:
+                    Button("Turn On") { state.setNotifications(true) }
+                        .help("Turns on Settings › Chats › Notify When a Chat Is Waiting")
+                }
+            }
+        } label: {
+            titled("Notifications", "When a chat waits for you, finishes or stops while you are elsewhere.", "bell")
+        }
+        .accessibilityValue(status.on ? "On" : status.remedy == .allow ? "Not allowed yet" : status.text)
+    }
+
+    /// The app's own updates: the same switch as in Settings › About, shown before GitHub is first asked.
+    private var updatesRow: some View {
+        LabeledContent {
+            Toggle("Check for Updates Automatically", isOn: Binding(get: { state.updates.automatic }, set: state.setAutomaticUpdates))
+                .labelsHidden().toggleStyle(.switch)
+        } label: {
+            titled("Check for Updates Automatically", "Once a day, asks GitHub if a newer \(appName) is out.", "arrow.down.circle")
+        }
+        .help("Once a day, asks GitHub whether a newer version of \(appName) has been released. The request names the repository and \(appName)'s version, and nothing else. Nothing is installed until you choose Install and Relaunch.")
     }
 
     /// The engine new projects run on. The checks below are that engine's.

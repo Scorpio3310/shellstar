@@ -209,7 +209,10 @@ final class PickerState {
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
         terminals.turnEnd = services.turnEnd
     }
-    var projects: [Project] = []
+    var projects: [Project] = [] {
+        // A first start asks GitHub nothing before the welcome screen, which shows that choice, has been left.
+        didSet { if projects.isEmpty != updates.held { updates.held = projects.isEmpty } }
+    }
     var saved: [String:String] = [:]
     var catalog = Catalog(state: .checking)
     /// The harness per folder, as saved. A project without one uses the config's.
@@ -245,6 +248,14 @@ final class PickerState {
     private(set) var chatPlace = ChatPlace.window
     /// Whether a chat that waits for an answer shows a macOS notification.
     private(set) var notifications = true
+    /// What macOS lets the app do with notifications, as the app last read it. Unknown where there are none to
+    /// give, as in the checks.
+    enum NotificationLeave: Equatable { case unknown, notAsked, allowed, denied }
+    var notificationLeave = NotificationLeave.unknown
+    /// Asks macOS for leave to notify, as the first chat would. The app sets it.
+    var askNotifications: () -> Void = {}
+    /// Opens System Settings at the app's notifications, where leave that was refused is given. The app sets it.
+    var openNotificationSettings: () -> Void = {}
     /// Whether a running chat shows a line of facts under its terminal.
     private(set) var statusBar = true
     /// Which facts that line shows, in its order.

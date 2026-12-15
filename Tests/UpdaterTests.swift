@@ -305,6 +305,11 @@ extension Tests {
         }
 
         updates.reload()
+        updates.held = true
+        await updates.tick()
+        check(asked.get() == 0 && updates.checked == nil && updates.phase == .idle,
+              "On a first start the daily look waits: GitHub is asked nothing before the first project is opened")
+        updates.held = false
         await updates.tick()
         await updates.settled()
         check(asked.get() == 1 && told.get() == ["1.0.0"] && updates.phase == .current && updates.checked == clock

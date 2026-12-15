@@ -563,17 +563,21 @@ struct Tests {
                 Task { await state.survey() }
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
             }
+            let keptLeave = state.notificationLeave
             state.projects = []
             state.path = ""
+            state.notificationLeave = .notAsked
             list(Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"))
-            check(state.selected == nil && state.requirements.allSatisfy(\.met) && state.requirements[1].text == "Claude Code and 2 more",
-                  "A first start with all a chat needs · " + suffix)
+            check(state.selected == nil && state.requirements.allSatisfy(\.met) && state.requirements[1].text == "Claude Code and 2 more"
+                  && state.updates.held,
+                  "A first start with all a chat needs, which asks GitHub nothing before the first project · " + suffix)
             try render(PickerView(state: state), "Welcome-" + suffix, LauncherLayout.standard, appearance)
             // The person's own settings send every Claude Code chat elsewhere: Get Started says so among its checks.
             let ownSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user, keys: ["ANTHROPIC_BASE_URL"], local: false)
             overrides.set([ownSettings])
             state.readClaudeSettings()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+            state.notificationLeave = .allowed
             check(state.requirements.map(\.kind) == [.server, .harness, .models, .settings] && !state.requirements[3].met,
                   "A first start whose Claude Code settings send chats elsewhere · " + suffix)
             try render(PickerView(state: state), "Welcome-" + suffix + "-ClaudeSettings", LauncherLayout.standard, appearance)
@@ -581,6 +585,7 @@ struct Tests {
             state.readClaudeSettings()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
             state.catalog = Catalog(state: .offline)
+            state.notificationLeave = .denied
             list(Harness.known.map { item -> Harness in var item = item; item.installed = false; return item })
             check(state.requirements.map(\.remedy) == [.start, .install, .none] && !state.requirements.contains(where: \.met),
                   "A first start with oMLX stopped and no harness · " + suffix)
@@ -588,6 +593,8 @@ struct Tests {
             list(nil)
             (state.projects, state.catalog) = (kept.0, kept.2)
             state.path = kept.1
+            state.notificationLeave = keptLeave
+            check(state.updates.held == state.projects.isEmpty, "With a project again, the daily look is no longer held · " + suffix)
         }
         try renderMenuBar()
         try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures")))
@@ -2776,6 +2783,12 @@ struct Tests {
               && needs(Catalog(state: .auth), nil)[0] == "Check the oMLX API key|false|none"
               && needs(Catalog(state: .empty), nil) == ["Running|true|none", "Claude Code|true|none", "None yet|false|none"],
               "What oMLX is doing is said in the window's own words, and a server without models needs one")
+        check(NotificationStatus.of(.unknown, appOn: true) == nil
+              && NotificationStatus.of(.notAsked, appOn: true) == NotificationStatus(text: "", on: false, remedy: .allow)
+              && NotificationStatus.of(.allowed, appOn: true) == NotificationStatus(text: "On", on: true, remedy: .none)
+              && NotificationStatus.of(.denied, appOn: true) == NotificationStatus(text: "Off in System Settings", on: false, remedy: .systemSettings)
+              && NotificationStatus.of(.allowed, appOn: false)?.remedy == .turnOn && NotificationStatus.of(.denied, appOn: false)?.remedy == .turnOn,
+              "A first start says whether chats can notify: Allow… before macOS has asked, System Settings where leave was refused, Turn On where the app's own switch is off")
         check(needs(result, some, standard: "vibe")[1] == "Mistral Vibe is not installed|false|install"
               && needs(result, Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (not installed)"))[1] == "Claude Code|true|none",
               "The harness that new projects start with has to be one of those installed")

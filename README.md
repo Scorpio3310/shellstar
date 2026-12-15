@@ -116,12 +116,7 @@ A chat can have a browser beside its terminal (⌥⌘B). The agent opens your de
 
 ### Software Update
 
-Once a day the app asks GitHub whether a newer release is out, and says so. **Install and Relaunch** checks that the disk image and the app in it are signed by the same team as yours and notarized by Apple, puts the new app in place of yours, and opens it again with the chats that were open listed as before. **Settings › About › Check for Updates Automatically** turns the daily question off.
-
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/update-dark.png">
-  <img src="docs/images/update-light.png" alt="The Software Update window over the main window: a newer Shellstar with its release notes, and Skip This Version, Later and Install and Relaunch" width="840">
-</picture></p>
+Once a day the app asks GitHub for a newer release and installs it when you say so, after checking that it is signed by the same team and notarized by Apple; **Settings › About** turns the check off or chooses Stable or Beta versions.
 
 The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, launch options, Claude Code's settings, what each engine tells the window, and every pane of Settings.
 

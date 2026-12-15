@@ -950,7 +950,7 @@ They come from the demo, with `SHELLSTAR_DEMO_TIDY=1`, which makes its pretend c
 ```bash
 swift -O docs/images/frame.swift capture-light.png docs/images/chat-light.png
 swift -O docs/images/frame.swift capture-dark.png docs/images/chat-dark.png --dark
-swift -O docs/images/frame.swift main.png docs/images/update-light.png --over dialog.png@780,396
+swift -O docs/images/frame.swift main.png docs/images/dialog-light.png --over dialog.png@780,396
 ```
 
 `--over` lays a second window's capture on the first, its top left corner that many pixels from the first window's, and `--focus` and `--room` choose the part of the window that the picture is about and the room around it; the top of the script says more. A window is never drawn larger than it was captured, and the picture is written without losing anything. The README shows the light or the dark picture as the reader's system is. The raw captures are not kept in the repository.

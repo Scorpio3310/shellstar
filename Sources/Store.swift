@@ -112,6 +112,8 @@ struct Store {
     /// What the app's own update check keeps between starts: when GitHub last answered, and the version
     /// the person chose to skip. A record of what happened, not a choice, so the window does not watch it.
     static let appUpdate = "app-update.json"
+    /// How long the Harness Benchmark keeps its run folders. See `benchmarkKeeping`.
+    static let benchmarkKeep = "benchmark-keep"
     /// Said once when the models file cannot be read: by the window, and by `--snapshot` for the Terminal menu.
     static let unreadable = "Could not read the saved models. Choose a model again. The old file will be kept."
     let dir: URL
@@ -149,7 +151,7 @@ struct Store {
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
           "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats",
-          Store.appUpdates, Store.engine, Store.engines, EndpointSettings.file] + EngineKind.allCases.map(Store.models)).map {
+          Store.appUpdates, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -286,10 +288,10 @@ struct Store {
     }
     /// How long the Harness Benchmark keeps each run's copy of its task. A week, unless the file says otherwise.
     var benchmarkKeeping: BenchSandbox.Keeping {
-        BenchSandbox.Keeping(rawValue: ((try? read("benchmark-keep")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .week
+        BenchSandbox.Keeping(rawValue: ((try? read(Store.benchmarkKeep)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .week
     }
     func setBenchmarkKeeping(_ keeping: BenchSandbox.Keeping) throws {
-        try locked { try write(keeping.rawValue + "\n", "benchmark-keep") }
+        try locked { try write(keeping.rawValue + "\n", Store.benchmarkKeep) }
     }
     /// The newest version of each harness as the registry last said, and when it was asked.
     func newestVersions() -> [String: (version: String, asked: Int)] {

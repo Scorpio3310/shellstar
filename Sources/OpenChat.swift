@@ -306,6 +306,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         hookStarted = 0
         speaks = false
         hookCall = nil
+        // A word about the last run's turn that is still on its way is not this run's.
+        reports &+= 1
         phase = .starting
         view = OpenChat.makeView(font: font)
         adopt(view, theme: theme)

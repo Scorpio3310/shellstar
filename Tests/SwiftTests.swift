@@ -253,6 +253,8 @@ struct Tests {
         setenv("GIT_AUTHOR_NAME", "Leftover", 1)
         // Should a check ever fall through to the app's own update check, it asks a port nothing listens on, not GitHub.
         setenv("SHELLSTAR_UPDATE_FEED", "http://127.0.0.1:1/releases", 1)
+        // The benchmark's run folders: a benchmark window of the checks measures and deletes its own, never this Mac's.
+        setenv("SHELLSTAR_BENCH_DIR", temp.appendingPathComponent("bench-runs").path, 1)
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))
@@ -4530,11 +4532,15 @@ extension Tests {
               "The resumed chat runs the script again with `continue`")
         chat.view.send(txt: "\n")
         check(await until { chat.phase == .ended(0) } && chat.outcome == "Chat ended", "A chat that ends with status 0 just says that it ended")
+        let lastRun = chat.reports
         picker.restart(chat)
         await picker.settled()
         check(holds == [true, false, true, false, true] && chat.wakeful, "New Chat under it does the same")
         again.show(chat, view: chat.view, theme: terminals.theme)
         check(await until { screen(chat).contains("AGAIN:new") } && chat.mode == .new && terminals.chats.count == 1, "New Chat under an ended chat takes its place too")
+        chat.conclude(ChatCall.turn(failed: true, reason: "late"), after: lastRun)
+        check(chat.reports != lastRun && chat.trouble == nil && chat.call == nil,
+              "How the last run's turn ended, read a moment late, is not said of the new run")
 
         // MARK: Closing
 

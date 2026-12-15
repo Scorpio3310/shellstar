@@ -385,6 +385,9 @@ final class PickerState {
     private(set) var unloadRequest: UnloadRequest?
     /// Unload Other Models, until the person has said yes or no.
     private(set) var unloadOthersRequest: UnloadOthers?
+    /// The engines the two questions were asked about. An answer that comes once the window shows another does nothing.
+    @ObservationIgnored private var unloadAsked = ""
+    @ObservationIgnored private var othersAsked = ""
     /// The chat that the model sheet's launch takes the place of: Resume with Another Model under a chat that stopped.
     private var requestedReplacing: OpenChat.ID?
     /// Keeps an eye on the chats' engines and on memory while chats run. See `ChatWatch`.
@@ -1602,8 +1605,8 @@ final class PickerState {
         if verdict != benchmarkVerdict { benchmarkVerdict = verdict }
     }
     /// Reads the benchmark's history, for the verdict in Settings.
-    func readBenchmark(archive: BenchArchive = BenchArchive()) {
-        noteBenchmark(archive.all())
+    func readBenchmark(archive: BenchArchive? = nil) {
+        noteBenchmark((archive ?? BenchArchive(store)).all())
     }
     /// Measures the run folders, for the benchmark's window, away from the main thread.
     func measureBenchmark(root: URL = BenchSandbox.root) {
@@ -1982,11 +1985,12 @@ final class PickerState {
             let active = await activity(engine)
             // oMLX can take seconds to say, and the window is not held meanwhile.
             if loadingAny { hold(id, loadFirst) }
-            else if active == 0 { await carryOut(.unload, id) }
+            else if active == 0 { await carryOut(.unload, id, on: engine) }
             // One question at a time. A second unload that needs one is dropped, not left hanging.
             else if unloadRequest != nil { transitions[id] = nil }
             else if touched == asked {
                 let loaded = catalog.models.filter(\.loaded).count + catalog.unlisted
+                unloadAsked = engine.identity
                 unloadRequest = UnloadRequest(id: id, active: active, shared: loaded > 1, engine: engine.name,
                                               tells: engine.capabilities.contains(.busy), chats: using)
             } else {
@@ -2000,8 +2004,9 @@ final class PickerState {
     func confirmUnload(_ answered: UnloadRequest? = nil) {
         guard let request = answered ?? unloadRequest else { return }
         unloadRequest = nil
-        // An answer that comes twice, or after the model was given other work, starts nothing.
-        guard [nil, .checking].contains(transitions[request.id]) else { return }
+        // An answer that comes twice, or after the model was given other work, starts nothing. Nor does one that
+        // comes after the window went over to another engine: its models are not the ones asked about.
+        guard [nil, .checking].contains(transitions[request.id]), unloadAsked == engine.identity else { return }
         if loadingAny { hold(request.id, loadFirst) } else { start(.unload, request.id) }
     }
     func cancelUnload() {
@@ -2012,13 +2017,18 @@ final class PickerState {
     private func start(_ change: Catalog.Change, _ id: String) {
         // Set now, so that a second click before the task runs finds the model taken.
         transitions[id] = change == .load ? .loading : .unloading
-        changes[id] = Task { await carryOut(change, id) }
+        let engine = engine
+        changes[id] = Task { await carryOut(change, id, on: engine) }
     }
     /// A load can take minutes, so it does not queue with the saves and launches.
-    private func carryOut(_ change: Catalog.Change, _ id: String) async {
+    /// Asks `engine`, the one the change was chosen on: the window may go over to another while it waits.
+    private func carryOut(_ change: Catalog.Change, _ id: String, on engine: any Engine) async {
+        guard engine.identity == self.engine.identity else { return }
         transitions[id] = change == .load ? .loading : .unloading
         if change == .load { loadStarts[id] = Date() }
         let outcome = await (change == .load ? services.load : services.unload)(engine, id)
+        // The window shows another engine now: its list, its notice and its buttons are not this change's.
+        guard engine.identity == self.engine.identity else { return }
         switch outcome {
         case .done: catalog.mark(id, loaded: change == .load)
         case .failed(let message): notice = message
@@ -2130,6 +2140,7 @@ final class PickerState {
         let models = others(of: chat)
         guard catalog.state == .ready, !models.isEmpty, terminals.chats.contains(where: { $0 === chat }) else { return }
         let elsewhere = Set(terminals.chats.filter { $0 !== chat && !$0.over }.flatMap(own))
+        othersAsked = engine.identity
         unloadOthersRequest = UnloadOthers(chat: chat.id, models: models,
                                            kept: own(chat).filter { catalog.model($0)?.loaded == true },
                                            shared: models.filter(elsewhere.contains), engine: engine.name)
@@ -2138,13 +2149,15 @@ final class PickerState {
     func confirmUnloadOthers(_ answered: UnloadOthers? = nil) {
         guard let request = answered ?? unloadOthersRequest else { return }
         unloadOthersRequest = nil
-        // A model that has gone since, or that has other work now, is left alone.
+        // A model that has gone since, or that has other work now, is left alone. So is every one, once the window
+        // has gone over to another engine.
         let models = request.models.filter { transitions[$0] == nil && catalog.model($0)?.loaded == true }
-        guard !models.isEmpty else { return }
+        guard !models.isEmpty, othersAsked == engine.identity else { return }
         if loadingAny { notice = loadFirst; return }
         // oMLX takes one change at a time. All are marked at once, so that their buttons wait meanwhile.
         for id in models { transitions[id] = .unloading }
-        let task = Task { for id in models { await carryOut(.unload, id) } }
+        let engine = engine
+        let task = Task { for id in models { await carryOut(.unload, id, on: engine) } }
         for id in models { changes[id] = task }
     }
     func cancelUnloadOthers() { unloadOthersRequest = nil }

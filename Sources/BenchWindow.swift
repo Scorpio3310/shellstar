@@ -54,11 +54,11 @@ final class BenchWindowModel {
     private func saved(_ result: BenchResult) {
         if let index = history.firstIndex(where: { $0.id == result.id }) { history[index] = result } else { history.insert(result, at: 0) }
         state?.noteBenchmark(history)
-        state?.measureBenchmark()
+        state?.measureBenchmark(root: coordinator.runner.root)
     }
     /// Measures the run folders, and asks the account's shell once which programs the tasks can use.
     func look() async {
-        state?.measureBenchmark()
+        state?.measureBenchmark(root: coordinator.runner.root)
         guard toolchains == nil else { return }
         toolchains = await coordinator.toolchains()
     }
@@ -73,7 +73,7 @@ final class BenchWindowModel {
     /// What the run folders take on the disk, once measured.
     var folders: Int? { state?.benchmarkFolders }
     /// Deletes every run folder but those of a run under way. Results stay.
-    func deleteFolders() { state?.deleteBenchmarkFolders(keep: state?.benchmarkRunning() ?? []) }
+    func deleteFolders() { state?.deleteBenchmarkFolders(keep: state?.benchmarkRunning() ?? [], root: coordinator.runner.root) }
 
     /// The engine's name, as the window says it.
     var engine: String { state?.engine.name ?? EngineKind.standard.name }

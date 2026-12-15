@@ -254,6 +254,31 @@ extension Tests {
         let loaded = await until { ollamaLog.all.contains("load qwen3:0.6b") }
         check(loaded && !omlxLog.all.contains { $0.hasPrefix("load") },
               "A load goes to the project's engine")
+        // A question asked on one engine and answered once the window shows another sends nothing to either.
+        let heldLog = EngineLog(), otherLog = EngineLog()
+        var busy = services
+        busy.activity = { _ in 1 }
+        busy.unload = { await $0.change(.unload, $1) }
+        var marked = ready
+        marked.mark("qwen3:0.6b", loaded: true)
+        let inUse = marked
+        let asking = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: busy, engines: { kind, _ in
+            kind == .ollama ? FakeEngine(kind: .ollama, answer: { _ in inUse }, log: heldLog)
+                : FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .offline) }, log: otherLog)
+        })
+        asking.reload()
+        await asking.refresh()
+        asking.toggleLoaded("qwen3:0.6b")
+        _ = await until { asking.unloadRequest != nil }
+        let question = asking.unloadRequest
+        try store.setEngine(.omlx)
+        asking.reload()
+        asking.confirmUnload(question)
+        await asking.settled()
+        check(question != nil && asking.engine.kind == .omlx && !heldLog.all.contains { $0.hasPrefix("unload") }
+              && !otherLog.all.contains { $0.hasPrefix("unload") } && asking.transitions.isEmpty,
+              "An unload answered after the window went over to another engine is sent to neither")
+        try store.setEngine(.ollama)
         let offline = Requirement.list(catalog: Catalog(state: .offline, engine: "Ollama"), listed: nil, standard: Harness.named("claude"),
                                        startable: false)
         check(offline[0].title == "Ollama" && offline[0].remedy == .none && offline[2].text == "Waiting for Ollama",

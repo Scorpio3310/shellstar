@@ -694,7 +694,11 @@ extension Tests {
         await picker.survey()
         let suites = BenchSuite.available(in: folder)
         let archive = BenchArchive(folder: root.appendingPathComponent("window-results"))
-        let coordinator = BenchCoordinator(runner: BenchRunner(engine: inertEngine), archive: archive)
+        // The window measures and deletes its own runner's run folders: these checks', never the Mac's.
+        let runs = root.appendingPathComponent("window-runs")
+        var runner = BenchRunner(engine: inertEngine)
+        runner.root = runs
+        let coordinator = BenchCoordinator(runner: runner, archive: archive)
         coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": nil]) }
         let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: suites, state: picker)
         await model.look()
@@ -719,10 +723,11 @@ extension Tests {
         model.chosen = []
         check(model.plan == nil && model.blocker == "Choose at least one harness that can run.", "Start waits for a harness")
         model.chosen = ["pi"]
+        let unchanged = store.signature
         model.keeping = .never
         await picker.settled()
-        check(model.plan?.keeping == .never && store.benchmarkKeeping == .never,
-              "Run folders can be left out: the choice is the app's, kept for the next benchmark too")
+        check(model.plan?.keeping == .never && store.benchmarkKeeping == .never && store.signature != unchanged,
+              "Run folders can be left out: the choice is the app's, kept for the next benchmark too, and a window sees it change")
         var away = inertEngine
         away.local = false
         let elsewhere = BenchCoordinator(runner: BenchRunner(engine: away), archive: archive)
@@ -801,16 +806,16 @@ extension Tests {
               "How long run folders stay is kept in the settings folder, and every benchmark window follows it")
 
         // The run folders: measured for the window, and deleted but for a run under way.
-        let runs = root.appendingPathComponent("window-runs")
         for name in ["2026-12-15T08-00-00Z-0a1b", "2026-12-15T09-00-00Z-0c2d"] {
             let folder = runs.appendingPathComponent(name).appendingPathComponent("py-paginate-pi-1")
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             try Data(count: 4096).write(to: folder.appendingPathComponent("events.jsonl"))
         }
-        picker.measureBenchmark(root: runs)
+        await model.look()
         _ = await until { (picker.benchmarkFolders ?? 0) >= 8192 }
         let measured = picker.benchmarkFolders ?? 0
-        picker.deleteBenchmarkFolders(keep: ["2026-12-15T09-00-00Z-0c2d"], root: runs)
+        picker.benchmarkRunning = { ["2026-12-15T09-00-00Z-0c2d"] }
+        model.deleteFolders()
         _ = await until { (picker.benchmarkFolders ?? 0) < 8192 }
         check(measured >= 8192 && !fm.fileExists(atPath: runs.appendingPathComponent("2026-12-15T08-00-00Z-0a1b").path)
               && fm.fileExists(atPath: runs.appendingPathComponent("2026-12-15T09-00-00Z-0c2d").path),

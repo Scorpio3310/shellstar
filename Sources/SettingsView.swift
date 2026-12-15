@@ -373,6 +373,11 @@ struct SettingsRow: View {
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
+        case "benchmark":
+            // After a first result, the line says what it found.
+            SettingLine(text: text, detail: state.benchmarkVerdict.isEmpty ? nil : Text(state.benchmarkVerdict), explainsControl: false) {
+                Button("Open…") { state.openBenchmark() }
+            }
         default:
             toggle(Binding(get: { state.updateChecks }, set: state.setUpdateChecks))
         }

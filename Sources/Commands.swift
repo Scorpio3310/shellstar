@@ -193,6 +193,10 @@ enum MainMenu {
         windows.addItem(.separator())
         add(.nextChat, .previousChat, to: windows)
         windows.addItem(.separator())
+        // A window of its own, found the way Check for Updates is: up from the key window to the app's delegate.
+        standard(BenchWindow.title, #selector(AppDelegate.showBenchmark(_:)), BenchWindow.shortcut.key, BenchWindow.shortcut.modifiers,
+                 to: windows)
+        windows.addItem(.separator())
         standard("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), to: windows)
 
         return (bar, services, windows, menu("Help"))

@@ -99,7 +99,7 @@ final class BenchCoordinator {
 
     @ObservationIgnored var runner: BenchRunner
     @ObservationIgnored let archive: BenchArchive
-    /// Whether one of the app's chats is working: oMLX would then serve two masters.
+    /// Whether one of the app's chats is working: the engine would then serve two masters.
     @ObservationIgnored var chatsBusy: @MainActor () -> Bool = { false }
     @ObservationIgnored var toolchains: @Sendable () async -> BenchToolchains = { await BenchToolchains.look() }
     @ObservationIgnored var versions: @Sendable (String) async -> String? = { _ in nil }
@@ -121,11 +121,21 @@ final class BenchCoordinator {
 
     var holdingAwake: Bool { awake.holding }
 
+    #if TESTING
+    /// For the pictures: a run under way as the window shows it, with nothing running.
+    func pretend(_ result: BenchResult, phase: Phase, current: BenchRunner.Cell?, live: BenchLive) {
+        self.result = result
+        self.phase = phase
+        self.current = current
+        self.live = live
+    }
+    #endif
+
     /// Starts a new benchmark. Nothing happens while one runs.
     func start(_ plan: BenchPlan) {
         guard !phase.busy else { return }
         guard !chatsBusy() else {
-            phase = .failed("A chat is working. When it is done, start the benchmark again: both would share oMLX.")
+            phase = .failed("A chat is working. When it is done, start the benchmark again: both would share \(runner.engine.name).")
             return
         }
         guard !plan.harnesses.isEmpty, !plan.suite.tasks.isEmpty else {
@@ -141,7 +151,7 @@ final class BenchCoordinator {
     func resume(_ earlier: BenchResult, plan: BenchPlan) {
         guard !phase.busy else { return }
         guard !chatsBusy() else {
-            phase = .failed("A chat is working. When it is done, resume the benchmark: both would share oMLX.")
+            phase = .failed("A chat is working. When it is done, resume the benchmark: both would share \(runner.engine.name).")
             return
         }
         self.plan = plan
@@ -163,7 +173,8 @@ final class BenchCoordinator {
         pausing = false
         live = BenchLive()
         phase = .checking
-        let runner = runner
+        var runner = runner
+        runner.keeping = plan.keeping
         work = Task { [weak self] in
             await self?.perform(plan, earlier: earlier, runner: runner)
         }

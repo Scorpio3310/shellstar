@@ -556,6 +556,47 @@ A server that says nothing of its windows gets no minimum check from the app; th
 
 A model whose window is only an estimate, such as one Ollama has not loaded yet, is loaded before the harness starts, and the harness is told the window the engine then gives it. Told a window longer than the real one, a harness sends prompts that are cut without a word; told a shorter one, it compacts the chat again and again.
 
+## The Harness Benchmark
+
+The benchmark answers one question: on this Mac, with this model, which harness gets coding work done, and at what cost. Every harness gets the same tasks, the same model and the same limits, one run at a time, and its work is scored by tests it never saw.
+
+### What is run
+
+- **The tasks** ship in the app, in `BenchmarkSuites/core`: eight small repositories in Python, JavaScript and shell, each with an instruction, tests the agent may run, hidden tests that score it, and a reference solution that the app's own checks pass. A task names the programs it needs (`python3`, `node`, `sh`); one this Mac lacks is left out and said so before the start.
+- **The harnesses** start as a chat does, through the engine's command with `omlx-cli`'s interface (`omlx-cli launch <harness> --model <id> -- <words>` on oMLX, the app's own helper with its recipes on another engine), inside the account's login shell, without a terminal. Each is asked in its headless mode for a stream of events: Claude Code with `-p --output-format stream-json --max-turns`, OpenCode with `run --format json`, Pi with `--mode json --no-session --offline`. Claude Code's tier models are all the chosen model, and its reply limit is a quarter of the context window, as in a chat.
+- **Before the runs** the app unloads the other models if asked, loads this one, and gives each harness one short prompt, "Reply with OK.", to warm the model's cache and to measure the harness's own prompt: its cold start.
+- **The order** is task by task; within a task the harnesses take turns, the order turned one step for each task and each repeat, so that no harness always runs first on a cold cache. Before each run the app waits until the engine answers no other request.
+- A run that never reached the model (the engine not answering, a harness that could not start) is tried once more, and is left out of the figures if it fails again. Every result is written after each run, so a quit loses only the run under way, and **Resume** goes on from there.
+
+### Isolation
+
+Each run gets a copy of its task in `~/Library/Caches/Shellstar/Benchmark/<run>/<task>/<harness>-r<n>/work`, made with APFS clones and committed to a fresh git repository so that the change can be measured. The harness runs with every permission it has (Claude Code's `--dangerously-skip-permissions`, OpenCode's `--auto`), and `sandbox-exec` with a profile written for that run decides what that means:
+
+- It may write only in its copy, its own temporary folder, the system's temporary folders and the settings folders the harnesses keep (`~/.claude`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.pi`, `~/.cache` and the like). Writing anywhere else in the home folder fails.
+- It may read nothing in the benchmark's folder but its own copy, so no run sees another's work, and nothing of the hidden tests.
+- It may connect to the engine's port on this Mac and nowhere else: no other local port, no other machine, no name lookups.
+
+Before the first run the app checks that the sandbox holds: a write to the copy works, a write to the home folder fails, another run's file cannot be read, an outside address cannot be reached, and the engine can. A failed check stops the benchmark before any harness starts. Each run's process gets a session of its own and only the descriptors named for it; a run that goes past its time limit, or a stop, ends the whole tree of processes it started. The hidden tests run afterwards in a second sandbox that may write only their own folder and reach no network.
+
+### What is measured
+
+- **Passed**: the hidden tests' score, after the files the agent may not change are put back. A run that changed its own tests is noted.
+- **Time**: wall-clock time of the run, and, on oMLX, the time the model spent reading and writing.
+- **Tokens and requests**: on oMLX, the difference in its own usage history (`usage.sqlite3`, read-only) before and after the run, read once the figures hold still. That count is the same whatever the harness reports. Another engine keeps none, and the result says so. What the harness itself reports is kept beside it.
+- **Tool calls**: calls, malformed calls, edits that did not apply, commands that failed and permissions refused, from the harness's own stream.
+- **Memory**: the harness's processes, the model's memory in oMLX, swap, and the pressure macOS reports, at their peak.
+- **The Mac**: chip, memory, macOS, whether it ran on battery or in Low Power Mode, and whether it ran hot.
+
+The summary counts every run but those that never reached the model. Success rates come with a 95% Wilson interval. Two harnesses are compared task by task with an exact sign test, and the window calls a gap a tie when the runs cannot support more; with one repeat it never calls a gap of fewer than three tasks.
+
+### Where results live
+
+One JSON file per benchmark in `~/.config/shellstar/benchmark/results`, readable by you alone. Each run's folder holds the copy as the agent left it, the event stream (`events.jsonl`), what the harness printed to standard error, the tests' output and the sandbox profile. Run folders are kept for seven days, only for runs that failed, or not at all, as **Keep run folders** in the window's setup says, a choice kept for every benchmark in `benchmark-keep` in the settings folder; **Delete Run Folders…** under the window's history removes them at once, but for a run under way. `SHELLSTAR_BENCH_DIR` names another folder for the runs.
+
+### What leaves the Mac
+
+Nothing but the harnesses' requests to the engine, which the sandbox lets through to its port on this Mac and nowhere else. The app sends nothing about a benchmark anywhere. An export is a file you choose where to save.
+
 ## What the launcher asks oMLX
 
 Every request goes to the loopback address from oMLX's settings, with its API key as a bearer token, and follows no redirect.

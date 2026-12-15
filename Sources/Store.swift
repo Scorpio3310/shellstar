@@ -284,6 +284,13 @@ struct Store {
     func setHarnessUpdates(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "harness-updates") }
     }
+    /// How long the Harness Benchmark keeps each run's copy of its task. A week, unless the file says otherwise.
+    var benchmarkKeeping: BenchSandbox.Keeping {
+        BenchSandbox.Keeping(rawValue: ((try? read("benchmark-keep")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .week
+    }
+    func setBenchmarkKeeping(_ keeping: BenchSandbox.Keeping) throws {
+        try locked { try write(keeping.rawValue + "\n", "benchmark-keep") }
+    }
     /// The newest version of each harness as the registry last said, and when it was asked.
     func newestVersions() -> [String: (version: String, asked: Int)] {
         var result: [String: (version: String, asked: Int)] = [:]

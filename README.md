@@ -323,6 +323,17 @@ Under the folder path the window shows the current branch and the number of unco
 
 **Open in Editor** (E) opens the folder in the app named by `EDITOR_APP` in the config file, else in the first of Cursor, Visual Studio Code, Zed, Nova, Sublime Text and Windsurf that is installed.
 
+### Harness Benchmark
+
+**Window › Harness Benchmark** (⇧⌘B), or **Open…** in **Settings › Harnesses**, compares harnesses on your Mac with one model: each harness gets the same coding tasks, one at a time, and the window shows which it solved, in how long, with how many tokens, and how its tool calls went.
+
+- Choose the model, the harnesses, the tasks (**Core**, eight tasks of Python, JavaScript and shell, or **Quick**, the three shortest), and how many times each runs. Before the start a sheet says what will happen: which model is loaded and which are unloaded, how many runs, and about how long it takes. The Mac stays awake meanwhile, and chats should wait: they would share the engine.
+- Each harness first answers one short prompt, its cold start. Then every run works in a fresh copy of its task with every permission, inside a macOS sandbox that lets it write only in that copy and its own settings folders, read nothing of the other runs or of the tests that score it, and reach nothing on the network but the engine. Hidden tests score the copy afterwards.
+- While it runs, the window shows each run's mark and the steps of the one under way. **Pause After This Run** stops after the run in progress is scored and **Resume** goes on later; **Stop** ends it now.
+- The result has a summary per harness (runs passed with a 95% interval, median time, tokens, requests, tool errors, cold start and memory), a mark per task, each run's steps and its tests' output, and a few plain sentences on what it means, such as which harness solved most and whether the gap is more than chance. One repeat gives a rough picture; three tell harnesses apart far better.
+- Results are kept in `~/.config/shellstar/benchmark/results`, one file each, and listed in the window's sidebar. **Export** saves one as CSV, JSON or Markdown, ready for an issue. Each run's folder is in `~/Library/Caches/Shellstar/Benchmark` for a week, or as **Keep run folders** in the window's setup says; **Delete Run Folders…** under the history removes them.
+- Claude Code, OpenCode and Pi take part. Codex and the others are not in the benchmark yet. On oMLX the tokens are oMLX's own count; on another engine the result says which figures it could not give.
+
 ### Settings
 
 **Settings** (⌘,) is a window of its own. Its panes are in a sidebar, and each row says in a line what a change does. A change applies at once.
@@ -331,7 +342,7 @@ Under the folder path the window shows the current branch and the number of unco
 - **Engine**: the engine of new projects, and the custom endpoint's address and key.
 - **Chats**: whether a chat runs in the window or in Terminal, whether the chats you had open are listed again at the next start, and notifications.
 - **Terminal**: the font and text size of every chat.
-- **Harnesses**: the harness a new project starts with, and the daily question to the npm registry.
+- **Harnesses**: the harness a new project starts with, the daily question to the npm registry, and the Harness Benchmark with its last result.
 - **Status Bar**: whether the bar shows under a chat, and which of its nine facts.
 - **Browser for Agents**: the browser beside a chat, scripts in pages, browser tools without asking, dev servers beside the chat, and the sites you allowed.
 - **About**: the version, Software Update (the daily question to GitHub and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes. Your projects, their engines, models, harnesses and launch options, the custom endpoint, the sites you allowed and the open chats stay, and so does the choice about updates.
@@ -369,6 +380,7 @@ Under the folder path the window shows the current branch and the number of unco
 - What opens without asking is decided for the page in the tab, the address it shows. What that page then loads (scripts, images, fonts, frames) loads as it would in any browser.
 - On Ollama the app talks to Ollama on this Mac alone, at `127.0.0.1:11434` or where `OLLAMA_HOST` says when that is this Mac, and starts `ollama serve` only when you press **Start Ollama**.
 - A custom endpoint on another computer gets nothing, not even a question, until you agree that chats go there. The app then asks it `GET /v1/models`, and when you save or check the address it sends each of `/v1/messages`, `/v1/responses` and `/v1/chat/completions` a request with no model and no message, which a server refuses without writing a reply. Its key is kept in the Keychain under the endpoint's address. It is sent to that address and to the harnesses the endpoint starts, in their environment, and is never written to the settings folder or a log.
+- The Harness Benchmark runs harnesses only when you press **Start**. Each run works in a copy of a task in `~/Library/Caches/Shellstar/Benchmark`, in a macOS sandbox that allows no network connection but to the engine on this Mac. Results stay in `~/.config/shellstar/benchmark`, readable by you alone, and leave the Mac only when you export one and send it yourself. Nothing of a benchmark goes anywhere but to the engine.
 - What Claude Code, its tools and your project scripts connect to is up to them.
 
 ## Development

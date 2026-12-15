@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Synchronization
 
 // The Harness Benchmark: its suite, the harnesses' streams as they were recorded in the macOS 26 VM, the sandbox a
@@ -20,6 +22,7 @@ extension Tests {
         benchStatistics()
         try benchResults(root)
         try await benchCoordinator(root, suite: suite)
+        try await benchWindow(root, suites: suites)
     }
 
     // MARK: The suite
@@ -516,7 +519,7 @@ extension Tests {
 
         coordinator.chatsBusy = { true }
         coordinator.start(plan)
-        check(coordinator.phase == .failed("A chat is working. When it is done, start the benchmark again: both would share oMLX."),
+        check(coordinator.phase == .failed("A chat is working. When it is done, start the benchmark again: both would share Stub."),
               "A benchmark does not start while a chat works: both would share oMLX")
         coordinator.chatsBusy = { false }
 
@@ -575,5 +578,209 @@ extension BenchUsage {
     static func + (a: BenchUsage, b: BenchUsage) -> BenchUsage {
         BenchUsage(requests: a.requests + b.requests, prompt: a.prompt + b.prompt, completion: a.completion + b.completion,
                    cached: a.cached + b.cached, prefill: a.prefill + b.prefill, generation: a.generation + b.generation)
+    }
+}
+
+extension Tests {
+    // MARK: The window
+
+    /// An engine for checks that must never reach one.
+    nonisolated static let inertEngine = BenchEngine(
+        name: "oMLX", port: 1, launch: { _, _ in fatalError("Unexpected harness") }, reference: { _, model in model },
+        catalog: { _ in Catalog(state: .offline) }, load: { _ in fatalError("Unexpected load") }, unload: { _ in fatalError("Unexpected unload") },
+        busy: { 0 }, memory: { nil }, usage: { _ in nil }, version: { "0.8.6" })
+
+    /// A result of the shipped tasks, for the pictures and the window's checks: the sample's runs on the real task names.
+    static func benchShippedSample(_ suite: BenchSuite, model: String) -> BenchResult {
+        var result = benchSample()
+        let ids = suite.tasks.map(\.id)
+        result.suite = .init(id: suite.id, version: suite.version, title: suite.title, tasks: ids)
+        result.setup.model = model
+        result.runs = result.runs.map { run in
+            var copy = run
+            copy.task = ids[(Int(run.task.dropFirst()) ?? 1) - 1]
+            return copy
+        }
+        return result
+    }
+
+    static func benchWindow(_ root: URL, suites folder: URL) async throws {
+        // The app's engine decides how a harness starts: oMLX's own launcher, or the app's helper for another engine,
+        // which tells each harness of the app's provider. Only oMLX keeps a count of tokens.
+        let omlx = BenchEngine.make(OMLXEngine(cli: "/opt/omlx-cli")), ollama = BenchEngine.make(
+            OllamaEngine(base: URL(string: "http://127.0.0.1:1")!, helper: "/opt/Shellstar", folder: root))
+        check(omlx.name == "oMLX" && omlx.launch("pi", "m") == ["/opt/omlx-cli", "launch", "pi", "--model", "m", "--"]
+              && omlx.reference("opencode", "m") == "omlx/m"
+              && ollama.name == "Ollama" && ollama.port == 1 && ollama.launch("pi", "m") == ["/opt/Shellstar", "--run", "ollama", "launch", "pi", "--model", "m", "--"]
+              && ollama.reference("opencode", "m") == "shellstar/m" && ollama.usage(Date()) == nil && ollama.launch("pi", "-x") == nil,
+              "A harness starts through the app's engine, as a chat does, and an engine without a count of tokens says so")
+        let store = Store(root.appendingPathComponent("window-store"))
+        var services = inert
+        let listed = Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)")
+        services.harnesses = { _, _ in listed }
+        let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: services)
+        picker.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        await picker.survey()
+        let suites = BenchSuite.available(in: folder)
+        let archive = BenchArchive(folder: root.appendingPathComponent("window-results"))
+        let coordinator = BenchCoordinator(runner: BenchRunner(engine: inertEngine), archive: archive)
+        coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": nil]) }
+        let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: suites, state: picker)
+        await model.look()
+        model.model = "mini"
+        let offers = model.offers
+        check(offers.map(\.id) == ["pi", "claude", "opencode"] && offers[0].available
+              && offers[1].reason == "Needs \(Catalog.size(Catalog.minimum)) context" && offers[2].reason == "Not installed"
+              && model.others == "Codex is not in the benchmark yet." && model.harnesses.map(\.id) == ["pi"],
+              "The window offers what can run first, and greys the rest with why: Claude Code needs more context than this model has")
+        model.model = large
+        let plan = model.plan
+        check(model.harnesses.map(\.id) == ["claude", "pi"] && plan?.model == large && plan?.others == [medium] && plan?.unloadOthers == true
+              && plan?.suite.tasks.count == 8 && model.skipped == ["js-ttl-cache", "js-big-file-edit"] && model.blocker.isEmpty,
+              "With a large model both run; the other loaded model is to be unloaded, and the tasks that need Node.js are left out")
+        check(model.summary.hasPrefix("Loads \(large). Unloads \(medium). Runs Claude Code and Pi on 6 tasks: 12 runs, one at a time")
+              && model.summary.contains("no network beyond oMLX") && model.cautions.filter { $0.hasSuffix(" is left out: Needs Node.js.") }.count == 2,
+              "The start sheet says what will be loaded and unloaded, what runs, and what is left out")
+        model.suiteChoice = .quick
+        model.repeats = 3
+        check(model.plan?.suite.tasks.count == 3 && model.plan?.repeats == 3 && model.title(.quick) == "Quick (3 tasks)",
+              "Quick runs three short tasks")
+        model.chosen = []
+        check(model.plan == nil && model.blocker == "Choose at least one harness that can run.", "Start waits for a harness")
+        model.chosen = ["pi"]
+        model.keeping = .never
+        await picker.settled()
+        check(model.plan?.keeping == .never && store.benchmarkKeeping == .never,
+              "Run folders can be left out: the choice is the app's, kept for the next benchmark too")
+
+        // History: a result is shown, exported, run again and deleted.
+        let sample = benchShippedSample(suites[0], model: large)
+        try archive.save(sample)
+        var paused = sample
+        paused.id = "2026-12-15T08-00-00Z-0a1b"
+        paused.started = sample.started.addingTimeInterval(3600)
+        paused.state = .paused
+        paused.runs = Array(sample.runs.prefix(5))
+        try archive.save(paused)
+        model.reload()
+        model.selection = .result(sample.id)
+        var exported: [(String, String)] = []
+        model.exporter = { text, name, _ in exported.append((text, name)) }
+        model.export(sample, as: .markdown)
+        check(model.history.map(\.id) == [paused.id, sample.id] && model.shown?.id == sample.id
+              && exported.first?.1 == "Harness Benchmark \(large) 2026-12-14.md" && exported.first?.0.contains("| Pi | 8/8 |") == true,
+              "History lists the newest first, and a result is exported as the file chosen")
+        check(model.resumable(paused) && !model.resumable(sample), "A paused result can go on; a finished one can't")
+        model.runAgain(sample)
+        check(model.selection == .new && model.chosen == ["pi", "opencode", "claude"] && model.suiteChoice == .core && model.repeats == 1,
+              "Run Again sets up the same harnesses and tasks")
+        picker.noteBenchmark(model.history)
+        check(picker.benchmarkVerdict.hasPrefix("With \(large): Pi 8/8"), "Settings says the last finished result in a line")
+        model.delete(paused)
+        check(model.history.map(\.id) == [sample.id] && archive.load(paused.id) == nil, "A result can be deleted from the history")
+
+        // The app's window: made once, from the Window menu, and a quit asks while a run is under way.
+        let delegate = AppDelegate(forceWindow: true, state: picker)
+        var fronted: [NSWindow] = []
+        delegate.front = { window, _ in fronted.append(window) }
+        delegate.benchmark().coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": nil]) }
+        delegate.benchmark().coordinator.versions = { _ in nil }
+        picker.openBenchmark()
+        guard let window = delegate.benchmarkWindow else { fatalError("FAILED: the benchmark opens a window") }
+        defer { window.contentViewController = nil; window.close() }
+        delegate.showBenchmark(nil)
+        check(fronted.count == 2 && fronted.allSatisfy { $0 === window } && window.title == BenchWindow.title
+              && window.frameAutosaveName == BenchWindow.autosave && !window.isVisible,
+              "Window › Harness Benchmark opens one window, and asked again brings the same one forward")
+        try await settle(window)
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let outlines = views(window.contentView?.superview ?? window.contentView!).compactMap { $0 as? NSOutlineView }
+        if outlines.first.map({ $0.numberOfRows < 3 }) ?? true {
+            print("Sidebar outlines: \(outlines.map(\.numberOfRows)), history \(delegate.benchmark().history.count)")
+        }
+        check(outlines.first.map { $0.numberOfRows >= 3 } == true, "The sidebar lists New Benchmark and the history")
+        let menus = MainMenu.make(target: delegate, action: #selector(AppDelegate.run(_:)), browser: { nil })
+        let windows: [NSMenuItem] = menus.bar.items.first { $0.title == "Window" }?.submenu?.items ?? []
+        let item: NSMenuItem? = windows.first { $0.title == BenchWindow.title }
+        let shortcut: NSEvent.ModifierFlags = [.command, .shift]
+        check(item?.action == #selector(AppDelegate.showBenchmark(_:)) && item?.keyEquivalent == "b"
+              && item?.keyEquivalentModifierMask == shortcut,
+              "The Window menu has Harness Benchmark, with Shift-Command-B")
+
+        // Settings: one row opens the window, and a search finds it by what it does, its run folders too.
+        let rows = SettingsCatalog.rows.filter { $0.id.hasPrefix("benchmark") }
+        func found(_ query: String) -> [String] { SettingsCatalog.search(query).flatMap(\.rows).map(\.id) }
+        check(rows.map(\.id) == ["benchmark"] && rows.allSatisfy { $0.pane == .harnesses }
+              && SettingsCatalog.sections(in: .harnesses).first { $0.title == "Harness Benchmark" }?.showsHeading == false
+              && found("benchmark").contains("benchmark") && found("compare").contains("benchmark") && found("run folders").contains("benchmark"),
+              "Settings › Harnesses has a row that opens the benchmark, and a search finds it")
+        picker.setBenchmarkKeeping(.failed)
+        await picker.settled()
+        check(store.benchmarkKeeping == .failed && model.keeping == .failed && delegate.benchmark().keeping == .failed,
+              "How long run folders stay is kept in the settings folder, and every benchmark window follows it")
+
+        // The run folders: measured for the window, and deleted but for a run under way.
+        let runs = root.appendingPathComponent("window-runs")
+        for name in ["2026-12-15T08-00-00Z-0a1b", "2026-12-15T09-00-00Z-0c2d"] {
+            let folder = runs.appendingPathComponent(name).appendingPathComponent("py-paginate-pi-1")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(count: 4096).write(to: folder.appendingPathComponent("events.jsonl"))
+        }
+        picker.measureBenchmark(root: runs)
+        _ = await until { (picker.benchmarkFolders ?? 0) >= 8192 }
+        let measured = picker.benchmarkFolders ?? 0
+        picker.deleteBenchmarkFolders(keep: ["2026-12-15T09-00-00Z-0c2d"], root: runs)
+        _ = await until { (picker.benchmarkFolders ?? 0) < 8192 }
+        check(measured >= 8192 && !fm.fileExists(atPath: runs.appendingPathComponent("2026-12-15T08-00-00Z-0a1b").path)
+              && fm.fileExists(atPath: runs.appendingPathComponent("2026-12-15T09-00-00Z-0c2d").path),
+              "Delete Run Folders measures again after, and spares the run under way")
+    }
+
+    /// The window at the size it opens at: setting up, a run under way, a result, and one run's detail.
+    static func renderBenchmark(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+        let folder = fm.temporaryDirectory.appendingPathComponent("bench-render-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let archive = BenchArchive(folder: folder)
+        let suites = BenchSuite.available(in: URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("Benchmark/Suites"))
+        let coordinator = BenchCoordinator(runner: BenchRunner(engine: inertEngine), archive: archive)
+        coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": "/opt/homebrew/bin/node"]) }
+        let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: suites, state: state)
+        model.model = large
+        let sample = benchShippedSample(suites[0], model: large)
+        var older = sample
+        older.id = "2026-12-10T19-00-00Z-1c2d"
+        older.started = sample.started.addingTimeInterval(-4 * 86400)
+        older.setup.model = medium
+        try archive.save(older)
+        try archive.save(sample)
+        model.reload()
+        try render(AnyView(BenchmarkView(model: model)), "Benchmark-Setup-" + suffix, BenchWindow.size)
+
+        model.selection = .result(sample.id)
+        try render(AnyView(BenchmarkView(model: model)), "Benchmark-Results-" + suffix, BenchWindow.size)
+
+        var running = sample
+        running.id = "2026-12-15T09-00-00Z-9e8f"
+        running.state = .running
+        running.runs = Array(sample.runs.prefix(10))
+        let cell = BenchRunner.Cell(run: running.id, task: suites[0].tasks[3], harness: BenchHarness.named("pi")!, model: large)
+        coordinator.pretend(running, phase: .running, current: cell, live: BenchLive(elapsed: 74, steps: [
+            BenchStep(kind: .read, text: "cache.js", at: 6),
+            BenchStep(kind: .ran, text: "node --test", result: "exit 1", failed: true, at: 21),
+            BenchStep(kind: .edited, text: "cache.js", at: 48),
+            BenchStep(kind: .ran, text: "node --test", result: "exit 0", at: 70),
+        ], calls: 9, harnessMemory: 182_000_000))
+        // The coordinator writes a result as it starts, and the history lists it at once.
+        try archive.save(running)
+        model.reload()
+        model.selection = .result(running.id)
+        try render(AnyView(BenchmarkView(model: model)), "Benchmark-Running-" + suffix, BenchWindow.size)
+
+        var run = sample.runs[2]
+        run.steps = [BenchStep(kind: .read, text: "paginate.py", at: 4), BenchStep(kind: .edited, text: "paginate.py", at: 30),
+                     BenchStep(kind: .ran, text: "python3 -m pytest -q", result: "exit 0", at: 52)]
+        run.diff = BenchDiff(files: 1, added: 3, removed: 2)
+        let detail = BenchRunDetail(run: run, result: sample, close: {})
+        try render(AnyView(detail), "BenchRun-" + suffix, NSHostingView(rootView: detail).fittingSize)
     }
 }

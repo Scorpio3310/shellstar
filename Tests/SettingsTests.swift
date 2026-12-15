@@ -276,6 +276,7 @@ extension Tests {
         try store.setMenuBar(false)
         try store.setTool("codex")
         try store.setHarnessUpdates(false)
+        try store.setBenchmarkKeeping(.never)
         let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         picker.browsers.start(store: store, helper: nil, resources: nil, chats: { [] })
         defer { picker.browsers.stop() }
@@ -309,6 +310,7 @@ extension Tests {
               && picker.menuBar && picker.fallbackTool == Harness.standard && picker.updateChecks && picker.appearance == .system
               && picker.settingsNotice.isEmpty && store.signature != before,
               "The window follows at once, as it does for a click, and a change is noticed elsewhere")
+        check(store.benchmarkKeeping == .week && picker.benchmarkKeeping == .week, "And how long the benchmark keeps its run folders")
         let browser = picker.browsers.policy
         check(browser.enabled == fresh.enabled && browser.scripts == fresh.scripts && browser.unasked == fresh.unasked
               && browser.devServers == fresh.devServers && browser.sites == policy.sites && BrowserPolicy.load(from: store) == browser,

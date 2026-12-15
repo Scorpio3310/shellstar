@@ -328,7 +328,8 @@ struct Tests {
         }
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
-            if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Welcome") || name.hasPrefix("Settings") {
+            if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
+                || name.hasPrefix("Benchmark") {
                 window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             } else {
                 window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
@@ -341,6 +342,11 @@ struct Tests {
             let view = window.contentView!
             view.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
+            // The benchmark's sidebar makes its list a turn after the window's first layout.
+            if name.hasPrefix("Benchmark") {
+                window.displayIfNeeded()
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+            }
             window.displayIfNeeded()
             view.layoutSubtreeIfNeeded()
             let output = view.superview ?? view
@@ -383,9 +389,9 @@ struct Tests {
             if let graphics = NSGraphicsContext(bitmapImageRep: rep) {
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = graphics
-                // The pictures of open chats and of Settings are about the sidebar's rows too, so they take this path with
-                // a display as well: there the glass layer leaves the list out of an off-screen picture.
-                let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings")
+                // The pictures of open chats, Settings and the benchmark are about the sidebar's rows too, so they take
+                // this path with a display as well: there the glass layer leaves the list out of an off-screen picture.
+                let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings") || name.hasPrefix("Benchmark")
                 if NSScreen.screens.isEmpty || rowsMatter, let list = controls.compactMap({ $0 as? NSOutlineView }).first {
                     // Cache the source list directly because the glass compositing layer
                     // is transparent when there is no display.
@@ -540,6 +546,7 @@ struct Tests {
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
+            try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
 
             // A first start: no project yet. Once with all a chat needs, and once with none of it.
             let kept = (state.projects, state.path, state.catalog)

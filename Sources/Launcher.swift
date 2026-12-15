@@ -181,6 +181,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private(set) var settings: NSWindow?
     /// The Software Update window, once there was something to show in it.
     private(set) var updateWindow: NSWindow?
+    /// The Harness Benchmark window, once it has been asked for. A run goes on while it is closed.
+    private(set) var benchmarkWindow: NSWindow?
+    private var benchmarkModel: BenchWindowModel?
     private var updateCloser: UpdateWindowCloser?
     /// When the notification about a new version was last clicked. macOS sends a reopen with the click, which would
     /// bring the main window over the update window that the click asked for.
@@ -222,6 +225,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Puts a window up among the app's own without bringing the app forward or taking the keyboard: what the daily
     /// update check shows when it may not notify. The checks replace it, because they must never show one.
     var raise: (_ window: NSWindow) -> Void = { $0.orderFront(nil) }
+    /// Asks before a benchmark under way is cut off. The checks replace it, because they must never show an alert.
+    var confirmBenchmark: () -> Bool = {
+        let alert = NSAlert()
+        alert.messageText = "Stop the benchmark and quit?"
+        alert.informativeText = "The run under way is not scored. Resume, in the Harness Benchmark window, goes on with the next one."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
     /// Asks before chats that run in the window are cut off. The checks replace it, because they must never show an alert.
     var confirm: (_ question: String) -> Bool = { question in
         let alert = NSAlert()
@@ -237,6 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         super.init()
         state.onAppearanceChange = { NSApp.appearance = $0.style }
         state.openSettings = { [weak self] in self?.showSettings() }
+        state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.quit = { [weak self] in self?.dismiss() }
         // A chat is looked at only while the window is on screen. Closed, the app waits in the menu bar,
         // and may well be the active app with nothing to show.
@@ -458,6 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.listFonts()
         let window = settings ?? SettingsWindow.make(state: state)
         settings = window
+        state.readBenchmark()
         front(window, false)
     }
     /// The Software Update window, made the first time there is something to show. `quietly` puts it up without
@@ -471,6 +485,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         updateWindow = window
         if quietly { raise(window) } else { front(window, false) }
     }
+    /// Window › Harness Benchmark: its window, made the first time. What it runs lives as long as the app.
+    @objc func showBenchmark(_ sender: Any?) {
+        let model = benchmark()
+        let window = benchmarkWindow ?? BenchWindow.make(model: model)
+        benchmarkWindow = window
+        model.reload()
+        front(window, false)
+    }
+    /// The benchmark's model and coordinator, made once. They ask oMLX and the harnesses as chats do.
+    func benchmark() -> BenchWindowModel {
+        if let benchmarkModel { return benchmarkModel }
+        let state = state
+        let coordinator = BenchCoordinator(runner: BenchRunner(engine: BenchEngine.make(state.engine)), archive: BenchArchive(state.store))
+        coordinator.chatsBusy = { [weak state] in state?.terminals.chats.contains { $0.activity == .working } ?? false }
+        coordinator.versions = { [weak state] id in await state?.benchmarkVersion(of: id) }
+        let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state)
+        // The engine is read again at each start: the project shown, its port or its tool may have changed since.
+        model.refresh = { [weak state, weak coordinator] in
+            guard let state, let coordinator else { return }
+            coordinator.runner.engine = BenchEngine.make(state.engine)
+        }
+        state.benchmarkRunning = { [weak coordinator] in
+            guard let coordinator, coordinator.phase.busy, let id = coordinator.result?.id else { return [] }
+            return [id]
+        }
+        benchmarkModel = model
+        return model
+    }
+    /// Whether a benchmark is under way, which a quit has to end.
+    private var benchmarking: Bool { benchmarkModel?.coordinator.phase.busy == true }
     /// App menu › Check for Updates…: the window comes at once and says what GitHub answers.
     @objc func checkForUpdates(_ sender: Any?) {
         showUpdate(quietly: false)
@@ -543,6 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window?.orderOut(nil)
         settings?.orderOut(nil)
         updateWindow?.orderOut(nil)
+        benchmarkWindow?.orderOut(nil)
         leaving = true
         // What is open now is what the next start offers. It is noted before the chats end.
         state.freeze()
@@ -574,6 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // `leave` has asked nothing and waited for everything by then.
         if waited { return .terminateNow }
         guard agreed() else { return .terminateCancel }
+        guard !benchmarking || confirmBenchmark() else { return .terminateCancel }
         state.freeze()
         guard state.busy || !state.terminals.chats.isEmpty || state.terminals.busy else { return .terminateNow }
         Task {
@@ -600,6 +646,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.updates.terminating()
         notifier?.clear()
         state.browsers.stop()
+        // A harness the benchmark started must not work on after the app.
+        BenchProcess.endAll()
         hooks?.stop()
     }
 }

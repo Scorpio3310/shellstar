@@ -268,6 +268,15 @@ final class PickerState {
     var onAppearanceChange: ((Appearance) -> Void)?
     /// Opens the Settings window, or brings it forward. The app delegate provides it.
     var openSettings: () -> Void = {}
+    /// Opens the Harness Benchmark window. The app sets it.
+    var openBenchmark: () -> Void = {}
+    /// The last finished benchmark in one line, for Settings. Empty before the first.
+    private(set) var benchmarkVerdict = ""
+    /// What the benchmark's run folders take on the disk, once measured.
+    private(set) var benchmarkFolders: Int?
+    /// How long run folders stay.
+    private(set) var benchmarkKeeping = BenchSandbox.Keeping.week
+    private var keepSaves = 0
     /// Which pane the Settings window shows, and its search.
     let settingsNavigation = SettingsNavigation()
     /// Leaves the launcher: once a launch has gone to Terminal, and on Escape. The app delegate provides
@@ -618,6 +627,7 @@ final class PickerState {
         readEngines()
         fit()
         if checkSaves == 0 { updateChecks = store.harnessUpdates }
+        if keepSaves == 0 { benchmarkKeeping = store.benchmarkKeeping }
         if appUpdateSaves == 0 {
             let on = store.appUpdates
             if updates.automatic != on { updates.automatic = on }
@@ -1001,6 +1011,7 @@ final class PickerState {
         forgetDefaultHarness()
         setDefaultEngine(.standard)
         setUpdateChecks(true)
+        setBenchmarkKeeping(.week)
         setStatusBar(true)
         setStatusItems(StatusItem.Kind.standard)
         // The sites that were allowed are not a choice of the pane's switches. They stay.
@@ -1544,6 +1555,53 @@ final class PickerState {
         }
         if on { versionSoon() }
     }
+    func setBenchmarkKeeping(_ keeping: BenchSandbox.Keeping) {
+        let previous = benchmarkKeeping
+        guard keeping != previous else { return }
+        benchmarkKeeping = keeping
+        keepSaves += 1
+        enqueue { [self] in
+            defer { keepSaves -= 1 }
+            do { try await save { try $0.setBenchmarkKeeping(keeping) }; settingsNotice = "" }
+            catch {
+                benchmarkKeeping = previous
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+    }
+    /// Which version a harness says it is, asked as the chats ask, for a benchmark's result.
+    func benchmarkVersion(of id: String) async -> String? {
+        guard let program = harness(id).update.first else { return nil }
+        let command = [setup.shell.path] + setup.shell.arguments([program, "--version"])
+        var values = ChatEnvironment.make(setup.environment, version: setup.release)
+        values["SHELLSTAR_EMBEDDED"] = nil
+        return await services.version(command, values)
+    }
+    /// The benchmark's history changed: Settings says the newest finished result in a line.
+    func noteBenchmark(_ history: [BenchResult]) {
+        let verdict = history.first { $0.state == .finished && !$0.counted.isEmpty }.map(BenchAdvisor.verdict) ?? ""
+        if verdict != benchmarkVerdict { benchmarkVerdict = verdict }
+    }
+    /// Reads the benchmark's history, for the verdict in Settings.
+    func readBenchmark(archive: BenchArchive = BenchArchive()) {
+        noteBenchmark(archive.all())
+    }
+    /// Measures the run folders, for the benchmark's window, away from the main thread.
+    func measureBenchmark(root: URL = BenchSandbox.root) {
+        Task { [self] in
+            let size = await BenchSandbox.size(root: root)
+            if size != benchmarkFolders { benchmarkFolders = size }
+        }
+    }
+    /// Deletes every run folder but those of a run under way.
+    func deleteBenchmarkFolders(keep: Set<String>, root: URL = BenchSandbox.root) {
+        Task { [self] in
+            await BenchSandbox.prune(everything: true, root: root, keep: keep)
+            benchmarkFolders = await BenchSandbox.size(root: root)
+        }
+    }
+    /// The run under way, whose folders stay. The app sets it.
+    var benchmarkRunning: () -> Set<String> = { [] }
     /// Check for Updates Automatically, for the app itself. Turned on, a check that is due comes soon.
     func setAutomaticUpdates(_ on: Bool) {
         let previous = updates.automatic

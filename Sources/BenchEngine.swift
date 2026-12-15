@@ -20,8 +20,9 @@ struct BenchUsage: Equatable, Sendable, Codable {
 
 /// What the benchmark needs of the engine that serves the model, and nothing more: how a harness is started on a
 /// model, loading and unloading, whether it is busy, the model's memory, and the engine's own count of tokens.
-/// Today that is oMLX: `omlx-cli launch` starts a harness, its HTTP routes load and report, its `usage.sqlite3`
-/// counts. Another engine fills in the same, and says nil where it has no figure; a result then names what is missing.
+/// `make` fills it in from the app's `Engine`: a harness starts through the engine's command with `omlx-cli`'s
+/// interface, as a chat does. Only oMLX keeps a count of tokens and says what its models take; another engine says
+/// nil there, and a result then names what is missing.
 struct BenchEngine: Sendable {
     /// Its name, as results and the window say it.
     var name: String
@@ -44,6 +45,30 @@ struct BenchEngine: Sendable {
     var usage: @Sendable (_ since: Date) -> BenchUsage?
     /// Its version, for the result. Nil when it does not say.
     var version: @Sendable () async -> String?
+
+    /// The app's engine of the moment. oMLX's own figures come from its usage history and its admin routes.
+    static func make(_ engine: any Engine, settings: @escaping @Sendable () -> LocalSettings? = { try? LocalSettings.load() },
+                     history: URL = Usage.database) -> BenchEngine {
+        if let omlx = engine as? OMLXEngine { return .omlx(cli: omlx.cli, settings: settings, history: history) }
+        let loads = engine.has(.loadUnload)
+        return BenchEngine(
+            name: engine.name,
+            port: engine.port(),
+            launch: { tool, model in
+                guard Harness.valid(tool), printable(model), !model.hasPrefix("-"), EngineRun.refusal(tool, on: engine) == nil else { return nil }
+                return engine.runner + ["launch", tool, "--model", model, "--"]
+            },
+            // The app's recipes name their provider for every harness that is told one.
+            reference: { _, model in Recipe.provider + "/" + model },
+            catalog: { await engine.catalog(for: $0) },
+            // An engine that loads on the first request has nothing to be asked first.
+            load: { loads ? await engine.change(.load, $0) : .done },
+            unload: { loads ? await engine.change(.unload, $0) : .done },
+            busy: { await engine.activity() },
+            memory: { nil },
+            usage: { _ in nil },
+            version: { nil })
+    }
 
     /// oMLX: its command-line tool starts harnesses as chats do, and its usage history is the count of tokens.
     static func omlx(cli: String, settings: @escaping @Sendable () -> LocalSettings? = { try? LocalSettings.load() },

@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import Synchronization
 
 /// Starting and ending the benchmark's programs: a harness, a verifier, git, the sandbox's self-test. Each runs in
 /// a session of its own, so that it has no terminal to ask anything on and everything it starts can be found and
@@ -59,7 +60,18 @@ enum BenchProcess {
         var pid: pid_t = 0
         let code = posix_spawn(&pid, program, &actions, &attributes, arguments, values)
         guard code == 0 else { throw Fault.spawn(program, code) }
+        running.withLock { _ = $0.insert(pid) }
         return Started(pid: pid, entry: ProcessTree.entry(pid))
+    }
+
+    /// The sessions the benchmark has started and not yet seen end.
+    private static let running = Mutex<Set<pid_t>>([])
+    /// Ends every one at once, for an app that quits: a harness must not work on with nobody to watch it.
+    static func endAll() {
+        for pid in running.withLock({ $0 }) {
+            kill(-pid, SIGKILL)
+            kill(pid, SIGKILL)
+        }
     }
 
     /// Waits for a program to end, at most `limit`, and ends it and everything it started when the time is up or
@@ -93,6 +105,7 @@ enum BenchProcess {
             }
             try? await Task.sleep(for: .milliseconds(50))
         }
+        running.withLock { _ = $0.remove(started.pid) }
         if let entry = started.entry {
             let left = ProcessTree.left(by: entry, in: ProcessTree.table())
             if !left.isEmpty { await ProcessTree.end(.init(leftovers: left), grace: .seconds(1)) }

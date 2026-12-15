@@ -518,6 +518,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 - **Skip This Version** stops the reminders of that version. Asked for, a skipped version still shows, and Settings says that you skipped it; **Later** or **Install and Relaunch** in its window takes the skip back.
 - A copy that cannot replace itself offers **Download** instead, which opens the release's page: one that runs from the disk image or from Downloads, one in a folder you cannot change, and one you built yourself without a Developer ID.
 - **Settings › About › Check for Updates Automatically** turns the daily question off. **Check Now** in the same place asks at once.
+- **Settings › About › Update Channel** chooses what is offered. **Stable**, the default, gets final versions only. **Beta** gets alphas, betas and release candidates as well, such as `1.0.0-beta.1`, and the final versions too. A copy that is itself a beta, an alpha or a release candidate gets beta versions whatever the setting says, so a beta gets the next beta and then the final; a final copy on Stable never gets a beta. A change counts from the next check, and **Check Now** uses it at once. Reset to Defaults puts it back to Stable.
 - Releases reach the app only from the public Releases page. While the repository is private GitHub answers that there is nothing, and the app says that it is up to date.
 
 ## Settings
@@ -531,7 +532,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 - **Harnesses**: the harness a new project starts with, the daily question to the npm registry, and the Harness Benchmark with its last result.
 - **Status Bar**: whether the bar shows under a chat, and which of its nine facts.
 - **Browser for Agents**: the browser beside a chat, scripts in pages, browser tools without asking, dev servers beside the chat, and the sites you allowed.
-- **About**: the version, Software Update (the daily question to GitHub and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes. Your projects, their engines, models, harnesses and launch options, the custom endpoint, the sites you allowed and the open chats stay, and so does the choice about updates.
+- **About**: the version, Software Update (the daily question to GitHub, the update channel and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes, and the update channel to Stable. Your projects, their engines, models, harnesses and launch options, the custom endpoint, the sites you allowed and the open chats stay, and so does whether the app asks GitHub at all.
 
 **Search Settings** at the top of the sidebar (⌘F) finds a row by its name, by what it does, by the section it is in or by a word such as *Dock* or *npm*, and shows it with its control.
 

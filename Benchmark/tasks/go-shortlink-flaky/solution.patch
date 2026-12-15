@@ -1,0 +1,53 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,11 @@
+ # Changelog
++
++## 1.6.2 (unreleased)
++
++- Fixed: a sweeper pass with more expired links than its batch removed any of them, not the ones that expired
++  first (since 1.6.1).
++- Fixed: links were made by the host's clock instead of the service's, so an `expires` day ended at midnight
++  in the host's time zone, not in `[server] timezone` (since 1.6.1).
+ 
+ ## 1.6.1 (2026-12-01)
+ 
+diff --git a/internal/server/links.go b/internal/server/links.go
+--- a/internal/server/links.go
++++ b/internal/server/links.go
+@@ -51,8 +51,9 @@
+ 	if len(req.Note) > maxNote {
+ 		return links.Link{}, badRequest("invalid_request", "note is longer than %d characters", maxNote)
+ 	}
+-	// To the second: created_at is shown to the second, and a link must read back as it was made.
+-	now := time.Now().Truncate(time.Second)
++	// The service's clock, to the second: created_at is shown to the second, and a link must read back as it was
++	// made. Its zone is the service's, so an expiry day is a day there, not on the host.
++	now := s.clock.Now().Truncate(time.Second)
+ 	expiry := links.Expiry{At: req.ExpiresAt, Date: req.Expires, TTL: req.TTL}
+ 	expires, err := expiry.Resolve(now, s.cfg.Links.DefaultTTL, s.cfg.Links.MaxTTL)
+ 	if err != nil {
+diff --git a/internal/store/memory.go b/internal/store/memory.go
+--- a/internal/store/memory.go
++++ b/internal/store/memory.go
+@@ -99,14 +99,15 @@
+ 	for _, l := range m.links {
+ 		if l.ExpiredAt(now) {
+ 			expired = append(expired, *l)
+-			// A pass removes at most limit links: no need to copy the rest of a big backlog only to drop it.
+-			if limit > 0 && len(expired) == limit {
+-				break
+-			}
+ 		}
+ 	}
+ 	m.mu.RUnlock()
++	// Sort first, then cut: the map is in no order, so the first limit links found are any limit links, not the
++	// ones that expired first.
+ 	sort.Slice(expired, func(i, j int) bool { return links.ExpiresFirst(expired[i], expired[j]) })
++	if limit > 0 && len(expired) > limit {
++		expired = expired[:limit]
++	}
+ 	return expired
+ }
+ 

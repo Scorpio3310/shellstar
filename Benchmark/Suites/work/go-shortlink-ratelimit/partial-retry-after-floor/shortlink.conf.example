@@ -1,0 +1,34 @@
+; shortlink.conf: every setting, with its default. docs/config.md says what each one does.
+
+[server]
+addr = :8080
+base_url = http://localhost:8080
+timezone = UTC                ; an IANA name, like America/Chicago
+read_timeout = 5s
+write_timeout = 10s
+
+[store]
+; path = data/links.json      ; without a path, links live in memory only
+flush_interval = 10s
+
+[links]
+code_length = 7
+max_url_length = 2048
+default_ttl = none            ; like 30d; none: links without an expiry never expire
+max_ttl = none                ; like 365d
+
+[sweeper]
+interval = 1m                 ; off turns it off
+batch = 500                   ; 0: no limit
+
+[ratelimit]
+rate = off                    ; like 120/m: requests per API key, N/s, N/m or N/h
+; burst = 20                  ; the most at once; default: the N of the rate
+; [ratelimit.marketing]       ; one key's own rate and burst
+
+[log]
+level = info                  ; debug, info, warn or error
+
+[keys]
+; name = secret (16 characters or more); the name owns the links the key makes
+; marketing = mk_change_me_0000000

@@ -1,0 +1,65 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,10 @@
+ # Changelog
++
++## 1.6.1 (2026-12-01)
++
++- The sweeper's passes no longer copy every expired link to remove a batch: a backlog of a million links
++  took the store's lock for seconds.
++- `created_at` is stored to the second, as the API shows it.
+ 
+ ## 1.6.0 (2026-11-18)
+ 
+diff --git a/internal/server/links.go b/internal/server/links.go
+--- a/internal/server/links.go
++++ b/internal/server/links.go
+@@ -4,6 +4,7 @@
+ 	"errors"
+ 	"net/http"
+ 	"strconv"
++	"time"
+ 
+ 	"example.com/shortlink/internal/links"
+ 	"example.com/shortlink/internal/store"
+@@ -50,7 +51,8 @@
+ 	if len(req.Note) > maxNote {
+ 		return links.Link{}, badRequest("invalid_request", "note is longer than %d characters", maxNote)
+ 	}
+-	now := s.clock.Now()
++	// To the second: created_at is shown to the second, and a link must read back as it was made.
++	now := time.Now().Truncate(time.Second)
+ 	expiry := links.Expiry{At: req.ExpiresAt, Date: req.Expires, TTL: req.TTL}
+ 	expires, err := expiry.Resolve(now, s.cfg.Links.DefaultTTL, s.cfg.Links.MaxTTL)
+ 	if err != nil {
+diff --git a/internal/store/memory.go b/internal/store/memory.go
+--- a/internal/store/memory.go
++++ b/internal/store/memory.go
+@@ -99,13 +99,14 @@
+ 	for _, l := range m.links {
+ 		if l.ExpiredAt(now) {
+ 			expired = append(expired, *l)
++			// A pass removes at most limit links: no need to copy the rest of a big backlog only to drop it.
++			if limit > 0 && len(expired) == limit {
++				break
++			}
+ 		}
+ 	}
+ 	m.mu.RUnlock()
+ 	sort.Slice(expired, func(i, j int) bool { return links.ExpiresFirst(expired[i], expired[j]) })
+-	if limit > 0 && len(expired) > limit {
+-		expired = expired[:limit]
+-	}
+ 	return expired
+ }
+ 
+diff --git a/internal/version/version.go b/internal/version/version.go
+--- a/internal/version/version.go
++++ b/internal/version/version.go
+@@ -2,4 +2,4 @@
+ package version
+ 
+ // Version follows CHANGELOG.md.
+-const Version = "1.6.0"
++const Version = "1.6.1"

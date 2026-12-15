@@ -1,0 +1,104 @@
+diff --git a/internal/server/links.go b/internal/server/links.go
+--- a/internal/server/links.go
++++ b/internal/server/links.go
+@@ -4,7 +4,6 @@
+ 	"errors"
+ 	"net/http"
+ 	"strconv"
+-	"time"
+ 
+ 	"example.com/shortlink/internal/links"
+ 	"example.com/shortlink/internal/store"
+@@ -51,8 +50,7 @@
+ 	if len(req.Note) > maxNote {
+ 		return links.Link{}, badRequest("invalid_request", "note is longer than %d characters", maxNote)
+ 	}
+-	// To the second: created_at is shown to the second, and a link must read back as it was made.
+-	now := time.Now().Truncate(time.Second)
++	now := s.now()
+ 	expiry := links.Expiry{At: req.ExpiresAt, Date: req.Expires, TTL: req.TTL}
+ 	expires, err := expiry.Resolve(now, s.cfg.Links.DefaultTTL, s.cfg.Links.MaxTTL)
+ 	if err != nil {
+diff --git a/internal/server/server.go b/internal/server/server.go
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -77,6 +77,11 @@
+ 	})
+ }
+ 
++// now is the time by the service's clock, to the whole second, as the API writes times.
++func (s *Server) now() time.Time {
++	return s.clock.Now().Truncate(time.Second)
++}
++
+ // format writes a time as the API does: RFC 3339 in the service's time zone.
+ func (s *Server) format(t time.Time) string {
+ 	return t.In(s.loc).Format(time.RFC3339)
+diff --git a/internal/store/memory.go b/internal/store/memory.go
+--- a/internal/store/memory.go
++++ b/internal/store/memory.go
+@@ -1,6 +1,7 @@
+ package store
+ 
+ import (
++	"container/heap"
+ 	"sort"
+ 	"sync"
+ 	"time"
+@@ -95,19 +96,49 @@
+ 
+ func (m *Memory) Expired(now time.Time, limit int) []links.Link {
+ 	m.mu.RLock()
+-	var expired []links.Link
++	if limit <= 0 {
++		var expired []links.Link
++		for _, l := range m.links {
++			if l.ExpiredAt(now) {
++				expired = append(expired, *l)
++			}
++		}
++		m.mu.RUnlock()
++		sort.Slice(expired, func(i, j int) bool { return links.ExpiresFirst(expired[i], expired[j]) })
++		return expired
++	}
++	// Keep the limit links that go first in a heap whose top is the one that goes last of them: a later link
++	// replaces it. So a big backlog is never copied whole, and map order does not matter.
++	kept := &lastFirst{}
+ 	for _, l := range m.links {
+-		if l.ExpiredAt(now) {
+-			expired = append(expired, *l)
+-			// A pass removes at most limit links: no need to copy the rest of a big backlog only to drop it.
+-			if limit > 0 && len(expired) == limit {
+-				break
+-			}
++		if !l.ExpiredAt(now) {
++			continue
++		}
++		if kept.Len() < limit {
++			heap.Push(kept, *l)
++		} else if links.ExpiresFirst(*l, (*kept)[0]) {
++			(*kept)[0] = *l
++			heap.Fix(kept, 0)
+ 		}
+ 	}
+ 	m.mu.RUnlock()
++	expired := []links.Link(*kept)
+ 	sort.Slice(expired, func(i, j int) bool { return links.ExpiresFirst(expired[i], expired[j]) })
+ 	return expired
++}
++
++// lastFirst is a heap of links whose top is the one removed last.
++type lastFirst []links.Link
++
++func (h lastFirst) Len() int           { return len(h) }
++func (h lastFirst) Less(i, j int) bool { return links.ExpiresFirst(h[j], h[i]) }
++func (h lastFirst) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
++func (h *lastFirst) Push(x any)        { *h = append(*h, x.(links.Link)) }
++func (h *lastFirst) Pop() any {
++	old := *h
++	last := old[len(old)-1]
++	*h = old[:len(old)-1]
++	return last
+ }
+ 
+ func (m *Memory) Len() int {

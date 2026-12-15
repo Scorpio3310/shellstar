@@ -68,7 +68,7 @@ When git is done the new folder gets the model, the harness and the launch optio
 
 ## The Settings window
 
-Every row of Settings is one entry in `Sources/SettingsCatalog.swift`: its pane, its section, its title, the line under the title, the longer text that shows when the pointer rests on it, and words it is also found by. The panes, the search and the checks all read that table, and a check makes sure that every path into Settings that this file, the README and the app's own words give, such as **Settings › Chats › Open Chats In**, names a pane and a row that are there.
+Every row of Settings is one entry in `Sources/SettingsCatalog.swift`: its pane, its section, its title, the line under the title, the longer text that shows when the pointer rests on it, and words it is also found by. The panes, the search and the checks all read that table, and a check makes sure that every path into Settings that this file, the guide, the README and the app's own words give, such as **Settings › Chats › Open Chats In**, names a pane and a row that are there.
 
 - A change is saved as it is made, through the same paths as the menus and the keys: the small files in the settings folder (`interface`, `engine`, `endpoint`, `chats`, `notifications`, `restore-chats`, `menu-bar`, `font-family`, `font-size`, `harness`, `harness-updates`, `status-bar`, `status-bar-items`, `app-updates`), `browser.json` for the browser, the Keychain for the custom endpoint's key, and the app's preferences for the appearance. A change that cannot be saved is undone and a banner at the foot of the window says why.
 - The search matches each of its words against a row's title, its line, its pane's name and its other words, ignoring case and accents, and shows what it found by pane, with the rows' own controls.
@@ -801,3 +801,52 @@ The checks in `Tests/UpdaterTests.swift` serve the releases and real disk images
 Every build runs under the hardened runtime, also the one `./build-app.sh` signs for local use, so what the checks run is what a release runs. Under the hardened runtime macOS refuses a program the camera, the microphone, Apple events, contacts, calendars, photos and the location unless the app that is responsible for it holds the matching entitlement, and for a program in a chat that app is the launcher. `Launcher.entitlements` therefore lists those seven, and `Info.plist` says for each of them that a program in a chat is asking. The launcher itself uses none of them, loads no code from outside its bundle and needs no other exception.
 
 `./release.sh` signs with a Developer ID certificate and Apple's timestamp, sends the app and then the disk image to Apple's notary service, and staples the tickets into both, so that neither the first mount nor the first launch has to ask Apple online. The window of the disk image is laid out by `Release/DS_Store`, a file that Finder wrote once for a disk with the same name and the same files. It also says which picture lies behind the icons: `Release/background.tiff`, which `Release/background.swift` draws.
+
+## Building and checking
+
+The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is no Xcode project. Building needs Xcode 27: the Command Line Tools alone are not enough, because only Xcode can compile the app icon. The one dependency is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the built-in terminal. It is pinned to an exact revision in `TerminalKit/Package.resolved`, built into `build/TerminalKit` and linked statically, and a pin that no longer matches stops the build. The first build downloads it from GitHub; later builds work offline. The Terminal menu is one bash script, `Shellstar.command`, that also works on its own.
+
+`./build-app.sh` puts the app in `build/Shellstar-<version>.app`. It signs the app for local use, under the hardened runtime and with the entitlements in `Launcher.entitlements`. Set `SHELLSTAR_SIGN_IDENTITY` to the name of a signing identity to sign with that instead. An app you build yourself opens without a Gatekeeper prompt, but it has not been notarized, so a copy sent to another Mac is blocked until its owner allows it in **System Settings › Privacy & Security › Open Anyway**.
+
+`./Tests/run.sh` builds the app, checks the signature, and tests model limits, storage, chat discovery, keyboard handling and the Terminal flow against a stub for oMLX. Add `--render` to draw the views off screen as images in `build/`. The tests use throwaway data. They do not run a model and do not read your conversations. They point `CLAUDE_CONFIG_DIR` and `SHELLSTAR_CLAUDE_MANAGED_SETTINGS` (where the app reads Claude Code's managed settings, normally `/Library/Application Support/ClaudeCode/managed-settings.json`) at empty folders of their own, so not even a reader they reach by accident sees your `~/.claude`.
+
+`./Tests/browser.sh` builds `shellstar-browser` and runs the browser's checks alone, with web views that keep no website data and pages from loopback servers of their own. To try the browser with a real harness, `node Tests/BrowserBench/serve.js 5173` serves a small shop and a page whose layout changes at phone, tablet and desktop widths, `/responsive`. With `--open` it opens its address with `$BROWSER`, as a dev server does. `Tests/BrowserBench/tasks.md` has thirteen tasks to give a chat and how to tell that each worked ([Checks and the bench](#checks-and-the-bench)).
+
+`./Tests/demo.sh` opens the built app with example projects and chats, a pretend oMLX server, a stand-in for Ollama, a newer Shellstar in a stand-in for GitHub's releases, and a finished Harness Benchmark result. A chat started there is a pretend one as well: it answers with canned text, `/ask` and `/permit` make it wait for you the way Claude Code does, `/oom` ends a turn as oMLX's memory guard does, and `/browse` uses the browser beside the chat on the shop that `node Tests/BrowserBench/serve.js 5173` serves. `SHELLSTAR_DEMO_FIRST_START=1` opens it as a first start.
+
+### The pictures in the README
+
+They come from the demo, with `SHELLSTAR_DEMO_TIDY=1`, which makes its pretend chats read like real ones: a short header, a first message that a folder's chat answers with a few steps and a change, and a question before it runs the tests. The window is captured with its shadow, once in each appearance (**Settings › General › Appearance**), with `screencapture -l <window id>` on a Retina screen. `docs/images/frame.swift` then puts each capture on a calm backdrop, light or dark, in a picture of 2560 × 1600 pixels:
+
+```bash
+swift -O docs/images/frame.swift capture-light.png docs/images/chat-light.png
+swift -O docs/images/frame.swift capture-dark.png docs/images/chat-dark.png --dark
+swift -O docs/images/frame.swift main.png docs/images/update-light.png --over dialog.png@780,396
+```
+
+`--over` lays a second window's capture on the first, its top left corner that many pixels from the first window's, and `--focus` and `--room` choose the part of the window that the picture is about and the room around it; the top of the script says more. A window is never drawn larger than it was captured, and the picture is written without losing anything. The README shows the light or the dark picture as the reader's system is. The raw captures are not kept in the repository.
+
+### Make a release
+
+`./release.sh` builds the app, signs it with your Developer ID certificate, has Apple notarize it and packs it into `build/release/Shellstar-<version>.dmg`. The top of the script says what it needs once: the certificate, and a password for Apple's notary service in the Keychain. [How a release is signed](#how-a-release-is-signed) says what it does.
+
+### Layout
+
+| Path | Contents |
+| --- | --- |
+| `Sources/` | The app: window, built-in terminal, model catalog, chat discovery, storage |
+| `TerminalKit/` | The package that pins and builds SwiftTerm |
+| `Shellstar.command` | The Terminal menu, and the script that starts a chat's harness |
+| `Helper/` | `shellstar-browser`, through which a chat's harness drives its browser |
+| `BrowserSkill/` | The skill that teaches Pi the `shellstar-browser` command. The build copies it into the app |
+| `BrowserOpen/` | `shellstar-open.js`, the script a chat's `BROWSER` names, which sends pages on this Mac to the chat's browser. The build copies it into the app |
+| `Tests/` | Checks, the off-screen renderer, the demo, `bench.sh`, which measures a terminal, `harness.sh`, which starts the real harnesses in the demo, and `BrowserBench/`, a shop and a responsive page for trying the browser with a real harness |
+| `release.sh`, `Release/` | Makes the signed and notarized disk image; the layout of its window and the picture behind the icons |
+| `Launcher.entitlements` | What a program in a chat may ask macOS for under the hardened runtime |
+| `AppIcon.icon` | The icon as an Icon Composer document. The build compiles it |
+| `docs/guide.md` | Everything the README leaves out, by subject: keys, settings, engines, harnesses, the browser, the benchmark and what stays on your Mac |
+| `docs/how-it-works.md` | What `omlx launch` does, how the context window is chosen, how the engines and the browser for agents work, how the app updates itself, and this |
+| `docs/images/` | The pictures in the README, and `frame.swift`, which frames them |
+| `THIRD-PARTY-NOTICES.md` | The licence of SwiftTerm, which every built app also carries |
+
+The version lives in `Info.plist`. `Shellstar.command` repeats it, and the build stops if the two differ.

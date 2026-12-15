@@ -64,7 +64,7 @@ extension Tests {
               && SettingsCatalog.unknownMentions(in: "Settings › Generally speaking").count == 1
               && SettingsCatalog.unknownMentions(in: "Settings › Chats › Notify Me").count == 1,
               "The check of the docs knows a pane and row from a name that is not one, and leaves macOS's and Terminal's settings alone")
-        var files = ["README.md", "docs/how-it-works.md", "BrowserSkill/SKILL.md", "Tests/BrowserBench/tasks.md"]
+        var files = ["README.md", "docs/guide.md", "docs/how-it-works.md", "BrowserSkill/SKILL.md", "Tests/BrowserBench/tasks.md"]
         for folder in ["Sources", "Helper"] {
             // The table spells the words it looks for, and is not one of the texts it checks.
             files += try fm.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".swift") && $0 != "SettingsCatalog.swift" }

@@ -19,65 +19,38 @@
   <a href="#install">Install</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#features">Features</a> ·
-  <a href="#details">Details</a> ·
-  <a href="#what-stays-on-your-mac">What stays on your Mac</a> ·
+  <a href="docs/guide.md">Full guide</a> ·
+  <a href="docs/how-it-works.md">How it works</a> ·
   <a href="#development">Development</a>
 </p>
 
 ---
 
-<p align="center">
-  <img src="docs/images/built-in-terminal.png" alt="The Shellstar window: a Claude Code chat running in the built-in terminal, the open chats and the projects in the sidebar, and the status bar under the chat" width="800">
-</p>
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat that fixed a colour token, three open chats in the sidebar, one of them waiting with a bell, and the status bar under the chat" width="840">
+</picture></p>
 
 > *I wanted to run Claude Code and other coding harnesses on models that run on my own Mac, without typing a launch command in every folder. Once a few chats were running, I also wanted to see at a glance which one was waiting for me. So Shellstar keeps the engine, the harness and the model of each project in one window.*
 
 ## Install
 
-### macOS app
+Download `Shellstar-<version>.dmg` from the [Releases](https://github.com/Scorpio3310/shellstar/releases) page, open it and drag **Shellstar** to Applications. A release is signed with a Developer ID and notarized by Apple, and from then on the app updates itself. To build it yourself, see [Development](#development).
 
-Download `Shellstar-<version>.dmg` from the [Releases](https://github.com/Scorpio3310/shellstar/releases) page, open it and drag **Shellstar** to Applications. A release is signed with a Developer ID and notarized by Apple, so it opens without a warning from Gatekeeper. From then on the app updates itself: see [Software Update](#software-update).
-
-### Build from source
-
-```bash
-git clone https://github.com/Scorpio3310/shellstar.git
-cd shellstar
-./build-app.sh
-```
-
-The app lands in `build/Shellstar-<version>.app`. Open it from there or drag it to Applications. An app you build yourself opens without a Gatekeeper prompt. It is signed for local use only and has not been notarized, so a copy sent to another Mac is blocked until its owner allows it in **System Settings › Privacy & Security › Open Anyway**.
-
-Building needs Xcode 27. The Command Line Tools alone are not enough, because only Xcode can compile the app icon. The first build downloads [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), the terminal the chats run in, from GitHub. Later builds work offline.
-
-### Requirements
+It needs:
 
 - An Apple silicon Mac with macOS 26 or later.
-- An engine that runs the models: [oMLX](https://github.com/jundot/omlx) installed in Applications, with at least one model that has a context window of 48K or more; or [Ollama](https://ollama.com); or a server of your own, such as llama-server or LM Studio. See [Engines](#engines).
-- A harness: Claude Code available as `claude` in your login shell (zsh, bash or fish), or another harness that the engine can start.
+- An engine: [oMLX](https://github.com/jundot/omlx) in Applications with a model of 48K context or more, [Ollama](https://ollama.com), or a server of your own such as llama-server or LM Studio.
+- A harness: Claude Code as `claude` in your login shell, or another harness that the engine can start.
 
 ## Quickstart
 
-Open Shellstar. While the project list is empty, the window says what a chat needs and where each stands, and the item in the menu bar lists the chats once they run.
+Open Shellstar. While the project list is empty, the window says what a chat needs and where each stands: the engine, the harness and the models, with the switches for notifications and the update check below. Then choose a folder with **Open Folder…** or drop one on the window, press **Return** and pick a model the first time. The chat starts in the window, and the folder remembers its engine, harness and model. [First start](docs/guide.md#first-start) in the guide says what each row means.
 
-<p align="center">
-  <img src="docs/images/welcome.png" alt="The welcome screen: the Engine, oMLX, Harness and Models rows, Compare Harnesses, and the switches for notifications and the update check" width="520">
-  <img src="docs/images/menu-bar.png" alt="The item in the menu bar with its menu: one chat that needs attention and one that runs" width="300">
-</p>
-
-- **Engine**, the first row: the engine new projects run on. oMLX runs them unless you choose another. The row is always there; an engine that cannot run yet says so in the menu, as **Ollama (Not Installed)** or **Custom Endpoint (No Address)**, and the rows below then say what to do.
-- **oMLX**, or the engine chosen: running, starting, not running (with **Start oMLX**) or not installed (with a link to it).
-- **Harness**: which ones the engine can start, and the one a new project starts with, as in **Settings › Harnesses**. When none is installed, **How to Install** shows the command for the one you choose. The launcher installs nothing itself.
-- **Models**: how many the engine has that the harness can use, and how many are loaded.
-
-Another line shows up only when it is needed: when the default harness is Claude Code and Claude Code's own settings send its requests elsewhere than the engine (see [Claude Code's settings](#claude-codes-settings)). With two harnesses or more and a model, **Compare Harnesses…** opens the [Harness Benchmark](#harness-benchmark). Each project keeps its own engine, harness and model, and you can change them at any time.
-
-Below, two things the app does while you work, each with its switch, before either is first used:
-
-- **Notifications**: whether a chat that waits for you, finishes or stops can say so while you are elsewhere. **Allow…** lets macOS ask now rather than at the first chat; where notifications for Shellstar are off in System Settings, **Open System Settings…** goes there.
-- **Check for Updates Automatically**: the same switch as in **Settings › About**. On a first start the daily question to GitHub waits until the first project is opened, so that this choice comes first.
-
-Then choose a folder: **Open Folder…**, or drop one on the window or on the app icon. Press **Return** and pick a model the first time. The chat starts in the window, and the folder remembers that model.
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/welcome-dark.png">
+  <img src="docs/images/welcome-light.png" alt="The welcome screen: the Engine, oMLX, Harness and Models rows, the switches for notifications and the update check, and Open Folder" width="840">
+</picture></p>
 
 ## Features
 
@@ -85,393 +58,98 @@ Shellstar is a launcher. The engine runs the models and the harness you chose do
 
 ### Chats in the window
 
-A chat opens in the window, beside the project list, in a built-in terminal, and is listed under **Open Chats** until you close it. You can run several at once and switch between them, or go back to a project and start another. The project list keeps the folders you work in, pinned ones first, and each folder remembers its engine, harness and model.
+A chat runs in a built-in terminal beside the project list and stays under **Open Chats** until you close it, so several can run at once. **New Chat** (Return) starts an empty conversation, **Continue** (C) goes on with the newest, and **Resume…** (R) lists the earlier ones. When a chat asks for permission, has a question or has finished while you are elsewhere, its row gets a bell and says what it waits for, the Dock icon counts it, and a notification takes you there. A chat that stops by itself says why, with a bar that offers **Compact**, **Unload Other Models…** or **Resume with Another Model…**.
 
-- **New Chat** (Return) starts an empty conversation. **Continue** (C) reopens the folder's most recent one, with its full history. **Resume…** (R) lists the earlier ones, with the name, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
-- The chats that were open when you quit are listed again at the next start, each one click away from going on.
-- **Worktree…** (⌥⌘N) starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way.
-- Terminal.app is still there if you prefer it, and so is a keyboard-driven Terminal menu with the same launcher.
-
-<p align="center">
-  <img src="docs/images/resume-chat.png" alt="The list of earlier chats in a folder, with a title, model, branch and size for each" width="720">
-</p>
-
-### Waiting chats and notifications
-
-When a chat's harness asks for permission, has a question or has finished while you are looking at something else, the chat gets a bell in the sidebar and says what it waits for. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. Claude Code, Codex, Copilot CLI, OpenCode and Pi say so.
-
-The item in the menu bar counts the waiting chats too. Its menu lists the open chats, says what each is doing, and brings the window back with the one you choose. **Settings › Chats › Notify When a Chat Is Waiting** turns the notifications off. The bell and the number stay.
-
-<p align="center">
-  <img src="docs/images/chat-waiting.png" alt="A notification about a chat that asks for permission, with its bell in the sidebar and the number on the Dock icon" width="640">
-</p>
-
-### When a chat stops
-
-A chat that stops by itself is told the same way, with an orange exclamation mark and the reason: oMLX's memory guard refused a long prompt, the connection to the model server failed, or the harness quit with an error. When the turn stops while the harness runs on, a bar over the terminal says why and offers what can help:
-
-- **Compact** types the harness's compact command into the chat, for you to send with Return, so that the conversation takes less of the model's memory and context.
-- **Unload Other Models…**, after oMLX's memory guard refused a prompt, unloads the other models oMLX has loaded, after it has listed them and asked.
-- **Resume with Another Model…** goes on with the same conversation on a model you choose, in the same row.
-
-<p align="center">
-  <img src="docs/images/stop-bar.png" alt="A chat whose prompt was too long for the Mac's memory, with the bar that offers Compact, Unload Other Models and Resume with Another Model" width="720">
-</p>
-
-### Status bar
-
-The status bar under a running chat says what the chat is running on and how busy the Mac is: the model that gave the newest reply and its reasoning effort, how much of the context window the conversation takes, how many tokens a second the engine generates and reads (prefill), the memory the model takes, and the Mac's CPU, GPU and memory in use. While the model is at work the speeds are live. The context turns orange when the conversation takes 85% of the window, and the chat's row then says **Context almost full**. Right-click the bar to choose what it shows; ⌘/ hides it.
-
-<p align="center">
-  <img src="docs/images/status-bar.png" alt="The status bar under a chat: model, context, tokens a second, prefill, model memory, CPU and memory" width="720">
-</p>
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
+  <img src="docs/images/chat-light.png" alt="A Claude Code chat that fixed a login redirect and asks whether it may run the tests, with the open chats in the sidebar and the status bar under it" width="840">
+</picture></p>
 
 ### Engines
 
-oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server that lists its models at `/v1/models` such as llama-server or LM Studio, run them as well. **Engine** is the first row of every project's details, above the harness, and chooses the engine of that project alone; **Settings › Engine › Default Engine** chooses the engine of new projects. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The window lists the engine's models with their context window, loads and unloads them, and shows the memory they take, as far as the engine tells it ([Engine details](#engine-details)).
+oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server such as llama-server or LM Studio that lists its models at `/v1/models`, run them as well. **Engine** in a project's details chooses the engine of that project alone, and **Settings › Engine › Default Engine** the one of new projects. The window lists the engine's models, loads and unloads them and shows the memory they take, as far as the engine tells it.
 
-<p align="center">
-  <img src="docs/images/engine.png" alt="A project that runs on Ollama, with its Engine menu open: oMLX, Ollama and Custom Endpoint (No Address)" width="720">
-</p>
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/engine-dark.png">
+  <img src="docs/images/engine-light.png" alt="A project's details with the Engine menu open: oMLX, Ollama and Custom Endpoint (No Address)" width="840">
+</picture></p>
 
 ### Harnesses
 
-Claude Code is what a folder starts until you choose otherwise. **Harness** in a project's details lists the others: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe and Copilot CLI. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
+Claude Code is what a folder starts until you choose otherwise. **Harness** lists Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe and Copilot CLI too, and the choice is kept for that folder alone. On oMLX, oMLX sets the harness up for the model; on Ollama and on an endpoint the app does, for that chat alone, and writes no file of the harness's own. When a newer version of a harness is out, a line under **Harness** says so, and **Update…** runs the harness's own update in the window.
 
-- On oMLX, oMLX sets the harness up for the model and starts it. On Ollama and on a custom endpoint the app does, for that chat alone, and writes no file of the harness's own.
-- A harness started that way does not update itself. When a newer version is out, a line under **Harness** says so, and **Update…** runs the harness's own update in the window.
-- Hooks that the app gives each chat let Codex, Copilot CLI, OpenCode and Pi tell what Claude Code tells: the bell, the Dock's number, the notifications, the reason a turn failed and the tokens for the status bar.
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/harness-dark.png">
+  <img src="docs/images/harness-light.png" alt="The Harness menu: the installed harnesses, those not installed, the version of Claude Code and Update Claude Code" width="840">
+</picture></p>
 
-More in [Harness details](#harness-details) and [Updating a harness](#updating-a-harness).
+### Models, memory and the status bar
 
-### Harness Benchmark
+Under **Model** in a project's details, one line says whether the model is loaded, the context window the harness gets, the memory the model takes and how fast it answers, with **Load** or **Unload** beside it. The model list (M) shows every model with its size and speed, the memory in use, and which one needs more memory than oMLX may use. Under a running chat the status bar shows the model and its effort, how much of the context window the conversation takes, tokens a second, prefill, and the Mac's CPU, GPU and memory.
 
-**Window › Harness Benchmark** (⇧⌘B) compares harnesses on your Mac with one model. Each harness gets the same coding tasks, one at a time, in a sandbox, and hidden tests score what it left. The window shows which tasks each solved, in how long, with how many tokens and requests, how its tool calls went, and what the result means in a few plain sentences. Claude Code, OpenCode and Pi take part.
-
-<p align="center">
-  <img src="docs/images/benchmark.png" alt="A Harness Benchmark result: what the results say, a summary per harness and a mark for each run of each task" width="720">
-</p>
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/models-dark.png">
+  <img src="docs/images/models-light.png" alt="Choose Model: four models, loaded, on disk and too large, each with its context window, memory and speed, and the memory in use" width="840">
+</picture></p>
 
 ### Browser for agents
 
-A chat in the window can have a browser beside its terminal (⌥⌘B). The chat's agent opens your project's dev server in it, reads the page, clicks, types, and reads the console and the page's requests, so that it can check what it builds. A second pointer with the harness's name shows each click, and **Take Over** makes the browser yours at any time. **Point at Element** (⇧⌘C) types a line that describes the element you click into the chat. The page can be laid out at a phone's size, a dev server that the chat starts opens there, and pages beyond your Mac ask you first.
+A chat can have a browser beside its terminal (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types, and reads the console and the page's requests, so that it can check what it builds. A second pointer with the harness's name shows each click, **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) types a line about the element you click into the chat. Pages on your Mac open at once; any other site asks you first.
 
-<p align="center">
-  <img src="docs/images/browser.png" alt="A chat beside its browser: the agent's steps in the terminal, and its pointer on Add to Cart in a shop on this Mac" width="720">
-</p>
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
+  <img src="docs/images/browser-light.png" alt="A chat beside its browser: the agent's steps in the terminal, and its pointer on Add to Cart in a shop on this Mac" width="840">
+</picture></p>
 
-### Models and memory
+### Worktrees
 
-Under **Model** in a project's details, one line says whether the model is loaded, how large a context window the harness gets, the memory the model takes and how fast it answers, with **Load** or **Unload** beside it:
+**Worktree…** beside New Chat (⌥⌘N) starts a chat on a new branch, in a git worktree beside the repository, so that two chats can change one project without getting in each other's way. The worktree is a project of its own from then on, with the model, the harness and the launch options of the one it came from. The project's header shows the branch and how many changes are not committed. The launcher never removes a worktree or a branch.
 
-- **Loaded**, with the memory it uses out of the limit set in oMLX. **Unload** frees that memory.
-- **On disk**, with the memory it needs. **Load** asks the engine to load it now, so that the first reply does not wait for it, and shows roughly how many seconds are left.
-- **Too large**, when the model needs more memory than oMLX may use.
+### Harness Benchmark
 
-Unloading stops any reply that is in progress. When the engine is answering a request, or does not say whether it is, the launcher asks before it unloads, and names the harnesses of the running chats on that model: "which can cut off a reply in your Codex chat". The speed shows once oMLX has measured the model for at least ten seconds over the last seven days. The model list (M) shows the size and speed of every model and the memory in use.
+**Window › Harness Benchmark** (⇧⌘B) gives Claude Code, OpenCode and Pi the same coding tasks with one model on your Mac, each run in a sandbox, and hidden tests score what each left. The result shows which tasks each solved, in how long, with how many tokens and requests, and what that means in a few plain sentences.
 
-### Git, worktrees and your editor
-
-After the folder's path, the project's header shows the current branch and the number of uncommitted changes. A new folder counts as one change, whatever it holds. The count needs git from the Command Line Tools or Xcode. The window shows the branch alone without git. It does the same where a true count would mean running the repository's own filters (Git LFS, CRLF conversion and the like), and for a repository that belongs to another user.
-
-**Worktree…**, beside New Chat (⌥⌘N), starts a chat on a branch of its own. It asks for the name of a new branch and shows where the worktree will go. Then git makes the branch from the commit you are on and checks it out in a folder beside the repository:
-
-```
-~/Sites/shop                          the project
-~/Sites/shop-worktrees/shop-fix-login its worktree for the branch fix-login
-```
-
-- The new folder is a project of its own from then on, listed like any other, with the model, the harness and the launch options of the project it came from. Its chats are its own too.
-- Changes you have not committed stay in the project. The worktree starts from the last commit.
-- A project that is a folder inside its repository is the same folder inside the worktree. A project that is a worktree itself gets its sibling beside it.
-- This is `git worktree add -b <branch> <folder> HEAD`, run through your login shell as a chat is, so that git finds what its hooks and filters need, such as Git LFS. Like any checkout it runs the repository's own `post-checkout` hook.
-- The launcher never removes a worktree or a branch. When you are done: `git worktree remove <folder>`, and **Remove from History** for the project.
-
-**Open in Editor** (E) opens the folder in the app named by `EDITOR_APP` in the config file, else in the first of Cursor, Visual Studio Code, Zed, Nova, Sublime Text and Windsurf that is installed.
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
+  <img src="docs/images/benchmark-light.png" alt="A Harness Benchmark result: what the results say, a summary per harness and a mark for each run of each task" width="840">
+</picture></p>
 
 ### Software Update
 
-Once a day the app asks GitHub whether a newer release is out. When one is, a notification says so, or where Shellstar may not notify, its **Software Update** window comes up behind the window you are in. The window shows what is new, with **Install and Relaunch**, **Later** and **Skip This Version**. **Shellstar › Check for Updates…** asks at once.
+Once a day the app asks GitHub whether a newer release is out, and says so. **Install and Relaunch** checks that the disk image and the app in it are signed by the same team as yours and notarized by Apple, puts the new app in place of yours, and opens it again with the chats that were open listed as before. **Settings › About › Check for Updates Automatically** turns the daily question off.
 
-<p align="center">
-  <img src="docs/images/software-update.png" alt="The Software Update window: a newer Shellstar with its release notes, and Skip This Version, Later and Install and Relaunch" width="560">
-</p>
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/update-dark.png">
+  <img src="docs/images/update-light.png" alt="The Software Update window over the main window: a newer Shellstar with its release notes, and Skip This Version, Later and Install and Relaunch" width="840">
+</picture></p>
 
-- **Install and Relaunch** downloads the disk image and checks, before macOS opens it, that it is signed with a Developer ID of the same team as the Shellstar you have and notarized by Apple, and then the same of the app inside, which must be Shellstar and newer than yours. It asks Apple whether it has revoked either signature since, and Gatekeeper whether it would open the app; when Apple cannot be asked, as without a network, nothing is installed. It puts that app in place of yours. Shellstar quits as **Quit** does, asking first if chats are running, and opens again as the new version, with the chats that were open listed again, as after any quit. [How the app updates itself](docs/how-it-works.md#how-the-app-updates-itself) has every step.
-- **Skip This Version** stops the reminders of that version. Asked for, a skipped version still shows, and Settings says that you skipped it; **Later** or **Install and Relaunch** in its window takes the skip back.
-- A copy that cannot replace itself offers **Download** instead, which opens the release's page: one that runs from the disk image or from Downloads, one in a folder you cannot change, and one you built yourself without a Developer ID.
-- **Settings › About › Check for Updates Automatically** turns the daily question off. **Check Now** in the same place asks at once.
-- Releases reach the app only from the public Releases page. While the repository is private GitHub answers that there is nothing, and the app says that it is up to date.
-
-### Settings
-
-**Settings** (⌘,) is a window of its own. Its panes are in a sidebar, and each row says in a line what a change does. A change applies at once.
-
-<p align="center">
-  <img src="docs/images/settings.png" alt="The Settings window on its Chats pane: Open Chats In, Reopen Chats After Quitting and Notify When a Chat Is Waiting" width="640">
-</p>
-
-- **General**: what opens at the start (the project window or the Terminal menu), light or dark, and the item in the menu bar.
-- **Engine**: the engine of new projects, and the custom endpoint's address and key.
-- **Chats**: whether a chat runs in the window or in Terminal, whether the chats you had open are listed again at the next start, and notifications.
-- **Terminal**: the font and text size of every chat.
-- **Harnesses**: the harness a new project starts with, the daily question to the npm registry, and the Harness Benchmark with its last result.
-- **Status Bar**: whether the bar shows under a chat, and which of its nine facts.
-- **Browser for Agents**: the browser beside a chat, scripts in pages, browser tools without asking, dev servers beside the chat, and the sites you allowed.
-- **About**: the version, Software Update (the daily question to GitHub and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes. Your projects, their engines, models, harnesses and launch options, the custom endpoint, the sites you allowed and the open chats stay, and so does the choice about updates.
-
-**Search Settings** at the top of the sidebar (⌘F) finds a row by its name, by what it does, by the section it is in or by a word such as *Dock* or *npm*, and shows it with its control.
-
-## Details
-
-### Keys
-
-| Action | Window | Terminal menu |
-| --- | --- | --- |
-| New chat | Return or ⌘N | Return |
-| New chat in a git worktree | ⌥⌘N, or **Worktree…** | |
-| Continue the last chat | C or ⇧⌘N | C |
-| Resume an earlier chat | R or ⇧⌘O, or click a chat | R |
-| Change the model for the folder | M or ⌘K | M |
-| Change the harness for the folder | **Harness** in the project's details | T |
-| Extra arguments for the folder | **Launch Options** in the project's details | |
-| Load or unload the model | L or ⌘L | |
-| Choose a folder | N or ⌘O | N |
-| Pin or unpin | F or ⌘D | F |
-| Show in Finder | O | O |
-| Open in your editor | E | E |
-| Close the chat that is shown | ⌘W | |
-| Show the next or previous open chat | ⌥⌘↓ or ⌥⌘↑ | |
-| Bigger, smaller or default text in chats | ⌘+, ⌘− or ⌘0 | |
-| Show or hide the status bar under a chat | ⌘/ | |
-| Show or hide the browser beside a chat | ⌥⌘B | |
-| Point at an element in the browser, for the agent | ⇧⌘C | |
-| Filter, or find in the chat that is shown | ⌘F or / | B, then type |
-| Undo a removal | U or ⌘Z | U |
-| Settings | ⌘, | , |
-| Switch to the other interface once | Terminal button in the toolbar | G |
-| More commands | The menu bar, or right-click a project | ? |
-
-The single-letter keys work while neither a text field nor a chat has the keyboard. Every command is also in the menu bar.
-
-### Running chats
-
-- The mark before a chat says how it is doing: a green dot while its harness runs (it pulses while the harness works, for those that say so), a bell when the chat waits for you, an orange exclamation mark when it stopped by itself, a tick when it has ended and a grey exclamation mark when it ended with an error. macOS asks once whether the app may notify.
-- A chat that stops by itself says why in its row, in the menu bar and in the notification:
-  - a Claude Code turn that ended in an error of the model's server. Claude Code reports such a turn as finished, so the app reads the newest record of the conversation: oMLX's memory guard refusing a long prompt reads "The prompt is too long for this Mac's memory", a lost connection (as when the Mac slept) "The connection to the model server failed", and any other error the server's own first line;
-  - a Codex, Copilot CLI, OpenCode or Pi turn that ended in an error, as the harness's hooks or its own reports say, with the harness's words: "Codex stopped", "We're currently experiencing high demand", or the app's words above for oMLX's memory guard and a refused connection. Copilot CLI tries a failed request again without saying when it gives up, so its chat is marked at once, and the mark goes when the turn then ends well or with the next prompt;
-  - a harness that quits with an error or is killed: "Codex stopped (exit code 1)", "Claude Code stopped (SIGKILL)".
-
-  Ending a chat yourself tells nobody: **Close**, **End Chat**, quitting the app, or Ctrl+C in the chat. [When a chat stops by itself](docs/how-it-works.md#when-a-chat-stops-by-itself) has the whole list.
-- The bar over a chat that stopped: **Compact** is offered for Claude Code, Codex, OpenCode and Pi, whose own command it is, and not for a harness whose command is not known for certain. **Unload Other Models…** keeps the models this chat uses. The bar goes when the program is at work again, after Compact or Resume with Another Model, or with its close button. Until then the chat's row and the menu bar keep a hollow exclamation mark and the reason, also once you have looked at it.
-- **While chats run, the app keeps an eye on their engines and the Mac's memory**, also with the window closed. Each engine that a running chat is on is watched, whichever project the window shows. When one stops answering for two checks in a row, half a minute apart, a notification says so by its name, "oMLX stopped responding", and counts the chats on that engine, with **Start oMLX** or **Start Ollama** when nothing listens any more and the app knows how to start it. When macOS says that memory is critical, a notification names the model that is loaded for the chats and the other models whose unloading would free memory. Each is told once while it lasts and taken back when it is over; nothing is said when the engine answers again. As for chats, nothing is notified while Shellstar is the active app, and **Settings › Chats › Notify When a Chat Is Waiting** turns these notifications off too. With no chat running, nothing is watched.
-- **Keep Mac Awake** keeps the Mac from going to sleep for as long as a chat runs, so that a long task is not cut off when you walk away. Turn it on for the chat that is shown with the cup in the toolbar or **File › Keep Mac Awake**, or right-click a chat in the list. The chat shows a cup while it holds the Mac awake. The display may still turn off, and a notebook still sleeps when its lid is closed. When the chat ends or is closed, the Mac sleeps again as it always did.
-- The status bar: rest the pointer on a number to read what it is. The model and the effort follow `/model` and `/effort` with the next reply. The memory figure is `MEM 31 of 64 GB`, as oMLX's own menu bar shows it. While the model is at work the two speeds are what the engine reports for this second, as oMLX's own Live Activity shows them, summed over every reply that model is writing, and they are drawn in the stronger colour. Between replies each falls back to the speed oMLX measured in the hour that runs, else since the hour before, else today, else over the last seven days. The Mac's memory turns orange when macOS runs short of it, and red when it is critical. A chat whose harness gets the app's hooks, and Claude Code, says **Context almost full** in its row also while it is not shown. All facts show at first; **Settings › Status Bar** chooses them too. A narrow window leaves out the least telling ones, prefill and the model's memory first, and never wraps one. **View › Hide Status Bar** or **Settings › Status Bar › Show Status Bar Under a Chat** turns it off.
-- With the item in the menu bar, closing the window leaves the chats running: the window comes back from the menu bar or the Dock, and **Quit** ends the chats. The asterisk of its mark turns while a chat works. **Settings › General › Show in Menu Bar** turns the item off, and the app is its window again.
-- **Settings › Terminal › Font** sets the font of the built-in terminal for every chat. It lists the installed fonts whose letters are all one width, and starts with the system's monospaced font. **Text Size** there sets the size, as ⌘+, ⌘− and ⌘0 do.
-- Under a chat that has ended, **Resume** goes on with that chat's conversation in the same place, **New Chat** starts an empty one, and **Close** removes the chat from the list. Under one that stopped by itself, **Resume with Another Model…** goes on with it on a model you choose. The conversation itself stays saved either way. Where the launcher does not know which conversation the chat was, Resume takes the folder's newest.
-- The chats listed again at the next start have a clock for a mark and **From last time** under the name. Such a row is only a reminder: nothing runs in it and no model is loaded until you press **Continue**, which goes on with the conversation that was open there. **New Chat** starts an empty one in its place, and **Close** takes the row off the list. **Settings › Chats › Reopen Chats After Quitting** turns this off.
-- Closing a running chat and quitting ask first, because they stop the harness. So does closing the window when the app has no item in the menu bar. Nothing is lost: resume the conversation later.
-- The terminal behaves like the one you know. Shift+Return starts a new line, Option types the characters of your keyboard layout (`@`, `[`, `{` and so on), Option with an arrow moves by word, ⌘C and ⌘V copy and paste, and a file dropped on the chat is typed as its path. Faint text is drawn dark or light enough to read in both appearances.
-- The harness starts through your login shell, as it does in Terminal, so it sees the same `PATH` and environment.
-- The terminal is not the slow part. Measured side by side, it takes in text five to seven times as fast as Terminal.app and needs about as little of the processor while a chat works. [How it works](docs/how-it-works.md#how-fast-the-terminal-is) has the numbers.
-- To keep using Terminal.app for chats, choose **Settings › Chats › Open Chats In › Terminal**. The launcher then hands each chat to Terminal and quits, or waits in the menu bar when it has its item there.
-
-### New chat, Continue and Resume
-
-Claude Code keeps every conversation as a transcript on your Mac, grouped by the folder it was started in. **New Chat**, **Continue** and **Resume…** map to what Claude Code does with them: an empty conversation (earlier ones stay where they are), the most recent one in the folder, or a list of the earlier ones. The three newest chats also appear under **Recent Chats** in a project's details. Each row shows the chat's name, or its first prompt when it has no name. A warning marks a chat that is larger than the selected model's context window, because Claude Code has to compact it before it can go on.
-
-- The list covers chats started from a terminal in the selected folder. **Claude Code Picker** opens Claude Code's own list, which can also reach other folders.
-- A chat keeps its history when you resume it with a different model.
-- Claude Code deletes transcripts after 30 days by default. Change `cleanupPeriodDays` in Claude Code's settings to keep them longer.
-- Do not resume the same chat in two windows at once. Both would write to one transcript.
-
-### Launch options
-
-**Launch Options** in a project's details (**Project › Launch Options…**) takes one line of extra arguments. They are added every time that project's harness starts there: a new chat, Continue and Resume, in the window and in the Terminal menu.
-
-- Every word goes to the harness as it is. For Claude Code that could be `--permission-mode plan` or `--add-dir ~/Sites/shared`.
-- A few options are oMLX's own, and those go to oMLX instead: with Claude Code `--cross-session`, `--opus <model>`, `--sonnet <model>` and `--haiku <model>`, and with OpenClaw `--tools-profile <minimal|coding|messaging|full>`. To hand one of these words to the harness itself, write `--` first: everything after it is the harness's.
-- The sheet shows the command line the words lead to, so you see what goes where before you save. The Terminal menu's launch card names the options too.
-- The line is split as a shell would split it: blanks separate words, single and double quotes group them, a backslash takes the next character as it is, and a leading `~` is your home folder. Nothing else is expanded and nothing is run: `$HOME`, `*` and backticks stay the characters they are.
-- `--model` and `--api-key` are refused. The model has its own row, and oMLX's key stays in oMLX's settings.
-- The line belongs to one harness in one folder. Switch the project to Codex and it has Codex's line, which starts empty.
-- `--cross-session` makes the chat reachable from other Claude Code sessions. For that, oMLX lets Claude Code send telemetry and feature-flag requests to Anthropic, which it otherwise keeps off. The sheet says so when you type it.
-- A tier model set with `--opus`, `--sonnet` or `--haiku` is not counted in the context window the project shows. That number still comes from the tier models in oMLX's settings.
-
-### Claude Code's settings
-
-oMLX starts Claude Code with its own address, key and model in the environment. An `env` block in Claude Code's settings wins over them, and the chat then quietly goes elsewhere: to another server, with another key, or to another model ([oMLX issue #2715](https://github.com/jundot/omlx/issues/2715)). The app looks for that in:
-
-- `~/.claude/settings.json` (or the folder `CLAUDE_CONFIG_DIR` names),
-- the project's `.claude/settings.json` and `.claude/settings.local.json`,
-- managed settings in `/Library/Application Support/ClaudeCode/managed-settings.json`.
-
-When one of them sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, an `ANTHROPIC_DEFAULT_…_MODEL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or a similar variable, the project's details list the file and the names it sets, with **Show in Finder** and **Open**. For a base URL they say whether it points at this Mac. So does the welcome screen for the files that apply to every project, and a bar over a Claude Code chat that starts while such a file is there. The chat starts either way; what to change is yours to decide. The files are read when the app starts or comes to the front and when you choose another project, and again only if they have changed.
-
-### Harness details
-
-- oMLX configures the harness for the model and starts it. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words. **Harness** is in the Terminal menu as well (T).
-- A harness the engine does not find on your `PATH` is listed under **Not Installed**. Choosing it shows the command that installs it, to copy. The launcher installs nothing itself.
-- **Continue** and **Resume…** appear for the harnesses that have them. For **Codex** and **OpenCode** the window lists the folder's earlier conversations as it does for Claude Code, from Codex's own list and OpenCode's own database, with each chat's name, its model and its size, and for Codex the branch. A click goes on with that very conversation: `codex resume <id>`, `opencode --session <id>`. The list leaves out what the harness itself would: archived chats, the ones a helper ran, and `codex exec` runs. **Codex Picker** opens Codex's own list in a chat. OpenCode has no such list to open.
-- The status bar under a running Codex or OpenCode chat shows the model of the newest reply and how much of the context window the conversation takes, and for Codex the effort. A chat that was open when you quit goes on with its own conversation at the next start, as with Claude Code.
-- A running Codex chat is matched with its conversation by the file it holds open; OpenCode says nothing, so the launcher takes the conversation that changed last in the folder since the chat began. With two OpenCode chats running in one folder it cannot tell them apart and keeps what it knew of each, and an OpenCode that you run in the same folder outside the launcher can be taken for the chat's. [Codex and OpenCode](docs/how-it-works.md#codex-and-opencode) says more.
-- For the other harnesses Resume opens the harness's own list of earlier conversations, in a chat, and the status bar shows the model the chat was started with and what the engine measures.
-- The model list follows the harness: Claude Code needs a context window of 48K and holds every model to the Opus, Sonnet and Haiku models set in oMLX, Hermes needs 64K, and the others take any model.
-- OpenClaw has neither Continue nor Resume: its chat always goes on with OpenClaw's own main session, and it needs OpenClaw's gateway, which oMLX starts.
-- Codex and Pi report what they are doing through the terminal, as Claude Code does, and so do Hermes and Mistral Vibe, which carry the same reports. Copilot CLI and OpenCode report through hooks that the app gives each chat it starts. Their chats get the same marks, Dock number and notifications as Claude Code's, "Copilot CLI asks for permission" with `approve bash: npm test`, and a turn that fails says why. Codex and Pi also get hooks for what the terminal leaves out: what an approval is for, why a turn failed, and the tokens.
-- The hooks are given for that chat only, on the command line or in a file in the app's own folder; no file of the harness's own is written, and hooks of your own go on working. Codex asks once whether to trust them (**Hooks need review**). OpenClaw has no hooks to give and does not report: its chat shows the bell when it rings it or sends a notification. [The harnesses' hooks](docs/how-it-works.md#the-harnesses-hooks) says what each harness is given.
-- The status bar's context comes from the hooks of Codex, OpenCode and Pi, and from Claude Code's status line, and resting the pointer on it says how many tokens the chat has read and written so far. For that the app gives Claude Code a status line of its own, which runs yours, if you have one, and shows what it prints.
-- Approving is done in the chat's terminal. The app tells you that an approval waits, and offers no Allow or Deny of its own.
-- oMLX also sets up desktop apps (Claude Desktop, the Codex app, DeepSeek Harness). They are not chats in a folder, and the launcher leaves them to oMLX.
-- **Settings › Harnesses › Default Harness** names the harness of every folder that has none of its own, in the window and in the Terminal menu. Until one is chosen there, `TOOL` in the config file names it.
-
-### Updating a harness
-
-oMLX starts a harness with the harness's own updater switched off. Claude Code, for one, neither updates itself nor says that it could when it is started that way, so a harness you only ever start from here stays at the version you installed. The launcher fills that gap:
-
-- It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, the line under **Harness** says so: **Claude Code 2.1.346 is available**.
-- **Update…** on that line runs the harness's own update command in the window, after asking: `claude update`, `codex update`, `opencode upgrade`, and so on. You see what it prints and can answer when it asks. **Update *Harness*…** in the Harness menu and in the Project menu does the same at any time, and the Harness menu also shows the installed version.
-- The update is for your whole account, not for one project. Chats that are running keep the version they started with. When it has finished, **New Chat** under it starts one with the new version.
-- Hermes and Mistral Vibe are not on npm, so the launcher cannot say when they have something newer. Their update command is offered all the same.
-- **Settings › Harnesses › Check for Harness Updates** switches the daily question off. The Terminal menu neither checks nor updates.
-
-### Engine details
-
-The Terminal menu runs each folder on the same engine as the window. An engine that cannot run yet is named so in the Engine menus, here and in **Settings › Engine › Default Engine**: **Ollama (Not Installed)** while Ollama is neither installed nor answering, **Custom Endpoint (No Address)** until **Settings › Engine › Address** has one.
-
-- **oMLX** works as it always has: `omlx-cli` sets up the harness and starts it.
-- **Ollama**, at `127.0.0.1:11434`, or where `OLLAMA_HOST` says when that is this Mac. The window lists its chat models with the context window each gets, loads and unloads them, and shows the memory a loaded one takes. Ollama's own context window is 4K to 32K by the Mac's memory, and it cuts a longer prompt without a word, so **Start Ollama** runs `ollama serve` with `OLLAMA_CONTEXT_LENGTH` at 64K unless you set it. An Ollama you started yourself keeps its own window: the window says when that is too small for the harness, and a model below the harness's minimum cannot be chosen.
-- **Custom Endpoint**: a server that lists its models at `/v1/models`, at the address in **Settings › Engine › Address**. An address on this Mac is used at once. One on another computer is used only once you agree that chats then leave this Mac, for that scheme, host and port; over plain http the question says that prompts and the key travel unencrypted. The key, if the server needs one, goes into the Keychain under that address and nowhere else. On saving, the app asks the server which ways of asking it answers, and offers the harnesses those serve. It recognizes **llama-server**, whose router mode loads and unloads models and whose slots give the live speed, and **LM Studio**, which it asks to load a model with a context window long enough for every harness. Any other server, such as mlx-lm, vLLM, Jan, LocalAI, exo or Osaurus, gets its model list and no more.
-- On Ollama and on an endpoint the app sets up each harness itself: Claude Code (through `ollama launch claude` on Ollama, never with `--yes`), Codex, OpenCode, Pi and Copilot CLI, each from what the server answers. Hermes Agent, Mistral Vibe and OpenClaw can be set up only in their own settings files, so there they are listed as not available, with the reason. [Starting a harness](docs/how-it-works.md#starting-a-harness) says what each is given.
-
-What each engine tells the window:
-
-| | oMLX | Ollama | llama-server | LM Studio | Other servers |
-| --- | --- | --- | --- | --- | --- |
-| Context window of each model | Yes | Yes | Yes | Yes | No: the window says to check the server's |
-| Load and Unload | Yes | Yes | In router mode | Yes | No buttons |
-| Memory | Each model's, and the limit | Each model's, without a limit | A loaded model's size | Each model's size | No |
-| Live speed in the status bar | Yes | No | Yes | No | No |
-| Typical speed, load time | Yes | No | No | No | No |
-| Requests in flight before an unload | Yes | No: it asks first | Yes | No: it asks first | |
-| Started by the app | Yes | Yes | No | No | No |
-
-On every engine Claude Code gets a reply limit of a quarter of the context window, at most 32,000 tokens (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`), unless you set one: without it a small window ends in "Prompt is too long".
-
-### Browser details
-
-- **View › Show Browser** (⌥⌘B), or the globe in the toolbar, shows the browser of the chat that is shown, to the right of its terminal. The agent can show it too, and it shows by itself when a site asks for your permission. The agent works in it whether it is shown or not. Drag the divider to share the width between the two. Back, Forward, Reload and an address field above the page are yours to use as well.
-- A chat has one tab. A project has a website data store of its own: what you sign in to there stays signed in for the project's next chat, and is kept apart from other projects and from Safari and your other browsers.
-- The agent reads the page as text: a short list of its links, buttons and fields, each with a ref such as `e3`, which it then clicks or fills. Its clicks and keys reach the page as real ones, the way yours do, not through scripts. It also reads the errors a browser shows for failed requests and CORS. A picture of the page is there for a model that reads images.
-- **You see each step.** The second pointer glides to every click and shows the press, and the strip above the page says **Codex is using the browser**. Your own pointer is never moved, and the app needs no Accessibility or Screen Recording permission for any of this. **Steps** under the page lists what the agent did, such as `Opened localhost:5173/cart` or `Clicked "Add to Cart"`.
-- **Take Over.** Click or type in the page, or press **Take Over**, and the browser is yours. The agent can still read the page, but no longer click, type or go anywhere: it is told that you have the browser and that it should wait or ask you. **Hand Back** gives it back.
-- **Point at Element.** Press the button beside the address, or choose **View › Point at Element** (⇧⌘C), and move over the page: the element under the pointer is outlined, with its role and name. Click the one you mean, and a line that describes it is typed into the chat's input, such as `[Browser: button "Sign In" [e7] · #signin · localhost:5173/login]`. Nothing is sent: add your own words, such as "this does nothing when I click it", and press Return. The agent can act on the ref in the line at once. Option-click also attaches a picture of the element, for a model that reads images. Esc or a right-click stops. The page sees none of this, and pointing does not take the browser from the agent. An `@` at the start of a word from the page becomes `＠`, so that Claude Code does not take it for a file.
-- **Page sizes.** The menu beside the address lays the page out at a device's size: Small Phone (375 × 667), Phone (390 × 844), Large Phone (430 × 932), Tablet (820 × 1180), Tablet, Landscape (1180 × 820), Laptop (1280 × 800) or Desktop (1440 × 900), a size of your own with **Custom Size…**, or the pane's own with **Fit to Pane**. A fixed size is shown whole: centred, drawn smaller when the pane is smaller and never larger, with its size and scale under it. **Rotate** swaps its width and height. The agent can do the same with `browser_resize` to check a phone layout, and hears from `browser_status` when the page is not at the pane's size. Only the width and the height change: the page still sees a Mac, with no touch.
-- **Dev servers open beside the chat.** A page on your Mac that a program in the chat reaches for opens in the chat's browser instead of your default browser:
-  - a link to it that you ⌘-click in the chat's terminal;
-  - a page that a program opens the way it opens a web browser, such as `vite --open`, Create React App, Python's `webbrowser` or `gh`. The chat's `BROWSER` names a script of Shellstar's, which hands pages on your Mac to the chat's browser and anything else to your own browser;
-  - the address a dev server prints when it starts, such as `Local: http://localhost:5173/`. It opens if the chat's browser has no page yet. If another page is open, or you have the browser, or the address was only mentioned, such as in a `curl` command, a bar under the address says **localhost:5173 is ready.**, with **Open**, and ✕ to leave it. A page a program opens while you have the browser is offered the same way.
-- **Pages on your Mac open without asking**: `localhost`, `127.0.0.1` and the other loopback addresses, names that end in `.localhost` or `.test`, and files inside the project folder. Any other site asks you in the pane first: **Allow Once**, **Always Allow** (for this project) or **Don't Allow**. A question left for two minutes counts as Don't Allow. An address you type yourself always opens.
-- What a page says reaches the model marked as content from a web page, data and not instructions. That makes it harder for a page to give the agent orders, not impossible: allow only the sites you trust.
-- JavaScript that the agent runs in a page (`browser_eval`) is off until you turn on **Allow Scripts in Pages**.
-- **Settings › Browser for Agents › Let Agents Use a Browser** turns the browser off and on. While it is off, a new chat is not told of it, and the agent of a running chat hears that it is off. **Forget Allowed Sites…** in that pane takes back every **Always Allow**.
-- **Use Browser Tools Without Asking**, there too and off at first, starts new chats with the browser's tools allowed, so that Claude Code, Codex, Copilot CLI and Mistral Vibe stop asking you before every step in the browser. It allows those tools and nothing else: the harness asks about everything else as it did. Chats that are already open keep asking, and a site beyond your Mac still asks in the pane.
-- **Open Dev Servers Beside the Chat**, on at first, is what sends a chat's dev servers to its browser. Turn it off, and their pages open in your default browser as before.
-- Each harness is told of the browser in its own words when the chat starts, for that chat alone: Claude Code, Codex, OpenCode, Copilot CLI and Mistral Vibe get MCP tools, and Pi a skill for the `shellstar-browser` command. Hermes and OpenClaw get nothing yet. Nothing is written into a harness's own settings, so a harness you start yourself in Terminal is as it always was. [What each harness is told](docs/how-it-works.md#what-each-harness-is-told) has the words.
-- The tools are `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_wait`, `browser_console`, `browser_network`, `browser_resize` and thirteen more. [How it works](docs/how-it-works.md#the-browser-for-agents) lists them all. Only chats in the window get the browser: one in Terminal.app or from the Terminal menu does not.
-
-### Benchmark details
-
-**Window › Harness Benchmark** (⇧⌘B) is also **Open…** in **Settings › Harnesses**.
-
-- Choose the model, the harnesses, the tasks (**Core**, eight tasks of Python, JavaScript and shell, or **Quick**, the three shortest), and how many times each runs. Before the start a sheet says what will happen: which model is loaded and which are unloaded, how many runs, and about how long it takes. The Mac stays awake meanwhile, and chats should wait: they would share the engine.
-- Each harness first answers one short prompt, its cold start. Then every run works in a fresh copy of its task with every permission, inside a macOS sandbox that lets it write only in that copy and settings folders of its own, not yours, open no other app, read nothing of the other runs or of the tests that score it, and reach nothing on the network but the engine. Hidden tests score the copy afterwards.
-- While it runs, the window shows each run's mark and the steps of the one under way. **Pause After This Run** stops after the run in progress is scored and **Resume** goes on later; **Stop** ends it now. Quitting, or closing the main window when the app has no item in the menu bar, asks first while a run is under way.
-- The result has a summary per harness (runs passed with a 95% interval, median time, tokens, requests, tool errors, cold start and memory), a mark per task, each run's steps and its tests' output, and a few plain sentences on what it means, such as which harness solved most and whether the gap is more than chance. One repeat gives a rough picture; three tell harnesses apart far better.
-- Results are kept in `~/.config/shellstar/benchmark/results`, one file each, and listed in the window's sidebar. **Export** saves one as CSV, JSON or Markdown, ready for an issue. The Markdown of a paused or stopped benchmark says so, and how many of its runs were done. Each run's folder is in `~/Library/Caches/Shellstar/Benchmark` for a week, or as **Keep run folders** in the window's setup says; **Delete Run Folders…** under the history removes them.
-- Codex and the others are not in the benchmark yet. On oMLX the tokens are oMLX's own count; on another engine the result says which figures it could not give.
+The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, launch options, Claude Code's settings, what each engine tells the window, and every pane of Settings.
 
 ## What stays on your Mac
 
-- The app talks to oMLX on a loopback address only and refuses redirects and proxies. It reads the health, model-status and server-status endpoints and, while a chat with the status bar is shown and the bar shows a speed, oMLX's live activity for the two speeds. While chats run it asks the health endpoint of each engine they are on every 30 seconds, and only when the window has not asked in that time; for a chat on a custom endpoint on another computer, that request goes there. It asks oMLX to load or unload a model only when you press that button or confirm **Unload Other Models…**, and starts the oMLX server only when you press **Start oMLX**, in the window or in a notification. It does not install or configure oMLX.
-- For the speed it reads oMLX's usage history, `usage.sqlite3`, read-only. That file holds token counts and timings per hour, not conversations.
-- For the branch and the changes it reads `.git` and runs `git status` with the repository's own hooks, filters and file-system monitor switched off, so that looking at a folder does not run code from it.
-- To list chats it reads the transcripts under `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`). It shows titles and sizes, writes nothing there, and sends nothing anywhere.
-- For a project that uses Codex it reads Codex's list of conversations (`~/.codex/state_<n>.sqlite`, or under `CODEX_HOME`) and the end of a conversation's own file under `~/.codex/sessions`. For one that uses OpenCode it reads the `session` and `message` tables of OpenCode's database (`~/.local/share/opencode/opencode.db`, or under `XDG_DATA_HOME`). Both are opened read-only. Of a conversation it takes the title, the folder, the time, the model, the branch and the token counts of the newest reply. OpenCode keeps its accounts and credentials in the same database: those tables are never asked for.
-- To match a running Codex chat with its conversation it asks macOS for the names of the files that the chat's own processes have open. It reads nothing through them.
-- For the status bar it reads which session Claude Code lists for the chat's own process (`~/.claude/sessions`) and, from that session's transcript, the model, the effort and the token counts of the newest reply. Nothing else of the conversation is looked at, and nothing is read while the status bar is hidden. The Mac's CPU, GPU and memory come from macOS itself, once a second while the bar shows them on screen, and go nowhere. While chats run the app also listens for macOS's word that memory runs short, which costs nothing between changes.
-- Its own state is in `~/.config/shellstar`: recent and pinned folders, the model, the harness and the launch options per folder, the chosen interface, the terminal's font and text size, and which chats were open when it last quit. That last list names folders, harnesses, models and conversation ids, and nothing of what was said. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
-- If the file with the saved models cannot be read, the launcher starts with an empty list, keeps the damaged file next to it as `project-models.damaged-<time>.json` and says so once.
-- To learn which harnesses are installed it runs oMLX's `omlx-cli launch list` through your login shell, as a chat would be started. That command only looks for the programs on your `PATH`. To learn which version a harness is it runs that harness with `--version` the same way.
-- Two requests leave your Mac on their own. Once a day the app asks the npm registry, `registry.npmjs.org`, for the newest version of the harness of the project you are looking at. The request names the package, such as `@anthropic-ai/claude-code`, and nothing else: no key, no cookie, nothing about you, your projects or your chats. **Settings › Harnesses › Check for Harness Updates** turns it off. Nothing is downloaded or installed until you choose **Update…**, and then it is the harness's own command that does it.
-- And once a day it asks GitHub's API, `api.github.com`, for the releases of `Scorpio3310/shellstar`. The request names the repository, and Shellstar's version in its User-Agent, and nothing else. **Settings › About › Check for Updates Automatically** turns it off. Nothing is downloaded until you choose **Install and Relaunch**; then the disk image comes from GitHub as well. Like any server, the registry and GitHub see the address a request comes from.
-- The context window is the smallest one among the selected model and the Opus, Sonnet and Haiku models configured in oMLX, because Claude Code applies one limit to the whole session. An unloaded model may get a smaller window once it loads, so the number is an estimate until then.
-- The Terminal menu reads `~/.config/shellstar/config`, which is a shell file. Only use a config you wrote or trust. The menu refuses a config that belongs to another user or that others can write to.
-- A chat in the window is a program of this app as far as macOS is concerned. When Claude Code or a tool it runs first reaches for your Documents, Desktop or Downloads folder, the camera, your contacts and the like, macOS asks on behalf of **Shellstar**. What you allowed Terminal does not carry over.
-- What is printed in a chat cannot read or replace the clipboard. Only you copy and paste.
-- The app learns that a chat waits from what its harness tells the terminal (the program status protocol, and a bell or a notification escape from other tools), and from the hooks it gives Codex, Copilot CLI, OpenCode and Pi. A hook passes on only the state, one short line (the tool and the command of an approval, the first line of an error) and token counts: no prompt, reply or tool output. It reaches the app through `shellstar-hook` in the app, over a socket that only your user can open, `hooks.sock` in `~/.config/shellstar`, and the app takes a report only from a process in one of its chats. The notification shows those words, such as the command that needs approval. It is made on your Mac and sent nowhere, and the app keeps none of it in a file or a log.
-- Claude Code's status line is the app's while a chat runs in the window: it reports the tokens and then runs the status line of your own settings, as Claude Code would have, and shows what it prints. Your settings are read, not changed.
-- When a Claude Code turn ends, the app reads the newest record of that conversation in Claude Code's transcript, and of it only whether it is an error and the error's type and first line. Nothing else of the conversation is read, and the reason is shown, not logged.
-- To warn about Claude Code's settings, the app reads the `env` block of Claude Code's settings files and keeps only the names of the variables it knows, and for a base URL whether it points at this Mac. It never keeps or shows a value, a token or a key.
-- The browser for agents keeps each project's cookies, storage and caches in a website data store of its own, which WebKit keeps for the app. It reads nothing of Safari's or another browser's, and they see nothing of it.
-- A chat's agent reaches its browser through `shellstar-browser` in the app, over a socket that only your user can open, `browser.sock` in `~/.config/shellstar`. The app tells which chat is asking from the process at the other end, so a program outside the window's chats gets no browser, and one chat cannot drive another's.
-- The browser's settings and the sites each project always allows are in `browser.json`. A picture the agent takes of a page goes to `~/.config/shellstar/browser/shots`. The MCP server removes it once it has passed it on; one taken with the `shellstar-browser` command stays until you delete it.
-- **Point at Element** types its line into the chat's input and sends nothing: you read it and press Return. A picture from an Option-click goes to `~/.config/shellstar/browser/points`, readable by you alone. Pictures there that are more than an hour old are removed when the next one is taken.
-- To find a dev server's address, the app reads the lines that change on a chat's screen, in the app, as they are drawn. It keeps the addresses a chat has already shown, for as long as the chat is open, and nothing else.
-- `BROWSER` in a chat names a script inside the app. It sends pages on your Mac to the chat's browser and every other address to the `BROWSER` you had, or else to macOS's `open`, so other sites open in your default browser as before.
-- What opens without asking is decided for the page in the tab, the address it shows. What that page then loads (scripts, images, fonts, frames) loads as it would in any browser.
-- On Ollama the app talks to Ollama on this Mac alone, at `127.0.0.1:11434` or where `OLLAMA_HOST` says when that is this Mac, and starts `ollama serve` only when you press **Start Ollama**.
-- A custom endpoint on another computer gets nothing, not even a question, until you agree that chats go there. The app then asks it `GET /v1/models`, and when you save or check the address it sends each of `/v1/messages`, `/v1/responses` and `/v1/chat/completions` a request with no model and no message, which a server refuses without writing a reply. Its key is kept in the Keychain under the endpoint's address, and is never written to the settings folder or a log. It is sent to that address and to the harnesses the endpoint starts. In a chat in the window Claude Code and Pi ask the app for it through `shellstar-hook`, as they start, and hold it in no variable; Codex, OpenCode and Copilot CLI read a key only from their environment or configuration, and get it there, where any program of your account can read it while the chat runs. So does Claude Code in a folder that gives it settings of its own with `--settings`, and every harness in a benchmark run. Only the app reads the Keychain: the launcher that starts a harness asks the app, which answers only a process in one of its own chats on the endpoint, so a chat in Terminal starts without the key.
-- The Harness Benchmark runs harnesses only when you press **Start**. Each run works in a copy of a task in `~/Library/Caches/Shellstar/Benchmark`, in a macOS sandbox that allows no network connection but to the engine on this Mac. Results stay in `~/.config/shellstar/benchmark`, readable by you alone, and leave the Mac only when you export one and send it yourself. Nothing of a benchmark goes anywhere but to the engine.
+- The app talks to oMLX and Ollama on this Mac alone. A custom endpoint on another computer gets nothing until you agree that chats go there, and its key stays in the Keychain.
+- It reads the harnesses' records of conversations and oMLX's usage history read-only, and takes of a conversation only what it shows, such as its title, size, model and token counts.
+- For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off, so that looking at a folder runs no code from it.
+- The hooks through which a harness says that its chat waits pass on only the state, one short line and token counts, never a prompt, a reply or a tool's output, over a socket that only your user can open. The notification is made on your Mac and sent nowhere.
+- The browser for agents keeps each project's website data apart from Safari and from other projects, and a program outside the window's chats gets no browser.
+- Two requests leave your Mac on their own, once a day each: to the npm registry for the newest version of the harness you are looking at, and to GitHub for Shellstar's releases. Each names only the package or the repository, and each has its switch in Settings.
+- The Harness Benchmark runs only when you press **Start**, in a sandbox with no network but the engine, and a result leaves the Mac only when you export it and send it yourself.
 - What Claude Code, its tools and your project scripts connect to is up to them.
+
+[What stays on your Mac](docs/guide.md#what-stays-on-your-mac) in the guide names every file the app reads and every request it makes.
 
 ## Development
 
-The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is no Xcode project. The one dependency is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the built-in terminal. It is pinned to an exact revision in `TerminalKit/Package.resolved`, built into `build/TerminalKit` and linked statically, and a pin that no longer matches stops the build. The Terminal menu is one bash script, `Shellstar.command`, that also works on its own.
-
-The build signs the app for local use, under the hardened runtime and with the entitlements in `Launcher.entitlements`. Set `SHELLSTAR_SIGN_IDENTITY` to the name of a signing identity to sign with that instead.
+The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`, without an Xcode project. Its one dependency is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), pinned in `TerminalKit/`. Building needs Xcode 27.
 
 ```bash
-./Tests/run.sh
+git clone https://github.com/Scorpio3310/shellstar.git && cd shellstar
+./build-app.sh     # the app, in build/Shellstar-<version>.app
+./Tests/run.sh     # the checks, against a stub for oMLX
+./Tests/demo.sh    # the app with example projects and pretend chats
 ```
 
-builds the app, checks the signature, and tests model limits, storage, chat discovery, keyboard handling and the Terminal flow against a stub for oMLX. Add `--render` to draw the views off screen as images in `build/`. The tests use throwaway data. They do not run a model and do not read your conversations. They point `CLAUDE_CONFIG_DIR` and `SHELLSTAR_CLAUDE_MANAGED_SETTINGS` (where the app reads Claude Code's managed settings, normally `/Library/Application Support/ClaudeCode/managed-settings.json`) at empty folders of their own, so not even a reader they reach by accident sees your `~/.claude`.
-
-```bash
-./Tests/browser.sh
-```
-
-builds `shellstar-browser` and runs the browser's checks alone, with web views that keep no website data and pages from loopback servers of their own. To try the browser with a real harness, `node Tests/BrowserBench/serve.js 5173` serves a small shop and a page whose layout changes at phone, tablet and desktop widths, `/responsive`. With `--open` it opens its address with `$BROWSER`, as a dev server does. `Tests/BrowserBench/tasks.md` has thirteen tasks to give a chat and how to tell that each worked.
-
-```bash
-./Tests/demo.sh
-```
-
-opens the built app with example projects and chats, a pretend oMLX server, a stand-in for Ollama, a newer Shellstar in a stand-in for GitHub's releases, and a finished Harness Benchmark result. A chat started there is a pretend one as well: it answers with canned text, `/ask` and `/permit` make it wait for you the way Claude Code does, `/oom` ends a turn as oMLX's memory guard does, and `/browse` uses the browser beside the chat on the shop that `node Tests/BrowserBench/serve.js 5173` serves. `SHELLSTAR_DEMO_FIRST_START=1` opens it as a first start. The pictures in this README come from it.
-
-### Make a release
-
-`./release.sh` builds the app, signs it with your Developer ID certificate, has Apple notarize it and packs it into `build/release/Shellstar-<version>.dmg`. The top of the script says what it needs once: the certificate, and a password for Apple's notary service in the Keychain.
-
-### Layout
-
-| Path | Contents |
-| --- | --- |
-| `Sources/` | The app: window, built-in terminal, model catalog, chat discovery, storage |
-| `TerminalKit/` | The package that pins and builds SwiftTerm |
-| `Shellstar.command` | The Terminal menu, and the script that starts a chat's harness |
-| `Helper/` | `shellstar-browser`, through which a chat's harness drives its browser |
-| `BrowserSkill/` | The skill that teaches Pi the `shellstar-browser` command. The build copies it into the app |
-| `BrowserOpen/` | `shellstar-open.js`, the script a chat's `BROWSER` names, which sends pages on this Mac to the chat's browser. The build copies it into the app |
-| `Tests/` | Checks, the off-screen renderer, the demo, `bench.sh`, which measures a terminal, `harness.sh`, which starts the real harnesses in the demo, and `BrowserBench/`, a shop and a responsive page for trying the browser with a real harness |
-| `release.sh`, `Release/` | Makes the signed and notarized disk image; the layout of its window and the picture behind the icons |
-| `Launcher.entitlements` | What a program in a chat may ask macOS for under the hardened runtime |
-| `AppIcon.icon` | The icon as an Icon Composer document. The build compiles it |
-| `docs/how-it-works.md` | What `omlx launch` does, how the context window is chosen, how the engines and the browser for agents work, and how the app updates itself |
-| `THIRD-PARTY-NOTICES.md` | The licence of SwiftTerm, which every built app also carries |
-
-The version lives in `Info.plist`. `Shellstar.command` repeats it, and the build stops if the two differ.
+The checks use throwaway data, run no model and read none of your conversations. [Building and checking](docs/how-it-works.md#building-and-checking) has the rest: signing, the browser's checks and bench, the demo and the pictures in this README, releases, and the layout of the repository.
 
 ## License
 

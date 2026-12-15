@@ -300,7 +300,7 @@ oMLX starts a harness with the harness's own updater switched off. Claude Code, 
 - **On disk**, with the memory it needs. **Load** asks oMLX to load it now, so that the first reply does not wait for it, and shows roughly how many seconds are left.
 - **Too large**, when the model needs more memory than oMLX may use.
 
-Unloading stops any reply that is in progress. When oMLX is answering a request, or does not say whether it is, the launcher asks before it unloads.
+Unloading stops any reply that is in progress. When oMLX is answering a request, or does not say whether it is, the launcher asks before it unloads, and names the harnesses of the running chats on that model: "which can cut off a reply in your Codex chat".
 
 The row also shows tokens per second once oMLX has measured the model for at least ten seconds over the last seven days. The model list (M) shows the size and speed of every model and the memory in use.
 

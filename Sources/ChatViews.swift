@@ -172,7 +172,7 @@ struct ChatDetail: View {
     }
 }
 
-/// Over a Claude Code chat that started while one of Claude Code's settings files sends it elsewhere than oMLX.
+/// Over a Claude Code chat that started while one of Claude Code's settings files sends it elsewhere than its engine.
 /// The chat runs either way. The bar says which file and what it sets, offers the file, and goes when put away.
 struct ClaudeOverrideBar: View {
     let state: PickerState
@@ -180,6 +180,8 @@ struct ClaudeOverrideBar: View {
     let item: ClaudeOverride
     /// Other files that do the same, which the project's details list.
     let more: Int
+    /// The engine the chat was started on.
+    private var engine: String { (chat.engine ?? state.engine).name }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -187,9 +189,9 @@ struct ClaudeOverrideBar: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.line + (more > 0 ? more == 1 ? " (and 1 more file)" : " (and \(more) more files)" : ""))
                     .lineLimit(2).truncationMode(.middle)
-                Text(item.effect).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(item.effect(engine)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            .help(ClaudeOverride.why)
+            .help(ClaudeOverride.why(engine))
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             ClaudeOverrideActions(state: state, item: item)
@@ -242,13 +244,14 @@ struct ChatStopBar: View {
     private func words(_ cause: TurnError.Cause, freeing: Bool) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(trouble.line).lineLimit(2)
-            Text(Self.advice(cause, compacting: chat.compacts, freeing: freeing)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text(Self.advice(cause, engine: (chat.engine ?? state.engine).name, compacting: chat.compacts, freeing: freeing))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(trouble.headline + ": " + trouble.line)
     }
     private func actions(_ cause: TurnError.Cause, others: [String]) -> some View {
-        // A lost connection is the server's, not the conversation's or the model's: only oMLX coming back helps.
+        // A lost connection is the server's, not the conversation's or the model's: only the engine coming back helps.
         let helps = cause != .connection
         return HStack(spacing: 8) {
             if helps && chat.compacts {
@@ -273,13 +276,13 @@ struct ChatStopBar: View {
     }
 
     /// What can help, in a line under the reason: what the buttons beside it do.
-    static func advice(_ cause: TurnError.Cause, compacting: Bool, freeing: Bool) -> String {
+    static func advice(_ cause: TurnError.Cause, engine: String = EngineKind.standard.name, compacting: Bool, freeing: Bool) -> String {
         let compact = compacting ? "compact the conversation, " : ""
         switch cause {
         case .memory:
             return freeing ? "Unload other models to free memory, \(compact)or go on with a smaller model."
                 : (compact.isEmpty ? "Go on" : "Compact the conversation, or go on") + " with a model that needs less memory."
-        case .connection: return "oMLX did not answer. Send the prompt again once it runs."
+        case .connection: return "\(engine) did not answer. Send the prompt again once it runs."
         case .server: return "Send the prompt again, \(compact)or go on with another model."
         }
     }

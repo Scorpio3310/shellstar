@@ -36,20 +36,22 @@ struct ClaudeOverride: Identifiable, Equatable, Sendable {
         guard words.count > 1 else { return words.first ?? "" }
         return words.dropLast().joined(separator: ", ") + " and " + words[words.count - 1]
     }
-    /// Why it matters, for a tooltip.
-    static let why = "oMLX starts Claude Code with its own address, key and model. A settings file's env block wins over them, "
-        + "so the chat goes where the file says. Remove these from the file's env block to use oMLX."
+    /// Why it matters, for a tooltip, with the name of the engine the chat is to run on.
+    static func why(_ engine: String) -> String {
+        "\(appName) starts Claude Code with \(engine)'s address, key and model. A settings file's env block wins over them, "
+            + "so the chat goes where the file says. Remove these from the file's env block to use \(engine)."
+    }
     /// One line: `~/.claude/settings.json sets ANTHROPIC_BASE_URL (not this Mac)`.
     var line: String { name + " sets " + names }
-    /// What that does to a chat, in a sentence. What weighs most is said: another server before another key,
-    /// and a key before a model.
-    var effect: String {
+    /// What that does to a chat on an engine, in a sentence. What weighs most is said: another server before another
+    /// key, and a key before a model.
+    func effect(_ engine: String) -> String {
         if keys.contains(where: ClaudeSettings.elsewhere.contains) || keys.contains(ClaudeSettings.baseURL) && local != true {
-            return "Claude Code sends its requests there instead of to oMLX."
+            return "Claude Code sends its requests there instead of to \(engine)."
         }
-        if keys.contains(ClaudeSettings.baseURL) { return "Claude Code sends its requests to that address, which may not be oMLX's." }
-        if keys.contains(where: ClaudeSettings.credentials.contains) { return "Claude Code sends another key, which oMLX may refuse." }
-        if keys.contains(where: ClaudeSettings.windows.contains) { return "Claude Code uses another context window than oMLX works out." }
+        if keys.contains(ClaudeSettings.baseURL) { return "Claude Code sends its requests to that address, which may not be \(engine)'s." }
+        if keys.contains(where: ClaudeSettings.credentials.contains) { return "Claude Code sends another key, which \(engine) may refuse." }
+        if keys.contains(where: ClaudeSettings.windows.contains) { return "Claude Code uses another context window than \(engine) works out." }
         return "Claude Code asks for another model than the one chosen here."
     }
 }

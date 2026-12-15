@@ -3286,7 +3286,7 @@ struct Tests {
         // "big" and "tiny" are loaded too, and oMLX counts the requests for all of them together.
         check(window.unloadRequest == UnloadRequest(id: "idle", active: 2, shared: true) && window.transitions["idle"] == .checking
               && window.unloadRequest?.message == "oMLX is answering 2 requests right now. If any is for this model, unloading stops that reply, "
-                  + "which can cut off a running Claude Code session."
+                  + "which can cut off a reply another app is waiting for."
               && !window.canChange(current("idle")) && calls().last == "load idle",
               "With requests in flight it asks in plain words, without saying they are this model's, and has sent nothing yet")
         window.cancelUnload()
@@ -3324,7 +3324,7 @@ struct Tests {
         await window.settled()
         check(window.unloadRequest == UnloadRequest(id: "idle", active: 2)
               && window.unloadRequest?.message == "oMLX is answering 2 requests right now. Unloading the model stops any reply in progress, "
-                  + "which can cut off a running Claude Code session.", "With one model loaded the question says what unloading stops")
+                  + "which can cut off a reply another app is waiting for.", "With one model loaded the question says what unloading stops")
         window.cancelUnload()
         fake.catalog.withLock { $0.unlisted = 1 }
         await window.refresh()
@@ -3398,9 +3398,13 @@ struct Tests {
               && window.unloadRequest?.message.contains("did not say") == true, "No answer about requests is not taken for none")
         check(UnloadRequest(id: "x", active: 1).message.contains("a request right now")
               && UnloadRequest(id: "x", active: 1, shared: true).message
-                  == "oMLX is answering a request right now. If it is for this model, unloading stops that reply, which can cut off a running Claude Code session."
+                  == "oMLX is answering a request right now. If it is for this model, unloading stops that reply, which can cut off a reply another app is waiting for."
               && UnloadRequest(id: "x", active: nil, shared: true).message.contains("did not say whether it is answering a request. If one is for this model"),
               "One request is called one request, and with several models loaded it may be another's")
+        check(UnloadRequest(id: "x", active: 1, chats: ["Codex"]).message.hasSuffix("stops any reply in progress, which can cut off a reply in your Codex chat.")
+              && UnloadRequest(id: "x", active: 1, chats: ["Codex", "OpenCode", "Codex"]).message.hasSuffix("a reply in your Codex and OpenCode chats.")
+              && UnloadRequest(id: "x", active: 1, chats: ["Pi", "Pi"]).message.hasSuffix("a reply in your Pi chats."),
+              "The question names the harnesses of the running chats on that model, or else another app")
         window.show(.models)
         check(window.unloadRequest == nil && window.transitions.isEmpty && window.chosen?.loaded == true && calls().last == "load idle",
               "A question that loses its window is withdrawn")
@@ -6401,14 +6405,15 @@ extension Tests {
               && found[2].line == ".claude/settings.json in this project sets ANTHROPIC_BASE_URL (this Mac)"
               && found[1].name == ".claude/settings.local.json in this project",
               "Each says which file and what it sets")
-        check(found[3].effect == "Claude Code sends its requests there instead of to oMLX."
-              && found[2].effect == "Claude Code sends its requests to that address, which may not be oMLX's."
-              && found[1].effect == "Claude Code sends another key, which oMLX may refuse."
-              && found[0].effect == "Claude Code sends its requests there instead of to oMLX.",
+        check(found[3].effect("oMLX") == "Claude Code sends its requests there instead of to oMLX."
+              && found[2].effect("oMLX") == "Claude Code sends its requests to that address, which may not be oMLX's."
+              && found[1].effect("Ollama") == "Claude Code sends another key, which Ollama may refuse."
+              && found[0].effect("Ollama") == "Claude Code sends its requests there instead of to Ollama."
+              && ClaudeOverride.why("Ollama").hasSuffix("Remove these from the file's env block to use Ollama."),
               "And what that does to a chat, the weightiest first")
         var shown = ""
         dump(found, to: &shown)
-        let everything = shown + found.map { "\($0) \($0.line) \($0.names) \($0.effect) \($0.name) \(String(reflecting: $0))" }.joined()
+        let everything = shown + found.map { "\($0) \($0.line) \($0.names) \($0.effect("oMLX")) \($0.name) \(String(reflecting: $0))" }.joined()
             + Requirement.list(catalog: Catalog(state: .ready), listed: nil, standard: Harness.named("claude"), overrides: found).map { "\($0)" }.joined()
         check(!everything.contains("SECRET") && !everything.contains("gateway.example.com") && !everything.contains("127.0.0.1")
               && !everything.contains("claude-sonnet"),
@@ -6422,7 +6427,7 @@ extension Tests {
         try #"{"env":{"ANTHROPIC_MODEL":"some-model"}}"#.write(to: shared, atomically: true, encoding: .utf8)
         try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 5)], ofItemAtPath: shared.path)
         check(ClaudeSettings.read(shared, place: .project)?.keys == ["ANTHROPIC_MODEL"]
-              && ClaudeSettings.read(shared, place: .project)?.effect == "Claude Code asks for another model than the one chosen here.",
+              && ClaudeSettings.read(shared, place: .project)?.effect("oMLX") == "Claude Code asks for another model than the one chosen here.",
               "A file that changed is read again")
         for (name, text) in [("broken", #"{"env":{"ANTHROPIC_BASE_URL":"#), ("list", #"{"env":["ANTHROPIC_BASE_URL"]}"#), ("plain", #"{"model":"opus"}"#),
                              ("other", #"{"env":{"PATH":"/bin","ANTHROPIC_LOG":"debug"}}"#), ("array", "[1,2]")] {
@@ -6710,7 +6715,8 @@ extension Tests {
               "What a stop's reason says went wrong: memory, the connection, or the server")
         check(ChatStopBar.advice(.memory, compacting: true, freeing: true) == "Unload other models to free memory, compact the conversation, or go on with a smaller model."
               && ChatStopBar.advice(.memory, compacting: true, freeing: false) == "Compact the conversation, or go on with a model that needs less memory."
-              && ChatStopBar.advice(.server, compacting: false, freeing: false) == "Send the prompt again, or go on with another model.",
+              && ChatStopBar.advice(.server, compacting: false, freeing: false) == "Send the prompt again, or go on with another model."
+              && ChatStopBar.advice(.connection, engine: "Ollama", compacting: true, freeing: false) == "Ollama did not answer. Send the prompt again once it runs.",
               "The line under the reason says what the buttons beside it do")
         let live = still("claude"), over = still("claude", .ended(1), nil), fine = still("claude", .ended(0), nil)
         check(window.resumesElsewhere(live) && window.resumesElsewhere(over) && !window.resumesElsewhere(fine)

@@ -32,13 +32,13 @@ struct ClaudeOverrideRow: View {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.line).fixedSize(horizontal: false, vertical: true)
-                    Text(item.effect).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(item.effect(state.engine.name)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             } icon: {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
             }
         }
-        .help(ClaudeOverride.why)
+        .help(ClaudeOverride.why(state.engine.name))
     }
 }
 

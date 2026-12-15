@@ -157,8 +157,8 @@ enum SettingsCatalog {
                     keywords: ["restore", "resume", "relaunch", "session"]),
         SettingText(id: "notifications", pane: .chats, section: "Waiting Chats", title: "Notify When a Chat Is Waiting",
                     detail: "A notification when a chat you aren't looking at needs you.",
-                    help: "Shows a notification when the harness asks for permission, has a question, has finished or has stopped with an error in a chat that you are not looking at, and when oMLX stops responding or the Mac's memory is critical while chats run. The mark in the sidebar and the number on the Dock icon show either way.",
-                    keywords: ["alert", "banner", "bell", "badge", "Dock", "permission", "error", "stopped", "oMLX", "memory"]),
+                    help: "Shows a notification when the harness asks for permission, has a question, has finished or has stopped with an error in a chat that you are not looking at, and when the engine of a running chat stops responding or the Mac's memory is critical while chats run. The mark in the sidebar and the number on the Dock icon show either way.",
+                    keywords: ["alert", "banner", "bell", "badge", "Dock", "permission", "error", "stopped", "oMLX", "Ollama", "engine", "memory"]),
 
         SettingText(id: "font-family", pane: .terminal, section: "Text", title: "Font",
                     detail: "Used by every chat's terminal. Fixed-width fonts only.",
@@ -185,7 +185,7 @@ enum SettingsCatalog {
 
         SettingText(id: "status-bar", pane: .statusBar, section: "Status Bar", title: "Show Status Bar Under a Chat",
                     detail: "One line of facts under a running chat. ⌘/ shows or hides it.",
-                    help: "One line under a running chat: what the chat runs on, how fast oMLX works and how busy the Mac is. Right-click it to choose what it shows.",
+                    help: "One line under a running chat: what the chat runs on, how fast its engine works and how busy the Mac is. Right-click it to choose what it shows.",
                     keywords: ["facts", "line", "hide"]),
     ]
 
@@ -246,8 +246,8 @@ enum SettingsCatalog {
         case .effort: "The reasoning effort of the newest reply, where the harness says."
         case .context: "Tokens the conversation takes, of the model's context window."
         case .speed: "Tokens generated a second, live while the model writes."
-        case .prefill: "Prompt tokens read a second, live while oMLX reads them."
-        case .modelMemory: "The memory the model takes in oMLX."
+        case .prefill: "Prompt tokens read a second, live while the engine reads them."
+        case .modelMemory: "The memory the model takes in the engine."
         case .cpu: "How busy this Mac's processors are."
         case .gpu: "How busy this Mac's graphics processor is."
         case .memory: "This Mac's memory in use, of all it has."

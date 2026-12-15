@@ -142,6 +142,8 @@ struct UnloadRequest: Equatable {
     var engine = EngineKind.standard.name
     /// Whether the engine can say what it is answering at all. Ollama never does.
     var tells = true
+    /// The harnesses of the running chats that use the model, once per chat.
+    var chats: [String] = []
     var message: String {
         let busy = switch active {
         case nil: "\(engine) \(tells ? "did" : "does") not say whether it is answering a request."
@@ -150,7 +152,11 @@ struct UnloadRequest: Equatable {
         }
         let effect = !shared ? "Unloading the model stops any reply in progress"
             : "If \(active == 1 ? "it" : active == nil ? "one" : "any") is for this model, unloading stops that reply"
-        return busy + " " + effect + ", which can cut off a running Claude Code session."
+        var names: [String] = []
+        for name in chats where !names.contains(name) { names.append(name) }
+        let whose = names.isEmpty ? "a reply another app is waiting for"
+            : "a reply in your " + Phrase.list(names) + (chats.count == 1 ? " chat" : " chats")
+        return busy + " " + effect + ", which can cut off " + whose + "."
     }
 }
 
@@ -1771,7 +1777,7 @@ final class PickerState {
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
                     try await handoff(args)
-                    if let first = found.first { notice = first.line + ". " + first.effect }
+                    if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
                     leave()
                 }
             } catch { notice = error.localizedDescription }
@@ -1965,6 +1971,9 @@ final class PickerState {
         // Unloading stops whatever oMLX is answering, so find out first whether anything is.
         transitions[id] = .checking
         let activity = services.activity, asked = touched, engine = engine
+        // The chats on this engine that run on the model, as they are when Unload is chosen.
+        let using = terminals.chats.filter { $0.running && $0.mode != .update && ($0.engine?.identity ?? engine.identity) == engine.identity
+                                             && own($0).contains(id) }.map(\.harness.name)
         changes[id] = Task {
             let active = await activity(engine)
             // oMLX can take seconds to say, and the window is not held meanwhile.
@@ -1975,7 +1984,7 @@ final class PickerState {
             else if touched == asked {
                 let loaded = catalog.models.filter(\.loaded).count + catalog.unlisted
                 unloadRequest = UnloadRequest(id: id, active: active, shared: loaded > 1, engine: engine.name,
-                                              tells: engine.capabilities.contains(.busy))
+                                              tells: engine.capabilities.contains(.busy), chats: using)
             } else {
                 // The question belongs over the screen and the project it was asked from. Those have gone:
                 // another sheet has no place for it, and would lose its keys to a question nobody sees.

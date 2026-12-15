@@ -48,9 +48,10 @@ struct UpdateIdentity: Equatable, Sendable {
 
 /// Whose signature a new version needs. A release is signed with a Developer ID and notarized by Apple, and an update
 /// must be the same: a Developer ID certificate of the same team, under Apple's own chain, for the same identifier,
-/// with Apple's notarization. A download carries no quarantine, so Gatekeeper never looks at it: these checks are all
-/// there is. A copy that has no team, as one built on this Mac, cannot tell an update from anything else, so it
-/// installs none.
+/// with Apple's notarization. A download carries no quarantine, which would have macOS ask about it at the first open
+/// after every update, so Gatekeeper does not look at it of itself: the app asks it, and Apple, before the swap (see
+/// `UpdateRevocation`). A copy that has no team, as one built on this Mac, cannot tell an update from anything else,
+/// so it installs none.
 enum UpdateTrust: Equatable, Sendable {
     case developer
     /// `SHELLSTAR_UPDATE_TRUST=adhoc`: a copy signed for this Mac alone takes a new app that is signed the same way, as
@@ -131,9 +132,13 @@ struct UpdateSetup: Sendable {
     /// The app bundle that an update replaces.
     var app: URL
     var log: UpdateLog
+    /// How a release's signatures are checked with Apple, for the checks to hand in their own. See `revocationCheck`.
+    var revocation: UpdateRevocation? = nil
 
     var requirement: String? { trust.requirement(for: identity) }
     var imageRequirement: String? { trust.imageRequirement(for: identity) }
+    /// Apple's checks for a copy with a team, and none for one without, whose test updates Apple never signed.
+    var revocationCheck: UpdateRevocation? { revocation ?? (identity?.team == nil ? nil : .apple) }
 
     static func current(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> UpdateSetup {
         let identity = UpdateIdentity.running()
@@ -184,7 +189,7 @@ enum UpdatePlace: Equatable, Sendable {
 /// Why an update was not installed, in plain words. The log has the details.
 enum UpdateFailure: Error, Equatable {
     case unsigned, download, status(Int), size, digest, imageSignature(String), image, missing, foreign, version(String), older,
-         signature(String), copy, worker
+         signature(String), revoked(String), gatekeeper(String), unconfirmed(String), copy, worker
 
     var text: String {
         switch self {
@@ -200,9 +205,93 @@ enum UpdateFailure: Error, Equatable {
         case .version(let found): "The app in the disk image is version \(found), not the one GitHub named."
         case .older: "The app in the disk image is not newer than this one."
         case .signature: "The new app is not signed by the developer of this one."
+        case .revoked: "Apple has revoked the signature of the new version, so it is not installed."
+        case .gatekeeper: "Gatekeeper refuses the new version, as macOS would refuse to open it."
+        case .unconfirmed: "\(appName) could not ask Apple whether the new version's signature still holds. Check that this Mac is online, then try again."
         case .copy: "The new app could not be put beside this one."
         case .worker: "The installer could not be started."
         }
+    }
+}
+
+/// Whether Apple still stands behind the signature of a release. A code requirement says who signed it and that it was
+/// notarized, as the signature says it; it does not say whether Apple has revoked the certificate or the
+/// notarization since, which it does for code that turned out harmful. Two checks do:
+///
+/// - Each certificate the signature has, asked of Apple's OCSP server with a positive answer required. Without one,
+///   as with no network, the check fails: a signature check that asks Apple only when it can (the
+///   `kSecCSEnforceRevocationChecks` flag) passes offline after a few seconds of trying, and so does Gatekeeper.
+/// - Gatekeeper's assessment of the new app, `spctl --assess --type execute`, as when an app is opened: it asks Apple
+///   about the notarization as well, and has the system's own list of what it no longer opens.
+///
+/// The disk image gets the first before it is attached; the new app both, once it is staged and before the swap.
+struct UpdateRevocation: Sendable {
+    enum Outcome: Equatable, Sendable {
+        case holds
+        case revoked(String)
+        /// Gatekeeper said no, for a reason other than a revocation.
+        case refused(String)
+        /// Apple could not be asked, or did not answer.
+        case unknown(String)
+    }
+    var image: @Sendable (URL) -> Outcome
+    var app: @Sendable (URL) -> Outcome
+
+    static let apple = UpdateRevocation(image: { certificates(of: $0) }, app: { app in
+        let certificates = certificates(of: app)
+        return certificates == .holds ? gatekeeper(app) : certificates
+    })
+
+    /// Throws the failure an outcome stands for, and logs what was found. `what`: the code, for the log.
+    func confirm(_ outcome: Outcome, of what: String, log: UpdateLog) throws {
+        switch outcome {
+        case .holds: return
+        case .revoked(let problem):
+            log.say("\(what): Apple has revoked its signature: \(problem)")
+            throw UpdateFailure.revoked(problem)
+        case .refused(let problem):
+            log.say("\(what): Gatekeeper refuses it: \(problem)")
+            throw UpdateFailure.gatekeeper(problem)
+        case .unknown(let problem):
+            log.say("\(what): Apple could not be asked whether its signature holds: \(problem)")
+            throw UpdateFailure.unconfirmed(problem)
+        }
+    }
+
+    /// The certificates of a signature, each with a positive OCSP answer from Apple. Blocks while it asks.
+    static func certificates(of code: URL) -> Outcome {
+        var signed: SecStaticCode?, information: CFDictionary?
+        guard SecStaticCodeCreateWithPath(code as CFURL, [], &signed) == errSecSuccess, let signed,
+              SecCodeCopySigningInformation(signed, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let certificates = (information as? [String: Any])?[kSecCodeInfoCertificates as String] as? [SecCertificate], !certificates.isEmpty
+        else { return .unknown("Its certificates cannot be read.") }
+        let flags = CFOptionFlags(kSecRevocationOCSPMethod | kSecRevocationRequirePositiveResponse)
+        guard let revocation = SecPolicyCreateRevocation(flags) else { return .unknown("No revocation policy.") }
+        var trust: SecTrust?
+        guard SecTrustCreateWithCertificates(certificates as CFArray, [SecPolicyCreateBasicX509(), revocation] as CFArray, &trust) == errSecSuccess,
+              let trust else { return .unknown("Its certificates cannot be checked.") }
+        SecTrustSetNetworkFetchAllowed(trust, true)
+        var error: CFError?
+        if SecTrustEvaluateWithError(trust, &error) { return .holds }
+        let code = error.map { OSStatus(CFErrorGetCode($0)) } ?? errSecInternalError
+        return trusted(code, error.map { CFErrorCopyDescription($0) as String } ?? "Status \(code).")
+    }
+    /// What a failed evaluation of the certificates means: a revocation, or none known either way.
+    static func trusted(_ code: OSStatus, _ text: String) -> Outcome {
+        [errSecCertificateRevoked, OSStatus(CSSMERR_TP_CERT_REVOKED)].contains(code) ? .revoked(text) : .unknown(text)
+    }
+
+    /// Gatekeeper's assessment, as when the app is opened. Blocks while it asks.
+    static func gatekeeper(_ app: URL) -> Outcome {
+        assessed(UpdateInstaller.run("/usr/sbin/spctl", ["--assess", "--type", "execute", "-vv", app.path], within: .seconds(120)))
+    }
+    /// What spctl's answer means: exit 0 is accepted, and one that names a revocation is that.
+    static func assessed(_ result: (status: Int32, output: String, errors: String)?) -> Outcome {
+        guard let result else { return .unknown("Gatekeeper did not answer.") }
+        if result.status == 0 { return .holds }
+        let said = (result.errors + result.output).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        return said.lowercased().contains("revoked") ? .revoked(said) : .refused(said.isEmpty ? "Status \(result.status)." : said)
     }
 }
 
@@ -219,6 +308,8 @@ enum UpdateInstaller {
     /// compared with GitHub's, its own signature checked before macOS reads anything in it, the image attached
     /// read-only where Finder does not show it, Shellstar.app in it checked against the signature of the app that
     /// runs, copied beside the installed app on the same volume, the image detached, and the copy checked again.
+    /// For a copy with a team, Apple is asked whether the image's signature and the copy's still hold, and
+    /// Gatekeeper about the copy (see `UpdateRevocation`).
     @concurrent static func prepare(_ release: UpdateRelease, setup: UpdateSetup, running: String,
                                     progress: @escaping @Sendable (Int64, Int64?) -> Void,
                                     verifying: @escaping @Sendable () -> Void) async throws -> UpdateHandOff {
@@ -256,6 +347,9 @@ enum UpdateInstaller {
             setup.log.say("The disk image does not meet \(wrapping): \(problem)")
             throw UpdateFailure.imageSignature(problem)
         }
+        // A signature that met the requirement once may have been revoked since: Apple says so, before the image is read.
+        let revocation = setup.revocationCheck
+        if let revocation { try revocation.confirm(revocation.image(image), of: "The disk image", log: setup.log) }
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
         attaching = true
         let attached = try attach(image, under: root)
@@ -278,8 +372,9 @@ enum UpdateInstaller {
             guard run("/usr/bin/ditto", [found.path, staged.path], within: .seconds(300))?.status == 0 else { throw UpdateFailure.copy }
             detach(attached.devices)
             try Task.checkCancellation()
-            // The copy is what is installed, so it is the copy that has to pass.
+            // The copy is what is installed, so it is the copy that has to pass, Apple's checks and Gatekeeper's too.
             try check(staged, version: release.version, running: running, identifier: identity.identifier, requirement: requirement, log: setup.log)
+            if let revocation { try revocation.confirm(revocation.app(staged), of: staged.path, log: setup.log) }
         } catch {
             discard(UpdateHandOff(staged: staged, installed: setup.app))
             throw error

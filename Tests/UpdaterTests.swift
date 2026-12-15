@@ -706,6 +706,59 @@ extension Tests {
               "An app changed after it was signed, or of another identifier, does not pass")
         check(downloads().isSubset(of: leftovers) && version(of: installed) == "1.0.0", "Nothing that was refused stays, and the installed app is as it was")
 
+        // Apple's word on the signatures: whether it has revoked them since, and Gatekeeper's.
+        check(setup.revocationCheck == nil && signed.revocationCheck != nil,
+              "A copy with a team asks Apple about a release's signatures; a test copy without one, which Apple never signed, does not")
+        let seen = Shared<[String]>([])
+        func asking(image: UpdateRevocation.Outcome = .holds, app: UpdateRevocation.Outcome = .holds) -> UpdateSetup {
+            var asked = setup
+            asked.revocation = UpdateRevocation(image: { url in
+                seen.update { $0.append("image " + (UpdateInstaller.devices(of: url).isEmpty ? "closed" : "attached")) }
+                return image
+            }, app: { url in
+                let found = UpdateInstaller.info(url)?["CFBundleShortVersionString"] as? String ?? ""
+                seen.update { $0.append("app " + found + (url.path.contains("/Shellstar-Update-") ? " on the image" : "")) }
+                return app
+            })
+            return asked
+        }
+        let good = release("/Shellstar-1.0.1.dmg", size: images.size, digest: images.digest)
+        let fine = try await UpdateInstaller.prepare(good, setup: asking(), running: "1.0.0", progress: { _, _ in }, verifying: {})
+        UpdateInstaller.discard(fine)
+        check(seen.get() == ["image closed", "app 1.0.1"], "The image is asked about before it is attached, and the new app once it is staged")
+        let revokedImage = await failure(good, asking(image: .revoked("CSSMERR_TP_CERT_REVOKED")))
+        let revokedApp = await failure(good, asking(app: .revoked("revoked")))
+        let refused = await failure(good, asking(app: .refused("rejected")))
+        let offline = await failure(good, asking(app: .unknown("Network is down")))
+        let offlineImage = await failure(good, asking(image: .unknown("Network is down")))
+        let reasons = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        check(revokedImage as? UpdateFailure == .revoked("CSSMERR_TP_CERT_REVOKED") && revokedApp as? UpdateFailure == .revoked("revoked")
+              && refused as? UpdateFailure == .gatekeeper("rejected") && offline as? UpdateFailure == .unconfirmed("Network is down")
+              && offlineImage as? UpdateFailure == .unconfirmed("Network is down")
+              && reasons.contains("The disk image: Apple has revoked its signature") && reasons.contains("Gatekeeper refuses it: rejected")
+              && reasons.contains("Apple could not be asked whether its signature holds: Network is down"),
+              "A signature Apple has revoked, an app Gatekeeper refuses, and Apple out of reach each stop the install, and the log says which")
+        check(UpdateFailure.unconfirmed("").text.contains("online") && UpdateFailure.revoked("").text.contains("revoked")
+              && [UpdateFailure.revoked(""), .gatekeeper(""), .unconfirmed("")].allSatisfy { $0.text.hasSuffix(".") },
+              "Each says why in a line of its own, and Apple out of reach says to check that the Mac is online")
+        check(downloads().isSubset(of: leftovers) && version(of: installed) == "1.0.0" && UpdateInstaller.devices(of: images.good).isEmpty,
+              "After any of them nothing stays: no download, no staged app, no attached image, and the installed app is as it was")
+        check(UpdateRevocation.trusted(errSecCertificateRevoked, "r") == .revoked("r")
+              && UpdateRevocation.trusted(OSStatus(CSSMERR_TP_CERT_REVOKED), "r") == .revoked("r")
+              && UpdateRevocation.trusted(errSecIncompleteCertRevocationCheck, "o") == .unknown("o")
+              && UpdateRevocation.trusted(errSecNotTrusted, "n") == .unknown("n"),
+              "A certificate is revoked only when Apple says so; a missing answer is not knowing, never a pass")
+        check(UpdateRevocation.assessed((0, "", "a.app: accepted\nsource=Notarized Developer ID\n")) == .holds
+              && UpdateRevocation.assessed((3, "", "a.app: CSSMERR_TP_CERT_REVOKED\n")) == .revoked("a.app: CSSMERR_TP_CERT_REVOKED")
+              && UpdateRevocation.assessed((3, "", "a.app: rejected\nsource=Unnotarized Developer ID\n")) == .refused("a.app: rejected source=Unnotarized Developer ID")
+              && UpdateRevocation.assessed(nil) == .unknown("Gatekeeper did not answer."),
+              "Gatekeeper's answer is read: accepted, revoked, refused, or none")
+        // The real checks, on an app signed for this Mac alone: it has no certificate to ask about, and Gatekeeper
+        // would not open it.
+        check(UpdateRevocation.certificates(of: staged) == .unknown("Its certificates cannot be read.")
+              && { if case .refused = UpdateRevocation.gatekeeper(staged) { true } else { false } }(),
+              "Apple's checks find no certificate in an app signed for this Mac alone, and Gatekeeper refuses it")
+
         // The worker puts it in place once the app has quit.
         var opened: [UpdateWorker.Opening] = []
         let status = UpdateWorker.run(pid: try exited(), staged: staged, installed: installed, log: UpdateLog(url: log), trust: .adhoc,

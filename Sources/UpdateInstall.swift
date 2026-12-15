@@ -228,11 +228,11 @@ enum UpdateInstaller {
         try fm.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let root = work.appendingPathComponent("mount")
         let image = work.appendingPathComponent(UpdateFeed.asset(release.version))
-        var disks: [String] = [], attaching = false
+        var attaching = false
         defer {
-            // Every disk the image made, on every way out: those hdiutil named, and those macOS lists for the image,
-            // as after a timeout, when hdiutil named none.
-            if attaching { detach(disks + devices(of: image)) }
+            // Every disk the image still has, on every way out, as macOS lists them for the image: those hdiutil named,
+            // and those it could not name after a timeout. See `detachLeft`.
+            if attaching { detachLeft(of: image) }
             // Never a folder that still has a disk mounted in it.
             let left = mounts(under: work)
             if left.isEmpty { try? fm.removeItem(at: work) }
@@ -258,7 +258,6 @@ enum UpdateInstaller {
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
         attaching = true
         let attached = try attach(image, under: root)
-        disks = attached.devices
         try Task.checkCancellation()
         // One volume, as release.sh makes the image.
         guard attached.volumes.count == 1, let volume = attached.volumes.first else {
@@ -276,7 +275,7 @@ enum UpdateInstaller {
         let staged = beside.appendingPathComponent(setup.app.lastPathComponent)
         do {
             guard run("/usr/bin/ditto", [found.path, staged.path], within: .seconds(300))?.status == 0 else { throw UpdateFailure.copy }
-            detach(disks)
+            detach(attached.devices)
             try Task.checkCancellation()
             // The copy is what is installed, so it is the copy that has to pass.
             try check(staged, version: release.version, running: running, identifier: identity.identifier, requirement: requirement, log: setup.log)
@@ -370,6 +369,10 @@ enum UpdateInstaller {
             ((found["system-entities"] as? [[String: Any]]) ?? []).compactMap { $0["dev-entry"] as? String }.filter { disk($0) != nil }
         }
     }
+    /// What is left of an image on the way out: the disks macOS lists for the image now, and no other. A disk that
+    /// was detached before is not named again, because by then its number may be another disk's, one the person
+    /// mounted meanwhile, and a forced detach would take that one away.
+    static func detachLeft(of image: URL) { detach(devices(of: image)) }
     /// Detaches each whole disk once, with all of its volumes: the image's own disk first, which takes the disks
     /// made from it along. A disk that is gone already is passed over.
     static func detach(_ devices: [String]) {

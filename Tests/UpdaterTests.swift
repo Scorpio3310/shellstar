@@ -605,6 +605,15 @@ extension Tests {
         check([UpdatePlace.translocated, .locked, .readOnly, .unknown, .unsigned].allSatisfy { !$0.installable && $0.reason.hasSuffix(".") }
               && UpdatePlace.installable.installable, "Each place that cannot be updated says why")
 
+        // A disk detached once is not detached again on the way out: its number may be another image's by then.
+        let first = try UpdateInstaller.attach(images.good, under: mount)
+        UpdateInstaller.detach(first.devices)
+        let second = try UpdateInstaller.attach(images.other, under: mount)
+        UpdateInstaller.detachLeft(of: images.good)
+        let kept = attached(images.other)
+        UpdateInstaller.detach(second.devices)
+        check(kept && !attached(images.other) && !attached(images.good) && UpdateInstaller.mounts(under: mount).isEmpty,
+              "On the way out only what macOS still lists for the image is detached, never a disk that has since become another's")
         // The release as it should be.
         let progress = Shared<[Int64]>([]), checking = Shared(false)
         let handOff = try await UpdateInstaller.prepare(release("/Shellstar-1.0.1.dmg", size: images.size, digest: images.digest), setup: setup,

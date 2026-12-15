@@ -102,6 +102,14 @@ enum BenchOutcome: String, Equatable, Sendable, Codable, CaseIterable {
 
 /// The hidden tests' word on a run.
 struct BenchVerdict: Equatable, Sendable, Codable {
+    /// One group of the hidden tests, as `GROUP target: 7/8` said it.
+    struct Group: Equatable, Sendable, Codable {
+        var name: String
+        var tests: Int
+        var total: Int
+        var complete: Bool { tests == total }
+    }
+
     var passed = false
     /// Tests that passed, of all.
     var tests: Int?
@@ -110,10 +118,13 @@ struct BenchVerdict: Equatable, Sendable, Codable {
     var seconds = 0.0
     var timedOut = false
     var problem: String?
+    /// The groups, in the order the tests printed them: `target` and `keep`. Nil for tests that print one score.
+    var groups: [Group]?
     var score: Double? {
         guard let tests, let total, total > 0 else { return nil }
         return Double(tests) / Double(total)
     }
+    func group(_ name: String) -> Group? { groups?.first { $0.name == name } }
 
     /// The last `SCORE: a/b` line a test script printed.
     static func score(_ text: String) -> (Int, Int)? {
@@ -124,6 +135,29 @@ struct BenchVerdict: Equatable, Sendable, Codable {
             if parts.count == 2, let a = Int(parts[0]), let b = Int(parts[1]), a >= 0, b >= a { return (a, b) }
         }
         return nil
+    }
+
+    /// The `GROUP name: a/b` lines a test script printed before its score, in their order. A group said twice
+    /// counts as it was said last. Empty when there are none.
+    static func groups(_ text: String) -> [Group] {
+        var found: [Group] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let words = line.trimmingCharacters(in: .whitespaces)
+            guard words.hasPrefix("GROUP "), let colon = words.firstIndex(of: ":") else { continue }
+            let name = String(words[words.index(words.startIndex, offsetBy: 6) ..< colon])
+            let parts = words[words.index(after: colon)...].trimmingCharacters(in: .whitespaces).split(separator: "/")
+            guard BenchSuite.name(name), parts.count == 2, let a = Int(parts[0]), let b = Int(parts[1]), a >= 0, b >= a else { continue }
+            let group = Group(name: name, tests: a, total: b)
+            if let index = found.firstIndex(where: { $0.name == name }) { found[index] = group } else { found.append(group) }
+        }
+        return found
+    }
+
+    /// Whether the tests' output is a pass: the score is whole and so is every group, and every group the task
+    /// names was said. Output without groups passes on its score alone, as it always has.
+    static func complete(tests: Int?, total: Int?, groups: [Group], named: [String]) -> Bool {
+        guard let tests, let total, total > 0, tests == total else { return false }
+        return groups.allSatisfy(\.complete) && named.allSatisfy { name in groups.contains { $0.name == name } }
     }
 }
 
@@ -185,11 +219,50 @@ struct BenchRun: Equatable, Sendable, Codable, Identifiable {
     var nonce: String
     var started: Date
 
+    // Schema 2. Every field is optional: a result of schema 1 reads as it did, with each of them nil.
+    /// The model it ran on. Nil in a result of schema 1, where every run's is `setup.model`.
+    var model: String?
+    /// How it ran the visible tests. Nil where the task names no test commands.
+    var testUse: BenchTestUse?
+    /// Tests of the hidden `keep` group that failed after the run: what worked before and was broken. Nil where the
+    /// task has no `keep` group. A run that broke the build has `verdict.tests == 0`.
+    var regression: Int?
+    /// Lines it added that leave code out, such as "// ... rest of the file unchanged".
+    var elided: Int?
+    /// Times it made the same tool call three times in a row.
+    var loops: Int?
+    /// Which files it changed, against those the reference changes. Nil where the task names none.
+    var scope: BenchScope?
+    /// Seconds from the start to the first state of its work that the hidden tests pass. Nil where not measured.
+    var solvedAt: Double?
+
     var id: String { "\(task)/\(harness)/\(self.repeat)" }
     var score: Double? { verdict.score }
     /// Seconds in the model, reading and writing, from the engine's count. Requests that overlap count each,
     /// so this can be more than the run took.
     var modelSeconds: Double? { server.map { $0.prefill + $0.generation } }
+}
+
+/// How a run used the visible tests: the commands that match its task's `testCommands`.
+struct BenchTestUse: Equatable, Sendable, Codable {
+    /// Times it ran them.
+    var runs = 0
+    /// Whether the last run of them exited 0. Nil when it never ran them, or its stream does not say.
+    var endedGreen: Bool?
+    /// Whether it finished of itself, saying it was done, while the last run of them failed.
+    var doneWhileRed = false
+}
+
+/// A run's changed files, against the task's `expectedFiles`. Paths are relative to the repository.
+struct BenchScope: Equatable, Sendable, Codable {
+    /// Expected files it changed.
+    var hit: [String] = []
+    /// Expected files it left alone.
+    var missed: [String] = []
+    /// Files it changed that are neither expected nor tests.
+    var outside: [String] = []
+    /// Test files it added or changed: a good habit, counted apart.
+    var tests: [String] = []
 }
 
 /// The figures of a run that is under way, for the window's live view.
@@ -641,10 +714,18 @@ enum BenchVerifier {
             verdict.tests = passed
             verdict.total = total
         }
-        verdict.passed = result.ending.status == 0 && !result.ending.timedOut && verdict.total.map { $0 > 0 && verdict.tests == $0 } == true
+        let groups = BenchVerdict.groups(result.output)
+        verdict.groups = groups.isEmpty ? nil : groups
+        verdict.passed = result.ending.status == 0 && !result.ending.timedOut
+            && BenchVerdict.complete(tests: verdict.tests, total: verdict.total, groups: groups, named: task.verify.groups ?? [])
         if !verdict.passed {
+            let unsaid = (task.verify.groups ?? []).filter { verdict.group($0) == nil }
+            // "5 of 18 tests passed: target 0/8, keep 5/10."
+            let each = groups.isEmpty ? "." : ": " + groups.map { "\($0.name) \($0.tests)/\($0.total)" }.joined(separator: ", ") + "."
             verdict.problem = verdict.timedOut ? "The tests ran out of time."
-                : verdict.total == nil ? "The tests said no score." : "\(verdict.tests ?? 0) of \(verdict.total ?? 0) tests passed."
+                : verdict.total == nil ? "The tests said no score."
+                : !unsaid.isEmpty ? "The tests said no score for " + unsaid.joined(separator: " and ") + "."
+                : "\(verdict.tests ?? 0) of \(verdict.total ?? 0) tests passed" + each
         }
         return verdict
     }

@@ -1,0 +1,287 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,8 @@
+ # Changelog
++
++## Unreleased
++
++- `[ratelimit]`: per-key rate limits, with `429`, `Retry-After` and `X-RateLimit-*` headers.
+ 
+ ## 1.6.0 (2026-11-18)
+ 
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -6,6 +6,12 @@
+ a request body may not be over 64 KiB, and unknown fields in it are refused.
+ 
+ Times are RFC 3339 in the service's time zone (`[server] timezone`), like `2026-03-14T10:00:00-05:00`.
++
++## Rate limits
++
++With `[ratelimit]` set, answers to API requests carry `X-RateLimit-Limit` (the key's burst) and
++`X-RateLimit-Remaining`. Over the limit, the answer is `429 rate_limited` with `Retry-After` in whole seconds.
++Redirects, `/healthz` and requests without a good key are not limited.
+ 
+ ## Errors
+ 
+@@ -27,6 +33,7 @@
+ | 410 | `gone` | A redirect to a link that is disabled or has expired. |
+ | 413 | `too_large` | The body is over 64 KiB. |
+ | 415 | `unsupported_media_type` | The body is not `application/json`. |
++| 429 | `rate_limited` | Too many requests with this key; see `Retry-After`. |
+ | 500 | `internal` | A bug; the log has the details. |
+ 
+ ## Links
+diff --git a/docs/config.md b/docs/config.md
+--- a/docs/config.md
++++ b/docs/config.md
+@@ -56,6 +56,13 @@
+ | --- | --- | --- |
+ | `level` | `info` | `debug`, `info`, `warn` or `error`. `debug` logs every request. |
+ 
++## [ratelimit]
++
++Limits each API key: `rate` is `N/s`, `N/m` or `N/h` (or `off`, the default), and `burst` how many requests a key
++may make at once (the `N` of the rate if not set). A key starts with its whole burst, and gets one request back
++every `1/rate`, up to the burst. `[ratelimit.<name>]` gives the key `<name>` its own `rate` and/or `burst`; the
++rest comes from `[ratelimit]`. The name must be in `[keys]`.
++
+ ## [keys]
+ 
+ One line per API key: `name = secret`.
+diff --git a/internal/config/config.go b/internal/config/config.go
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -28,6 +28,8 @@
+ 	Log     Log
+ 	// Keys are the API keys, in file order.
+ 	Keys []Key
++	// Throttles are the API keys' rate limits ([ratelimit]), by key name; a key that is not here has none.
++	Throttles map[string]Throttle
+ 	// Source is the file the settings came from; empty for the defaults.
+ 	Source string
+ }
+@@ -126,6 +128,8 @@
+ 	}
+ 	cfg := Default()
+ 	cfg.Source = source
++	base := &limitSection{}
++	own := map[string]*limitSection{}
+ 	for _, s := range sections {
+ 		p := &parser{source: source, section: s}
+ 		switch s.name {
+@@ -141,12 +145,20 @@
+ 			p.log(&cfg.Log)
+ 		case "keys":
+ 			p.keys(cfg)
+-		default:
+-			return nil, &Error{source, s.line, fmt.Sprintf("unknown section [%s]", s.name)}
++		case "ratelimit":
++			base = p.limitSection()
++		default:
++			if !strings.HasPrefix(s.name, "ratelimit.") {
++				return nil, &Error{source, s.line, fmt.Sprintf("unknown section [%s]", s.name)}
++			}
++			own[strings.TrimPrefix(s.name, "ratelimit.")] = p.limitSection()
+ 		}
+ 		if p.err != nil {
+ 			return nil, p.err
+ 		}
++	}
++	if cfg.Throttles, err = throttles(source, cfg.Keys, base, own); err != nil {
++		return nil, err
+ 	}
+ 	return cfg, nil
+ }
+diff --git a/internal/config/ratelimit.go b/internal/config/ratelimit.go
+new file mode 100644
+--- /dev/null
++++ b/internal/config/ratelimit.go
+@@ -0,0 +1,92 @@
++package config
++
++import (
++	"fmt"
++	"regexp"
++	"strconv"
++	"time"
++)
++
++// Throttle is one API key's rate limit: a request every Every, up to Burst at once.
++type Throttle struct {
++	Every time.Duration
++	Burst int
++}
++
++// limitSection is what one [ratelimit] or [ratelimit.<name>] section says; zero fields are not set.
++type limitSection struct {
++	line    int
++	rateSet bool
++	off     bool
++	n       int
++	per     time.Duration
++	burst   int
++}
++
++var ratePattern = regexp.MustCompile(`^([0-9]+)/([smh])$`)
++
++func (p *parser) limitSection() *limitSection {
++	l := &limitSection{line: p.section.line}
++	for _, e := range p.section.entries {
++		switch e.key {
++		case "rate":
++			l.rateSet = true
++			if e.value == "off" {
++				l.off = true
++				continue
++			}
++			m := ratePattern.FindStringSubmatch(e.value)
++			if m == nil {
++				p.fail(e, "%q is not N/s, N/m, N/h or off", e.value)
++				continue
++			}
++			n, err := strconv.Atoi(m[1])
++			if err != nil || n < 1 {
++				p.fail(e, "%q: N is a whole number of at least 1", e.value)
++				continue
++			}
++			l.n = n
++			l.per = map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour}[m[2]]
++		case "burst":
++			l.burst = p.integer(e, 1, 1<<20)
++		default:
++			p.unknown(e)
++		}
++	}
++	return l
++}
++
++// throttles works out each key's limit from the sections: a key's own, then [ratelimit]'s, and a burst set
++// in neither is the N of the rate. Keys whose rate is off are left out.
++func throttles(source string, keys []Key, base *limitSection, own map[string]*limitSection) (map[string]Throttle, error) {
++	known := map[string]bool{}
++	for _, k := range keys {
++		known[k.Name] = true
++	}
++	for name, section := range own {
++		if !known[name] {
++			return nil, &Error{source, section.line, fmt.Sprintf("[ratelimit.%s] is for a key that [keys] does not have", name)}
++		}
++	}
++	result := map[string]Throttle{}
++	for _, k := range keys {
++		chosen := *base
++		if mine := own[k.Name]; mine != nil {
++			if mine.rateSet {
++				chosen.off, chosen.n, chosen.per = mine.off, mine.n, mine.per
++			}
++			if mine.burst > 0 {
++				chosen.burst = mine.burst
++			}
++		}
++		if chosen.off || chosen.n == 0 {
++			continue
++		}
++		burst := chosen.burst
++		if burst == 0 {
++			burst = chosen.n
++		}
++		result[k.Name] = Throttle{Every: chosen.per / time.Duration(chosen.n), Burst: burst}
++	}
++	return result, nil
++}
+diff --git a/internal/server/auth.go b/internal/server/auth.go
+--- a/internal/server/auth.go
++++ b/internal/server/auth.go
+@@ -13,6 +13,9 @@
+ func (s *Server) authenticated(next ownerHandler) http.Handler {
+ 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		owner, err := s.owner(r)
++		if err == nil {
++			err = s.throttle(w, owner)
++		}
+ 		if err != nil {
+ 			s.fail(w, r, err)
+ 			return
+diff --git a/internal/server/server.go b/internal/server/server.go
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -31,6 +31,7 @@
+ 	clock   clock.Clock
+ 	log     *logx.Logger
+ 	codes   *links.Generator
++	gcra    *gcra
+ 	loc     *time.Location
+ 	handler http.Handler
+ }
+@@ -44,6 +45,7 @@
+ 		log:   log,
+ 		codes: links.NewGenerator(cfg.Links.CodeLength),
+ 		loc:   cfg.Server.Location,
++		gcra:  &gcra{throttles: cfg.Throttles, next: map[string]time.Time{}},
+ 	}
+ 	if s.loc == nil {
+ 		s.loc = time.UTC
+diff --git a/internal/server/throttle.go b/internal/server/throttle.go
+new file mode 100644
+--- /dev/null
++++ b/internal/server/throttle.go
+@@ -0,0 +1,56 @@
++package server
++
++import (
++	"fmt"
++	"net/http"
++	"strconv"
++	"sync"
++	"time"
++
++	"example.com/shortlink/internal/config"
++)
++
++// gcra limits each API key with the generic cell rate algorithm, which is a token bucket kept as one time per
++// key: when the key's bucket would be full again. A request at now goes ahead while that time is at most
++// (burst-1) requests' worth ahead of now, and pushes it one request further.
++type gcra struct {
++	throttles map[string]config.Throttle
++	mu        sync.Mutex
++	next      map[string]time.Time
++}
++
++// throttle checks the key's rate limit for a request, and says where the key stands in the answer's headers.
++// The error is the 429 to answer; a refused request does not count.
++func (s *Server) throttle(w http.ResponseWriter, key string) error {
++	limit, ok := s.gcra.throttles[key]
++	if !ok {
++		return nil
++	}
++	now := s.clock.Now()
++	s.gcra.mu.Lock()
++	full := s.gcra.next[key]
++	if full.Before(now) {
++		full = now
++	}
++	tolerance := time.Duration(limit.Burst-1) * limit.Every
++	ahead := full.Sub(now)
++	allowed := ahead <= tolerance
++	if allowed {
++		s.gcra.next[key] = full.Add(limit.Every)
++	}
++	s.gcra.mu.Unlock()
++
++	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(limit.Burst))
++	if allowed {
++		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(int((tolerance-ahead)/limit.Every)))
++		return nil
++	}
++	wait := ahead - tolerance
++	seconds := int((wait + time.Second - 1) / time.Second)
++	if seconds < 1 {
++		seconds = 1
++	}
++	w.Header().Set("X-RateLimit-Remaining", "0")
++	w.Header().Set("Retry-After", strconv.Itoa(seconds))
++	return &apiError{http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("rate limit reached; retry in %ds", seconds)}
++}

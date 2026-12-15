@@ -1,0 +1,162 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -21,6 +21,8 @@
+ - `stock history SKU`: an item's movements with the running balance, overall or per warehouse or bin.
+ - `stock label item/bin/lot`: labels as framed text or ZPL.
+ - Schema step 5.
++- Any setting can be set in the environment as `STOCK_<SECTION>_<KEY>`, between the config file and `--set`.
++  `stock config show --sources` says where each value comes from.
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/docs/configuration.md b/docs/configuration.md
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -1,18 +1,26 @@
+ # Configuration
+ 
+-stockroom reads its settings from three layers, each overriding the one before:
++stockroom reads its settings from four layers, each overriding the one before:
+ 
+ 1. the defaults below;
+ 2. one INI file: `--config PATH`, else the file named by the `STOCKROOM_CONFIG` environment variable, else
+    `stockroom.ini` in the current folder if there is one;
+-3. `--set section.key=value` on the command line, which may be repeated.
++3. environment variables `STOCK_<SECTION>_<KEY>`, in upper case: `STOCK_REPORT_LIMIT` for `report.limit`,
++   `STOCK_IMPORT_MAX_ERRORS` for `import.max_errors`;
++4. `--set section.key=value` on the command line, which may be repeated.
+ 
+ A setting is named `section.key` after its INI section. `stock config show` prints every setting with its
+-value; `stock config check` reads the settings and says whether they are valid.
++value, and with `--sources` where each value comes from (`default`, `file`, `env` or `--set`); `stock config
++check` reads the settings and says whether they are valid.
++
++A value from the environment is parsed as one in the file is; a relative path in it is relative to the current
++folder, as one given with `--set` is. A `STOCK_` variable that names no setting is an error, as an unknown key in
++the file is. (`STOCKROOM_CONFIG` and `STOCKROOM_DB` are not settings and keep their meaning.)
+ 
+ An unknown section or key, or a value a setting does not take, is an error: the command exits with status 2
+ and says where the bad value came from, such as
+-`stock: /srv/stock/stockroom.ini: report.limit: not a whole number: 'ten'`.
++`stock: /srv/stock/stockroom.ini: report.limit: not a whole number: 'ten'` or
++`stock: STOCK_REPORT_LIMIT: report.limit: not a whole number: 'ten'`.
+ 
+ | Setting | Type | Default | Meaning |
+ | --- | --- | --- | --- |
+diff --git a/stockroom/config/loader.py b/stockroom/config/loader.py
+--- a/stockroom/config/loader.py
++++ b/stockroom/config/loader.py
+@@ -1,8 +1,14 @@
+-"""Reads the settings: the schema's defaults, then the config file, then what the command line says.
++"""Reads the settings: the schema's defaults, then the config file, then the environment, then what the command
++line says.
+ 
+ Each layer is a mapping from ``section.key`` to text (the defaults are already values). Layers are applied in
+ order, so a later layer wins; every text value is parsed by its option, and a value an option refuses is a
+-ConfigError that names where it came from.
++ConfigError that names where it came from. The loader remembers which layer each setting's value came from:
++``Config.source(name)`` is "default", "file", "env" or "--set".
++
++Any setting can be given in the environment as ``STOCK_<SECTION>_<KEY>`` in upper case: ``STOCK_REPORT_LIMIT``
++for ``report.limit``, ``STOCK_IMPORT_MAX_ERRORS`` for ``import.max_errors``. A ``STOCK_`` variable that names no
++setting is an error, as an unknown key in the file is.
+ 
+ The config file is the first of:
+ 
+@@ -24,14 +30,20 @@
+ 
+ FILE_NAME = "stockroom.ini"
+ ENV_FILE = "STOCKROOM_CONFIG"
++ENV_PREFIX = "STOCK_"
++
++# Where a setting's value came from, lowest first: what `stock config show --sources` prints.
++DEFAULT, FILE, ENV, COMMAND_LINE = "default", "file", "env", "--set"
+ 
+ 
+ class Config:
+     """Settings, read-only once loaded. ``config["report.limit"]`` or ``config.get("report", "limit")``."""
+ 
+-    def __init__(self, values: Mapping[str, Any], path: Optional[str] = None):
++    def __init__(self, values: Mapping[str, Any], path: Optional[str] = None,
++                 sources: Optional[Mapping[str, str]] = None):
+         self._values = dict(values)
+         self.path = path
++        self._sources = dict(sources or {})
+ 
+     def __getitem__(self, name: str) -> Any:
+         try:
+@@ -49,6 +61,11 @@
+     def show(self, name: str) -> str:
+         return schema.option(name).show(self[name])
+ 
++    def source(self, name: str) -> str:
++        """Where a setting's value came from: "default", "file", "env" or "--set"."""
++        self[name]
++        return self._sources.get(name, DEFAULT)
++
+     def replace(self, **values: Any) -> "Config":
+         """A copy with some settings changed; keyword names use "__" for the dot: store__path="x.db"."""
+         changed = dict(self._values)
+@@ -57,7 +74,7 @@
+             if name not in changed:
+                 raise KeyError("no such setting: %s" % name)
+             changed[name] = value
+-        return Config(changed, self.path)
++        return Config(changed, self.path, self._sources)
+ 
+ 
+ def find_file(explicit: Optional[str], environ: Mapping[str, str], cwd: str) -> Optional[str]:
+@@ -111,6 +128,28 @@
+     return found
+ 
+ 
++def variable(name: str) -> str:
++    """The environment variable for a setting: ``report.limit`` is ``STOCK_REPORT_LIMIT``."""
++    return ENV_PREFIX + name.replace(".", "_").upper()
++
++
++VARIABLES = {variable(option.name): option.name for option in schema.SCHEMA}
++
++
++def read_environment(environ: Mapping[str, str]) -> dict[str, str]:
++    """The settings the environment gives, as text, keyed by the variable that gives them. A ``STOCK_`` variable
++    that names no setting is an error."""
++    found: dict[str, str] = {}
++    for key in sorted(environ):
++        if not key.startswith(ENV_PREFIX):
++            continue
++        if key not in VARIABLES:
++            raise ConfigError("%s: unknown setting (variables are STOCK_<SECTION>_<KEY>, such as STOCK_REPORT_LIMIT)"
++                              % key)
++        found[key] = environ[key]
++    return found
++
++
+ def _apply(values: dict[str, Any], layer: Mapping[str, str], where: str, base: Optional[str]) -> None:
+     for name, text in layer.items():
+         option = schema.option(name)
+@@ -137,13 +176,21 @@
+     environ = os.environ if environ is None else environ
+     cwd = os.getcwd() if cwd is None else cwd
+     values = schema.defaults()
++    sources: dict[str, str] = {}
+     path = find_file(explicit, environ, cwd)
+     if path is not None:
+-        _apply(values, read_file(path), path, os.path.dirname(path))
++        layer = read_file(path)
++        _apply(values, layer, path, os.path.dirname(path))
++        sources.update(dict.fromkeys(layer, FILE))
++    # A variable's value is read as one on the command line is: a relative path is relative to the current folder.
++    for key, text in read_environment(environ).items():
++        _apply(values, {VARIABLES[key]: text}, key, None)
++        sources[VARIABLES[key]] = ENV
+     if overrides:
+         _apply(values, overrides, "command line", None)
++        sources.update(dict.fromkeys(overrides, COMMAND_LINE))
+     _check(values, path or "defaults")
+-    return Config(values, path)
++    return Config(values, path, sources)
+ 
+ 
+ def defaults() -> Config:

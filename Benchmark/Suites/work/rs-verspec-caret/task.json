@@ -1,0 +1,24 @@
+{
+  "id": "rs-verspec-caret",
+  "title": "Carets on 0.x and pre-release order",
+  "version": 1,
+  "language": "rust",
+  "kind": "bug",
+  "tier": "full",
+  "order": 11,
+  "difficulty": "medium",
+  "tags": ["bug", "multi-file", "semver", "rust"],
+  "timeout": 1200,
+  "maxTurns": 150,
+  "minutes": 8,
+  "requires": ["cargo"],
+  "protected": ["Cargo.toml", "Cargo.lock", "tests/"],
+  "testCommands": ["cargo test"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "src/desugar.rs",
+    "src/identifier.rs"
+  ],
+  "canary": "b6e1dc1b-aa9c-4569-b356-e25149600281",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 300, "groups": ["target", "keep"] }
+}

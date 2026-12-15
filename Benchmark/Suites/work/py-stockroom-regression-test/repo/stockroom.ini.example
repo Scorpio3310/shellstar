@@ -1,0 +1,35 @@
+; stockroom settings. Copy to stockroom.ini (or point --config or STOCKROOM_CONFIG at a copy) and keep only
+; what you change: every setting has a default. `stock config show` lists them all, `stock config check`
+; reads this file and says whether it is valid.
+
+[store]
+; The database. A relative path is relative to this file's folder.
+path = stockroom.db
+timeout = 5
+
+[display]
+decimals = 2
+currency = EUR
+date_format = %Y-%m-%d
+
+[report]
+; The stock report's default columns, sort field and row limit (0 for all).
+columns = sku,name,warehouse,bin,qty,unit,value
+sort = sku
+limit = 0
+
+[import]
+delimiter = ,
+encoding = utf-8
+max_errors = 20
+
+[stock]
+allow_negative = false
+; average: a receipt's price is averaged with the stock on hand. last: the last price paid.
+costing = average
+
+[reorder]
+default_lead_days = 7
+safety_days = 2
+pack_size = 1
+min_order_value = 0

@@ -1,0 +1,14 @@
+[package]
+name = "verspec"
+version = "0.9.1"
+edition = "2021"
+rust-version = "1.70"
+description = "Versions and version ranges for the Crate Yard package manager"
+license = "MIT"
+publish = false
+
+[dependencies]
+
+[[bin]]
+name = "verspec"
+path = "src/bin/verspec.rs"

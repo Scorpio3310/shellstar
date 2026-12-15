@@ -1,0 +1,21 @@
+diff --git a/src/reports/output/csv-writer.ts b/src/reports/output/csv-writer.ts
+--- a/src/reports/output/csv-writer.ts
++++ b/src/reports/output/csv-writer.ts
+@@ -1,5 +1,6 @@
+ import type { Cell } from "../../export/csv.ts";
+ import { csvValue } from "../columns/cells.ts";
++import { availableColumns } from "../report.ts";
+ import type { ReportTable } from "../table.ts";
+ import { DEFAULT_CSV, dialectLine } from "./csv-dialect.ts";
+ import type { CsvOptions } from "./csv-dialect.ts";
+@@ -17,7 +18,9 @@
+  */
+ export function writeReportCsv(table: ReportTable, options: CsvOptions = DEFAULT_CSV): string {
+   const { columns, sources } = table.layout;
+-  const lines: string[] = [dialectLine(columns.map((column) => column.id), options.delimiter)];
++  // Head each column with the column its values come from, so a heading never names the wrong data.
++  const available = availableColumns(table.definition);
++  const lines: string[] = [dialectLine(sources.map((source, index) => available[source] ?? columns[index].id), options.delimiter)];
+   for (const row of table.rows) {
+     const cells: Cell[] = new Array(columns.length);
+     for (let index = 0; index < columns.length; index += 1) {

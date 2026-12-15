@@ -1,0 +1,656 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,9 @@
+ # Changelog
++
++## 1.7.0 (unreleased)
++
++- Rate limits per API key: `[ratelimit]` `rate` and `burst`, and `[ratelimit.<name>]` for one key. Answers say
++  `X-RateLimit-Limit` and `X-RateLimit-Remaining`; a request over the limit is `429` with `Retry-After`.
+ 
+ ## 1.6.0 (2026-11-18)
+ 
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -42,6 +42,8 @@
+   `max_ttl` set a default and a limit.
+ - The sweeper removes expired links every minute, oldest expiry first, at most `[sweeper] batch` a pass.
+ - Links are kept in a JSON file (`[store] path`), written on every change and every 10 seconds for clicks.
++- API keys can be rate limited (`[ratelimit]`): a token bucket per key, with `429` and `Retry-After` when a
++  key is over its limit.
+ 
+ [docs/api.md](docs/api.md) is the API, [docs/config.md](docs/config.md) every setting, and
+ [docs/operations.md](docs/operations.md) running it: logs, the data file, backups, upgrades.
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -6,6 +6,19 @@
+ a request body may not be over 64 KiB, and unknown fields in it are refused.
+ 
+ Times are RFC 3339 in the service's time zone (`[server] timezone`), like `2026-03-14T10:00:00-05:00`.
++
++## Rate limits
++
++When the config limits a key (`[ratelimit]`, see `docs/config.md`), every answer to a request with that key
++says where it stands:
++
++- `X-RateLimit-Limit`: the key's burst, the most requests it can make at once;
++- `X-RateLimit-Remaining`: how many more it can make now, in whole requests.
++
++A request over the limit is answered `429` with `{"error": "rate_limited", ...}`, `X-RateLimit-Remaining: 0` and
++`Retry-After`: the seconds until the key can make a request again, rounded up, at least 1. It does nothing and
++does not count. Requests without a good key (401), redirects and `/healthz` are not limited and carry none of
++these headers, and neither do requests from keys without a limit.
+ 
+ ## Errors
+ 
+@@ -27,6 +40,7 @@
+ | 410 | `gone` | A redirect to a link that is disabled or has expired. |
+ | 413 | `too_large` | The body is over 64 KiB. |
+ | 415 | `unsupported_media_type` | The body is not `application/json`. |
++| 429 | `rate_limited` | The key has used up its rate limit for now; `Retry-After` says when to try again. |
+ | 500 | `internal` | A bug; the log has the details. |
+ 
+ ## Links
+diff --git a/docs/config.md b/docs/config.md
+--- a/docs/config.md
++++ b/docs/config.md
+@@ -56,6 +56,33 @@
+ | --- | --- | --- |
+ | `level` | `info` | `debug`, `info`, `warn` or `error`. `debug` logs every request. |
+ 
++## [ratelimit]
++
++How often each API key may call the API. Without the section, or with `rate = off`, keys are not limited.
++
++| Key | Default | |
++| --- | --- | --- |
++| `rate` | `off` | Requests per key: `N/s`, `N/m` or `N/h`, with `N` a whole number of at least 1; or `off`. |
++| `burst` | the `N` of the rate | The most requests a key can make at once, at least 1. |
++
++Each key has a bucket of `burst` tokens, full at the start. Every API request with the key takes one, whatever
++it is answered; tokens come back at `rate`, a little at a time, up to `burst`. A request that finds no whole
++token is answered `429` and takes nothing. Redirects and `/healthz` are never limited, and a request without a
++good key takes no token.
++
++`[ratelimit.<name>]` sets one key's own `rate`, `burst` or both; what it leaves out comes from `[ratelimit]`,
++and a burst set in neither is the `N` of the key's rate. `rate = off` there lifts the limit for that key. The
++name must be a key in `[keys]`.
++
++```
++[ratelimit]
++rate = 120/m           ; 2 a second, up to 120 at once
++burst = 20             ; up to 20 at once
++
++[ratelimit.importer]
++rate = 1000/h          ; burst 20, from [ratelimit]
++```
++
+ ## [keys]
+ 
+ One line per API key: `name = secret`.
+diff --git a/internal/config/config.go b/internal/config/config.go
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -17,6 +17,7 @@
+ 
+ 	"example.com/shortlink/internal/links"
+ 	"example.com/shortlink/internal/logx"
++	"example.com/shortlink/internal/ratelimit"
+ )
+ 
+ // Config is every setting.
+@@ -28,6 +29,8 @@
+ 	Log     Log
+ 	// Keys are the API keys, in file order.
+ 	Keys []Key
++	// RateLimit is [ratelimit] and the [ratelimit.<key>] sections.
++	RateLimit RateLimit
+ 	// Source is the file the settings came from; empty for the defaults.
+ 	Source string
+ }
+@@ -78,6 +81,51 @@
+ type Log struct {
+ 	// Level is the lowest level written (level: debug, info, warn or error; default info).
+ 	Level logx.Level
++}
++
++// RateLimit is how often each API key may call the API: [ratelimit] for every key, and [ratelimit.<name>] for
++// the key named. A key's section may set rate, burst or both; what it leaves out comes from [ratelimit], and a
++// burst set in neither is the N of the key's rate.
++type RateLimit struct {
++	// Rate is [ratelimit] rate; the zero Rate is off, as without the section.
++	Rate ratelimit.Rate
++	// Burst is [ratelimit] burst; 0 when it is not set.
++	Burst int
++	// Keys are the [ratelimit.<name>] sections, by key name.
++	Keys map[string]KeyRateLimit
++}
++
++// KeyRateLimit is one [ratelimit.<name>] section.
++type KeyRateLimit struct {
++	// Rate is the key's own rate, or nil to use [ratelimit]'s.
++	Rate *ratelimit.Rate
++	// Burst is the key's own burst, or 0.
++	Burst int
++	line  int
++}
++
++// Limits is each key's limit, by key name; keys whose rate is off are left out.
++func (c *Config) Limits() map[string]ratelimit.Limit {
++	limits := map[string]ratelimit.Limit{}
++	for _, key := range c.Keys {
++		rate, burst := c.RateLimit.Rate, c.RateLimit.Burst
++		if own, ok := c.RateLimit.Keys[key.Name]; ok {
++			if own.Rate != nil {
++				rate = *own.Rate
++			}
++			if own.Burst > 0 {
++				burst = own.Burst
++			}
++		}
++		if rate.Off() {
++			continue
++		}
++		if burst == 0 {
++			burst = rate.N
++		}
++		limits[key.Name] = ratelimit.Limit{Rate: rate, Burst: burst}
++	}
++	return limits
+ }
+ 
+ // Key is one API key from [keys]: name = secret. The name is who owns the links the key makes.
+@@ -141,11 +189,23 @@
+ 			p.log(&cfg.Log)
+ 		case "keys":
+ 			p.keys(cfg)
+-		default:
+-			return nil, &Error{source, s.line, fmt.Sprintf("unknown section [%s]", s.name)}
++		case "ratelimit":
++			p.rateLimit(&cfg.RateLimit)
++		default:
++			name, isKey := strings.CutPrefix(s.name, "ratelimit.")
++			if !isKey {
++				return nil, &Error{source, s.line, fmt.Sprintf("unknown section [%s]", s.name)}
++			}
++			p.keyRateLimit(&cfg.RateLimit, name)
+ 		}
+ 		if p.err != nil {
+ 			return nil, p.err
++		}
++	}
++	// A key's section may come before [keys], so the names are checked once every section is read.
++	for name, own := range cfg.RateLimit.Keys {
++		if _, ok := cfg.Key(name); !ok {
++			return nil, &Error{source, own.line, fmt.Sprintf("[ratelimit.%s]: there is no key %s in [keys]", name, name)}
+ 		}
+ 	}
+ 	return cfg, nil
+@@ -303,6 +363,46 @@
+ 	}
+ }
+ 
++func (p *parser) rateLimit(r *RateLimit) {
++	for _, e := range p.section.entries {
++		switch e.key {
++		case "rate":
++			r.Rate = p.rate(e)
++		case "burst":
++			r.Burst = p.integer(e, 1, 1000000)
++		default:
++			p.unknown(e)
++		}
++	}
++}
++
++func (p *parser) keyRateLimit(r *RateLimit, name string) {
++	own := KeyRateLimit{line: p.section.line}
++	for _, e := range p.section.entries {
++		switch e.key {
++		case "rate":
++			rate := p.rate(e)
++			own.Rate = &rate
++		case "burst":
++			own.Burst = p.integer(e, 1, 1000000)
++		default:
++			p.unknown(e)
++		}
++	}
++	if r.Keys == nil {
++		r.Keys = map[string]KeyRateLimit{}
++	}
++	r.Keys[name] = own
++}
++
++func (p *parser) rate(e entry) ratelimit.Rate {
++	rate, err := ratelimit.ParseRate(e.value)
++	if err != nil {
++		p.fail(e, "%v", err)
++	}
++	return rate
++}
++
+ func (p *parser) integer(e entry, minimum, maximum int) int {
+ 	n, err := strconv.Atoi(e.value)
+ 	if err != nil {
+diff --git a/internal/config/config_test.go b/internal/config/config_test.go
+--- a/internal/config/config_test.go
++++ b/internal/config/config_test.go
+@@ -9,6 +9,7 @@
+ 	"time"
+ 
+ 	"example.com/shortlink/internal/logx"
++	"example.com/shortlink/internal/ratelimit"
+ )
+ 
+ const full = `
+@@ -122,6 +123,11 @@
+ 		{"[keys]\na = 0123456789abcdef\nb = 0123456789abcdef\n", "x.conf:3: b: the same secret as a"},
+ 		{"[keys]\na = 0123456789abcdef\na = 0123456789abcdeg\n", "x.conf:3: a again in [keys] (first on line 2)"},
+ 		{"[links]\ndefault_ttl = 2d\nmax_ttl = 1d\n", "x.conf:1: [links] default_ttl 48h0m0s is longer than max_ttl 24h0m0s"},
++		{"[ratelimit]\nrate = 120 a minute\n", "x.conf:2: rate: not a rate"},
++		{"[ratelimit]\nrate = 0/s\n", "x.conf:2: rate: a rate is at least 1 request"},
++		{"[ratelimit]\nburst = 0\n", "x.conf:2: burst: must be 1 to 1000000, not 0"},
++		{"[ratelimit]\nwindow = 1m\n", "x.conf:2: unknown setting window in [ratelimit]"},
++		{"[keys]\nweb = 0123456789abcdef\n[ratelimit.wbe]\nrate = 1/s\n", "x.conf:3: [ratelimit.wbe]: there is no key wbe in [keys]"},
+ 	}
+ 	for _, c := range cases {
+ 		text, want := c.text, c.want
+@@ -181,3 +187,47 @@
+ 		t.Fatalf("the example sets\n%+v\nnot the defaults\n%+v", cfg, want)
+ 	}
+ }
++
++func TestRateLimits(t *testing.T) {
++	text := `
++[ratelimit.web]
++burst = 50
++
++[ratelimit]
++rate = 120/m
++
++[keys]
++web = 0123456789abcdef
++app = 0123456789abcdeg
++ops = 0123456789abcdeh
++batch = 0123456789abcdei
++
++[ratelimit.ops]
++rate = off
++
++[ratelimit.batch]
++rate = 10/h
++`
++	cfg, err := Parse(strings.NewReader(text), "x.conf")
++	if err != nil {
++		t.Fatal(err)
++	}
++	perMinute := ratelimit.Rate{N: 120, Per: time.Minute}
++	want := map[string]ratelimit.Limit{
++		"web":   {Rate: perMinute, Burst: 50},
++		"app":   {Rate: perMinute, Burst: 120},
++		"batch": {Rate: ratelimit.Rate{N: 10, Per: time.Hour}, Burst: 10},
++	}
++	got := cfg.Limits()
++	if len(got) != len(want) {
++		t.Fatalf("Limits = %v, want %v", got, want)
++	}
++	for name, limit := range want {
++		if got[name] != limit {
++			t.Errorf("%s: %v, want %v", name, got[name], limit)
++		}
++	}
++	if len(Default().Limits()) != 0 {
++		t.Fatal("limits without [ratelimit]")
++	}
++}
+diff --git a/internal/ratelimit/ratelimit.go b/internal/ratelimit/ratelimit.go
+new file mode 100644
+--- /dev/null
++++ b/internal/ratelimit/ratelimit.go
+@@ -0,0 +1,142 @@
++// Package ratelimit limits how often each API key may call the API: a token bucket per key.
++//
++// A key's bucket holds up to Burst tokens and starts full. Every request takes one; tokens come back at the
++// key's Rate, continuously, by the service's clock, up to Burst again. A request that finds less than one token
++// is refused, and takes nothing.
++package ratelimit
++
++import (
++	"fmt"
++	"math"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	"example.com/shortlink/internal/clock"
++)
++
++// Rate is N requests per Per. The zero Rate is off: no limit.
++type Rate struct {
++	N   int
++	Per time.Duration
++}
++
++// Off says the rate is no limit.
++func (r Rate) Off() bool { return r.N <= 0 || r.Per <= 0 }
++
++// String writes the rate as the config does: "120/m", or "off".
++func (r Rate) String() string {
++	if r.Off() {
++		return "off"
++	}
++	unit := map[time.Duration]string{time.Second: "s", time.Minute: "m", time.Hour: "h"}[r.Per]
++	return fmt.Sprintf("%d/%s", r.N, unit)
++}
++
++// perSecond is how many tokens come back a second.
++func (r Rate) perSecond() float64 { return float64(r.N) / r.Per.Seconds() }
++
++// ParseRate reads a rate as the config writes it: N/s, N/m or N/h with N a whole number of at least 1, or "off".
++func ParseRate(text string) (Rate, error) {
++	text = strings.TrimSpace(text)
++	if text == "off" {
++		return Rate{}, nil
++	}
++	count, unit, found := strings.Cut(text, "/")
++	n, err := strconv.Atoi(strings.TrimSpace(count))
++	per := map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour}[strings.TrimSpace(unit)]
++	if !found || err != nil || per == 0 {
++		return Rate{}, fmt.Errorf("not a rate (like 120/m, 5/s or 1000/h, or off): %q", text)
++	}
++	if n < 1 {
++		return Rate{}, fmt.Errorf("a rate is at least 1 request: %q", text)
++	}
++	return Rate{N: n, Per: per}, nil
++}
++
++// Limit is one key's limit.
++type Limit struct {
++	Rate  Rate
++	Burst int
++}
++
++// Decision is what the limiter says about one request.
++type Decision struct {
++	// Limited says the key has a limit at all; when it does not, the request is allowed and nothing else is set.
++	Limited bool
++	// Allowed says the request may go ahead; it has taken a token.
++	Allowed bool
++	// Limit is the key's burst: the most requests it can make at once.
++	Limit int
++	// Remaining is how many whole tokens are left after this request.
++	Remaining int
++	// RetryAfter, for a refused request, is how long until a token is back.
++	RetryAfter time.Duration
++}
++
++// RetryAfterSeconds is RetryAfter in whole seconds, rounded up, and at least 1: what Retry-After says.
++func (d Decision) RetryAfterSeconds() int {
++	seconds := int(math.Ceil(d.RetryAfter.Seconds()))
++	if seconds < 1 {
++		seconds = 1
++	}
++	return seconds
++}
++
++// Limiter holds a bucket for each key with a limit.
++type Limiter struct {
++	clock   clock.Clock
++	limits  map[string]Limit
++	mu      sync.Mutex
++	buckets map[string]*bucket
++}
++
++type bucket struct {
++	tokens float64
++	at     time.Time
++}
++
++// New is a limiter for the keys in limits, by name; a key that is not there, or whose rate is off, has no limit.
++func New(clk clock.Clock, limits map[string]Limit) *Limiter {
++	kept := map[string]Limit{}
++	for name, limit := range limits {
++		if !limit.Rate.Off() {
++			if limit.Burst < 1 {
++				limit.Burst = limit.Rate.N
++			}
++			kept[name] = limit
++		}
++	}
++	return &Limiter{clock: clk, limits: kept, buckets: map[string]*bucket{}}
++}
++
++// Take asks for a token for one request of the key named.
++func (l *Limiter) Take(key string) Decision {
++	limit, ok := l.limits[key]
++	if !ok {
++		return Decision{Allowed: true}
++	}
++	now := l.clock.Now()
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	b := l.buckets[key]
++	if b == nil {
++		b = &bucket{tokens: float64(limit.Burst), at: now}
++		l.buckets[key] = b
++	}
++	if elapsed := now.Sub(b.at); elapsed > 0 {
++		b.tokens = math.Min(float64(limit.Burst), b.tokens+elapsed.Seconds()*limit.Rate.perSecond())
++		b.at = now
++	}
++	d := Decision{Limited: true, Limit: limit.Burst}
++	if b.tokens >= 1 {
++		b.tokens--
++		d.Allowed = true
++		d.Remaining = int(math.Floor(b.tokens))
++		return d
++	}
++	wait := (1 - b.tokens) / limit.Rate.perSecond()
++	d.RetryAfter = time.Duration(wait * float64(time.Second))
++	return d
++}
+diff --git a/internal/ratelimit/ratelimit_test.go b/internal/ratelimit/ratelimit_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/ratelimit/ratelimit_test.go
+@@ -0,0 +1,78 @@
++package ratelimit
++
++import (
++	"testing"
++	"time"
++
++	"example.com/shortlink/internal/clock"
++)
++
++var start = time.Date(2026, 3, 14, 10, 0, 0, 0, time.UTC)
++
++func TestParseRate(t *testing.T) {
++	good := map[string]Rate{
++		"120/m":  {120, time.Minute},
++		"5/s":    {5, time.Second},
++		"1000/h": {1000, time.Hour},
++		"off":    {},
++	}
++	for text, want := range good {
++		got, err := ParseRate(text)
++		if err != nil || got != want {
++			t.Errorf("ParseRate(%q) = %v, %v; want %v", text, got, err, want)
++		}
++		if got.String() != text {
++			t.Errorf("%v.String() = %q", got, got.String())
++		}
++	}
++	for _, text := range []string{"", "120", "120/min", "0/m", "-1/s", "1.5/s", "ten/s", "/m"} {
++		if _, err := ParseRate(text); err == nil {
++			t.Errorf("ParseRate(%q) took it", text)
++		}
++	}
++}
++
++func TestBurstThenRefusal(t *testing.T) {
++	clk := clock.NewFake(start)
++	l := New(clk, map[string]Limit{"web": {Rate{2, time.Second}, 3}})
++	for want := 2; want >= 0; want-- {
++		d := l.Take("web")
++		if !d.Allowed || !d.Limited || d.Remaining != want || d.Limit != 3 {
++			t.Fatalf("Take = %+v, want %d remaining", d, want)
++		}
++	}
++	d := l.Take("web")
++	if d.Allowed || d.RetryAfter != 500*time.Millisecond || d.RetryAfterSeconds() != 1 {
++		t.Fatalf("an empty bucket: %+v", d)
++	}
++	clk.Advance(750 * time.Millisecond)
++	if d := l.Take("web"); !d.Allowed || d.Remaining != 0 {
++		t.Fatalf("after 750ms: %+v", d)
++	}
++}
++
++func TestRefillIsCappedAtBurst(t *testing.T) {
++	clk := clock.NewFake(start)
++	l := New(clk, map[string]Limit{"web": {Rate{10, time.Second}, 4}})
++	l.Take("web")
++	clk.Advance(time.Hour)
++	if d := l.Take("web"); d.Remaining != 3 {
++		t.Fatalf("after an hour: %+v", d)
++	}
++}
++
++func TestKeysWithoutALimit(t *testing.T) {
++	l := New(clock.NewFake(start), map[string]Limit{"off": {Rate{}, 5}})
++	for _, key := range []string{"off", "unknown"} {
++		if d := l.Take(key); d.Limited || !d.Allowed {
++			t.Errorf("%s: %+v", key, d)
++		}
++	}
++}
++
++func TestBurstDefaultsToTheRate(t *testing.T) {
++	l := New(clock.NewFake(start), map[string]Limit{"web": {Rate: Rate{30, time.Minute}}})
++	if d := l.Take("web"); d.Limit != 30 || d.Remaining != 29 {
++		t.Fatalf("%+v", d)
++	}
++}
+diff --git a/internal/server/auth.go b/internal/server/auth.go
+--- a/internal/server/auth.go
++++ b/internal/server/auth.go
+@@ -9,12 +9,16 @@
+ // ownerHandler is an API handler: it runs for a request whose API key checked out, with the key's name.
+ type ownerHandler func(w http.ResponseWriter, r *http.Request, owner string)
+ 
+-// authenticated checks the request's API key and runs next with the key's name, or answers 401.
++// authenticated checks the request's API key and runs next with the key's name, or answers 401. A request with a
++// good key then takes a token from the key's rate limit, or is answered 429.
+ func (s *Server) authenticated(next ownerHandler) http.Handler {
+ 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		owner, err := s.owner(r)
+ 		if err != nil {
+ 			s.fail(w, r, err)
++			return
++		}
++		if !s.allow(w, r, owner) {
+ 			return
+ 		}
+ 		next(w, r, owner)
+diff --git a/internal/server/ratelimit.go b/internal/server/ratelimit.go
+new file mode 100644
+--- /dev/null
++++ b/internal/server/ratelimit.go
+@@ -0,0 +1,28 @@
++package server
++
++import (
++	"fmt"
++	"net/http"
++	"strconv"
++)
++
++// allow takes a token from the key's rate limit for the request. With a limit, the answer says it in
++// X-RateLimit-Limit (the burst) and X-RateLimit-Remaining (whole tokens left); when no token is left, allow answers
++// 429 with Retry-After itself and says no. Without a limit it says yes and adds nothing.
++func (s *Server) allow(w http.ResponseWriter, r *http.Request, owner string) bool {
++	d := s.limiter.Take("*")
++	if !d.Limited {
++		return true
++	}
++	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(d.Limit))
++	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(d.Remaining))
++	if d.Allowed {
++		return true
++	}
++	retry := d.RetryAfterSeconds()
++	w.Header().Set("Retry-After", strconv.Itoa(retry))
++	s.log.Info("rate limited", "owner", owner, "method", r.Method, "path", r.URL.Path, "retry_after", retry)
++	s.fail(w, r, &apiError{http.StatusTooManyRequests, "rate_limited",
++		fmt.Sprintf("too many requests for this API key; try again in %d seconds", retry)})
++	return false
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -9,6 +9,8 @@
+ //	PATCH  /api/links/{code}          change its url, note or disabled (API key)
+ //	DELETE /api/links/{code}          delete it                        (API key)
+ //	GET    /api/links/{code}/stats    its clicks                       (API key)
++//
++// Requests with an API key are rate limited per key when the config says so ([ratelimit]): see ratelimit.go.
+ package server
+ 
+ import (
+@@ -19,6 +21,7 @@
+ 	"example.com/shortlink/internal/config"
+ 	"example.com/shortlink/internal/links"
+ 	"example.com/shortlink/internal/logx"
++	"example.com/shortlink/internal/ratelimit"
+ 	"example.com/shortlink/internal/store"
+ 	"example.com/shortlink/internal/version"
+ )
+@@ -31,6 +34,7 @@
+ 	clock   clock.Clock
+ 	log     *logx.Logger
+ 	codes   *links.Generator
++	limiter *ratelimit.Limiter
+ 	loc     *time.Location
+ 	handler http.Handler
+ }
+@@ -38,12 +42,13 @@
+ // New builds the service from its settings, its store and its clock. log may be nil.
+ func New(cfg *config.Config, st store.Store, clk clock.Clock, log *logx.Logger) *Server {
+ 	s := &Server{
+-		cfg:   cfg,
+-		store: st,
+-		clock: clk,
+-		log:   log,
+-		codes: links.NewGenerator(cfg.Links.CodeLength),
+-		loc:   cfg.Server.Location,
++		cfg:     cfg,
++		store:   st,
++		clock:   clk,
++		log:     log,
++		codes:   links.NewGenerator(cfg.Links.CodeLength),
++		limiter: ratelimit.New(clk, map[string]ratelimit.Limit{"*": {Rate: cfg.RateLimit.Rate, Burst: cfg.RateLimit.Burst}}),
++		loc:     cfg.Server.Location,
+ 	}
+ 	if s.loc == nil {
+ 		s.loc = time.UTC
+diff --git a/shortlink.conf.example b/shortlink.conf.example
+--- a/shortlink.conf.example
++++ b/shortlink.conf.example
+@@ -21,6 +21,11 @@
+ interval = 1m                 ; off turns it off
+ batch = 500                   ; 0: no limit
+ 
++[ratelimit]
++rate = off                    ; like 120/m: requests per API key, N/s, N/m or N/h
++; burst = 20                  ; the most at once; default: the N of the rate
++; [ratelimit.marketing]       ; one key's own rate and burst
++
+ [log]
+ level = info                  ; debug, info, warn or error
+ 

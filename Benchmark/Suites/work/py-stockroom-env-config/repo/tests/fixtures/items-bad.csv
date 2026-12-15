@@ -1,0 +1,7 @@
+sku,name,category,unit,supplier,unit_cost,reorder_point,reorder_qty
+FUSE-10A,Fuse 10A,electrical,ea,NORD,0.455,50,200
+fuse 16a,Fuse 16A,electrical,ea,NORD,0.47,50,200
+CLAMP-40,Hose clamp 40mm,fasteners,dozen,ACME,0.38,,
+CLAMP-50,Hose clamp 50mm,fasteners,ea,ACME,abc,,
+FUSE-10A,Fuse 10A again,electrical,ea,NORD,0.455,50,200
+CLAMP-60,Hose clamp 60mm,fasteners,ea,ZETA,0.41,,

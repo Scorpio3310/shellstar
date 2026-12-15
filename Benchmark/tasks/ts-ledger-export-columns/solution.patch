@@ -1,0 +1,12 @@
+diff --git a/src/reports/columns/layout.ts b/src/reports/columns/layout.ts
+--- a/src/reports/columns/layout.ts
++++ b/src/reports/columns/layout.ts
+@@ -47,7 +47,7 @@
+         report: definition.id,
+         source: preference.customer_id === null ? "account" : "customer",
+         columns: shown.map((id) => registry.require(id)),
+-        sources: shown.map((id) => ordered.indexOf(id)),
++        sources: shown.map((id) => available.indexOf(id)),
+       };
+     }
+   }

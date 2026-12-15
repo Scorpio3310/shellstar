@@ -284,6 +284,27 @@ final class PickerState {
     var modelSearching = false
     /// The harness of a project that has none of its own: `TOOL` in the config.
     var fallbackTool = Harness.standard
+    /// The engine of projects that have none of their own, as Settings › Engine shows it.
+    private(set) var defaultEngine = EngineKind.standard
+    /// The engines that projects chose for themselves, by folder.
+    private(set) var engineChoices: [String: EngineKind] = [:]
+    /// The custom endpoint as it is saved. Nil until an address is.
+    private(set) var endpoint: EndpointSettings?
+    /// Whether the Keychain holds a key for the endpoint's address. The key itself never comes into the window.
+    private(set) var endpointKeyed = false
+    /// What the last look at the endpoint found, for Settings. Empty until there has been one.
+    private(set) var endpointFinding = ""
+    private(set) var examining = false
+    /// An address on another computer, until the person agrees that chats may go there, or not. A no forgets the key
+    /// typed with it.
+    var endpointQuestion: EndpointSettings? {
+        didSet { if endpointQuestion == nil { pendingKey = "" } }
+    }
+    /// Whether a project's details offer a choice of engine: once another engine than oMLX is in use. Someone who
+    /// has chosen no other engine sees the window as it was before there were others.
+    var choosesEngines: Bool { defaultEngine != .omlx || !engineChoices.isEmpty || endpoint != nil }
+    /// Get Started offers the choice too while the engine does not answer, which is when another may be wanted.
+    var offersEngines: Bool { choosesEngines || ![.ready, .loading, .empty, .checking].contains(catalog.state) }
     /// What the engine lists, and whether it finds each. Nil until it has been asked, and when it cannot say.
     private(set) var listed: [Harness]?
     private var surveying = false
@@ -590,6 +611,7 @@ final class PickerState {
         uses = store.harnesses()
         extras = store.launchOptions()
         fallbackTool = store.tool
+        readEngines()
         fit()
         if checkSaves == 0 { updateChecks = store.harnessUpdates }
         if appUpdateSaves == 0 {
@@ -959,8 +981,9 @@ final class PickerState {
     }
     /// Settings › About › Reset to Defaults: every choice of the Settings window back to how it is at first. Each
     /// goes through its own setter, as a click does, so that the window, the chats, the menu bar and the files
-    /// follow. Projects, pins, recent chats, models, each project's harness and launch options, allowed sites
-    /// and open chats are not chosen in Settings, and stay as they are.
+    /// follow. Projects, pins, recent chats, models, each project's engine, harness and launch options, allowed sites
+    /// and open chats are not chosen in Settings, and stay as they are. So does the custom endpoint: an address and
+    /// a key are not preferences, and typing them again would be the only way back.
     func resetSettings() {
         setMode(false)
         setAppearance(.system)
@@ -972,6 +995,7 @@ final class PickerState {
         setFontFamily(TerminalFont.system)
         setFontSize(TerminalFont.standard)
         forgetDefaultHarness()
+        setDefaultEngine(.standard)
         setUpdateChecks(true)
         setStatusBar(true)
         setStatusItems(StatusItem.Kind.standard)
@@ -1100,6 +1124,155 @@ final class PickerState {
             } catch { notice = explain(error, "Could not save this harness.") }
         }
     }
+    // MARK: Engines
+
+    /// The engine choices and the custom endpoint, as the settings folder and the Keychain have them.
+    func readEngines() {
+        defaultEngine = store.engine
+        engineChoices = store.engines()
+        let endpoint = EndpointSettings.read(store)
+        if endpoint != self.endpoint { self.endpoint = endpoint }
+        endpointKeyed = endpoint.map { EndpointKeys.current.key(for: $0.account) != nil } ?? false
+    }
+
+    /// The engine the shown project runs on, chosen for it or that of new projects.
+    var projectEngine: EngineKind { engineChoices[path] ?? defaultEngine }
+    /// Settings › Engine › Default Engine: what projects run on until one is chosen for them. oMLX is written as no file.
+    func setDefaultEngine(_ kind: EngineKind) {
+        guard kind != defaultEngine else { return }
+        let previous = defaultEngine
+        defaultEngine = kind
+        enqueue { [self] in
+            do {
+                try await save { try $0.setEngine(kind) }
+                settingsNotice = ""
+                // The shown project may be one that follows it.
+                adoptEngine()
+            } catch {
+                defaultEngine = previous
+                settingsNotice = explain(error, "Could not save the engine.")
+            }
+        }
+    }
+    /// The engine of the shown project alone. The models chosen on each engine stay that engine's, so a project
+    /// that goes back finds its model again.
+    func pickEngine(_ kind: EngineKind) {
+        guard selected != nil, kind != projectEngine || engineChoices[path] == nil else { return }
+        let target = path
+        enqueue { [self] in
+            do {
+                try await save { try $0.assign(target, engine: kind) }
+                engineChoices[target] = kind
+                guard path == target else { return }
+                notice = ""
+                adoptEngine()
+            } catch { notice = explain(error, "Could not save this engine.") }
+        }
+    }
+    /// The endpoint's address and key as typed in Settings. An empty address forgets the endpoint, but not its key,
+    /// which stays with its address in the Keychain; an empty key keeps the one there is. An address on another
+    /// computer is asked about first, and its key waits for the answer. False while the address waits for one, or
+    /// when it is not an address.
+    @discardableResult
+    func setEndpoint(address text: String, key: String) -> Bool {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines), key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.isEmpty {
+            enqueue { [self] in
+                do {
+                    try await save { try $0.saveEndpoint(nil) }
+                    endpoint = nil
+                    endpointKeyed = false
+                    endpointFinding = ""
+                    settingsNotice = ""
+                    adoptEngine()
+                } catch { settingsNotice = explain(error, "Could not save the address.") }
+            }
+            return true
+        }
+        guard EndpointSettings.address(typed) != nil else {
+            settingsNotice = "Type an address such as http://127.0.0.1:8080, with http or https, a host and a port."
+            return false
+        }
+        guard key.isEmpty || printable(key) && !key.contains(" ") else {
+            settingsNotice = "A key is one word of printable characters."
+            return false
+        }
+        var next = EndpointSettings(url: typed)
+        // Agreeing once is enough for a host, while it stays the endpoint's.
+        if let endpoint, endpoint.host == next.host { next.confirmed = endpoint.confirmed }
+        guard next.allowed else {
+            endpointQuestion = next
+            pendingKey = key
+            return false
+        }
+        guard keep(key, for: next) else { return false }
+        examine(next)
+        return true
+    }
+    /// The yes to sending chats to another computer.
+    func confirmEndpoint() {
+        guard var next = endpointQuestion else { return }
+        let key = pendingKey
+        endpointQuestion = nil
+        next.confirmed = next.host
+        if keep(key, for: next) { examine(next) }
+    }
+    /// A key typed for an address goes into the Keychain under it. Nothing typed keeps what is there.
+    private func keep(_ key: String, for settings: EndpointSettings) -> Bool {
+        guard !key.isEmpty else { return true }
+        guard EndpointKeys.current.set(key, for: settings.account) else {
+            settingsNotice = "The Keychain did not take the key."
+            return false
+        }
+        return true
+    }
+    /// Looks at the endpoint again: which ways of asking it answers, and what kind of server it is.
+    func checkEndpoint() {
+        guard let endpoint else { return }
+        var again = endpoint
+        again.wires = []
+        examine(again)
+    }
+    /// The endpoint's key, into the Keychain under the endpoint's address. Empty removes it.
+    func setEndpointKey(_ key: String) {
+        guard let endpoint else { return }
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard printable(key), !key.contains(" ") else { settingsNotice = "A key is one word of printable characters."; return }
+        guard EndpointKeys.current.set(key, for: endpoint.account) else {
+            settingsNotice = "The Keychain did not take the key."
+            return
+        }
+        endpointKeyed = !key.isEmpty
+        settingsNotice = ""
+        checkEndpoint()
+    }
+    /// A key typed with an address that waits for the person's yes. It goes nowhere before that.
+    @ObservationIgnored private var pendingKey = ""
+    /// Asks the server what it is, then saves the address with what was found. An address that does not answer
+    /// now is saved all the same, and looked at again when a chat starts.
+    private func examine(_ next: EndpointSettings) {
+        examining = true
+        settingsNotice = ""
+        let key = EndpointKeys.current.key(for: next.account) ?? ""
+        enqueue { [self] in
+            let found = await EndpointEngine.examine(next, key: key)
+            var kept = next
+            if found.state == .ready || found.state == .empty {
+                kept.preset = found.preset
+                kept.wires = found.wires.names
+            }
+            let saved = kept
+            do {
+                try await save { try $0.saveEndpoint(saved) }
+                endpoint = saved
+                endpointKeyed = !key.isEmpty
+                endpointFinding = EndpointEngine.finding(found)
+            } catch { settingsNotice = explain(error, "Could not save the address.") }
+            examining = false
+            adoptEngine()
+        }
+    }
+
     /// The harness for every project that has none of its own. One that is not installed is not
     /// taken: the window says how it is installed instead.
     func setDefaultHarness(_ id: String) {

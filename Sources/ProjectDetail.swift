@@ -163,6 +163,7 @@ struct ProjectDetail: View {
         if let project = state.selected {
             Form {
                 Section {
+                    if state.choosesEngines { engineChoice }
                     harnessChoice
                     if !state.harness.unavailable.isEmpty {
                         // The engine cannot set this harness up. Nothing here would change that: another is chosen.
@@ -288,6 +289,19 @@ struct ProjectDetail: View {
         // The git line takes half of its height from the space under the header, so the rows move little.
         .padding(.top, 6).padding(.bottom, available && state.repository != nil ? 10 : 20)
         .textCase(nil)
+    }
+
+    /// What runs the models of this project. The harnesses and models below are that engine's.
+    private var engineChoice: some View {
+        let own = state.engineChoices[state.path] != nil
+        return Picker(selection: Binding(get: { state.projectEngine }, set: state.pickEngine)) {
+            ForEach(EngineKind.allCases, id: \.self) { Text($0.name).tag($0) }
+        } label: {
+            Label("Engine", systemImage: "square.stack.3d.up")
+        }
+        .pickerStyle(.menu)
+        .help(own ? "This project runs on \(state.projectEngine.name), whatever new projects run on"
+              : "This project runs on the engine of new projects, chosen in Settings › Engine. Choose one for it alone.")
     }
 
     /// What runs in the chat. Those oMLX did not find are listed after the others, and choosing one

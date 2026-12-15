@@ -2,7 +2,7 @@ import Foundation
 
 /// The panes of the Settings window, in the sidebar's order.
 enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
-    case general, chats, terminal, harnesses
+    case general, engine, chats, terminal, harnesses
     case statusBar = "status-bar"
     case browser, about
 
@@ -12,6 +12,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .general: "General"
+        case .engine: "Engine"
         case .chats: "Chats"
         case .terminal: "Terminal"
         case .harnesses: "Harnesses"
@@ -24,6 +25,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
     var symbol: String {
         switch self {
         case .general: "gearshape.fill"
+        case .engine: "server.rack"
         case .chats: "bubble.left.fill"
         case .terminal: "terminal.fill"
         case .harnesses: "hammer.fill"
@@ -86,6 +88,9 @@ enum SettingsCatalog {
         SettingsSection(pane: .general, title: "Startup", footer: "In the Terminal menu, press comma to come back to the window."),
         SettingsSection(pane: .general, title: "Appearance"),
         SettingsSection(pane: .general, title: "Menu Bar", footer: "Without it, closing the window ends the chats and quits \(appName)."),
+        SettingsSection(pane: .engine, title: "Engine", footer: "Each engine keeps its own model for each project."),
+        SettingsSection(pane: .engine, title: "Custom Endpoint",
+                        footer: "An address on another computer asks first: chats on it leave this Mac."),
         SettingsSection(pane: .chats, title: "Opening Chats"),
         SettingsSection(pane: .chats, title: "Waiting Chats", footer: "The sidebar mark and the Dock number show either way."),
         SettingsSection(pane: .terminal, title: "Text", footer: "The colours follow Appearance, in General."),
@@ -106,6 +111,7 @@ enum SettingsCatalog {
 
     /// A line at the foot of a pane, for what is chosen elsewhere.
     static let hints: [SettingsPane: String] = [
+        .engine: "For one project: the Engine row in its details.",
         .chats: "To keep the Mac awake for one chat: File › Keep Mac Awake.",
         .harnesses: "For one project: the Harness row in its details, and Project › Launch Options…",
     ]
@@ -126,6 +132,19 @@ enum SettingsCatalog {
                     detail: "Shows chats at work. Closing the window then keeps them running.",
                     help: "Keeps \(appName) in the menu bar, where it shows whether a chat is working and how many wait for you. Closing the window then leaves the chats running, and Quit ends them.",
                     keywords: ["Dock", "status item", "background", "close window", "quit"]),
+
+        SettingText(id: Store.engine, pane: .engine, section: "Engine", title: "Default Engine",
+                    detail: "What runs the models of a new project. A project can choose its own.",
+                    help: "oMLX, Ollama, or a server at an address of your choice. A project runs on this engine until you choose another in its Engine row. The Terminal menu uses the same choice.",
+                    keywords: ["oMLX", "Ollama", "llama-server", "LM Studio", "server", "backend", "inference", "provider"]),
+        SettingText(id: EndpointSettings.file, pane: .engine, section: "Custom Endpoint", title: "Address",
+                    detail: "A server with OpenAI's model list, such as llama-server or LM Studio.",
+                    help: "The address of a server that lists its models at /v1/models: llama-server, LM Studio, mlx-lm, vLLM, Jan, LocalAI and the like. \(appName) asks it which ways of asking it answers, and offers the harnesses those serve. One on another computer is used only once you agree that chats then leave this Mac.",
+                    keywords: ["URL", "llama.cpp", "llama-server", "LM Studio", "mlx-lm", "vLLM", "Jan", "LocalAI", "OpenAI", "remote", "host", "port"]),
+        SettingText(id: "endpoint-key", pane: .engine, section: "Custom Endpoint", title: "API Key",
+                    detail: "Optional. Kept in the Keychain, for this address alone.",
+                    help: "Sent to the endpoint with each request, and to the harnesses it starts in their environment. It is kept in the Keychain under the endpoint's address, never in the settings folder, and a new address starts without one.",
+                    keywords: ["token", "secret", "Keychain", "bearer", "password"]),
 
         SettingText(id: "chats", pane: .chats, section: "Opening Chats", title: "Open Chats In",
                     detail: "Where a new chat runs: in this window, or in Terminal.",
@@ -199,7 +218,7 @@ enum SettingsCatalog {
                     keywords: ["config", "files", "SHELLSTAR_CONFIG_DIR", "Finder", "path"]),
         SettingText(id: "reset", pane: .about, section: "Settings", title: "Reset to Defaults",
                     detail: "Every choice here back as it was at first. Projects and sites stay.",
-                    help: "The choices in \(resetPanes) go back to how they were at first. Projects, pins, recent chats, models, each project's harness and launch options, allowed sites and open chats stay.",
+                    help: "The choices in \(resetPanes) go back to how they were at first. Projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay.",
                     keywords: ["defaults", "restore", "factory"]),
     ]
 

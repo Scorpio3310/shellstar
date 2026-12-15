@@ -29,6 +29,8 @@ enum TerminalApp {
             lines.append(["model",model.id,info,model.blocked ? "0":"1",model.limit.map(String.init) ?? "-",model.alias].joined(separator: "\t"))
         }
         for (path, id) in saved ?? [:] where printable(path) && printable(id) { lines.append("saved\t\(path)\t\(id)") }
+        // Folders whose chats run on an engine of their own.
+        for (path, kind) in store.engines() where printable(path) { lines.append("on\t\(path)\t\(kind.rawValue)") }
         // What the menu has to know of each harness: its name, what follows `--` to go on with the
         // newest conversation and to list the earlier ones, how it is installed, and what stands
         // before a conversation's id to open that one. A dash stands for "it has no such way",

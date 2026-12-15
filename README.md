@@ -7,6 +7,7 @@ A small native macOS app that starts [Claude Code](https://claude.com/claude-cod
 ## What it does
 
 - Lists the folders you work in, pinned ones first, and remembers a model for each.
+- Runs the models on oMLX, on Ollama, or on a server of your own at an address you give it, such as llama-server or LM Studio. Each project can use its own.
 - Starts Claude Code, or one of the other harnesses oMLX can set up: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe or Copilot CLI. Each folder remembers its own.
 - Says when a newer version of the harness is out, and runs the harness's own update for you. A harness that oMLX starts does not update itself.
 - Shows the context window Claude Code will get, the memory the model needs, and how fast it is answering, live while a reply is written.
@@ -29,7 +30,7 @@ It is a launcher. oMLX runs the models and Claude Code, or the harness you chose
 ## Requirements
 
 - An Apple silicon Mac with macOS 26 or later.
-- [oMLX](https://github.com/jundot/omlx) installed in Applications, with at least one model that has a context window of 48K or more.
+- [oMLX](https://github.com/jundot/omlx) installed in Applications, with at least one model that has a context window of 48K or more. Or [Ollama](https://ollama.com), or a server such as llama-server or LM Studio: see [Engines](#engines).
 - Claude Code available as `claude` in your login shell (zsh, bash or fish), or another harness that oMLX can launch.
 - To build: Xcode 27. The Command Line Tools alone are not enough, because only Xcode can compile the app icon. The first build downloads [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), the terminal the chats run in, from GitHub. Later builds work offline.
 
@@ -212,6 +213,39 @@ Claude Code is what a folder starts until you choose otherwise. **Harness**, abo
 - oMLX also sets up desktop apps (Claude Desktop, the Codex app, DeepSeek Harness). They are not chats in a folder, and the launcher leaves them to oMLX.
 - **Settings › Harnesses › Default Harness** names the harness of every folder that has none of its own, in the window and in the Terminal menu. Until one is chosen there, `TOOL` in the config file names it.
 
+### Engines
+
+oMLX runs the models unless you choose otherwise. **Settings › Engine › Default Engine** chooses the engine of new projects, and **Engine**, above the harness in a project's details, the engine of that project alone. That row is there once an engine other than oMLX is in use. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The Terminal menu runs each folder on the same engine.
+
+- **oMLX** works as it always has: `omlx-cli` sets up the harness and starts it.
+- **Ollama**, at `127.0.0.1:11434`, or where `OLLAMA_HOST` says when that is this Mac. The window lists its chat models with the context window each gets, loads and unloads them, and shows the memory a loaded one takes. Ollama's own context window is 4K to 32K by the Mac's memory, and it cuts a longer prompt without a word, so **Start Ollama** runs `ollama serve` with `OLLAMA_CONTEXT_LENGTH` at 64K unless you set it. An Ollama you started yourself keeps its own window: the window says when that is too small for the harness, and a model below the harness's minimum cannot be chosen.
+- **Custom Endpoint**: a server that lists its models at `/v1/models`, at the address in **Settings › Engine › Address**. An address on this Mac is used at once. One on another computer is used only once you agree that chats then leave this Mac. The key, if the server needs one, goes into the Keychain under that address and nowhere else. On saving, the app asks the server which ways of asking it answers, and offers the harnesses those serve. It recognizes **llama-server**, whose router mode loads and unloads models and whose slots give the live speed, and **LM Studio**, which it asks to load a model with a context window long enough for every harness. Any other server, such as mlx-lm, vLLM, Jan, LocalAI, exo or Osaurus, gets its model list and no more.
+
+On Ollama and on an endpoint the app sets up each harness itself, for that chat alone, and writes no file of the harness's own:
+
+| Harness | Needs from the server | Set up with |
+| --- | --- | --- |
+| Claude Code | Anthropic's Messages API, `/v1/messages` | On Ollama, `ollama launch claude` (never with `--yes`). Elsewhere, the same variables as oMLX sets, the chosen model for every tier unless the launch options name `--opus`, `--sonnet` or `--haiku` |
+| Codex | The Responses API, `/v1/responses` | `-c` overrides that name a provider of the run, with the key in a variable |
+| OpenCode | Chat completions | A provider in `OPENCODE_CONFIG_CONTENT` |
+| Pi | Chat completions | An extension in the settings folder, loaded with `-e`, that reads the provider from a variable |
+| Copilot CLI | Chat completions, and no key | A providers file in the settings folder, named by `COPILOT_PROVIDERS_CONFIG` |
+| Hermes Agent, Mistral Vibe, OpenClaw | | Only their own settings files, so they are listed as not available, with the reason |
+
+What each engine tells the window:
+
+| | oMLX | Ollama | llama-server | LM Studio | Other servers |
+| --- | --- | --- | --- | --- | --- |
+| Context window of each model | Yes | Yes | Yes | Yes | No: the window says to check the server's |
+| Load and Unload | Yes | Yes | In router mode | Yes | No buttons |
+| Memory | Each model's, and the limit | Each model's, without a limit | A loaded model's size | Each model's size | No |
+| Live speed in the status bar | Yes | No | Yes | No | No |
+| Typical speed, load time | Yes | No | No | No | No |
+| Requests in flight before an unload | Yes | No: it asks first | Yes | No: it asks first | |
+| Started by the app | Yes | Yes | No | No | No |
+
+On every engine Claude Code gets a reply limit of a quarter of the context window, at most 32,000 tokens (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`), unless you set one: without it a small window ends in "Prompt is too long".
+
 ### Browser for agents
 
 A chat in the window can have a browser beside its terminal. The chat's agent opens your project's dev server in it, reads the page, clicks, types, and reads the console and the page's requests, with the errors a browser shows for failed requests and CORS, so that it can check what it builds. You watch it do so, and can take the browser over at any time.
@@ -294,12 +328,13 @@ Under the folder path the window shows the current branch and the number of unco
 **Settings** (⌘,) is a window of its own. Its panes are in a sidebar, and each row says in a line what a change does. A change applies at once.
 
 - **General**: what opens at the start (the project window or the Terminal menu), light or dark, and the item in the menu bar.
+- **Engine**: the engine of new projects, and the custom endpoint's address and key.
 - **Chats**: whether a chat runs in the window or in Terminal, whether the chats you had open are listed again at the next start, and notifications.
 - **Terminal**: the font and text size of every chat.
 - **Harnesses**: the harness a new project starts with, and the daily question to the npm registry.
 - **Status Bar**: whether the bar shows under a chat, and which of its nine facts.
 - **Browser for Agents**: the browser beside a chat, scripts in pages, browser tools without asking, dev servers beside the chat, and the sites you allowed.
-- **About**: the version, Software Update (the daily question to GitHub and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes. Your projects, their models, harnesses and launch options, the sites you allowed and the open chats stay, and so does the choice about updates.
+- **About**: the version, Software Update (the daily question to GitHub and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes. Your projects, their engines, models, harnesses and launch options, the custom endpoint, the sites you allowed and the open chats stay, and so does the choice about updates.
 
 **Search Settings** at the top of the sidebar (⌘F) finds a row by its name, by what it does or by a word such as *Dock* or *npm*, and shows it with its control.
 
@@ -332,6 +367,8 @@ Under the folder path the window shows the current branch and the number of unco
 - To find a dev server's address, the app reads the lines that change on a chat's screen, in the app, as they are drawn. It keeps the addresses a chat has already shown, for as long as the chat is open, and nothing else.
 - `BROWSER` in a chat names a script inside the app. It sends pages on your Mac to the chat's browser and every other address to the `BROWSER` you had, or else to macOS's `open`, so other sites open in your default browser as before.
 - What opens without asking is decided for the page in the tab, the address it shows. What that page then loads (scripts, images, fonts, frames) loads as it would in any browser.
+- On Ollama the app talks to Ollama on this Mac alone, at `127.0.0.1:11434` or where `OLLAMA_HOST` says when that is this Mac, and starts `ollama serve` only when you press **Start Ollama**.
+- A custom endpoint on another computer gets nothing, not even a question, until you agree that chats go there. The app then asks it `GET /v1/models`, and when you save or check the address it sends each of `/v1/messages`, `/v1/responses` and `/v1/chat/completions` a request with no model and no message, which a server refuses without writing a reply. Its key is kept in the Keychain under the endpoint's address. It is sent to that address and to the harnesses the endpoint starts, in their environment, and is never written to the settings folder or a log.
 - What Claude Code, its tools and your project scripts connect to is up to them.
 
 ## Development

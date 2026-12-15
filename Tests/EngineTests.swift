@@ -42,6 +42,7 @@ extension Tests {
         try await ollama(temp)
         try await recipes(temp)
         try await endpoint(temp)
+        try await engineChoice(temp)
     }
 
     // MARK: The settings folder of today, read by a version with engines
@@ -96,6 +97,112 @@ extension Tests {
         try FileManager.default.removeItem(at: dir.appendingPathComponent(Store.engine))
         check(store.signature.count == Store(dir).signature.count && store.signature.count >= 20,
               "Every engine's models file and the engine file are watched for changes from the Terminal menu")
+    }
+
+    // MARK: Choosing the engine
+
+    static func engineChoice(_ temp: URL) async throws {
+        let keys = MemoryKeys()
+        EndpointKeys.current = keys
+        defer { EndpointKeys.current = MemoryKeys() }
+        let dir = temp.appendingPathComponent("engine-choice")
+        let one = dir.appendingPathComponent("one").path, two = dir.appendingPathComponent("two").path
+        for path in [one, two] { try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true) }
+        let store = Store(dir.appendingPathComponent("settings"))
+        try store.record(one, time: 1_700_000_100, limit: 15)
+        try store.record(two, time: 1_700_000_000, limit: 15)
+
+        // In the settings folder, beside each project's harness.
+        try store.assign(one, engine: .ollama)
+        check(store.engine(for: one) == .ollama && store.engine(for: two) == .omlx && store.engines() == [one: .ollama],
+              "A project's own engine is kept for it; the others run on the engine of new projects")
+        let told = TerminalApp.snapshot(Catalog(state: .ready), store, engine: .omlx)
+        check(told.contains("on\t\(one)\tollama") && !told.contains { $0.hasPrefix("on\t\(two)") },
+              "The Terminal menu is told which folders run on an engine of their own")
+        try Data(#"{"\#(two)": "mlx-lm"}"#.utf8).write(to: store.file(Store.engines))
+        check(store.engines().isEmpty && store.engine(for: two) == .omlx, "An engine the app does not know is no choice")
+        try FileManager.default.removeItem(at: store.file(Store.engines))
+
+        // The window: oMLX alone looks as it did; Settings › Engine and a project's own choice.
+        let log = EngineLog()
+        let engines: @Sendable (EngineKind, Store) -> any Engine = { kind, store in
+            kind == .endpoint ? EndpointEngine.make(store: store)
+                : FakeEngine(kind: kind, answer: { _ in Catalog(state: .ready, engine: kind.name) }, log: log)
+        }
+        let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: inert, engines: engines)
+        window.reload()
+        window.select(window.projects.first { $0.path == two }!)
+        await window.settled()
+        check(!window.choosesEngines && window.defaultEngine == .omlx && window.engine.kind == .omlx,
+              "With no engine chosen but oMLX, a project's details have no Engine row")
+        window.setDefaultEngine(.ollama)
+        await window.settled()
+        check(store.engine == .ollama && window.choosesEngines && window.engine.kind == .ollama && window.projectEngine == .ollama,
+              "Settings › Engine sets the engine of new projects, and the shown project that has none of its own follows")
+        window.pickEngine(.omlx)
+        await window.settled()
+        check(store.engines() == [two: .omlx] && window.engine.kind == .omlx && store.engine == .ollama,
+              "A project's Engine row keeps its own engine, whatever new projects run on")
+        window.select(window.projects.first { $0.path == one }!)
+        await window.settled()
+        check(window.engine.kind == .ollama, "Another project follows the engine of new projects")
+        window.resetSettings()
+        await window.settled()
+        check(store.engine == .omlx && !FileManager.default.fileExists(atPath: store.file(Store.engine).path)
+              && store.engines() == [two: .omlx], "Reset to Defaults puts oMLX back for new projects; each project's own choice stays")
+
+        // The custom endpoint, set in Settings: on this Mac at once, elsewhere only after a yes.
+        let stub = try StubServer()
+        defer { stub.stop() }
+        stub.answers.withLock {
+            $0["GET /v1/models"] = (200, #"{"data":[{"id":"served-model","object":"model"}]}"#)
+            $0["POST /v1/chat/completions"] = (400, #"{"error":"messages must not be empty"}"#)
+        }
+        let secret = "sk-choice-\(UUID().uuidString)"
+        check(!window.setEndpoint(address: "ftp://nowhere", key: "") && window.settingsNotice.hasPrefix("Type an address"),
+              "An address that is not one is refused, and Settings says what one looks like")
+        check(window.setEndpoint(address: "127.0.0.1:\(stub.port)/v1", key: secret), "An address on this Mac is taken at once")
+        await window.settled()
+        let saved = EndpointSettings.read(store)
+        check(saved?.url == "127.0.0.1:\(stub.port)/v1" && saved?.preset == .generic && saved?.wires == ["chat"]
+              && window.endpointKeyed && keys.key(for: "http://127.0.0.1:\(stub.port)") == secret
+              && window.endpointFinding == "Custom Endpoint · 1 model · OpenCode, Pi and Copilot CLI"
+              && stub.asked.withLock { $0 }.allSatisfy { $0.hasSuffix("| Authorization: Bearer \(secret)") },
+              "Saved, the endpoint is asked what it serves with its key, and Settings says which harnesses it can start")
+        let files = try FileManager.default.subpathsOfDirectory(atPath: store.dir.path)
+        check(!files.contains { (try? String(contentsOf: store.dir.appendingPathComponent($0), encoding: .utf8))?.contains(secret) == true },
+              "The key is in the Keychain and in no file of the settings folder")
+        window.pickEngine(.endpoint)
+        await window.settled()
+        await window.refresh()
+        check(window.engine.kind == .endpoint && window.catalog.models.map(\.id) == ["served-model"]
+              && !window.loadable, "A project on the endpoint shows its models, without Load or Unload")
+
+        stub.asked.withLock { $0 = [] }
+        let other = "sk-other-\(UUID().uuidString)"
+        check(!window.setEndpoint(address: "http://studio.invalid:8080", key: other) && window.endpointQuestion?.host == "studio.invalid"
+              && keys.key(for: "http://studio.invalid:8080") == nil && EndpointSettings.read(store) == saved,
+              "An address on another computer waits for a yes, and nothing is kept or sent before it")
+        window.endpointQuestion = nil
+        window.confirmEndpoint()
+        await window.settled()
+        check(EndpointSettings.read(store) == saved && keys.key(for: "http://studio.invalid:8080") == nil,
+              "A no keeps the endpoint as it was, and forgets the key typed with the address")
+        _ = window.setEndpoint(address: "http://studio.invalid:8080", key: other)
+        window.confirmEndpoint()
+        await window.settled()
+        check(EndpointSettings.read(store)?.confirmed == "studio.invalid" && keys.key(for: "http://studio.invalid:8080") == other
+              && window.endpointQuestion == nil, "A yes keeps the address for that host, with its own key")
+        check(window.setEndpoint(address: "http://studio.invalid:9090", key: ""), "Another port of the same host needs no new yes")
+        await window.settled()
+        window.setEndpoint(address: "", key: "")
+        await window.settled()
+        check(EndpointSettings.read(store) == nil && keys.key(for: "http://studio.invalid:8080") == other,
+              "Removing the endpoint forgets its address; its key stays in the Keychain until it is removed")
+        let first = Requirement.list(catalog: Catalog(state: .invalid, engine: "Custom Endpoint"), listed: nil, standard: Harness.named("opencode"))
+        check(first[0].remedy == .configure && first[0].text == "Check the endpoint's address in Settings" && first[0].title == "Custom Endpoint",
+              "Get Started on an endpoint without an address offers Settings")
+        try store.setEngine(.omlx)
     }
 
     // MARK: The window on an engine

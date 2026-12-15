@@ -21,8 +21,8 @@ extension Tests {
     private static func settingsCatalog() {
         let rows = SettingsCatalog.rows, ids = rows.map(\.id)
         check(Set(ids).count == ids.count && SettingsPane.allCases.allSatisfy { !SettingsCatalog.rows(in: $0).isEmpty }
-              && SettingsPane.allCases.map(\.title) == ["General", "Chats", "Terminal", "Harnesses", "Status Bar", "Browser for Agents", "About"],
-              "Seven panes in the sidebar's order, none of them empty, and no two rows with one name")
+              && SettingsPane.allCases.map(\.title) == ["General", "Engine", "Chats", "Terminal", "Harnesses", "Status Bar", "Browser for Agents", "About"],
+              "Eight panes in the sidebar's order, none of them empty, and no two rows with one name")
         check(rows.allSatisfy { row in SettingsCatalog.sections(in: row.pane).contains { $0.title == row.section } }
               && SettingsCatalog.sections.allSatisfy { !$0.rows.isEmpty != !$0.note.isEmpty }
               && Set(SettingsCatalog.sections.map(\.id)).count == SettingsCatalog.sections.count,
@@ -36,7 +36,7 @@ extension Tests {
                   && SettingsCatalog.row(SettingsCatalog.itemID($0)).help == $0.help }
               && SettingsCatalog.item("status-bar") == nil && SettingsCatalog.item("status-item-warp") == nil,
               "Status Bar has a row for each of the bar's facts, in the bar's order, named as the bar's own menu names them, the Mac's memory as Mac Memory")
-        check(SettingsCatalog.resetPanes == "General, Chats, Terminal, Harnesses, Status Bar and Browser for Agents"
+        check(SettingsCatalog.resetPanes == "General, Engine, Chats, Terminal, Harnesses, Status Bar and Browser for Agents"
               && ResetControl.message.contains(SettingsCatalog.resetPanes) && ResetControl.message.contains("allowed sites and open chats stay"),
               "Reset to Defaults names the panes it puts back and what stays")
 
@@ -115,7 +115,7 @@ extension Tests {
             check(window.title == pane.title && list?.numberOfRows == SettingsPane.allCases.count && sidebar == LauncherLayout.settingsSidebar
                   && list?.selectedRow == SettingsPane.allCases.firstIndex(of: pane)
                   && views.contains { $0 is NSSearchField && $0.bounds.width > 120 },
-                  "The sidebar, \(Int(sidebar ?? 0)) points wide, lists the seven panes under its search field, with \(pane.title) chosen and named over the pane")
+                  "The sidebar, \(Int(sidebar ?? 0)) points wide, lists the eight panes under its search field, with \(pane.title) chosen and named over the pane")
             let missing = SettingsCatalog.rows(in: pane).filter { row in
                 !found.contains { $0.text == row.title } || !found.contains { $0.role == "AXStaticText" && $0.text.contains(row.detail) }
             }

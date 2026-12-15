@@ -234,6 +234,8 @@ struct Tests {
         let nowhere = temp.appendingPathComponent("no-omlx.json")
         try Data(#"{"server":{"host":"127.0.0.1","port":1}}"#.utf8).write(to: nowhere)
         setenv("SHELLSTAR_OMLX_SETTINGS", nowhere.path, 1)
+        // The custom endpoint's key: a Keychain in memory, so that no check reads or writes the login keychain.
+        EndpointKeys.current = MemoryKeys()
         // "Start oMLX" runs this. A check puts a stand-in there.
         setenv("SHELLSTAR_OMLX_CLI", temp.appendingPathComponent("omlx-cli").path, 1)
         // Claude Code's folder, with its transcripts and settings, and an administrator's settings: a check that falls
@@ -516,6 +518,17 @@ struct Tests {
             }
             state.settingsNavigation.search = "dock"
             try render(SettingsView(state: state), "Settings-Search-" + suffix, LauncherLayout.settings, appearance)
+            // With a custom endpoint saved: its row in Settings › Engine, the sheet its address and key are typed in, and
+            // the Engine row a project then has.
+            try store.saveEndpoint(EndpointSettings(url: "http://127.0.0.1:8080", preset: .llama, wires: ["messages", "chat"]))
+            state.readEngines()
+            state.settingsNavigation.show(.engine)
+            try render(SettingsView(state: state), "Settings-Engine-Endpoint-" + suffix, LauncherLayout.settings, appearance)
+            try render(EndpointSheet(state: state, done: {}), "Endpoint-" + suffix, fitted(EndpointSheet(state: state, done: {})), appearance)
+            state.show(.projects)
+            try render(PickerView(state: state), "Projects-" + suffix + "-Engine", LauncherLayout.standard, appearance)
+            try store.saveEndpoint(nil)
+            state.readEngines()
             state.settingsNavigation.show(.general)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)

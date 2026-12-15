@@ -209,6 +209,23 @@ struct EndpointEngine: Engine {
         } catch { return EndpointExamination(state: Catalog.failure(error)) }
     }
 
+    /// What a look found, in a line for Settings.
+    static func finding(_ found: EndpointExamination) -> String {
+        switch found.state {
+        case .ready:
+            let harnesses = Harness.known.filter { Recipe.refusal($0.id, target: Recipe.Target(base: "", name: "", wires: found.wires)) == nil }
+            let models = found.models.count == 1 ? "1 model" : "\(found.models.count) models"
+            return harnesses.isEmpty ? "\(found.preset.name) · \(models), for none of the harnesses"
+                : "\(found.preset.name) · \(models) · \(Phrase.list(harnesses.map(\.name)))"
+        case .empty: return "\(found.preset.name) lists no models"
+        case .auth: return "The server refused the key"
+        case .timeout: return "The server is not responding"
+        case .offline: return "Nothing answers at this address"
+        case .localOnly: return "Not asked: chats may not go to this computer"
+        default: return "No model list at this address"
+        }
+    }
+
     private static func object(_ data: Data) -> [String: Any]? { try? JSONSerialization.jsonObject(with: data) as? [String: Any] }
     private static func modelIDs(_ data: Data) -> [String]? {
         guard let list = object(data)?["data"] as? [[String: Any]] else { return nil }

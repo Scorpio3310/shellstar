@@ -118,6 +118,7 @@ struct PaneTile: View {
     static func colour(_ pane: SettingsPane) -> Color {
         switch pane {
         case .general: Color(white: 0.55)
+        case .engine: .indigo
         case .chats: .blue
         case .terminal: Color(white: 0.3)
         case .harnesses: .orange
@@ -255,6 +256,7 @@ struct SettingsRow: View {
     var body: some View {
         switch text.pane {
         case .general: general
+        case .engine: engine
         case .chats: chats
         case .terminal: terminal
         case .harnesses: harnesses
@@ -290,6 +292,27 @@ struct SettingsRow: View {
             }
         default:
             toggle(Binding(get: { state.menuBar }, set: state.setMenuBar))
+        }
+    }
+
+    @ViewBuilder private var engine: some View {
+        switch text.id {
+        case Store.engine:
+            SettingLine(text: text) {
+                Picker(text.title, selection: Binding(get: { state.defaultEngine }, set: state.setDefaultEngine)) {
+                    ForEach(EngineKind.allCases, id: \.self) { Text($0.name).tag($0) }
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+        case EndpointSettings.file:
+            // Once there is an address, the line is the address and what the server was found to be.
+            let line = state.endpoint.map { endpoint in
+                let found = !state.endpointFinding.isEmpty ? state.endpointFinding : endpoint.wires.isEmpty ? "" : endpoint.preset.name
+                return [endpoint.url, found].filter { !$0.isEmpty }.joined(separator: " · ")
+            }
+            SettingLine(text: text, detail: line.map { Text($0) }, explainsControl: false) { EndpointControl(state: state) }
+        default:
+            SettingLine(text: text, enabled: state.endpoint != nil, explainsControl: false) { EndpointKeyControl(state: state) }
         }
     }
 
@@ -408,6 +431,97 @@ struct SettingsRow: View {
     }
 }
 
+/// The trailing end of the custom endpoint's Address row: Check asks the server again, and Set… or Change… opens the sheet
+/// where the address and the key are typed.
+struct EndpointControl: View {
+    let state: PickerState
+    @State private var editing = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if state.examining {
+                ProgressView().controlSize(.small).accessibilityLabel("Checking the endpoint")
+            } else if state.endpoint != nil {
+                Button("Check") { state.checkEndpoint() }
+                    .help("Asks the server again which harnesses it can serve")
+            }
+            Button(state.endpoint == nil ? "Set…" : "Change…") { editing = true }
+                .help("The endpoint's address, and its key if it needs one")
+        }
+        .sheet(isPresented: $editing) { EndpointSheet(state: state, done: { editing = false }) }
+    }
+}
+
+/// The trailing end of the API Key row. The key is never shown again: the row says only whether there is one.
+struct EndpointKeyControl: View {
+    let state: PickerState
+    @State private var editing = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(state.endpointKeyed ? "In the Keychain" : "None").foregroundStyle(.secondary)
+            if state.endpointKeyed {
+                Button("Remove") { state.setEndpointKey("") }
+                    .help("Removes the key from the Keychain")
+            } else {
+                Button("Add…") { editing = true }
+                    .help("Keeps a key for this address in the Keychain")
+            }
+        }
+        .sheet(isPresented: $editing) { EndpointSheet(state: state, done: { editing = false }) }
+    }
+}
+
+/// The custom endpoint's address and key. Saving asks the server what it is. An address on another computer is
+/// asked about first, in words that say where the chats then go, and nothing is sent there before a yes.
+struct EndpointSheet: View {
+    let state: PickerState
+    let done: () -> Void
+    @State private var address = ""
+    @State private var key = ""
+    @FocusState private var field: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Custom Endpoint").font(.title2.bold()).padding([.top, .horizontal], 18)
+            Form {
+                TextField("Address", text: $address, prompt: Text("http://127.0.0.1:8080"))
+                    .autocorrectionDisabled().focused($field)
+                    .onSubmit(save)
+                SecureField("API Key", text: $key, prompt: Text(state.endpointKeyed ? "Saved in the Keychain" : "Optional"))
+                    .onSubmit(save)
+                Text("A server that lists its models at /v1/models, such as llama-server, LM Studio, mlx-lm or vLLM. "
+                     + "The key is kept in the Keychain, for this address alone, and goes to the harnesses in their environment.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .formStyle(.columns).padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 16)
+            Divider()
+            HStack {
+                if state.endpoint != nil {
+                    Button("Remove Endpoint") { state.setEndpoint(address: "", key: ""); done() }
+                        .help("Forgets the address. Its key stays in the Keychain until you remove it.")
+                }
+                Spacer()
+                Button("Cancel", action: done).keyboardShortcut(.cancelAction)
+                Button("Save", action: save).keyboardShortcut(.defaultAction)
+                    .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty)
+            }.padding(16)
+        }
+        .frame(width: 540)
+        .onAppear { address = state.endpoint?.url ?? ""; field = true }
+        .alert("Send Chats to \(state.endpointQuestion?.host ?? "")?", isPresented: Binding(
+            get: { state.endpointQuestion != nil }, set: { if !$0 { state.endpointQuestion = nil } })) {
+            Button("Send Chats There") { state.confirmEndpoint(); done() }
+            Button("Cancel", role: .cancel) { state.endpointQuestion = nil }
+        } message: {
+            Text("This address is not this Mac. Every prompt, file and reply of a chat on the custom endpoint goes over the network to \(state.endpointQuestion?.host ?? "it"). Use it only for a computer you trust.")
+        }
+    }
+    private func save() {
+        if state.setEndpoint(address: address, key: key) { done() }
+    }
+}
+
 /// The trailing end of Reset to Defaults: a button that asks first, and says what goes back and what stays.
 struct ResetControl: View {
     let state: PickerState
@@ -415,7 +529,7 @@ struct ResetControl: View {
 
     static let question = "Reset Settings to Their Defaults?"
     static let message = "The choices in \(SettingsCatalog.resetPanes) go back to how they were at first. "
-        + "Your projects, pins, recent chats, models, each project's harness and launch options, allowed sites and open chats stay as they are."
+        + "Your projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay as they are."
 
     var body: some View {
         Button("Reset…") { asking = true }

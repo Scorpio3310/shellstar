@@ -75,7 +75,8 @@ if [ -e "$HOME/small" ]; then
   printf 'notice\tSaved models could not be read\nmodel\tQwen4\t1M · Haiku limit\t0\n'; harnesses "$2"; exit
 fi
 if [ -e "$HOME/swap" ]; then mv "$HOME/swap" "$SHELLSTAR_CONFIG_DIR/project-models.json"; exit 1; fi
-saved=$("$SHELLSTAR_TEST_HELPER" --snapshot "$2") || exit 1
+# The engine asked for, as the menu names it, so that the engine line is the real helper's for it.
+saved=$("$SHELLSTAR_TEST_HELPER" --snapshot "$2" ${3:+"$3"}) || exit 1
 printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'
 # Hermes Agent takes no model under 64K, and the stand-in's second model is one of those for it.
 if [ "$2" = hermes ]; then printf 'model\tQwen3.8\t32K · On disk · Requires 64K\t0\n'
@@ -658,8 +659,19 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     press("\r")
     stop()
     assert reply_limit() == "2000"
+    # A project with an engine of its own runs on it, while new projects stay on oMLX.
+    (config/"project-engines.json").write_text(json.dumps({str(two): "ollama"}))
+    start("--native", "new", str(two), "Qwen3.8", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+    wait_for("session ended")
+    press("\r")
+    stop()
+    given = json.loads((root/"probed").read_text())["args"]
+    assert (root/"engine-run").read_text() == "ollama\n" and given == ["launch", "claude", "--model", "Qwen3.8"], given
+    (config/"project-engines.json").unlink()
+    (root/"engine-run").unlink()
     (root/"probed").unlink()
     print("PASS  On Ollama the menu starts a chat through the app's helper, and on oMLX through omlx-cli with a reply limit for Claude Code")
+    print("PASS  A project with an engine of its own starts on it, whatever new projects run on")
 
     # In the app's window (--native with SHELLSTAR_EMBEDDED=1) the chat is the tool and nothing else.
     def chat(*args, tool="claude", **more):

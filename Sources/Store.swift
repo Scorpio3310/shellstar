@@ -92,6 +92,8 @@ struct Store {
     }
     /// The engine a project uses until one is chosen for it. No file is oMLX.
     static let engine = "engine"
+    /// The engine per folder, for projects that have one of their own, kept as the harnesses are.
+    static let engines = "project-engines.json"
     /// The harness per folder, kept the same way as the models.
     static let harnesses = "project-harnesses.json"
     /// What the registry last said of each harness: its newest version and the time of the answer.
@@ -147,7 +149,7 @@ struct Store {
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
           "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats",
-          Store.appUpdates, Store.engine, EndpointSettings.file] + EngineKind.allCases.map(Store.models)).map {
+          Store.appUpdates, Store.engine, Store.engines, EndpointSettings.file] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -390,8 +392,15 @@ struct Store {
             try (try encoder.encode(settings) + Data("\n".utf8)).write(to: place, options: .atomic)
         }
     }
-    /// The engine one folder's chats run on.
-    func engine(for path: String) -> EngineKind { engine }
+    /// The engine per folder. A file that cannot be read, and a name in it that the app does not know, count as no
+    /// choice: the project then runs on the engine of new projects.
+    func engines() -> [String: EngineKind] { (choices(Store.engines) ?? [:]).compactMapValues(EngineKind.init(rawValue:)) }
+    /// The engine one folder's chats run on: its own, or that of new projects.
+    func engine(for path: String) -> EngineKind { engines()[path] ?? engine }
+    func assign(_ path: String, engine: EngineKind?) throws {
+        guard path.hasPrefix("/"), printable(path) else { throw LauncherError.invalid }
+        try choose(path, engine?.rawValue, in: Store.engines)
+    }
     /// The harness per folder. A file that cannot be read, and a name in it that oMLX could not take,
     /// count as no choice: the project then uses the one from the config.
     func harnesses() -> [String: String] { (choices(Store.harnesses) ?? [:]).filter { Harness.valid($0.value) } }

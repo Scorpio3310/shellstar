@@ -70,9 +70,9 @@ When git is done the new folder gets the model, the harness and the launch optio
 
 Every row of Settings is one entry in `Sources/SettingsCatalog.swift`: its pane, its section, its title, the line under the title, the longer text that shows when the pointer rests on it, and words it is also found by. The panes, the search and the checks all read that table, and a check makes sure that every path into Settings that this file, the README and the app's own words give, such as **Settings › Chats › Open Chats In**, names a pane and a row that are there.
 
-- A change is saved as it is made, through the same paths as the menus and the keys: the small files in the settings folder (`interface`, `chats`, `notifications`, `restore-chats`, `menu-bar`, `font-family`, `font-size`, `harness`, `harness-updates`, `status-bar`, `status-bar-items`, `app-updates`), `browser.json` for the browser, and the app's preferences for the appearance. A change that cannot be saved is undone and a banner at the foot of the window says why.
+- A change is saved as it is made, through the same paths as the menus and the keys: the small files in the settings folder (`interface`, `engine`, `endpoint`, `chats`, `notifications`, `restore-chats`, `menu-bar`, `font-family`, `font-size`, `harness`, `harness-updates`, `status-bar`, `status-bar-items`, `app-updates`), `browser.json` for the browser, the Keychain for the custom endpoint's key, and the app's preferences for the appearance. A change that cannot be saved is undone and a banner at the foot of the window says why.
 - The search matches each of its words against a row's title, its line, its pane's name and its other words, ignoring case and accents, and shows what it found by pane, with the rows' own controls.
-- **Reset to Defaults…** goes through each row's own setter with the value it has at first, so that the window, the open chats and the menu bar follow as they do for a click: the window at the start, the system's appearance, the item in the menu bar, chats in the window, the open chats listed again, notifications, the system's monospaced font at 13 points, the default harness from `TOOL` in the config or Claude Code (the `harness` file is removed), the daily question to npm, the status bar with all nine facts, and the browser on, without scripts, asking before its tools, with dev servers beside the chat. The recent and pinned folders, each folder's model, harness and launch options, the sites allowed in `browser.json` and the list of open chats are not touched, and neither is About: whether the app asks GitHub for updates stays as you chose it, because a reset should not start a request you turned off.
+- **Reset to Defaults…** goes through each row's own setter with the value it has at first, so that the window, the open chats and the menu bar follow as they do for a click: the window at the start, the system's appearance, the item in the menu bar, chats in the window, the open chats listed again, notifications, the system's monospaced font at 13 points, the default harness from `TOOL` in the config or Claude Code (the `harness` file is removed), oMLX for new projects (the `engine` file is removed), the daily question to npm, the status bar with all nine facts, and the browser on, without scripts, asking before its tools, with dev servers beside the chat. The recent and pinned folders, each folder's engine, model, harness and launch options, the custom endpoint and its key, the sites allowed in `browser.json` and the list of open chats are not touched, and neither is About: whether the app asks GitHub for updates stays as you chose it, because a reset should not start a request you turned off.
 
 ## The browser for agents
 
@@ -493,6 +493,67 @@ Each notification goes out once for as long as its trouble lasts, with a sound, 
 
 When the newest reply's tokens are 85% of the model's context window or more, the context figure in the status bar turns orange with a warning sign, its help says "which is almost full", and the chat's row says **Context almost full** while the program runs and is not at work or waiting for you. The context window is the one the bar already shows; a model whose window is not known is never called full. Nothing is notified.
 
+## Engines
+
+Everything the app asks of the program that serves the models goes through one `Engine` (`Sources/Engine.swift`): its health, its models with their context window, size and state, loading and unloading, what it is answering, its live speed and history, starting it, and the command that starts a harness on it. oMLX is `OMLXEngine`, which asks what it always asked, in the words below. `OllamaEngine` and `EndpointEngine` stand beside it.
+
+An engine says what it can tell with a set of capabilities, and the window leaves out what it cannot: an engine without loading on request has no Load or Unload, by button, menu, key or **Unload Other Models…**; one without live speed has none in the status bar; one without a memory limit shows a model's size without it. A figure that is not known is left out, never shown as zero.
+
+### Where the choice is kept
+
+| File in `~/.config/shellstar` | Holds |
+| --- | --- |
+| `engine` | The engine of new projects: `ollama` or `endpoint`. No file is oMLX, as before there were engines |
+| `project-engines.json` | The engine of each folder that has one of its own, in the form of `project-harnesses.json` |
+| `project-models.json` | oMLX's model per folder, the file and form of every earlier version |
+| `project-models-ollama.json`, `project-models-endpoint.json` | Each other engine's model per folder, so that a model of one engine is never asked of another |
+| `endpoint` | The custom endpoint's address, the host you agreed chats may go to, and what the server was found to be. Never its key |
+
+The key is a generic password in the login keychain, its account the endpoint's address, so it goes to no other server. The checks put a keychain in memory in its place.
+
+### Starting a harness
+
+`Shellstar.command` runs `omlx-cli` for oMLX, as before. For another engine it runs the app's helper with the same words: `Launcher --run <engine> start`, `launch list` and `launch <harness> --model <id> [options] [-- words]`. The helper asks the engine for its models, refuses a model below the harness's minimum or a harness the engine cannot serve, finds the harness on the `PATH` and replaces itself with it (`execve`), with the arguments and environment of the engine's recipe. Variables that would send the harness elsewhere (`CLAUDE_CODE_USE_BEDROCK` and its kind, `COPILOT_PROVIDER_*`) are taken out. What a recipe needs that is not an argument or a variable, Pi's extension and Copilot CLI's providers file, is written to the settings folder, readable by you alone, and named in the arguments or the environment.
+
+- **Claude Code** on Ollama goes through `ollama launch claude --model <id>`, never with `--yes`; it sets Claude Code up through its environment and writes no file. Elsewhere the helper sets what `omlx launch claude` sets (see [below](#the-environment-claude-code-gets)): the base URL, the key in `ANTHROPIC_AUTH_TOKEN`, the model for every tier (or the `--opus`, `--sonnet` and `--haiku` of the launch options), `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and the auto-compact window, and `--settings` and `--disallowedTools LSP`.
+- **Codex** gets `-c model_provider=shellstar`, a provider of that name with the base URL, `wire_api="responses"` and `env_key=SHELLSTAR_ENGINE_KEY`, and `model_context_window`. omlx-cli also writes a model catalog to `~/.codex`, which needs Codex's own base instructions; Codex works without one, so the helper writes none.
+- **OpenCode** gets a `shellstar` provider merged into `OPENCODE_CONFIG_CONTENT`, beside what is already there, such as the browser's MCP server, and `-m shellstar/<id>`.
+- **Pi** loads `pi-provider.js` from the settings folder with `-e`. The extension calls `pi.registerProvider("shellstar", …)` with what `SHELLSTAR_PI_PROVIDER` holds; the key stays in `SHELLSTAR_ENGINE_KEY`, which Pi reads itself.
+- **Copilot CLI** reads `copilot-providers-<hash of the address>.json` in the settings folder through `COPILOT_PROVIDERS_CONFIG`: one provider and each model with its window. That file is the only place it takes a key from, so on an endpoint with a key it is not offered, and the key stays in the Keychain.
+- **Hermes Agent, Mistral Vibe and OpenClaw** are set up only in their own settings files. `launch list` names them with `(unavailable: <reason>)`, and the window and the Terminal menu show them as not available, with the reason.
+
+On every engine Claude Code gets `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, a quarter of the context window, at least 1,024 and at most 32,000, unless it is set already. `omlx launch claude` sets none, and with a small window Claude Code's own default for a reply leaves too little room for the prompt. For oMLX the Terminal menu sets it before it runs `omlx-cli`; on other engines the helper sets it.
+
+### Ollama
+
+Ollama is asked at `127.0.0.1:11434`, at `OLLAMA_HOST` when that is this Mac, or at `SHELLSTAR_OLLAMA_URL`, which the checks use. `SHELLSTAR_OLLAMA` names the program when it is not on the `PATH` or in the usual places.
+
+| Request | When | Used for |
+| --- | --- | --- |
+| `GET /api/version` | With each refresh, and as the watch's health check | Whether Ollama answers |
+| `GET /api/tags` | With each refresh | The models, with each one's trained context window, size and capabilities. Models without `completion`, such as embedding models, are left out |
+| `GET /api/ps` | With each refresh | The loaded models, their memory and the context window each was given |
+| `POST /api/generate` with `keep_alive` `-1` or `0` | **Load** and **Unload** | Keeps the model in memory, or lets it go |
+
+Ollama gives each model the server's context window, `OLLAMA_CONTEXT_LENGTH`, else 4K under 24 GB of memory, 32K under 48 GB and 256K above, and cuts a longer prompt without a word. The window shows a loaded model's window, else the one the app started the server with, else Ollama's default for this Mac, marked as an estimate. A model trained for less keeps its own. When that is below the harness's minimum the model cannot be chosen and the window says what to set. **Start Ollama** runs `ollama serve` in a session of its own, so that it outlives the app, with `OLLAMA_CONTEXT_LENGTH` at 65,536 unless it is set, its output in `~/Library/Logs/Shellstar/ollama.log`, and notes the process and the window it was given in `ollama-server`.
+
+Ollama has no requests in flight, no live speed, no history of speeds and no memory limit to ask for, so an unload asks first and the status bar leaves the speeds out.
+
+### The custom endpoint
+
+The address is used only when it is on this Mac (`127.0.0.1`, `localhost`, `::1`), or when you agreed that chats may go to its host. Until then nothing is sent there and the window says to confirm the address in Settings. Requests follow no redirect and go through no proxy, as oMLX's do, and carry the key as a bearer token when there is one.
+
+When you save or check the address, the app asks `GET /v1/models`, then tells the server apart: `GET /props` answers on llama-server, `GET /api/v1/models` with a `models` list on LM Studio. Then it sends `POST /v1/messages`, `/v1/responses` and `/v1/chat/completions` each `{"model":"","max_tokens":1,"messages":[],"input":[]}`, which every server refuses without starting a reply. A way the server does not have answers 404, 405 or 501, or, on LM Studio, says "Unexpected endpoint". What was found is kept in `endpoint`; an address that does not answer is kept all the same and looked at again when a chat starts.
+
+| | llama-server | LM Studio | Any other |
+| --- | --- | --- | --- |
+| Models | `GET /v1/models`, with each model's state and window from its router (`status`, `meta.n_ctx`, or the `--ctx-size` it starts the model with) | `GET /api/v1/models`: chat models with size, a loaded one's window, and the most each takes | `GET /v1/models`: ids only |
+| Load | `POST /models/load {"model"}` | `POST /api/v1/models/load {"model","context_length"}` with as long a window as the model takes, up to 64K | None |
+| Unload | `POST /models/unload {"model"}` | `POST /api/v1/models/unload {"instance_id"}` for each loaded instance | None |
+| Busy, speed | `GET /slots` (`?model=` in router mode): replies under way, and from two looks the tokens a second | None | None |
+
+A server that says nothing of its windows gets no minimum check from the app; the window says that the harness needs a window of that size and to set it on the server.
+
 ## What the launcher asks oMLX
 
 Every request goes to the loopback address from oMLX's settings, with its API key as a bearer token, and follows no redirect.
@@ -508,7 +569,7 @@ Every request goes to the loopback address from oMLX's settings, with its API ke
 
 One request goes elsewhere: `GET https://registry.npmjs.org/-/package/<name>/dist-tags`, once a day for the harness of the project that is shown, with no key and no cookie, following no redirect and reading at most half a megabyte. **Settings › Harnesses › Check for Harness Updates** switches it off.
 
-The Terminal menu does not talk to oMLX itself. It runs the app's helper, `Launcher --snapshot claude`, and reads lines of tab-separated fields: `status`, one `model` per model, one `saved` per folder with a saved model, `issue` when a tier model blocks every launch, `notice` for something to tell you once, and one `opt` for each word of a folder's launch options.
+The Terminal menu does not talk to oMLX itself. It runs the app's helper, `Launcher --snapshot claude [engine]`, and reads lines of tab-separated fields: `status`, `engine` with the engine the models are of and the engine of new projects, one `model` per model with its context window in tokens, one `saved` per folder with a saved model, one `on` per folder with an engine of its own, `issue` when a tier model blocks every launch, `notice` for something to tell you once, and one `opt` for each word of a folder's launch options.
 
 ## What `omlx launch claude` does
 

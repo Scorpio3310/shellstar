@@ -6,7 +6,8 @@ struct Requirement: Identifiable, Equatable {
     enum Kind: String, CaseIterable { case server, harness, models, settings }
     /// What the window can offer when it is missing. `reveal`: Claude Code's settings files that send chats
     /// elsewhere, each with a way to it.
-    enum Remedy: Equatable { case none, start, download, install, reveal([ClaudeOverride]) }
+    /// `configure`: Settings › Engine, where the custom endpoint's address and key are.
+    enum Remedy: Equatable { case none, start, download, install, configure, reveal([ClaudeOverride]) }
     let kind: Kind
     var id: Kind { kind }
     /// What there is of it, in a few words.
@@ -51,7 +52,8 @@ struct Requirement: Identifiable, Equatable {
             server = absent ? Requirement(kind: .server, text: "Not installed", met: false, remedy: .download)
                 : Requirement(kind: .server, text: "Not running", met: false, remedy: startable ? .start : .none)
         case .timeout, .auth, .invalid, .localOnly:
-            server = Requirement(kind: .server, text: catalog.message, met: false)
+            server = Requirement(kind: .server, text: catalog.message, met: false,
+                                 remedy: engine == EngineKind.endpoint.name ? .configure : .none)
         }
         server.engine = engine
 
@@ -101,6 +103,7 @@ struct GetStarted: View {
     var body: some View {
         Form {
             Section {
+                if state.offersEngines { engineChoice }
                 ForEach(state.requirements) { item in
                     // With a harness to choose from, the row is the choice of the one a project starts with.
                     if item.kind == .harness, item.met || item.remedy == .install && state.harnesses.contains(where: \.usable) {
@@ -142,7 +145,8 @@ struct GetStarted: View {
                 .frame(width: 92, height: 92).accessibilityHidden(true)
             Text(state.projects.isEmpty ? "Welcome to \(appName)" : "Open a Project")
                 .font(.title.bold()).foregroundStyle(.primary)
-            Text("Start a coding harness in a folder, on a model that \(state.engine.name) runs on this Mac.")
+            Text(state.engine.kind == .endpoint ? "Start a coding harness in a folder, on a model that your endpoint serves."
+                 : "Start a coding harness in a folder, on a model that \(state.engine.name) runs on this Mac.")
                 .font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(.bottom, 14)
@@ -164,6 +168,9 @@ struct GetStarted: View {
                     Link("Get \(state.engine.name)", destination: state.engine.source)
                         .help("Opens \(state.engine.name)'s page in your browser. It serves the models\(state.engine.kind == .omlx ? " and sets up each harness" : "").")
                 case .install: installMenu
+                case .configure:
+                    Button("Settings…") { state.openSettings(pane: .engine) }
+                        .help("Opens Settings › Engine, where the endpoint's address and key are")
                 case .reveal: EmptyView()
                 }
             }
@@ -171,6 +178,17 @@ struct GetStarted: View {
             Label(item.title, systemImage: item.symbol)
         }
         .accessibilityValue(item.text + (item.met ? "" : ", needs attention"))
+    }
+
+    /// The engine new projects run on. The checks below are that engine's.
+    private var engineChoice: some View {
+        Picker(selection: Binding(get: { state.defaultEngine }, set: state.setDefaultEngine)) {
+            ForEach(EngineKind.allCases, id: \.self) { Text($0.name).tag($0) }
+        } label: {
+            Label("Engine", systemImage: "square.stack.3d.up")
+        }
+        .pickerStyle(.menu)
+        .help("What runs the models of a new project. Each project can use another.")
     }
 
     /// The harness a project starts with, among those that are installed.

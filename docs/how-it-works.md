@@ -816,7 +816,7 @@ The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is n
 
 ### The pictures in the README
 
-They come from the demo, with `SHELLSTAR_DEMO_TIDY=1`, which makes its pretend chats read like real ones: a short header, a first message that a folder's chat answers with a few steps and a change, and a question before it runs the tests. The window is captured with its shadow, once in each appearance (**Settings › General › Appearance**), with `screencapture -l <window id>` on a Retina screen. `docs/images/frame.swift` then puts each capture on a calm backdrop, light or dark, in a picture of 2560 × 1600 pixels:
+They come from the demo, with `SHELLSTAR_DEMO_TIDY=1`, which makes its pretend chats read like real ones: a short header, a first message that a folder's chat answers with a few steps and a change, and a question before it runs the tests. The window is captured with its shadow, once in each appearance (**Settings › General › Appearance**), with `screencapture -l <window id>` on a Retina screen. `docs/images/frame.swift` then puts each capture on a soft backdrop, the icon's white or black lit by the blue of the app's accent, a violet and the coral of Claude Code's mark, the same on every picture, in a picture of 2560 × 1600 pixels:
 
 ```bash
 swift -O docs/images/frame.swift capture-light.png docs/images/chat-light.png

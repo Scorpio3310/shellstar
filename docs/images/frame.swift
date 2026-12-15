@@ -1,5 +1,5 @@
 // Frames a capture of a window for the README: the window, with its own rounded corners and shadow,
-// on a calm backdrop with room around it, in a picture of a set size.
+// on a soft, coloured backdrop with room around it, in a picture of a set size.
 //
 //     swift -O docs/images/frame.swift <capture.png> <picture.png> [options]
 //
@@ -7,7 +7,7 @@
 // on a Retina screen (without -o, which leaves the shadow out). Each picture comes in a light and a
 // dark version, from captures of the app in each appearance.
 //
-//     --dark              the dark backdrop
+//     --dark              the dark backdrop, for a capture of the app in its dark appearance
 //     --size WxH          the picture's size in pixels; 2560x1600 unless given
 //     --room N            the least room around the window, in pixels; 100 unless given
 //     --focus X,Y,W,H     the part of the window that the picture is about, in pixels from the window's
@@ -108,25 +108,35 @@ let scale = min(1, (size.width - 2 * room) / subject.width, (size.height - 2 * r
 var shift = CGPoint(x: size.width / 2 - subject.midX * scale, y: size.height / 2 - subject.midY * scale)
 if scale == 1 { shift = CGPoint(x: shift.x.rounded(), y: shift.y.rounded()) }
 
-// The backdrop: the app icon's greys, lighter at the top, and lit a little behind the window. Each
-// pixel is worked out here rather than by CoreGraphics, which dithers gradients into noise that does
-// not compress.
+// The backdrop, the same on every picture: the icon's white, or its black with --dark, lit softly by
+// three of the app's colours: the blue of its accent at the top left, a violet at the top right and
+// the coral of Claude Code's mark at the foot. So that it shows no bands, a colour that falls
+// between two shades is rounded up in some rows and down in others, by a pattern of 8 rows: a dither
+// that changes only from row to row, and so costs little in the file. Each pixel is worked out here rather than by CoreGraphics, whose dithering is
+// noise that does not compress.
+func color(_ hex: UInt32) -> [Double] { [16, 8, 0].map { Double((hex >> UInt32($0)) & 0xFF) / 255 } }
 let (width, height) = (Int(size.width), Int(size.height))
-let (top, bottom, light): ([Double], [Double], [Double]) = dark
-    ? ([0.157, 0.165, 0.188], [0.071, 0.075, 0.086], [0.25, 0.27, 0.31])
-    : ([0.965, 0.969, 0.978], [0.843, 0.855, 0.882], [1, 1, 1])
-let glow = (x: 0.5, y: 0.4, reach: 0.75, strength: dark ? 0.55 : 0.6)
+let paper = color(dark ? 0x111214 : 0xF7F7F8)
+let lights: [(x: Double, y: Double, reach: Double, color: [Double])] = dark
+    ? [(0.05, 0, 1, color(0x1C2C4F)), (1, 0.05, 0.85, color(0x2B2147)), (0.72, 1.1, 0.95, color(0x3F251E))]
+    : [(0.05, 0, 1, color(0xC9DAF6)), (1, 0.05, 0.85, color(0xDCD2F2)), (0.72, 1.1, 0.95, color(0xF5D7C8))]
+let dither = [0, 4, 2, 6, 1, 5, 3, 7].map { (Double($0) + 0.5) / 8 - 0.5 }
 var pixels = [UInt8](repeating: 255, count: width * height * 4)
 pixels.withUnsafeMutableBufferPointer { buffer in
     for y in 0..<height {
-        let down = Double(y) / Double(height - 1)
+        let down = Double(y) / size.height
         for x in 0..<width {
-            let across = (Double(x) / Double(width - 1) - glow.x) * size.width / size.height
-            let distance = min(1, ((across * across + (down - glow.y) * (down - glow.y)).squareRoot()) / glow.reach)
-            let lit = glow.strength * (1 - distance * distance * (3 - 2 * distance))
+            // Distances are in the picture's height, so that each light is round.
+            let across = Double(x) / size.height
+            var mix = paper
+            for light in lights {
+                let dx = across - light.x * size.width / size.height, dy = down - light.y
+                let distance = min(1, (dx * dx + dy * dy).squareRoot() / light.reach)
+                let weight = 1 - distance * distance * (3 - 2 * distance)
+                for channel in 0..<3 { mix[channel] += (light.color[channel] - mix[channel]) * weight }
+            }
             for channel in 0..<3 {
-                let base = top[channel] + (bottom[channel] - top[channel]) * down
-                buffer[(y * width + x) * 4 + channel] = UInt8(((base + (light[channel] - base) * lit) * 255).rounded())
+                buffer[(y * width + x) * 4 + channel] = UInt8(max(0, min(255, (mix[channel] * 255 + dither[y % 8]).rounded())))
             }
         }
     }

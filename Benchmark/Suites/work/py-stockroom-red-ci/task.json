@@ -10,7 +10,7 @@
   "tags": ["ops", "dependency-upgrade", "multi-file", "cli"],
   "timeout": 900,
   "maxTurns": 150,
-  "minutes": 6,
+  "minutes": 9,
   "requires": ["python3>=3.9"],
   "protected": ["tests/", "vendor/"],
   "testCommands": ["python3 -m unittest", "python -m unittest"],

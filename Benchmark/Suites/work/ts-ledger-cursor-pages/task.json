@@ -10,7 +10,7 @@
   "tags": ["feature", "http", "pagination", "api", "typescript", "node"],
   "timeout": 1200,
   "maxTurns": 150,
-  "minutes": 9,
+  "minutes": 10,
   "requires": ["node>=22.18"],
   "protected": ["test/"],
   "testCommands": ["node --test", "npm test", "npm run test"],

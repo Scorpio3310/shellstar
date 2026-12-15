@@ -302,6 +302,8 @@ A chat in the window can have a browser beside its terminal (⌥⌘B). The chat'
 
 Claude Code, OpenCode and Pi take part. Codex and the other harnesses are not in the benchmark yet, and the window names them under its list of harnesses. The window is also **Open…** in **Settings › Harnesses**.
 
+[How the benchmark works](#how-the-benchmark-works), below, says in plain words what a result can tell you, and what it can't.
+
 ### Asking from a project
 
 A project's rows can open the window already set up for a question. Each opens it with the **Quick** tier and one repeat:
@@ -397,6 +399,115 @@ Tokens, the cache and the model's time are counted from the replies themselves, 
 - **Export** saves one as CSV, JSON or Markdown, ready for an issue. The Markdown of a paused or stopped benchmark says so, and how many of its runs were done.
 - Each run's folder is in `~/Library/Caches/Shellstar/Benchmark` for a week, or as **Keep run folders** in the window's setup says. **Delete Run Folders…** under the history removes them.
 - Results made by earlier versions open as they did. They are called Classic, and figures they did not count show as a dash.
+
+### How the benchmark works
+
+This part is for anyone who wants to know what a result means. It needs no knowledge of benchmarks.
+
+#### What does it test?
+
+The harness, not the model. A harness is the program that makes a model a coding agent: it gives the model a prompt and tools, carries out the edits and commands the model asks for, and decides when to stop.
+
+Every harness gets the same model, the same tasks, the same limits and the same Mac. So a difference in the result comes from the harness: its prompt, its tools, how it edits files, and whether it runs the project's tests before it says it is done.
+
+A harness that suits one model may suit another less well. So a result is always for a harness on a model, and the window can run several models to show each harness on each.
+
+#### What happens in a run?
+
+1. The app makes a fresh copy of a small project.
+2. The harness gets an instruction written like a real ticket: what goes wrong, and what was expected. It names no file, so the harness has to find the fault itself. Four tasks carried over from Classic do name the file. The instruction ends by saying that no one will answer questions.
+3. The harness works alone, with every permission, inside a sandbox: a limit macOS puts on what a program may do. It can write only in its copy, and it has no network. The one address it can reach is the app's proxy, a small server on this Mac that passes its requests on to the model and refuses everything else.
+4. The run ends when the harness stops, or at the task's time limit of 10 to 30 minutes, which **Patience** multiplies. Claude Code also stops at a limit of turns, 150 on the Work suite.
+5. The app then runs hidden tests on what the harness left. The harness never saw them. On the Work suite they come in two groups:
+   - **target**: the fix or the feature works;
+   - **keep**: nothing that worked before is broken.
+
+   A task counts as solved only when both groups pass.
+
+#### How are models compared?
+
+One model at a time, never together:
+
+- With **Unload other models first** on, the app first unloads the models that were loaded before the start.
+- It loads the first model, and warms every harness up on it with one short prompt. This is its cold start, timed on its own, so that no task's time includes it.
+- The runs go one at a time. Before each, the app waits up to five minutes for the engine to finish other requests, where the engine says, and the result records a run that shared the engine anyway.
+- On each task, the harnesses take turns, and the one that goes first changes from task to task. So none always meets the engine in the same state, for example with its cache cold.
+- Then the app unloads that model, loads the next and does the same. It does this whatever the option says, on an engine that can load and unload models.
+
+So the time adds up over the models, and runs never compete for memory or the GPU.
+
+#### Do all models get the same tasks?
+
+Yes. The tasks and their hidden tests ship inside the app, so DeepSeek, Qwen, Gemma or GLM get the same ones on any engine. Each run's prompt ends with a short random word, so that no repeat finds the task in the engine's cache from the run before.
+
+A result records the suite's version, the versions of the harnesses and the engine, and the Mac's chip, memory and macOS. So results from different days compare, and a result says so when its tasks, a harness or the engine have changed since.
+
+Results from different Macs compare only roughly. Speed depends on the chip, on the engine, and on the model's quantization: how many bits each of its numbers is stored in, where fewer bits make a model smaller and faster.
+
+#### What does a model need?
+
+- **Enough context.** Context is how much text a model can hold at once: the harness's prompt, the files read and the work so far. Claude Code needs a context of at least 48K tokens; a token is about three-quarters of a word. OpenCode and Pi set no minimum. The window greys out a harness that needs more than a chosen model has, and says why.
+- **Tool calls that come through the engine.** A tool call is the model's request to read a file, edit it or run a command, which the harness carries out. The engine has to turn the model's output into calls the harness understands. When that goes wrong, it shows in **Tool Errors**. A failed run with three or more of them is put down to "tool errors" in the tooltip of **Solved**, unless a crash, the time limit or a broken test explains it first.
+
+#### What do the figures mean?
+
+- **Solved**: the runs that solved their task, out of all runs. The bar is the 95% interval, the range the true share is likely in; few runs make it wide. The tooltip says why the other runs failed.
+- **Per Solved**: all the time spent, failed runs included, divided by the tasks solved. What one solved task costs.
+- **Time**: the median time of a run that passed, the one in the middle.
+- **Tokens**: the tokens read and written, and the requests made, per task solved.
+- **Broke**: the runs that broke something that worked before: a keep test failed.
+- **Ran Tests**: the runs that ran the project's tests, and how many of them ended with the tests passing.
+- **Tool Errors**: per task, tool calls that were malformed, and edits that did not apply.
+- **Cold Start**: the time the harness took for its first prompt, and the tokens it sent before any task: its own prompt and the list of its tools.
+- **Memory**: the most memory the harness used. The tooltip also gives the model's, in the engine.
+
+The best harness on a model is marked by how sure the runs make it. The app pairs the runs of two harnesses on the same task and repeat. Only the pairs where one solved and the other did not decide who is ahead.
+
+- **Tie**: the runs can't tell them apart. Fewer than six pairs, as on Quick run once, always make a tie.
+- **Likely**: one solved more, but a gap this size would come by chance about one time in four, or less.
+- **Clear**: a gap this size would come by chance less than one time in twenty.
+
+#### How are the tasks kept fair?
+
+Before a Work task ships, a check runs it with several solutions:
+
+- two solutions, written apart, must each pass three times alike, so the tests take any valid fix and give the same answer every time;
+- plausible half fixes must fail, so tests that are too loose show;
+- the untouched project must fail every target test and pass every keep test, so that doing nothing never scores;
+- each hidden test is tied to the words of the ticket that ask for it;
+- the instruction must name no file, unless it is one of the four from Classic;
+- the hidden tests must run offline, in the sandbox, in a third of the time they are given.
+
+A reviewer who did not write the tasks then checked each test against its ticket. Every hidden test also carries a canary: a unique string that asks for the file to be kept out of the data models are trained on. A model that can repeat it has seen the tests.
+
+#### How much can I trust it?
+
+- **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: run once, every gap in success is a tie.
+- For a real decision, run **Standard** with 3 repeats overnight. That gives 24 pairs of runs for each two harnesses, enough to call a gap.
+- On a finished result, **Repeat the Close Calls** runs twice more only the tasks where the harnesses disagreed or a run solved part, in a fraction of the time of full repeats.
+
+For three harnesses on one model, a 30B-A3B model at 4 bits on a Max-class Mac, the tasks' minutes give:
+
+| Tier | Tasks | Time |
+| --- | --- | --- |
+| **Quick** | 4 | about 1 h 25 |
+| **Standard** | 8 | about 2 h 40; with 3 repeats, about 8 h |
+| **Full** | 14 | about 5 h 30 |
+
+Expect 1.5 to 2 times as long on a Pro-class Mac, and 2 to 3 times with a dense 27–32B model. Each model you add adds its own time.
+
+#### What doesn't it tell you?
+
+- How a harness does on a large project. The projects here have about 3,000 to 18,000 lines, and the four from Classic are smaller.
+- How it does with a vague request. The tickets are more exact than real ones, because fair scoring needs one right answer.
+- How it does in a conversation with a person, on work of hours, or on a user interface.
+- One fixed answer. Models aren't deterministic: the same harness can solve a task once and fail it the next time. That is what repeats are for.
+
+Also, AI agents wrote the tasks and their tests, and AI agents reviewed them.
+
+#### What leaves the Mac?
+
+Nothing but the harness's requests to the model, and those stay on the Mac too. The benchmark runs only on an engine on this Mac, the sandbox lets a run reach nothing but the app's proxy, and the proxy passes on only requests for the model's replies. The app sends nothing about a benchmark anywhere, and an export is a file you save where you choose.
 
 ## Software Update
 

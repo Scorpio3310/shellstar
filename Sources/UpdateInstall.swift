@@ -136,8 +136,9 @@ struct UpdateSetup: Sendable {
     var imageRequirement: String? { trust.imageRequirement(for: identity) }
 
     static func current(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> UpdateSetup {
-        UpdateSetup(feed: UpdateFeed.source(environment), identity: .running(), trust: UpdateTrust(environment),
-                    app: Bundle.main.bundleURL.resolvingSymlinksInPath(), log: .standard)
+        let identity = UpdateIdentity.running()
+        return UpdateSetup(feed: UpdateFeed.source(environment, team: identity?.team), identity: identity, trust: UpdateTrust(environment),
+                           app: Bundle.main.bundleURL.resolvingSymlinksInPath(), log: .standard)
     }
 }
 

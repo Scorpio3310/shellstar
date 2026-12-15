@@ -155,10 +155,13 @@ extension Tests {
         check(UpdateFeed.releases(in: near) == [] && UpdateFeed.releases(in: near, loopback: true)?.first?.asset.port == 9,
               "A disk image over plain http is taken only from this Mac, and only from a list that came from it")
 
-        check(UpdateFeed.source([:]) == UpdateFeed.standard
+        check(UpdateFeed.source([:], team: nil) == UpdateFeed.standard
               && UpdateFeed.standard.absoluteString == "https://api.github.com/repos/Scorpio3310/shellstar/releases?per_page=20",
               "Out of the box the app asks GitHub's API for the releases of Scorpio3310/shellstar")
-        func source(_ value: String) -> URL? { UpdateFeed.source(["SHELLSTAR_UPDATE_FEED": value]) }
+        func source(_ value: String) -> URL? { UpdateFeed.source(["SHELLSTAR_UPDATE_FEED": value], team: nil) }
+        check(UpdateFeed.source(["SHELLSTAR_UPDATE_FEED": "http://127.0.0.1:8123/releases"], team: "ABCDE12345") == UpdateFeed.standard
+              && UpdateFeed.source(["SHELLSTAR_UPDATE_FEED": "nonsense"], team: "ABCDE12345") == UpdateFeed.standard,
+              "A copy with a team, as a release is, asks GitHub whatever SHELLSTAR_UPDATE_FEED says")
         check(source("http://127.0.0.1:8123/releases")?.port == 8123 && source("http://localhost:8123/releases") != nil
               && source("https://updates.example.com/shellstar.json") != nil
               && source("http://updates.example.com/releases") == nil && source("file:///etc/hosts") == nil
@@ -602,9 +605,6 @@ extension Tests {
         UpdateInstaller.detach(left)
         check(bare?.status == 0 && !left.isEmpty && !attached(images.good) && UpdateInstaller.mounts(under: mount).isEmpty,
               "The disks of an image that is still attached are found by its path, and detached")
-        check([UpdatePlace.translocated, .locked, .readOnly, .unknown, .unsigned].allSatisfy { !$0.installable && $0.reason.hasSuffix(".") }
-              && UpdatePlace.installable.installable, "Each place that cannot be updated says why")
-
         // A disk detached once is not detached again on the way out: its number may be another image's by then.
         let first = try UpdateInstaller.attach(images.good, under: mount)
         UpdateInstaller.detach(first.devices)
@@ -614,6 +614,9 @@ extension Tests {
         UpdateInstaller.detach(second.devices)
         check(kept && !attached(images.other) && !attached(images.good) && UpdateInstaller.mounts(under: mount).isEmpty,
               "On the way out only what macOS still lists for the image is detached, never a disk that has since become another's")
+        check([UpdatePlace.translocated, .locked, .readOnly, .unknown, .unsigned].allSatisfy { !$0.installable && $0.reason.hasSuffix(".") }
+              && UpdatePlace.installable.installable, "Each place that cannot be updated says why")
+
         // The release as it should be.
         let progress = Shared<[Int64]>([]), checking = Shared(false)
         let handOff = try await UpdateInstaller.prepare(release("/Shellstar-1.0.1.dmg", size: images.size, digest: images.digest), setup: setup,

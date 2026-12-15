@@ -74,9 +74,11 @@ enum UpdateFeed {
     static func agent(_ running: String) -> String { "Shellstar/\(running)" }
 
     /// `SHELLSTAR_UPDATE_FEED` names another list with the same shape, for the checks and for trying an update:
-    /// a whole address, https, or http to this Mac only. Anything else there means that nothing is asked.
-    static func source(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
-        guard let named = environment["SHELLSTAR_UPDATE_FEED"] else { return standard }
+    /// a whole address, https, or http to this Mac only. Anything else there means that nothing is asked. A copy
+    /// with a team, as a release is, asks GitHub whatever it says, as it keeps to its team whatever
+    /// `SHELLSTAR_UPDATE_TRUST` says: only a copy built and signed on this Mac takes either.
+    static func source(_ environment: [String: String] = ProcessInfo.processInfo.environment, team: String?) -> URL? {
+        guard team == nil, let named = environment["SHELLSTAR_UPDATE_FEED"] else { return standard }
         guard let url = URL(string: named), allowed(url, loopback: true), url.fragment == nil else { return nil }
         return url
     }

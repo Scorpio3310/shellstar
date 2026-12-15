@@ -14,7 +14,7 @@ enum Recipe {
         static let messages = Wires(rawValue: 1 << 0)
         /// OpenAI's Responses API, `/v1/responses`: Codex, which takes no other.
         static let responses = Wires(rawValue: 1 << 1)
-        /// OpenAI's chat completions, `/v1/chat/completions`: OpenCode, Pi, Mistral Vibe and Copilot CLI.
+        /// OpenAI's chat completions, `/v1/chat/completions`: OpenCode, Pi, Oh My Pi, Mistral Vibe, Copilot CLI and Qwen Code.
         static let chat = Wires(rawValue: 1 << 2)
         static let all: Wires = [.messages, .responses, .chat]
         /// As the settings folder keeps them.
@@ -68,6 +68,28 @@ enum Recipe {
 
         """#
 
+    /// Oh My Pi's extension, in the app's folder: it registers the provider that `ompVariable` describes, as Pi's does.
+    /// Oh My Pi resolves the provider's key itself: a name is a variable that holds it, and a leading "!" a command that
+    /// it runs with the shell, which in a chat in the window asks the app.
+    static let ompFile = "omp-provider.js", ompVariable = "SHELLSTAR_OMP_PROVIDER"
+    static let ompExtension = #"""
+        // Shellstar's provider for one Oh My Pi run: the engine the chat was started on, as SHELLSTAR_OMP_PROVIDER
+        // describes it. Nothing is written to Oh My Pi's own settings. The key is the name of the variable that holds
+        // it, or in a chat in Shellstar's window the command that asks Shellstar for it, which Oh My Pi runs itself.
+        export default function (pi) {
+          const provider = JSON.parse(process.env.\#(ompVariable) || "null");
+          if (provider) pi.registerProvider("\#(provider)", provider);
+        }
+
+        """#
+    /// Oh My Pi's settings for one run, over its own config.yml (`--config`): no update check, no updates of its own or
+    /// of its plugins, and no setup wizard at its first start. The app says when a newer one is out. JSON is YAML, which
+    /// the file is read as.
+    static let ompConfigFile = "omp-config.yml"
+    static var ompConfig: [String: Any] {
+        ["startup": ["checkUpdate": false, "setupWizard": false], "update": ["auto": false], "marketplace": ["autoUpdate": "off"]]
+    }
+
     /// Claude Code's settings for a chat in the window on an engine with a key: the app's hooks' settings with
     /// `apiKeyHelper`, which asks the app for the key through its helper. In the app's folder.
     static let claudeFile = "claude-endpoint-settings.json"
@@ -95,7 +117,7 @@ enum Recipe {
         case "codex":
             return target.wires.contains(.responses) ? nil
                 : "\(name) needs OpenAI's Responses API at /v1/responses, which \(target.name) does not answer."
-        case "opencode", "pi", "vibe", "qwen":
+        case "opencode", "pi", "omp", "vibe", "qwen":
             return target.wires.contains(.chat) ? nil
                 : "\(name) needs chat completions at /v1/chat/completions, which \(target.name) does not answer."
         case "copilot":
@@ -159,6 +181,8 @@ enum Recipe {
             if !asking { values[keyVariable] = key }
             return EngineRun.Plan(program: "pi", arguments: ["-e", file.path, "--model", provider + "/" + model] + launch.words,
                                   environment: values, removed: asking ? [keyVariable] : [])
+        case "omp":
+            return try omp(launch, target: target, context: context, folder: folder, environment: environment)
         case "vibe":
             return try vibe(launch, target: target, context: context, environment: environment)
         case "qwen":
@@ -262,6 +286,26 @@ enum Recipe {
         return EngineRun.Plan(program: "claude", arguments: words, environment: values,
                               removed: ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
                                   + (asking ? ["ANTHROPIC_AUTH_TOKEN"] : []))
+    }
+
+    /// Oh My Pi, which learns of a provider from its models.yml or from an extension, as Pi does. The extension is the
+    /// app's, and what it registers comes in a variable, so Oh My Pi's own files stay as they are.
+    static func omp(_ launch: EngineRun.Launch, target: Target, context: Int?, folder: URL,
+                    environment: [String: String]) throws -> EngineRun.Plan {
+        let model = launch.model
+        let file = folder.appendingPathComponent(ompFile), config = folder.appendingPathComponent(ompConfigFile)
+        try write(Data(ompExtension.utf8), to: file)
+        try write(Data(try text(ompConfig).utf8), to: config)
+        var entry: [String: Any] = ["id": model, "name": model, "reasoning": false, "input": ["text"],
+                                    "cost": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0]]
+        if let context { entry["contextWindow"] = context; entry["maxTokens"] = EngineRun.output(context) }
+        let asking = asks(target, environment: environment)
+        let described: [String: Any] = ["baseUrl": target.openAI, "api": "openai-completions",
+                                        "apiKey": asking ? "!" + keyCommand : keyVariable, "models": [entry]]
+        var values = [ompVariable: try text(described)]
+        if !asking { values[keyVariable] = target.key.isEmpty ? noKey : target.key }
+        return EngineRun.Plan(program: "omp", arguments: ["-e", file.path, "--config", config.path, "--model", provider + "/" + model]
+                                + launch.words, environment: values, removed: asking ? [keyVariable] : [])
     }
 
     /// Mistral Vibe through its `VIBE_*` variables, as oMLX starts it: one provider and one model for this run, over the

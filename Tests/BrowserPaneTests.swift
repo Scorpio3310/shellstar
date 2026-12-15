@@ -63,7 +63,8 @@ extension Tests {
               && BrowserPane.emptyLine(Harness.named("pi")).contains("shellstar-browser open")
               && BrowserPane.emptyLine(Harness.named("hermes")).hasPrefix("Hermes Agent cannot use the browser")
               && BrowserPane.emptyLine(Harness.named("openclaw")).hasPrefix("OpenClaw cannot use the browser")
-              && BrowserPane.emptyLine(Harness.named("qwen")).hasPrefix("Qwen Code cannot use the browser"),
+              && BrowserPane.emptyLine(Harness.named("qwen")).hasPrefix("Qwen Code cannot use the browser")
+              && BrowserPane.emptyLine(Harness.named("omp")).hasPrefix("Oh My Pi cannot use the browser"),
               "Before any page the pane says how pages are opened, in words for the harness at hand")
         check(BrowserPane.words(BrowserError.navigation("Could not connect to the server")) == "Could not connect to the server."
               && BrowserPane.words(BrowserError.timeout("open")) == nil && BrowserPane.words(CancellationError()) == nil,

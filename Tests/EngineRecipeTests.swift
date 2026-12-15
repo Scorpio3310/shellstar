@@ -12,6 +12,7 @@ extension Tests {
         ".copilot/providers.json": #"{"providers":[],"models":[]}"#,
         ".hermes/config.yaml": "model: theirs\n",
         ".vibe/config.toml": "active_model = \"theirs\"\n",
+        ".omp/agent/config.yml": "defaultModel: theirs\n",
         ".qwen/settings.json": #"{"model":{"name":"theirs"},"security":{"auth":{"selectedType":"qwen-oauth"}}}"#,
     ]
 
@@ -24,7 +25,7 @@ extension Tests {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: file)
         }
-        for name in ["claude", "codex", "opencode", "pi", "copilot", "hermes", "vibe", "openclaw", "qwen"] {
+        for name in ["claude", "codex", "opencode", "pi", "copilot", "hermes", "vibe", "openclaw", "qwen", "omp"] {
             let file = bin.appendingPathComponent(name)
             try Data("#!/bin/sh\nexit 0\n".utf8).write(to: file)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
@@ -175,6 +176,24 @@ extension Tests {
                   || unkeyedQwen.environment[Recipe.qwenSettingsVariable] == nil),
               "Without a key it sends one that says nothing, without a known window it is told none, and its defaults are the Mac's")
 
+        // MARK: Oh My Pi, through an extension of the app's, with settings of the run over its own
+        let omp = try plan(["omp", "--model", "qwen3-0.6b", "--", "--continue"], Recipe.Target(base: "http://127.0.0.1:8080", name: "x", key: "s3cret"))
+        let ompDescribed = (omp.environment[Recipe.ompVariable]?.data(using: .utf8)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let ompModel = (ompDescribed?["models"] as? [[String: Any]])?.first
+        let ompConfigFile = folder.appendingPathComponent(Recipe.ompConfigFile), ompFile = folder.appendingPathComponent(Recipe.ompFile)
+        let ompConfig = (FileManager.default.contents(atPath: ompConfigFile.path)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        check(omp.program == "omp" && omp.arguments == ["-e", ompFile.path, "--config", ompConfigFile.path, "--model", "shellstar/qwen3-0.6b", "--continue"]
+              && ompDescribed?["baseUrl"] as? String == "http://127.0.0.1:8080/v1" && ompDescribed?["api"] as? String == "openai-completions"
+              && ompDescribed?["apiKey"] as? String == "SHELLSTAR_ENGINE_KEY" && ompModel?["id"] as? String == "qwen3-0.6b"
+              && ompModel?["contextWindow"] as? Int == 65536 && ompModel?["maxTokens"] as? Int == 16384
+              && omp.environment["SHELLSTAR_ENGINE_KEY"] == "s3cret" && !(omp.environment[Recipe.ompVariable] ?? "").contains("s3cret")
+              && !omp.arguments.contains { $0.contains("s3cret") } && omp.removed.isEmpty
+              && FileManager.default.contents(atPath: ompFile.path) == Data(Recipe.ompExtension.utf8),
+              "Oh My Pi loads the app's extension, which registers the engine from a variable, and the key stays in the variable it names")
+        check(value(ompConfig, "startup", "checkUpdate") as? Bool == false && value(ompConfig, "startup", "setupWizard") as? Bool == false
+              && value(ompConfig, "update", "auto") as? Bool == false && value(ompConfig, "marketplace", "autoUpdate") as? String == "off",
+              "Its settings for the run look for no updates, install none, and skip the setup wizard")
+
         // MARK: Copilot CLI, with a providers file of the app's
         let copilot = try plan(["copilot", "--model", "qwen3-0.6b"])
         let registryFile = folder.appendingPathComponent("copilot-providers-\(Recipe.digest(local.base)).json")
@@ -194,7 +213,7 @@ extension Tests {
               && Recipe.refusal("codex", target: chatOnly)?.hasPrefix("Codex needs OpenAI's Responses API") == true
               && Recipe.refusal("opencode", target: chatOnly) == nil && Recipe.refusal("pi", target: chatOnly) == nil
               && Recipe.refusal("copilot", target: chatOnly) == nil && Recipe.refusal("vibe", target: chatOnly) == nil
-              && Recipe.refusal("qwen", target: chatOnly) == nil && Recipe.refusal("qwen", target: Recipe.Target(base: "x", name: "y", wires: .messages)) != nil
+              && Recipe.refusal("qwen", target: chatOnly) == nil && Recipe.refusal("omp", target: chatOnly) == nil && Recipe.refusal("qwen", target: Recipe.Target(base: "x", name: "y", wires: .messages)) != nil
               && Recipe.refusal("vibe", target: Recipe.Target(base: "x", name: "y", wires: .responses))?.hasPrefix("Mistral Vibe needs chat completions") == true
               && Recipe.refusal("opencode", target: Recipe.Target(base: "x", name: "y", wires: .messages)) != nil
               && Recipe.refusal("copilot", target: Recipe.Target(base: "x", name: "y", key: "k"))?.contains("Keychain") == true
@@ -234,7 +253,7 @@ extension Tests {
                   "A refused key, when the app gave none, says that only chats in the window are given it")
         } else { check(false, "A refused key, when the app gave none, says that only chats in the window are given it") }
         let listed = Harness.parse(EngineRun.list(engine) { EngineRun.find($0, in: values) })
-        check(listed.filter(\.usable).map(\.id) == ["claude", "codex", "opencode", "pi", "vibe", "copilot", "qwen"]
+        check(listed.filter(\.usable).map(\.id) == ["claude", "codex", "opencode", "pi", "vibe", "copilot", "qwen", "omp"]
               && listed.filter { !$0.unavailable.isEmpty }.map(\.id) == ["openclaw", "hermes"],
               "An endpoint lists the harnesses its recipes serve as installed, and the others with why not")
 
@@ -266,7 +285,7 @@ extension Tests {
         }
         let own = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
         check(unchanged && Set(made) == Set(harnessFiles.keys)
-              && own.filter { !$0.hasPrefix("qwen-settings-") } == [Recipe.piFile, registryFile.lastPathComponent],
+              && Set(own.filter { !$0.hasPrefix("qwen-settings-") }) == [Recipe.piFile, Recipe.ompFile, Recipe.ompConfigFile, registryFile.lastPathComponent],
               "No recipe touches a file of the harnesses': what they need is in their environment and in the app's own folder")
 
         // MARK: The app's hooks, as a chat in the window gives them, reach the harness on every engine
@@ -288,6 +307,7 @@ extension Tests {
         }
         let claudeHooks = await hooked("claude"), codexHooks = await hooked("codex"), opencodeHooks = await hooked("opencode")
         let piHooks = await hooked("pi"), copilotHooks = await hooked("copilot"), qwenHooks = await hooked("qwen")
+        let ompHooks = await hooked("omp")
         let qwenHooked = (qwenHooks?.environment[Recipe.qwenSettingsVariable]).flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
         let opencodeConfig = opencodeHooks?.environment[BrowserWiring.opencodeVariable] ?? ""
         check(claudeHooks?.arguments.last == "--settings=" + hookFiles.appendingPathComponent(HookWiring.claudeFile).path
@@ -298,6 +318,8 @@ extension Tests {
               && piHooks?.arguments.filter { $0 == "-e" }.count == 2
               && piHooks?.arguments.contains(hookFiles.appendingPathComponent(HookWiring.piFile).path) == true
               && copilotHooks?.arguments.contains("--plugin-dir") == true
+              && ompHooks?.arguments.filter { $0 == "-e" }.count == 2
+              && ompHooks?.arguments.contains(hookFiles.appendingPathComponent(HookWiring.ompFile).path) == true
               && qwenHooked.contains(#"\"$SHELLSTAR_HOOK_HELPER\" qwen PermissionRequest"#) && qwenHooks?.arguments.contains("--auth-type") == true,
               "The app's hooks reach each harness through the engine's recipe, beside the browser and the engine's own settings")
 
@@ -353,6 +375,11 @@ extension Tests {
               && vibeAsking?["credential_command"] as? [String] == [hookSetup.helper, "key"]
               && keyedVibe?.environment[HookWire.helperVariable] == hookSetup.helper,
               "In a chat in the window Vibe runs the app's helper for the key, as its provider's credential command, and no variable carries it")
+        let keyedOmp = await chat("omp")
+        let ompAsking = (keyedOmp?.environment[Recipe.ompVariable]?.data(using: .utf8)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check(keyedOmp != nil && keyedOmp?.environment[Recipe.keyVariable] == nil && !secret(keyedOmp)
+              && ompAsking?["apiKey"] as? String == #"!"$SHELLSTAR_HOOK_HELPER" key"# && keyedOmp?.environment[HookWire.helperVariable] == hookSetup.helper,
+              "In a chat in the window Oh My Pi runs the app's helper for the key, as its provider's key command, and no variable carries it")
         let keyedQwen = await chat("qwen")
         let keyedQwenSettings = (keyedQwen?.environment[Recipe.qwenSettingsVariable]).flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
         check(keyedQwen?.environment["OPENAI_API_KEY"] == "s3cret" && keyedQwen?.arguments.contains { $0.contains("s3cret") } == false

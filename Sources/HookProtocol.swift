@@ -77,6 +77,7 @@ enum HookEvents {
         case "opencode": opencode(event, object)
         case "pi": pi(event, object)
         case "qwen": qwen(event, object)
+        case "omp": omp(event, object)
         case "claude": claude(object)
         default: nil
         }
@@ -190,6 +191,21 @@ enum HookEvents {
             // `error` is a kind, such as "rate_limit"; the details are the error's own message.
             let details = line(payload["error_details"]).flatMap { $0.isEmpty ? nil : $0 }
             return HookReport(state: .failed, text: details ?? line(payload["error"]))
+        default: return nil
+        }
+    }
+
+    /// Oh My Pi's extension events, as the app's extension passes them on. It reports its state through the terminal as
+    /// well. `error` on `agent_end` is the error the turn's last reply ended in; the tokens of a reply are Pi's.
+    static func omp(_ event: String, _ payload: [String: Any]) -> HookReport? {
+        switch event {
+        case "agent_start", "tool_approval_resolved": return HookReport(state: .working)
+        case "agent_end":
+            if let error = line(payload["error"]), !error.isEmpty { return HookReport(state: .failed, text: error) }
+            return HookReport(state: .done)
+        case "tool_approval_requested":
+            return HookReport(state: .waiting, kind: "permission", text: approve(payload["toolName"], payload["input"]))
+        case "message_end": return pi(event, payload)
         default: return nil
         }
     }

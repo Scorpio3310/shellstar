@@ -314,7 +314,7 @@ struct BrowserPane: View {
     static func emptyLine(_ harness: Harness) -> String {
         switch harness.id {
         // These are not told of the browser in this version.
-        case "hermes", "openclaw", "qwen": "\(harness.name) cannot use the browser yet. You can still open pages here: type an address above."
+        case "hermes", "openclaw", "qwen", "omp": "\(harness.name) cannot use the browser yet. You can still open pages here: type an address above."
         // Pi has the command line, through its skill, and no MCP tools.
         case "pi": "\(harness.name) opens pages here with shellstar-browser open, or type an address above."
         default: "\(harness.name) opens pages here with \(BrowserCommand.open.toolName), or type an address above."

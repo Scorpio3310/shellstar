@@ -38,6 +38,9 @@ private enum Recorded {
     static let qwenStop = #"{"session_id":"bcff7b8a-de3a-43be-9a70-2e764ae5486a","transcript_path":"/Users/person/.qwen/projects/-Users-person-project/chats/bcff7b8a.jsonl","cwd":"/Users/person/project","hook_event_name":"Stop","timestamp":"2026-12-15T12:22:15.836Z","permission_mode":"auto","prompt_id":"bcff7b8a-de3a-43be-9a70-2e764ae5486a########0","stop_hook_active":false,"last_assistant_message":"Done.","background_tasks":[],"crons":[],"context_usage":0.17352294921875,"context_limit":32768,"input_tokens":5686}"#
     static let qwenFailed = #"{"session_id":"77946573-acad-410c-afe9-003868daee2a","transcript_path":"/Users/person/.qwen/projects/-Users-person-project/chats/77946573.jsonl","cwd":"/Users/person/project","hook_event_name":"StopFailure","timestamp":"2026-12-15T12:22:31.501Z","permission_mode":"auto","prompt_id":"77946573-acad-410c-afe9-003868daee2a########0","error":"authentication_failed","error_details":"401 Invalid API Key"}"#
 
+    // What the app's Oh My Pi extension passes on (Oh My Pi 19.6.1 against llama-server).
+    static let ompReply = #"{"usage":{"input":10137,"output":6,"cacheRead":5,"cacheWrite":0,"totalTokens":10148,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}}"#
+
     static let claudeStatus = #"{"session_id":"b14b69a7-e916-4f79-bac2-cf375e0e45d4","transcript_path":"/Users/person/.claude/projects/-Users-person-project/b14b69a7.jsonl","cwd":"/Users/person/project","prompt_id":"21b7fb0f-d43e-4f65-8f15-b167e84d7715","effort":{"level":"high"},"model":{"id":"demo-model","display_name":"demo-model"},"workspace":{"current_dir":"/Users/person/project","project_dir":"/Users/person/project","added_dirs":[]},"version":"2.1.346","output_style":{"name":"default"},"cost":{"total_cost_usd":0.024224000000000002,"total_duration_ms":53928,"total_api_duration_ms":894,"total_lines_added":0,"total_lines_removed":0},"context_window":{"total_input_tokens":1234,"total_output_tokens":56,"context_window_size":1000000,"current_usage":{"input_tokens":1234,"output_tokens":56,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"used_percentage":0,"remaining_percentage":100},"exceeds_200k_tokens":false,"fast_mode":false,"thinking":{"enabled":true}}"#
     static let claudeFirst = #"{"session_id":"b14b69a7-e916-4f79-bac2-cf375e0e45d4","cwd":"/Users/person/project","workspace":{"current_dir":"/Users/person/project","project_dir":"/Users/person/project","added_dirs":[]},"context_window":{"total_input_tokens":0,"total_output_tokens":0,"context_window_size":1000000,"current_usage":null,"used_percentage":null,"remaining_percentage":null}}"#
 }
@@ -139,6 +142,16 @@ extension Tests {
               && report("qwen", "Notification", "{}") == nil,
               "Qwen Code waiting for an approval says for what, and a failed turn says the error's own words, or its kind")
 
+        check(report("omp", "agent_start", "{}") == HookReport(state: .working)
+              && report("omp", "agent_end", #"{"error":null}"#) == HookReport(state: .done)
+              && report("omp", "agent_end", #"{"error":"401 Invalid API Key"}"#) == HookReport(state: .failed, text: "401 Invalid API Key")
+              && report("omp", "message_end", Recorded.ompReply) == HookReport(context: 10148, input: 10142, output: 6),
+              "Oh My Pi works until its turn ends, done or stopped with its last reply's error, and each reply says what it took")
+        check(report("omp", "tool_approval_requested", #"{"toolName":"bash","input":{"command":"touch made.txt"}}"#)
+                == HookReport(state: .waiting, kind: "permission", text: "approve bash: touch made.txt")
+              && report("omp", "tool_approval_resolved", "{}") == HookReport(state: .working) && report("omp", "turn_end", "{}") == nil,
+              "Oh My Pi waiting for an approval says for which command, and works again once it is answered")
+
         check(report("claude", "statusline", Recorded.claudeStatus) == HookReport(context: 1290, totalInput: 1234, totalOutput: 56)
               && report("claude", "statusline", Recorded.claudeFirst) == HookReport(totalInput: 0, totalOutput: 0),
               "Claude Code's status line gives the context of the newest request and what the chat read and wrote. Its cost is not read")
@@ -196,6 +209,11 @@ extension Tests {
         for tool in ["hermes", "openclaw", "newcomer"] {
             check(HookWiring.environment(tool: tool, setup: setup, base: [:]).isEmpty, "\(tool) has no hooks that can be given for one run, and gets nothing")
         }
+        let omp = HookWiring.environment(tool: "omp", setup: setup, base: [:])
+        let ompFile = (setup.files as NSString).appendingPathComponent(HookWiring.ompFile)
+        check(carries(omp) && omp[HookWire.wordsVariable] == "-e\n" + ompFile && fm.contents(atPath: ompFile) == Data(HookWiring.ompExtension.utf8)
+              && !HookWiring.ompExtension.contains(setup.helper) && HookWiring.ompExtension.contains("SHELLSTAR_HOOK_HELPER"),
+              "Oh My Pi is given the app's extension with -e, from the app's folder, which finds the helper through the variable")
         let qwen = HookWiring.environment(tool: "qwen", setup: setup, base: [:])
         check(carries(qwen) && qwen.count == 2 && HookWiring.reportsState("qwen"),
               "Qwen Code gets the socket and the helper, and its recipe puts the hooks in the run's settings")
@@ -284,7 +302,7 @@ extension Tests {
         if let all = fm.enumerator(atPath: odd.path) { for case let path as String in all { written.append(path) } }
         check(Set(written) == ["config", "config/hooks", "config/hooks/" + HookWiring.claudeFile, "config/hooks/" + HookWiring.copilotFolder,
                                "config/hooks/copilot/plugin.json", "config/hooks/copilot/hooks.json",
-                               "config/hooks/" + HookWiring.opencodeFile, "config/hooks/" + HookWiring.piFile],
+                               "config/hooks/" + HookWiring.opencodeFile, "config/hooks/" + HookWiring.piFile, "config/hooks/" + HookWiring.ompFile],
               "Every file a harness is given is in the app's folder, and there are no others")
         let before = try fm.attributesOfItem(atPath: claudeFile)[.modificationDate] as? Date
         Thread.sleep(forTimeInterval: 0.02)

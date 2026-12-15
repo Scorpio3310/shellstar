@@ -10,7 +10,7 @@ import Synchronization
 /// app is moved: Codex asks the person to trust a hook once, and asks again when its command changes.
 ///
 /// Claude Code reports its state through the terminal already, so it is given only a status line, for the tokens.
-/// Qwen Code's hooks are in the system settings that its recipe writes for the run (see `Recipe.qwen`), so it gets the
+/// Oh My Pi is given an extension, as Pi is. Qwen Code's hooks are in the system settings that its recipe writes for the run (see `Recipe.qwen`), so it gets the
 /// socket and the helper here, and the recipe adds the hooks when it sees them.
 /// Hermes and OpenClaw have no hooks that can be given for one run, and get nothing. Mistral Vibe has none either,
 /// and gets the socket and the helper alone, through which it asks the app for the engine's key (see `Recipe.asks`).
@@ -28,13 +28,14 @@ enum HookWiring {
     static func activate(_ setup: Setup?) { current.withLock { $0 = setup } }
 
     /// The harnesses that are given hooks, by oMLX's names for them.
-    static let harnesses: Set<String> = ["claude", "codex", "copilot", "opencode", "pi", "qwen"]
+    static let harnesses: Set<String> = ["claude", "codex", "copilot", "omp", "opencode", "pi", "qwen"]
     /// Harnesses given no hooks, but the socket and the helper: they run the helper for the engine's key.
     static let asking: Set<String> = ["vibe"]
     /// Harnesses whose state comes from the hooks. Claude Code's comes from the terminal.
     static func reportsState(_ tool: String) -> Bool { harnesses.contains(tool) && tool != Harness.standard }
 
     static let claudeFile = "claude-settings.json", copilotFolder = "copilot", opencodeFile = "opencode-hooks.js", piFile = "pi-hooks.js"
+    static let ompFile = "omp-hooks.js"
     /// How a hook names the helper: through the variable, quoted, for the shell that runs the hook.
     static let command = "\"$" + HookWire.helperVariable + "\""
     /// Codex's events, and the ones of Copilot CLI that the app reads.
@@ -66,6 +67,9 @@ enum HookWiring {
             result[BrowserWiring.opencodeVariable] = content
         case "pi":
             guard let file = BrowserWiring.save(Data(piExtension.utf8), as: piFile, in: setup.files) else { return [:] }
+            words = ["-e", file]
+        case "omp":
+            guard let file = BrowserWiring.save(Data(ompExtension.utf8), as: ompFile, in: setup.files) else { return [:] }
             words = ["-e", file]
         case "qwen":
             // Its recipe puts the hooks in the run's system settings.
@@ -254,6 +258,64 @@ enum HookWiring {
       })
       pi.on("ui_prompt_start", async (event) => tell("ui_prompt_start", { kind: event && event.kind, title: event && event.title }))
       pi.on("ui_prompt_end", async () => tell("ui_prompt_end", { running }))
+    }
+
+    """#
+
+    /// The extension Oh My Pi loads. It passes on when Oh My Pi works, when a turn ends and how, what a tool waits for
+    /// an approval for, and the tokens of each reply. An approval's input is the tool call's own, which the extension
+    /// keeps from the call until the approval is asked for.
+    static let ompExtension = #"""
+    // Shellstar's extension for Oh My Pi, given to the chats it starts. It tells Shellstar what this chat is doing:
+    // working, waiting for an approval, done or stopped in an error, and the tokens of each reply. Nothing else of the
+    // conversation leaves Oh My Pi, and what does goes to Shellstar on this Mac alone.
+    import { spawn } from "node:child_process"
+
+    export default function (pi) {
+      const helper = process.env.SHELLSTAR_HOOK_HELPER
+      if (!helper) return
+      let error = null
+      const inputs = new Map()
+      // One at a time, in order: a report that overtook the one before would leave the chat in the wrong state.
+      let queue = Promise.resolve()
+      const tell = (event, payload) => {
+        queue = queue.then(() => new Promise((done) => {
+          try {
+            const child = spawn(helper, ["omp", event], { stdio: ["pipe", "ignore", "ignore"] })
+            child.on("error", done)
+            child.on("exit", done)
+            child.stdin.on("error", () => {})
+            child.stdin.end(JSON.stringify(payload))
+          } catch { done() }
+        }))
+      }
+      pi.on("agent_start", async () => {
+        error = null
+        tell("agent_start", {})
+      })
+      pi.on("message_end", async (event) => {
+        const message = event && event.message
+        if (!message || message.role !== "assistant") return
+        error = message.stopReason === "error" ? message.errorMessage || "error" : null
+        if (message.usage) tell("message_end", { usage: message.usage })
+      })
+      pi.on("agent_end", async (event) => {
+        // Not the end of the turn while Oh My Pi goes on by itself.
+        if (event && event.willContinue) return
+        tell("agent_end", { error })
+        error = null
+        inputs.clear()
+      })
+      pi.on("tool_call", async (event) => {
+        if (!event || !event.toolCallId) return
+        const input = event.input || {}
+        inputs.set(event.toolCallId, { command: input.command, path: input.path, file_path: input.file_path, url: input.url })
+        if (inputs.size > 256) inputs.delete(inputs.keys().next().value)
+      })
+      pi.on("tool_approval_requested", async (event) => {
+        tell("tool_approval_requested", { toolName: event && event.toolName, input: (event && inputs.get(event.toolCallId)) || {} })
+      })
+      pi.on("tool_approval_resolved", async () => tell("tool_approval_resolved", {}))
     }
 
     """#

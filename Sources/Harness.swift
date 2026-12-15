@@ -81,6 +81,11 @@ struct Harness: Identifiable, Equatable, Sendable {
         Harness(id: "qwen", name: "Qwen Code", continues: ["--continue"], resumes: ["--resume"],
                 install: "npm install -g @qwen-code/qwen-code", update: ["qwen", "update"], package: "@qwen-code/qwen-code",
                 compact: "/compress", integrated: false),
+        // `omp update` updates the program, however it was installed; npm has its package too. Its /compact is a built-in
+        // command, "Manually compact the session context", in src/slash-commands/builtin-lifecycle.ts (Oh My Pi 19.6).
+        Harness(id: "omp", name: "Oh My Pi", continues: ["--continue"], resumes: ["--resume"],
+                install: "curl -fsSL https://omp.sh/install | sh", update: ["omp", "update"], package: "@oh-my-pi/pi-coding-agent",
+                compact: "/compact", integrated: false),
     ]
 
     /// A name oMLX could take: lower-case letters, digits and underscores, and not one of the apps.

@@ -405,9 +405,12 @@ enum BenchExport {
         text += "- Mac: \(result.mac.chip), \(result.mac.memoryGB) GB, macOS \(result.mac.macOS)"
             + (result.mac.power == "battery" ? ", on battery" : "") + (result.mac.lowPower ? ", Low Power Mode" : "") + "\n"
         text += "- Engine: \(result.setup.engine)" + (result.setup.version.map { " (\($0))" } ?? "")
-            + ", model \(result.setup.model)" + (result.setup.window.map { ", \(BenchFormat.tokens($0)) context" } ?? "") + "\n"
+            + ", model \(result.setup.model)" + (result.setup.window.map { ", \(Catalog.size($0)) context" } ?? "") + "\n"
         text += "- Suite: \(result.suite.title) v\(result.suite.version), \(result.suite.tasks.count) tasks, "
             + "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats"), patience \(String(format: "%g", result.settings.patience))×\n"
+        if result.state != .finished {
+            text += "- State: \(result.state.rawValue), \(result.done) of \(result.planned) runs done, so the figures are partial\n"
+        }
         text += "- Harnesses: " + result.harnesses.map { $0.name + ($0.version.map { " \($0)" } ?? "") }.joined(separator: ", ") + "\n"
         text += "- Date: \(result.started.formatted(.iso8601.year().month().day()))\n\n"
         text += "| Harness | Passed | 95% interval | Median time (passed) | Prompt / task | Output / task | Requests / task | Invalid calls / task | Failed edits / task | Cold start | Peak model memory |\n"
@@ -531,7 +534,7 @@ enum BenchAdvisor {
             parts.append("The Mac used up to \(BenchFormat.memory(peak)) of \(result.mac.memoryGB) GB, with memory pressure in \(pressed) \(pressed == 1 ? "run" : "runs").")
         }
         if let largest, let window = result.setup.window, largest * 2 <= window {
-            parts.append("No run used more than \(BenchFormat.tokens(largest)) of the \(BenchFormat.tokens(window)) context window: a smaller window would leave room.")
+            parts.append("No run used more than \(Chat.size(largest)) of the \(Catalog.size(window)) context window: a smaller window would leave room.")
         }
         let guard_ = result.counted.filter { $0.outcome == .memory }.count
         if guard_ > 0 { parts.insert("\(result.setup.engine)'s memory guard stopped \(guard_) \(guard_ == 1 ? "run" : "runs").", at: 0) }

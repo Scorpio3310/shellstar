@@ -294,6 +294,8 @@ struct BenchmarkView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        // SwiftUI sets the window's smallest size from its content, over the one the window was made with.
+        .frame(minWidth: BenchWindow.minimum.width, minHeight: BenchWindow.minimum.height)
         .navigationTitle(BenchWindow.title)
         .navigationSubtitle(model.shown.map { $0.setup.model } ?? "")
         .toolbar { toolbar }
@@ -512,7 +514,8 @@ struct BenchSetupView: View {
 
     private func modelNote(_ item: Model) -> String {
         var parts: [String] = []
-        if let size = item.size { parts.append(BenchFormat.bytes(size)) }
+        // The main window's units: memory in binary units, as oMLX gives it, and the window as the model lists it.
+        if let size = item.size { parts.append(Catalog.bytes(size)) }
         if let limit = item.limit { parts.append(Catalog.size(limit) + " context") }
         if item.loaded { parts.append("loaded") }
         return parts.joined(separator: " · ")
@@ -870,7 +873,8 @@ struct BenchSummaryTable: View {
             }
             .width(min: 65, ideal: 75)
         }
-        .tableStyle(.inset(alternatesRowBackgrounds: true))
+        // No stripes: the table's height is reckoned from its rows, and stripes would draw an empty row in what is left.
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
     }
     private func mark(_ key: String, _ row: BenchRow) -> Font.Weight { best[key] == row.id ? .bold : .regular }
     private func cell(_ text: String, _ key: String, _ row: BenchRow) -> some View {
@@ -962,7 +966,7 @@ struct BenchRunDetail: View {
                 row("Time", BenchFormat.duration(run.wall) + (run.modelSeconds.map { model in
                     model >= run.wall * 0.95 ? ", nearly all of it waiting for the model" : ", \(BenchFormat.duration(model)) in the model"
                 } ?? ""))
-                row("Tokens", run.server.map { "\(BenchFormat.tokens($0.prompt)) in (\(BenchFormat.tokens($0.cached)) cached), \(BenchFormat.tokens($0.completion)) out, \($0.requests) requests" } ?? "Unknown")
+                row("Tokens", run.server.map { "\(BenchFormat.tokens($0.prompt)) in (\(BenchFormat.tokens($0.cached)) cached), \(BenchFormat.tokens($0.completion)) out, " + BenchRunDetail.count($0.requests, "request") } ?? "Unknown")
                 row("Tools", tools)
                 if let diff = run.diff { row("Changes", BenchRunDetail.count(diff.files, "file") + ", +\(diff.added) −\(diff.removed)") }
                 // A failed run's problem is often its score again, which the Tests row says already.
@@ -972,7 +976,7 @@ struct BenchRunDetail: View {
             GroupBox("Steps") {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
-                        if run.steps.isEmpty { Text("The harness said of no step.").foregroundStyle(.secondary) }
+                        if run.steps.isEmpty { Text("The harness reported no steps.").foregroundStyle(.secondary) }
                         ForEach(Array(run.steps.enumerated()), id: \.offset) { _, step in BenchStepRow(step: step) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

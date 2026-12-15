@@ -528,6 +528,11 @@ extension Tests {
         check(markdown.contains("| Pi | 8/8 | 68–100% | 1 min 44 s |") && markdown.contains("Apple M5 Max, 128 GB, macOS 27.2")
               && markdown.contains("Claude Code 2.1.346") && markdown.contains("Nothing left the Mac but the requests to the engine."),
               "Markdown: the table, the Mac, the model and the versions, ready for an issue")
+        var partial = result
+        partial.state = .paused
+        check(markdown.contains(", 128K context\n") && !markdown.contains("- State:")
+              && BenchExport.markdown(partial).contains("- State: paused, \(partial.done) of \(partial.planned) runs done, so the figures are partial\n"),
+              "Markdown: the context window in the main window's units, and a run that did not finish says so, with how many runs it did")
         let json = BenchExport.text(result, as: .json)
         check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(json.utf8))) == result && json.contains("\"schema\" : 1")
               && BenchExport.Kind.allCases.map(\.fileExtension) == ["csv", "json", "md"],
@@ -542,7 +547,7 @@ extension Tests {
               && texts.contains("With this model, Claude Code made 16 malformed tool calls and 8 edits that did not apply in 8 runs. Pi made none: its tools suit this model better.")
               && texts.contains("Claude Code stopped at 80 turns in 1 of 8 runs. More turns may help.")
               && texts.contains("Claude Code changed since this result (2.1.346 → 2.1.347). Run it again to compare.")
-              && texts.contains("No run used more than 30K of the 131K context window: a smaller window would leave room.")
+              && texts.contains("No run used more than 29K of the 128K context window: a smaller window would leave room.")
               && !texts.contains { $0.hasPrefix("Pi changed") },
               "The advisor speaks of the harness's own prompt, its tool calls, its limits, memory and what changed since")
         var lone = result

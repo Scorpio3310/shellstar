@@ -257,6 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.onAppearanceChange = { NSApp.appearance = $0.style }
         state.openSettings = { [weak self] in self?.showSettings() }
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
+        state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
         state.quit = { [weak self] in self?.dismiss() }
         // A chat is looked at only while the window is on screen. Closed, the app waits in the menu bar,
         // and may well be the active app with nothing to show.
@@ -510,6 +511,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         benchmarkWindow = window
         model.reload()
         front(window, false)
+    }
+    /// A question asked from a project's rows: the window, set up for it. While a run is under way, the window shows
+    /// that run and keeps its choices.
+    func showBenchmark(preset: BenchPreset) {
+        let model = benchmark()
+        if !model.coordinator.phase.busy { model.apply(preset) }
+        showBenchmark(nil)
     }
     /// The benchmark's model and coordinator, made once. They ask oMLX and the harnesses as chats do.
     func benchmark() -> BenchWindowModel {

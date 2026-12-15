@@ -286,6 +286,8 @@ final class PickerState {
     var openSettings: () -> Void = {}
     /// Opens the Harness Benchmark window. The app sets it.
     var openBenchmark: () -> Void = {}
+    /// Opens the Harness Benchmark window set up for a question asked from a project's rows. The app sets it.
+    var openBenchmarkPreset: (BenchPreset) -> Void = { _ in }
     /// The last finished benchmark in one line, for Settings. Empty before the first.
     private(set) var benchmarkVerdict = ""
     /// What the benchmark's run folders take on the disk, once measured.
@@ -1172,6 +1174,45 @@ final class PickerState {
         if absent != gone { absent = gone }
         if let asked = installRequest, harness(asked.id).installed { installRequest = nil }
     }
+    // MARK: Harness Benchmark questions
+
+    /// "Compare Harnesses on <model>…" and "Which Harness Suits <model>?…": every harness on the project's model, Quick.
+    var harnessesQuestion: BenchPreset? {
+        guard let project = selected, !modelID.isEmpty else { return nil }
+        return BenchPreset(models: [modelID], harnesses: nil, project: project.path)
+    }
+    /// "Compare Models for <harness>…": the project's harness on its model and up to two others that suit it, Quick.
+    /// The others are the favourites first, then those nearest the project's model in size, that the harness can use.
+    var modelsQuestion: BenchPreset? {
+        guard let project = selected, !modelID.isEmpty, BenchHarness.named(tool) != nil else { return nil }
+        let minimum = harness.minimum ?? 0
+        let size = chosen?.size ?? 0
+        let others = catalog.models
+            .filter { $0.id != modelID && !$0.blocked && ($0.limit ?? Int.max) >= minimum }
+            .sorted { a, b in
+                if a.favorite != b.favorite { return a.favorite }
+                return abs((a.size ?? 0) - size) < abs((b.size ?? 0) - size)
+            }
+            .prefix(2).map(\.id)
+        return BenchPreset(models: [modelID] + others, harnesses: [tool], project: project.path)
+    }
+    func compareHarnesses() { if let preset = harnessesQuestion { openBenchmarkPreset(preset) } }
+    func compareModels() { if let preset = modelsQuestion { openBenchmarkPreset(preset) } }
+
+    /// Makes a harness a project's, as its Harness row does: the Harness Benchmark's "Use <harness> for <project>".
+    func useHarness(_ id: String, for folder: String) {
+        if folder == path { pickHarness(id); return }
+        guard projects.contains(where: { $0.path == folder }), Harness.valid(id), harness(in: folder).id != id else { return }
+        let choice = harness(id)
+        guard choice.unavailable.isEmpty, choice.installed else { return }
+        enqueue { [self] in
+            do {
+                try await save { try $0.assign(folder, harness: id) }
+                uses[folder] = id
+            } catch { notice = explain(error, "Could not save this harness.") }
+        }
+    }
+
     func pickHarness(_ id: String) {
         guard selected != nil, Harness.valid(id), id != tool else { return }
         let choice = harness(id)

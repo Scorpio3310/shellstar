@@ -340,6 +340,16 @@ struct ProjectDetail: View {
                     Button("Update \(state.harness.name)…") { state.requestUpdate() }
                 }
             }
+            // The Harness Benchmark, set up for this project's model or harness.
+            if let question = state.harnessesQuestion {
+                Divider()
+                Section("Harness Benchmark") {
+                    Button("Compare Harnesses on \(question.models[0])…") { state.compareHarnesses() }
+                    if state.modelsQuestion != nil {
+                        Button("Compare Models for \(state.harness.name)…") { state.compareModels() }
+                    }
+                }
+            }
         } label: {
             // A newer version is said under the name, with Update… beside it.
             titled("Harness", "terminal") {
@@ -392,6 +402,9 @@ struct ProjectDetail: View {
             }
             Divider()
             Button("Browse Models…") { state.show(.models) }
+            if let question = state.harnessesQuestion {
+                Button("Which Harness Suits \(question.models[0])?…") { state.compareHarnesses() }
+            }
         } label: {
             // What the model is doing is said under the name: loaded or not, its context window, memory and speed, with
             // Load or Unload beside it, which gives way to a spinner while the model comes in or goes out.

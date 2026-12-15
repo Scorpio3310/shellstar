@@ -115,6 +115,8 @@ struct GetStarted: View {
                         row(item)
                     }
                 }
+                // Why no model fits, such as a window the engine gives that is too short, and what to set.
+                if state.requirements.contains(where: { $0.kind == .models && !$0.met }) { TierIssue(text: state.catalog.issue) }
             } header: {
                 identity
             } footer: {

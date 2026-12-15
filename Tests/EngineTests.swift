@@ -127,7 +127,11 @@ extension Tests {
         let log = EngineLog()
         let engines: @Sendable (EngineKind, Store) -> any Engine = { kind, store in
             kind == .endpoint ? EndpointEngine.make(store: store)
-                : FakeEngine(kind: kind, answer: { _ in Catalog(state: .ready, engine: kind.name) }, log: log)
+                : FakeEngine(kind: kind, answer: { tool in
+                    let local = Model(id: "local-\(kind.rawValue)", alias: "", loaded: true, loading: false, favorite: false, limit: 65536,
+                                      reason: "", blocked: false, estimated: false)
+                    return Catalog(state: .ready, models: [local], tool: tool, engine: kind.name)
+                }, log: log)
         }
         let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: inert, engines: engines)
         window.reload()
@@ -146,6 +150,11 @@ extension Tests {
         window.select(window.projects.first { $0.path == one }!)
         await window.settled()
         check(window.engine.kind == .ollama, "Another project follows the engine of new projects")
+        await window.refresh()
+        window.pickModel("local-ollama")
+        await window.settled()
+        check(store.assignments(.ollama)[one] == "local-ollama" && store.assignments()[one] == nil && window.modelID == "local-ollama",
+              "A model chosen on Ollama is kept as Ollama's, and never as oMLX's")
         window.resetSettings()
         await window.settled()
         check(store.engine == .omlx && !FileManager.default.fileExists(atPath: store.file(Store.engine).path)
@@ -166,7 +175,8 @@ extension Tests {
         let saved = EndpointSettings.read(store)
         check(saved?.url == "127.0.0.1:\(stub.port)/v1" && saved?.preset == .generic && saved?.wires == ["chat"]
               && window.endpointKeyed && keys.key(for: "http://127.0.0.1:\(stub.port)") == secret
-              && window.endpointFinding == "Custom Endpoint · 1 model · OpenCode, Pi and Copilot CLI"
+              && window.endpointFinding == "Custom Endpoint · 1 model · 3 harnesses"
+              && window.endpointHarnesses == ["OpenCode", "Pi", "Copilot CLI"]
               && stub.asked.withLock { $0 }.allSatisfy { $0.hasSuffix("| Authorization: Bearer \(secret)") },
               "Saved, the endpoint is asked what it serves with its key, and Settings says which harnesses it can start")
         let files = try FileManager.default.subpathsOfDirectory(atPath: store.dir.path)
@@ -248,8 +258,9 @@ extension Tests {
                                        startable: false)
         check(offline[0].title == "Ollama" && offline[0].remedy == .none && offline[2].text == "Waiting for Ollama",
               "Get Started names the engine, and offers no start where the app cannot start it")
-        check(UnloadRequest(id: "m", active: 1, engine: "Ollama").message.hasPrefix("Ollama is answering a request right now."),
-              "The unload question names the engine")
+        check(UnloadRequest(id: "m", active: 1, engine: "Ollama").message.hasPrefix("Ollama is answering a request right now.")
+              && UnloadRequest(id: "m", active: nil, engine: "Ollama", tells: false).message.hasPrefix("Ollama does not say whether"),
+              "The unload question names the engine, and one that never says what it answers is not said to have kept quiet")
 
         // An engine that cannot load or unload on request, as a server of one model, has no such buttons.
         let endpointLog = EngineLog()

@@ -225,13 +225,18 @@ struct EndpointEngine: Engine {
     }
 
     /// What a look found, in a line for Settings.
+    /// The harnesses the app can start on what was found, by name.
+    static func harnesses(_ found: EndpointExamination) -> [String] {
+        guard found.state == .ready else { return [] }
+        return Harness.known.filter { Recipe.refusal($0.id, target: Recipe.Target(base: "", name: "", wires: found.wires)) == nil }.map(\.name)
+    }
+    /// What Settings says of the server, in one line beside its address: the harnesses are counted, and named in its tooltip.
     static func finding(_ found: EndpointExamination) -> String {
         switch found.state {
         case .ready:
-            let harnesses = Harness.known.filter { Recipe.refusal($0.id, target: Recipe.Target(base: "", name: "", wires: found.wires)) == nil }
+            let count = harnesses(found).count
             let models = found.models.count == 1 ? "1 model" : "\(found.models.count) models"
-            return harnesses.isEmpty ? "\(found.preset.name) · \(models), for none of the harnesses"
-                : "\(found.preset.name) · \(models) · \(Phrase.list(harnesses.map(\.name)))"
+            return "\(found.preset.name) · \(models) · " + (count == 0 ? "no harness can use it" : count == 1 ? "1 harness" : "\(count) harnesses")
         case .empty: return "\(found.preset.name) lists no models"
         case .auth: return "The server refused the key"
         case .timeout: return "The server is not responding"

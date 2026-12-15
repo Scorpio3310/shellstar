@@ -311,6 +311,7 @@ struct SettingsRow: View {
                 return [endpoint.url, found].filter { !$0.isEmpty }.joined(separator: " · ")
             }
             SettingLine(text: text, detail: line.map { Text($0) }, explainsControl: false) { EndpointControl(state: state) }
+                .help(state.endpointHarnesses.isEmpty ? "" : "Starts \(Phrase.list(state.endpointHarnesses)) on it")
         default:
             SettingLine(text: text, enabled: state.endpoint != nil, explainsControl: false) { EndpointKeyControl(state: state) }
         }

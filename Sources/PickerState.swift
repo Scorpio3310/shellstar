@@ -140,9 +140,11 @@ struct UnloadRequest: Equatable {
     var shared = false
     /// The engine's name.
     var engine = EngineKind.standard.name
+    /// Whether the engine can say what it is answering at all. Ollama never does.
+    var tells = true
     var message: String {
         let busy = switch active {
-        case nil: "\(engine) did not say whether it is answering a request."
+        case nil: "\(engine) \(tells ? "did" : "does") not say whether it is answering a request."
         case 1: "\(engine) is answering a request right now."
         case let count?: "\(engine) is answering \(count) requests right now."
         }
@@ -294,6 +296,8 @@ final class PickerState {
     private(set) var endpointKeyed = false
     /// What the last look at the endpoint found, for Settings. Empty until there has been one.
     private(set) var endpointFinding = ""
+    /// The harnesses that can start on the endpoint, by name, as last found.
+    private(set) var endpointHarnesses: [String] = []
     private(set) var examining = false
     /// An address on another computer, until the person agrees that chats may go there, or not. A no forgets the key
     /// typed with it.
@@ -1183,6 +1187,7 @@ final class PickerState {
                     endpoint = nil
                     endpointKeyed = false
                     endpointFinding = ""
+                    endpointHarnesses = []
                     settingsNotice = ""
                     adoptEngine()
                 } catch { settingsNotice = explain(error, "Could not save the address.") }
@@ -1267,6 +1272,7 @@ final class PickerState {
                 endpoint = saved
                 endpointKeyed = !key.isEmpty
                 endpointFinding = EndpointEngine.finding(found)
+                endpointHarnesses = EndpointEngine.harnesses(found)
             } catch { settingsNotice = explain(error, "Could not save the address.") }
             examining = false
             adoptEngine()
@@ -1336,7 +1342,8 @@ final class PickerState {
         planWorktree()
         guard let plan = worktreePlan else { return }
         let services = services, origin = path, asked = touched
-        let model = saved[origin], tool = uses[origin]
+        // The model is the engine's that the project runs on, and the worktree runs on the same engine.
+        let model = saved[origin], tool = uses[origin], kind = engine.kind, own = engineChoices[origin]
         let marks = Harness.known.map(\.id).compactMap { id in extras[Store.optionsKey(origin, id)].map { (id, $0) } }
         worktreeBusy = true
         worktreeFault = ""
@@ -1351,7 +1358,8 @@ final class PickerState {
             // What the project starts with is what its worktree starts with. A choice that cannot be
             // saved costs nothing but the choice: the worktree is there and uses what any new folder does.
             try? await save { store in
-                if let model { try store.assign(plan.project, model: model) }
+                if let own { try store.assign(plan.project, engine: own) }
+                if let model { try store.assign(plan.project, model: model, engine: kind) }
                 if let tool { try store.assign(plan.project, harness: tool) }
                 for (id, text) in marks { try store.assign(plan.project, options: text, harness: id) }
             }
@@ -1621,13 +1629,15 @@ final class PickerState {
         guard !model.blocked, selected != nil else { notice = model.reason; return }
         // Taken now, so that a second Return while the first is being saved cannot launch twice.
         let target = path, mode = requestedMode, chat = requestedChat, replacing = requestedReplacing, asked = touched
+        // The model is of the engine whose list it was chosen from, which is the one it is saved for.
+        let kind = engine.kind
         requestedMode = nil
         requestedChat = nil
         requestedReplacing = nil
         enqueue { [self] in
             do {
-                try await save { try $0.assign(target, model: model.id) }
-                saved[target] = model.id
+                try await save { try $0.assign(target, model: model.id, engine: kind) }
+                if engine.kind == kind { saved[target] = model.id }
                 // The model is saved either way. The sheet it was chosen in closes and the launch goes on
                 // only if that sheet is still the one on screen, not another opened since.
                 guard touched == asked else { return }
@@ -1875,7 +1885,8 @@ final class PickerState {
             else if unloadRequest != nil { transitions[id] = nil }
             else if touched == asked {
                 let loaded = catalog.models.filter(\.loaded).count + catalog.unlisted
-                unloadRequest = UnloadRequest(id: id, active: active, shared: loaded > 1, engine: engine.name)
+                unloadRequest = UnloadRequest(id: id, active: active, shared: loaded > 1, engine: engine.name,
+                                              tells: engine.capabilities.contains(.busy))
             } else {
                 // The question belongs over the screen and the project it was asked from. Those have gone:
                 // another sheet has no place for it, and would lose its keys to a question nobody sees.

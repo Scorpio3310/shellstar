@@ -62,10 +62,11 @@ struct Harness: Identifiable, Equatable, Sendable {
         Harness(id: "hermes", name: "Hermes Agent", continues: ["--continue"], minimum: 64 * 1024,
                 install: "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash",
                 update: ["hermes", "update"]),
-        // Without a target, `pi update` updates Pi itself and none of its extensions.
+        // Without a target, `pi update` updates Pi itself and none of its extensions. Its /compact is a built-in
+        // command, "Manually compact the session context", in dist/core/slash-commands.js (Pi 1.10).
         Harness(id: "pi", name: "Pi", continues: ["--continue"], resumes: ["--resume"],
                 install: "npm install -g @earendil-works/pi-coding-agent", update: ["pi", "update"],
-                package: "@earendil-works/pi-coding-agent"),
+                package: "@earendil-works/pi-coding-agent", compact: "/compact"),
         Harness(id: "vibe", name: "Mistral Vibe", continues: ["--continue"], resumes: ["--resume"],
                 install: "uv tool install mistral-vibe", update: ["vibe", "update"]),
         Harness(id: "copilot", name: "Copilot CLI", continues: ["--continue"], resumes: ["--resume"],

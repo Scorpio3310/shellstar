@@ -4155,8 +4155,10 @@ extension Tests {
               "What a waiting chat says names the harness that runs in it")
         let ringing = OpenChat.still(folder: plain.path, model: large, tool: "codex", phase: .running, attention: true)
         check(ringing.subtitle == "Codex is waiting for you" && ringing.harness.id == "codex"
-              && OpenChat.still(folder: plain.path, model: large, tool: "hermes", phase: .ended(1)).outcome == "Hermes Agent quit with an error (code 1)"
-              && OpenChat.still(folder: plain.path, model: large, phase: .ended(1)).outcome == "Claude Code quit with an error (code 1)",
+              && OpenChat.still(folder: plain.path, model: large, tool: "hermes", phase: .ended(1)).outcome == "Hermes Agent stopped (exit code 1)"
+              && OpenChat.still(folder: plain.path, model: large, phase: .ended(1)).outcome == "Claude Code stopped (exit code 1)"
+              && OpenChat.still(folder: plain.path, model: large, tool: "pi", phase: .ended(128 + SIGKILL)).outcome == "Pi stopped (SIGKILL)"
+              && OpenChat.still(folder: plain.path, model: large, phase: .ended(130)).outcome == "Chat ended",
               "A chat knows its harness: the sidebar and the bar under an ended chat call it by its name")
         check(ChatMode(rawValue: "continue") == .continue && ChatMode(rawValue: "new")?.label == "New chat"
               && ChatMode.continue.label == "Continued chat" && ChatMode.resume.label == "Resumed chat" && ChatMode(rawValue: "menu") == nil,
@@ -4503,7 +4505,7 @@ extension Tests {
               "Keep Mac Awake holds the Mac awake for the chat that is shown, and the menu marks it")
         view.send(txt: "hello š @[]{}\n")
         check(await until { screen(chat).contains("GOT:hello š @[]{}") }, "What is typed reaches the program, accents and brackets included")
-        check(await until { chat.over } && chat.phase == .ended(7) && chat.outcome == "Claude Code quit with an error (code 7)"
+        check(await until { chat.over } && chat.phase == .ended(7) && chat.outcome == "Claude Code stopped (exit code 7)"
               && chat.status == "Stopped" && !chat.attention && screen(chat).contains("GOT:hello") && terminals.chats.count == 1
               && terminals.quitQuestion == nil,
               "When the program ends the chat stays with its text, and says with which status it ended. Shown, it needs no mark")
@@ -4864,7 +4866,12 @@ extension Tests {
         check(MenuBarItem.symbol(other) == "exclamationmark.circle.fill" && MenuBarItem.detail(other) == "Stopped · The prompt is too long for this Mac's memory",
               "The menu bar marks it as the row does")
         picker.show(other)
-        check(!other.attention && !other.stopped && other.status == "Running" && withdrawn == [other.id], "Looking at it clears the stop, as it clears a wait")
+        check(!other.attention && other.stopped && other.status == "Stopped" && withdrawn == [other.id]
+              && other.subtitle == "The prompt is too long for this Mac's memory"
+              && MenuBarItem.symbol(other) == "exclamationmark.circle" && MenuBarItem.detail(other) == "Stopped · The prompt is too long for this Mac's memory",
+              "Looking at it clears the mark, the badge and the notification, as for a wait. While the bar over it says why, its row and the menu bar still do, hollow")
+        other.dismissTrouble()
+        check(!other.stopped && other.status == "Running" && MenuBarItem.symbol(other) == "circle.fill", "Once the bar is put away the chat simply runs")
         picker.show(shownChat)
         turn.set(.unknown)
         let reads = turnReads.get()
@@ -4957,7 +4964,7 @@ extension Tests {
               && notices == [ChatNotice(id: stopping.id, project: stopping.name, call: quit3, sound: true)]
               && notices[0].subtitle.isEmpty && notices[0].body == "Claude Code stopped (exit code 3)",
               "A program that quits with an error is told as a waiting chat is: mark, badge, Dock, sound and notification")
-        check(MenuBarItem.symbol(stopping) == "exclamationmark.circle.fill" && stopping.outcome == "Claude Code quit with an error (code 3)",
+        check(MenuBarItem.symbol(stopping) == "exclamationmark.circle.fill" && stopping.outcome == "Claude Code stopped (exit code 3)",
               "The menu bar marks it, and the bar under it says what happened")
         picker.show(stopping)
         check(!stopping.attention && stopping.status == "Stopped" && MenuBarItem.symbol(stopping) == "exclamationmark.circle" && badges.last == 0,
@@ -5438,7 +5445,7 @@ extension Tests {
               "A shell that cannot be run ends the chat at once, with a word about it")
         picker.requestClose(shellless)
         let quick = try open(try project("Quick", #"echo "oMLX is not running."; exit 3"#))
-        check(await until { quick.phase == .ended(3) } && screen(quick).contains("oMLX is not running.") && quick.outcome == "Claude Code quit with an error (code 3)",
+        check(await until { quick.phase == .ended(3) } && screen(quick).contains("oMLX is not running.") && quick.outcome == "Claude Code stopped (exit code 3)",
               "A program that gives up within a second leaves its reason in the terminal")
         picker.requestClose(quick)
 
@@ -5620,7 +5627,7 @@ extension Tests {
         check(await until { screen(acted).contains("╰") } && screen(acted).contains("Continuing the last pretend chat.") && screen(acted).contains("continuing the last chat"),
               "Resume under it starts the script again with continue, and the tool gets --continue")
         acted.view.send(txt: "/fail\r")
-        check(await until { acted.over } && acted.phase == .ended(3) && acted.outcome == "Claude Code quit with an error (code 3)",
+        check(await until { acted.over } && acted.phase == .ended(3) && acted.outcome == "Claude Code stopped (exit code 3)",
               "A tool that quits with status 3 gives the chat that status")
         _ = try pretend(.new, model: "Qwen9", in: acted)
         check(await until { acted.over } && acted.phase == .ended(78) && acted.title == "Could not start" && acted.subtitle == "Could not start"
@@ -6222,11 +6229,12 @@ extension Tests {
         running.crowded = false
         // The chat whose turn oMLX refused, looked at: the bar over its terminal offers what can help.
         state.show(stopped)
-        check(stopped.trouble != nil && stopped.compacts && state.resumesElsewhere(stopped) && state.others(of: stopped) == [large],
+        check(stopped.trouble != nil && stopped.compacts && state.resumesElsewhere(stopped) && state.others(of: stopped) == [large]
+              && !stopped.attention && stopped.stopped && stopped.status == "Stopped" && MenuBarItem.symbol(stopped) == "exclamationmark.circle",
               "Over a chat whose turn stopped for want of memory: Compact, Unload Other Models and Resume with Another Model · " + suffix)
         try render(window, "OpenChat-Stopped-" + suffix)
         state.show(failed)
-        check(failed.outcome == "Claude Code quit with an error (code 1)" && done.outcome == "Chat ended" && state.resumesElsewhere(failed)
+        check(failed.outcome == "Claude Code stopped (exit code 1)" && done.outcome == "Chat ended" && state.resumesElsewhere(failed)
               && !state.resumesElsewhere(done), "What the bar under an ended chat says, and that one which stopped by itself can go on with another model · " + suffix)
         try render(window, "OpenChat-Ended-" + suffix)
         state.show(kept)
@@ -6688,12 +6696,12 @@ extension Tests {
         func still(_ tool: String, _ phase: OpenChat.Phase = .running, _ trouble: ChatCall? = stopped) -> OpenChat {
             OpenChat.still(folder: site.path, model: large, tool: tool, phase: phase, trouble: trouble)
         }
-        check(Harness.known.filter { !$0.compact.isEmpty }.map(\.id) == ["claude", "codex", "opencode"]
-              && ["claude", "codex", "opencode"].allSatisfy { Harness.named($0).compact == "/compact" },
-              "Claude Code, Codex and OpenCode compact with /compact, as their own sources say")
-        check(["claude", "codex", "opencode"].allSatisfy { still($0).compacts }
-              && !["openclaw", "hermes", "pi", "vibe", "copilot", "newcomer"].contains { still($0).compacts },
-              "Compact is offered for those three. A harness whose command is not known for certain is left out")
+        check(Harness.known.filter { !$0.compact.isEmpty }.map(\.id) == ["claude", "codex", "opencode", "pi"]
+              && ["claude", "codex", "opencode", "pi"].allSatisfy { Harness.named($0).compact == "/compact" },
+              "Claude Code, Codex, OpenCode and Pi compact with /compact, as their own sources say")
+        check(["claude", "codex", "opencode", "pi"].allSatisfy { still($0).compacts }
+              && !["openclaw", "hermes", "vibe", "copilot", "newcomer"].contains { still($0).compacts },
+              "Compact is offered for those four. A harness whose command is not known for certain is left out")
         check(!still("claude", .ended(1)).compacts && !still("claude", .running, nil).compacts && !still("claude", .ended(1)).compact(),
               "Only while the program runs after a turn that stopped: not after it quit, and not while nothing has stopped")
         check(TurnError.cause(of: TurnError.memoryExceeded) == .memory && TurnError.cause(of: TurnError.memoryAborted) == .memory

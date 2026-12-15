@@ -272,8 +272,9 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     /// because macOS leaves a menu item's own image out of most menus. A tab stop keeps the names in
     /// one line whatever the width of the mark.
     static func title(_ chat: OpenChat) -> NSAttributedString {
-        let font = NSFont.menuFont(ofSize: 0), small = chat.running && !chat.attention
-        let colour: NSColor = chat.attention ? .systemOrange : chat.running ? .systemGreen : .secondaryLabelColor
+        let troubled = chat.attention || chat.running && chat.stopped
+        let font = NSFont.menuFont(ofSize: 0), small = chat.running && !troubled
+        let colour: NSColor = troubled ? .systemOrange : chat.running ? .systemGreen : .secondaryLabelColor
         let look = NSImage.SymbolConfiguration(pointSize: font.pointSize * (small ? 0.62 : 0.92), weight: .medium)
             .applying(NSImage.SymbolConfiguration(paletteColors: [colour]))
         let title = NSMutableAttributedString()
@@ -292,6 +293,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     /// The marks of the sidebar's rows.
     static func symbol(_ chat: OpenChat) -> String {
         if chat.attention { return chat.stopped ? "exclamationmark.circle.fill" : "bell.badge.fill" }
+        if chat.running && chat.stopped { return "exclamationmark.circle" }
         if chat.dormant { return "clock.arrow.circlepath" }
         if case .ended(let code) = chat.phase { return code == 0 ? "checkmark.circle" : "exclamationmark.circle" }
         return chat.running ? "circle.fill" : "circle.dotted"

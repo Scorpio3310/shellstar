@@ -181,7 +181,9 @@ enum TurnError {
         let line = TerminalText.plain(message.split(whereSeparator: \.isNewline).first.map(String.init) ?? "", limit: limit)
         // What Claude Code writes when the request got no answer at all: the server is not running, or the connection
         // went while the Mac slept.
-        if line.lowercased().hasPrefix("connection error") { return connection }
+        if line.lowercased().hasPrefix("connection error") || ["econnrefused", "connection refused"].contains(where: all.contains) {
+            return connection
+        }
         if line.lowercased().hasPrefix("request timed out") { return timedOut }
         guard !line.isEmpty else {
             return status.map { $0 >= 500 ? "The model server had an error (\($0))" : "The model server refused the request (\($0))" }

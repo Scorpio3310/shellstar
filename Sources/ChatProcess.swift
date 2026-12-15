@@ -282,6 +282,12 @@ enum ChatActivity: Equatable, Sendable {
         default: return nil
         }
     }
+    /// Why a turn stopped, in the words of the report that said so, as the app says a server's error. Nil when it gave none.
+    static func reason(_ reports: [Report]) -> String? {
+        guard let failed = reports.first(where: { $0.state == "error" && $0.id.isEmpty }) ?? reports.first(where: { $0.state == "error" }),
+              let message = failed.message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return TurnError.describe(message) ?? TerminalText.plain(message, limit: TurnError.limit)
+    }
     /// Claude Code's own words stay as they are: "approve Bash: …", "answer: …".
     static func call(kind: String?, message: String?) -> ChatCall {
         let text = TerminalText.plain(message ?? "", limit: TerminalNote.limit)

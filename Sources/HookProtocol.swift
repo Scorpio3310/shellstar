@@ -203,14 +203,19 @@ enum HookEvents {
     }
 
     /// One line of text, without control characters and cut short. An error that is a JSON object of its own, as
-    /// servers send them, gives its message.
+    /// servers send them, gives its message, and its code when it has one: oMLX names its memory guard's refusals
+    /// only there, and the app tells those apart.
     static func line(_ value: Any?) -> String? {
         guard var text = value as? String else { return nil }
-        // "500: {"type":"api_error","message":"…"}" says "500: …".
+        // "500: {"type":"api_error","message":"…","code":"…"}" says "500: … (code)".
         if let brace = text.firstIndex(of: "{"), text.distance(from: text.startIndex, to: brace) <= 16, text.hasSuffix("}"),
            let inner = try? JSONSerialization.jsonObject(with: Data(text[brace...].utf8)) as? [String: Any] {
             let error = inner["error"] as? [String: Any]
-            if let message = (inner["message"] ?? error?["message"]) as? String { text = String(text[..<brace]) + message }
+            if let message = (inner["message"] ?? error?["message"]) as? String {
+                let code = [error?["omlx_code"], error?["code"], inner["omlx_code"], inner["code"]].lazy.compactMap { $0 as? String }
+                    .first { !$0.isEmpty && $0.count <= 40 && $0.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "_" } }
+                text = String(text[..<brace]) + message + (code.map { message.contains($0) ? "" : " (\($0))" } ?? "")
+            }
         }
         var result = "", space = false
         for scalar in text.unicodeScalars.prefix(HookWire.textLimit * 8) {

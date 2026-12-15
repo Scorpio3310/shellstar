@@ -85,8 +85,12 @@ extension Tests {
                 == HookReport(state: .waiting, kind: "permission", text: "approve bash: touch hook-check.txt && echo written")
               && report("copilot", "notification", Recorded.copilotNotification) == nil,
               "Copilot CLI waiting for an approval says for which command; its notification about the same says nothing more")
-        check(report("copilot", "errorOccurred", Recorded.copilotError) == HookReport(state: .failed, text: "Prompt is too long for the hook check"),
-              "Copilot CLI's error is the server's own message, not the JSON around it or the stack")
+        check(report("copilot", "errorOccurred", Recorded.copilotError)
+                == HookReport(state: .failed, text: "Prompt is too long for the hook check (prefill_memory_exceeded)")
+              && TurnError.describe("Prompt is too long for the hook check (prefill_memory_exceeded)") == TurnError.memoryExceeded
+              && HookEvents.line(#"429: {"error":{"message":"Slow down","code":"rate_limit_exceeded"}}"#) == "429: Slow down (rate_limit_exceeded)"
+              && HookEvents.line(#"{"message":"Bad code","code":"a b"}"#) == "Bad code",
+              "Copilot CLI's error is the server's own message and code, not the JSON around it or the stack, and the app knows oMLX's memory guard by it")
 
         check(report("opencode", "session.status", Recorded.opencodeBusy) == HookReport(state: .working)
               && report("opencode", "session.status", #"{"status":{"type":"idle"}}"#) == nil
@@ -107,8 +111,8 @@ extension Tests {
 
         check(report("pi", "agent_start", "{}") == HookReport(state: .working)
               && report("pi", "agent_settled", Recorded.piSettled) == HookReport(state: .done)
-              && report("pi", "agent_settled", Recorded.piFailed) == HookReport(state: .failed, text: "500: Prompt is too long for the hook check"),
-              "Pi works until it settles, done, or stopped with the server's message after its status")
+              && report("pi", "agent_settled", Recorded.piFailed) == HookReport(state: .failed, text: "500: Prompt is too long for the hook check (prefill_memory_exceeded)"),
+              "Pi works until it settles, done, or stopped with the server's message and code after its status")
         check(report("pi", "message_end", Recorded.piReply) == HookReport(context: 1290, input: 1234, output: 56)
               && report("pi", "message_end", Recorded.piEmptyReply) == HookReport(input: 0, output: 0),
               "A Pi reply says what it took. One that failed takes no context")
@@ -381,9 +385,63 @@ extension Tests {
         await say("state=done:app=codex")
         check(spoken.call == ChatCall(headline: "Codex is done"), "The next turn starts without the reason")
         spoken.hookReported(HookReport(state: .failed, text: "Connection error."))
-        check(spoken.call == ChatCall(headline: "Codex stopped", text: "Connection error.", stopped: true),
-              "A failure whose hook comes after the turn's end still says why")
+        check(spoken.call == ChatCall(headline: "Codex stopped", text: TurnError.connection, stopped: true),
+              "A failure whose hook comes after the turn's end still says why, in the app's words where it knows the error")
         chats.close(spoken)
+
+        // Pi reports through the terminal as well, and its error record may carry the server's words. Either they or
+        // its hook's say why the turn stopped, in the app's words for oMLX's memory guard, so that the bar offers what
+        // helps with memory, whichever comes first.
+        let pi = OpenChat.still(folder: project.path, model: "m", tool: "pi", phase: .running)
+        chats.add(pi)
+        func tell(_ body: String) async {
+            pi.view.feed(text: "\u{1B}]7501;" + body + "\u{1B}\\")
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let refusal = Data(#"400 {"error":{"message":"Prompt exceeds the prefill memory guard","code":"prefill_memory_exceeded"}}"#.utf8).base64EncodedString()
+        await tell("state=working:app=pi")
+        await tell("state=error:app=pi:msg=" + refusal)
+        let memory = ChatCall(headline: "Pi stopped", text: TurnError.memoryExceeded, stopped: true)
+        check(pi.activity == .failed && pi.trouble == memory && pi.call == memory && pi.stopped && TurnError.cause(of: pi.trouble?.text ?? "") == .memory,
+              "An error record's own words say why a Pi turn stopped")
+        await tell("state=working:app=pi")
+        check(pi.trouble == nil && pi.turnReason == nil, "At work again, the stop and its reason are over")
+        await tell("state=error:app=pi")
+        check(pi.trouble == ChatCall(headline: "Pi stopped with an error", stopped: true), "A record without words stops it without a reason")
+        pi.hookReported(HookReport(state: .failed, text: "Prefill memory guard: the prompt needs 9.1 GB, 6.0 GB is free"))
+        check(pi.trouble == memory && pi.call == memory && notices.last?.call == memory,
+              "Its hook's reason, which comes after the record, is told then, in the row, the bar and the notification")
+        pi.hookReported(HookReport(state: .failed, text: "connect ECONNREFUSED 127.0.0.1:11434"))
+        check(pi.trouble == memory, "A second reason for the same turn changes nothing")
+        await tell("state=working:app=pi")
+        await tell("state=error:app=pi")
+        pi.hookReported(HookReport(state: .failed, text: "connect ECONNREFUSED 127.0.0.1:11434"))
+        check(pi.trouble?.text == TurnError.connection && TurnError.cause(of: TurnError.connection) == .connection,
+              "A refused connection is a lost connection")
+        chats.close(pi)
+
+        // Copilot CLI calls an error recoverable each time it tries again, also the last time, and says nothing when it
+        // gives up (seen in the test VM with Copilot CLI 1.0.125). So an error stops the turn at once, and a turn that
+        // ends well afterwards, or the next prompt, takes the stop back.
+        let copilot = OpenChat.still(folder: project.path, model: "m", tool: "copilot", phase: .running)
+        chats.add(copilot)
+        func copilotSaid(_ event: String, _ payload: String) {
+            if let report = HookEvents.report(harness: "copilot", event: event, payload: Data(payload.utf8)) { copilot.hookReported(report) }
+        }
+        copilotSaid("userPromptSubmitted", Recorded.copilotPrompt)
+        copilotSaid("errorOccurred", Recorded.copilotError)
+        let refused = ChatCall(headline: "Copilot CLI stopped", text: TurnError.memoryExceeded, stopped: true)
+        check(copilot.activity == .failed && copilot.stopped && copilot.trouble == refused && copilot.call == refused,
+              "Copilot CLI's error stops the turn, with its reason")
+        copilotSaid("errorOccurred", Recorded.copilotError)
+        copilotSaid("agentStop", Recorded.copilotStop)
+        check(copilot.activity == .done && copilot.trouble == nil && !copilot.stopped && copilot.call == ChatCall(headline: "Copilot CLI is done"),
+              "A turn that ends well after the error is done: the stop is taken back")
+        copilotSaid("errorOccurred", Recorded.copilotError)
+        check(copilot.stopped, "Another error stops it again")
+        copilotSaid("userPromptSubmitted", Recorded.copilotPrompt)
+        check(copilot.activity == .working && copilot.trouble == nil && !copilot.stopped, "And the next prompt takes that back too")
+        chats.close(copilot)
 
         let claude = OpenChat.still(folder: project.path, model: "m", tool: "claude", phase: .running)
         claude.hookReported(HookReport(state: .working, context: 1290, totalInput: 1234, totalOutput: 56))

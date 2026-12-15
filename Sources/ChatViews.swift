@@ -37,7 +37,7 @@ struct OpenChatRow: View {
         .onHover { hovering = $0 }
         .accessibilityAction(named: "Close Chat", close)
         // What a chat waits for or why it stopped can be longer than the row. The tooltip has all of it.
-        .help("\(shortened(chat.folder)) · \(chat.about) · \(chat.status)" + (chat.attention ? " · " + chat.subtitle : ""))
+        .help("\(shortened(chat.folder)) · \(chat.about) · \(chat.status)" + (chat.attention || chat.stopped ? " · " + chat.subtitle : ""))
     }
 
     // Plain colours, not the system's green and orange: in a sidebar those are drawn with vibrancy,
@@ -49,6 +49,9 @@ struct OpenChatRow: View {
         if chat.attention {
             // A chat that stopped by itself is told apart from one that waits for an answer.
             Image(systemName: chat.stopped ? "exclamationmark.circle.fill" : "bell.badge.fill").foregroundStyle(Self.waiting)
+        } else if chat.running && chat.stopped {
+            // Seen, and its program runs on after a turn that stopped: hollow, until it is at work again.
+            Image(systemName: "exclamationmark.circle").foregroundStyle(Self.waiting)
         } else if chat.dormant {
             Image(systemName: "clock.arrow.circlepath")
         } else if case .ended(let code) = chat.phase {

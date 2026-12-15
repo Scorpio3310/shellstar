@@ -164,6 +164,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A full context is said while nothing else is going on.
     var subtitle: String {
         if attention { return (call ?? ChatCall().said(of: harness.name)).line }
+        // Seen, but not over: the bar over its terminal still says why, and so does its row.
+        if running, let trouble { return trouble.line }
         if crowded && running && activity != .working { return OpenChat.crowdedLine }
         if !title.isEmpty { return title }
         if dormant { return "From last time" }
@@ -189,8 +191,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         case OpenChat.unstarted: return "The chat could not be started"
         // The shell found nothing to run, or was not allowed to run it.
         case let code? where [126, 127].contains(code): return "The chat could not be started (code \(code))"
-        case let code?: return "\(harness.name) quit with an error (code \(code))"
-        case nil: return "Chat ended by a signal"
+        // The words of the row and the notification: "Pi stopped (SIGKILL)", "Codex stopped (exit code 1)".
+        default: return ChatStop.call(code: code, harness: harness.name)?.headline ?? "Chat ended"
         }
     }
     static let crowdedLine = "Context almost full"
@@ -200,9 +202,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         stopped ? "Stopped" : attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended" : phase == .starting ? "Starting"
             : activity == .working ? "Working" : "Running"
     }
-    /// It stopped by itself: its turn ended in an error and nobody has looked since, or its program is gone after
-    /// it quit with an error or was killed.
-    var stopped: Bool { (attention && call?.stopped == true) || stop != nil }
+    /// It stopped by itself: its turn ended in an error and nobody has looked since, its program runs on after such
+    /// a turn and has not gone back to work, or its program is gone after it quit with an error or was killed.
+    var stopped: Bool { (attention && call?.stopped == true) || (running && trouble != nil) || stop != nil }
     /// Whether this chat is what keeps the Mac awake right now.
     var wakeful: Bool { keepsAwake && !over }
 
@@ -414,9 +416,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         guard source === view, running else { return }
         speaks = true
-        var next = ChatActivity.of(records.map {
+        let reports = records.map {
             ChatActivity.Report(id: $0.id, state: $0.state.rawValue, kind: $0.kind?.rawValue, message: $0.message ?? $0.title)
-        })
+        }
+        var next = ChatActivity.of(reports)
+        // An error's own words, where the program gives them, say why the turn stopped until a hook says more.
+        if next == .failed, let said = ChatActivity.reason(reports), turnReason?.isEmpty ?? true { turnReason = said }
         if case .waiting(let call) = next {
             if call.text.isEmpty, let hookCall, hookCall.headline == call.headline { next = .waiting(hookCall) }
         } else {
@@ -443,8 +448,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         default: state.rawValue
         }
         let said = ChatActivity.of([ChatActivity.Report(state: word, kind: report.kind, message: report.text)])
+        // A server's error in the app's own words where it knows them, as for Claude Code: the memory guard, a lost connection.
+        let reason = state == .failed ? report.text.map { TurnError.describe($0) ?? $0 } ?? "" : nil
         guard speaks else {
-            turnReason = state == .failed ? report.text ?? "" : nil
+            turnReason = reason
             move(to: said)
             return
         }
@@ -455,8 +462,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             hookCall = call
             if case .waiting(let shown) = activity, shown.text.isEmpty, shown.headline == call.headline { move(to: said) }
         case .failed:
-            turnReason = report.text ?? ""
-            if activity == .done { conclude(ChatCall.turn(failed: true, reason: turnReason), after: reports) }
+            turnReason = reason
+            // The program may have said that the turn ended, done or failed, before its hook said why.
+            if activity == .done || activity == .failed && (trouble?.text ?? "").isEmpty {
+                conclude(ChatCall.turn(failed: true, reason: turnReason), after: reports)
+            }
         case .working:
             turnReason = nil
         default: break
@@ -467,13 +477,15 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let before = activity
         activity = next
         reports &+= 1
-        // A program that is at work again, or asks something, has got past the stop.
-        if case .working = next { trouble = nil }
+        // A program that is at work again, or asks something, has got past the stop. A new turn has no reason yet.
+        if case .working = next { trouble = nil; turnReason = nil }
         if case .waiting = next { trouble = nil }
         switch next {
         case .waiting(let call): signal(call)
         // A turn that the model's server refused ends as any other does. Whether it did is in the transcript.
-        case .done where before == .working: finished(self, false)
+        // A harness that tells only through its hooks may try again after an error, and a turn that then ends well
+        // takes the stop back.
+        case .done where before == .working || before == .failed && !speaks: finished(self, false)
         case .failed: finished(self, true)
         case .working: calmed(self)
         default: break

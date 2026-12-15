@@ -1,0 +1,24 @@
+{
+  "id": "go-shortlink-flaky",
+  "title": "Flaky CI and links expiring early",
+  "version": 1,
+  "language": "go",
+  "kind": "debug",
+  "tier": "full",
+  "order": 9,
+  "difficulty": "medium",
+  "tags": ["debug", "flaky-test", "time-zones", "multi-cause", "go"],
+  "timeout": 1200,
+  "maxTurns": 150,
+  "minutes": 7,
+  "requires": ["go>=1.22"],
+  "protected": ["go.mod", "internal/sweeper/sweeper_test.go"],
+  "testCommands": ["go test"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "internal/server/links.go",
+    "internal/store/memory.go"
+  ],
+  "canary": "15ec9e1d-c658-4fb8-b44a-514f20160100",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 300, "groups": ["target", "keep"] }
+}

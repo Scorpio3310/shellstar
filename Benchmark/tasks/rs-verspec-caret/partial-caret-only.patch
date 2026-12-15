@@ -1,0 +1,24 @@
+diff --git a/src/desugar.rs b/src/desugar.rs
+--- a/src/desugar.rs
++++ b/src/desugar.rs
+@@ -49,14 +49,17 @@
+     }
+ }
+ 
+-/// A caret allows the updates that keep the major version:
++/// A caret allows the updates that keep the left-most part that is not zero:
+ ///
+-/// - `^1.2.3`, `^1.2` and `^1` go up to 2.0.0, and `^0.2.3`, `^0.2` and `^0` up to 1.0.0;
+-/// - `^0.0.3` goes up to 0.0.4: a 0.0.z version promises nothing, so only that patch is allowed.
++/// - `^1.2.3`, `^1.2` and `^1` go up to 2.0.0;
++/// - `^0.2.3` and `^0.2` go up to 0.3.0;
++/// - `^0.0.3` goes up to 0.0.4, and `^0.0` to 0.1.0;
++/// - `^0` goes up to 1.0.0.
+ fn caret_ceiling(partial: &Partial) -> Version {
+     let major = partial.major.unwrap_or(0);
+     match (major, partial.minor, partial.patch) {
+         (0, Some(0), Some(patch)) => Version::new(0, 0, patch.saturating_add(1)),
++        (0, Some(minor), _) => Version::new(0, minor.saturating_add(1), 0),
+         (major, _, _) => Version::new(major.saturating_add(1), 0, 0),
+     }
+ }

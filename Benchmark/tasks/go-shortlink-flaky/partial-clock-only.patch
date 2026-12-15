@@ -1,0 +1,15 @@
+diff --git a/internal/server/links.go b/internal/server/links.go
+--- a/internal/server/links.go
++++ b/internal/server/links.go
+@@ -51,8 +51,9 @@
+ 	if len(req.Note) > maxNote {
+ 		return links.Link{}, badRequest("invalid_request", "note is longer than %d characters", maxNote)
+ 	}
+-	// To the second: created_at is shown to the second, and a link must read back as it was made.
+-	now := time.Now().Truncate(time.Second)
++	// The service's clock, to the second: created_at is shown to the second, and a link must read back as it was
++	// made. Its zone is the service's, so an expiry day is a day there, not on the host.
++	now := s.clock.Now().Truncate(time.Second)
+ 	expiry := links.Expiry{At: req.ExpiresAt, Date: req.Expires, TTL: req.TTL}
+ 	expires, err := expiry.Resolve(now, s.cfg.Links.DefaultTTL, s.cfg.Links.MaxTTL)
+ 	if err != nil {

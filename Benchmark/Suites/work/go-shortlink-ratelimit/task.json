@@ -10,7 +10,7 @@
   "tags": ["feature", "http", "rate-limiting", "config", "go"],
   "timeout": 1200,
   "maxTurns": 150,
-  "minutes": 10,
+  "minutes": 13,
   "requires": ["go>=1.22"],
   "protected": ["go.mod"],
   "testCommands": ["go test"],

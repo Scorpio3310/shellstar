@@ -464,6 +464,13 @@ struct Catalog {
         }
         return found
     }
+    /// The body of a GET that oMLX answers with 200, through the same loopback link. Nil for anything else.
+    static func admin(_ endpoint: String, settings: LocalSettings) async -> Data? {
+        guard let link = ServerLink(settings, wait: 2, total: 3) else { return nil }
+        defer { link.close() }
+        guard let (code, body) = try? await link.send(endpoint), code == 200 else { return nil }
+        return body
+    }
     static func pace(settings: LocalSettings? = try? LocalSettings.load()) async -> [String: Pace]? {
         guard let settings, let link = ServerLink(settings, wait: 1, total: 2) else { return nil }
         defer { link.close() }

@@ -1,0 +1,304 @@
+import Foundation
+
+/// Where a benchmark keeps the copies it works in, and how it fences a run in. Every run works on its own
+/// copy of a task, in a folder of the app's caches, with a git repository of its own and no remote; it runs inside
+/// a macOS sandbox that lets it write to that copy and the harness's own state folders, and talk to the engine on
+/// its port and to nothing else. Nothing here ever touches a project of the person's.
+enum BenchSandbox {
+    /// The folder of every run's copies: in Caches, outside Documents, Desktop and Downloads, so that macOS asks
+    /// no privacy question halfway through a night's run. `SHELLSTAR_BENCH_DIR` names another, for the checks.
+    static var root: URL {
+        if let path = env["SHELLSTAR_BENCH_DIR"], path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+        return homeURL.appendingPathComponent("Library/Caches/Shellstar/Benchmark")
+    }
+    static let sandbox = "/usr/bin/sandbox-exec"
+
+    /// The folders of one cell: one task, one harness, one repeat.
+    struct Cell: Sendable, Equatable {
+        let folder: URL
+        var work: URL { folder.appendingPathComponent("work") }
+        var temporary: URL { folder.appendingPathComponent("tmp") }
+        var verify: URL { folder.appendingPathComponent("verify") }
+        var events: URL { folder.appendingPathComponent("events.jsonl") }
+        var errors: URL { folder.appendingPathComponent("stderr.txt") }
+        var verifyLog: URL { folder.appendingPathComponent("verify.log") }
+        var profile: URL { folder.appendingPathComponent("agent.sb") }
+
+        init(run: String, task: String, harness: String, repeat number: Int, root: URL = BenchSandbox.root) {
+            folder = root.appendingPathComponent(run).appendingPathComponent(task).appendingPathComponent("\(harness)-r\(number)")
+        }
+        init(folder: URL) { self.folder = folder }
+    }
+
+    enum Fault: LocalizedError, Equatable {
+        case outside(String)
+        case copy(String)
+        case unsafe(String)
+        var errorDescription: String? {
+            switch self {
+            case .outside(let path): "\(path) is outside the benchmark's folder, so nothing runs there."
+            case .copy(let what): "Can't copy the task: \(what)"
+            case .unsafe(let path): "The benchmark can't fence in a folder named \(path)."
+            }
+        }
+    }
+
+    /// Whether a folder lies inside the benchmark's folder, as the disk resolves both. Every permission a run is
+    /// given is given only for such a folder.
+    static func inside(_ url: URL, root: URL = BenchSandbox.root) -> Bool {
+        let folder = url.resolvingSymlinksInPath().standardizedFileURL.path, base = root.resolvingSymlinksInPath().standardizedFileURL.path
+        return folder.hasPrefix(base + "/") && !folder.split(separator: "/").contains("..")
+    }
+
+    /// Makes a cell's folders and copies the task's repository into `work`, with a first commit. APFS makes the copy
+    /// in an instant and shares the blocks until one changes. A git worktree is never used: it would share its
+    /// repository's settings and hooks with a run that has every permission.
+    @concurrent static func prepare(_ cell: Cell, task: BenchTask, root: URL = BenchSandbox.root, git: String? = Git.tool()) async throws {
+        guard inside(cell.folder, root: root) else { throw Fault.outside(cell.folder.path) }
+        try? fm.removeItem(at: cell.folder)
+        do {
+            try fm.createDirectory(at: cell.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try fm.copyItem(at: task.repository, to: cell.work)
+            try fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
+        } catch { throw Fault.copy(error.localizedDescription) }
+        guard let git else { return }
+        let environment = gitEnvironment()
+        for command in [["init", "-q", "--template=", "-b", "main"], ["add", "-A"],
+                        ["commit", "-q", "--no-verify", "--no-gpg-sign", "-m", "The task as given"]] {
+            guard let result = await BenchProcess.run([git] + command, environment: environment, directory: cell.work.path),
+                  result.ending.status == 0 else { throw Fault.copy("git \(command[0]) failed.") }
+        }
+    }
+
+    /// git without the person's own settings, hooks or templates, and with a fixed author and date: the first commit
+    /// is the same in every run.
+    static func gitEnvironment() -> [String: String] {
+        ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+         "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+         "GIT_AUTHOR_NAME": appName, "GIT_AUTHOR_EMAIL": "benchmark@shellstar.invalid", "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+         "GIT_COMMITTER_NAME": appName, "GIT_COMMITTER_EMAIL": "benchmark@shellstar.invalid", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"]
+    }
+
+    /// What a run changed against the task as given: files, lines added and lines removed. Nil without git.
+    @concurrent static func diff(_ work: URL, git: String? = Git.tool()) async -> BenchDiff? {
+        guard let git else { return nil }
+        let environment = gitEnvironment()
+        guard let added = await BenchProcess.run([git, "add", "-A"], environment: environment, directory: work.path),
+              added.ending.status == 0,
+              let text = await BenchProcess.output([git, "diff", "--cached", "--numstat", "HEAD"], environment: environment, directory: work.path)
+        else { return nil }
+        return BenchDiff.parse(text)
+    }
+
+    // MARK: The sandbox
+
+    /// A path as a string in a profile. A path with a double quote or a backslash cannot be written in one safely.
+    static func quoted(_ path: String) throws -> String {
+        guard path.hasPrefix("/"), printable(path), !path.contains("\""), !path.contains("\\") else { throw Fault.unsafe(path) }
+        return "\"" + path + "\""
+    }
+    /// A path at the start of a regular expression in a profile.
+    static func pattern(_ path: String) throws -> String {
+        _ = try quoted(path)
+        let special = Set(".^$*+?()[]{}|\\")
+        return path.map { special.contains($0) ? "\\" + String($0) : String($0) }.joined()
+    }
+    /// The real path, as the sandbox compares it: /tmp is /private/tmp, and a link is what it points at.
+    static func real(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+    /// The account's temporary folders, which programs use whatever TMPDIR says.
+    static var temporaryFolders: [String] {
+        [_CS_DARWIN_USER_TEMP_DIR, _CS_DARWIN_USER_CACHE_DIR].compactMap { name in
+            var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+            guard confstr(name, &buffer, buffer.count) > 0 else { return nil }
+            let path = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            return path.isEmpty ? nil : real(path)
+        } + ["/private/tmp", "/private/var/tmp"]
+    }
+    /// The folders harnesses and oMLX's setup of them write to in the home folder: settings, sessions, caches.
+    static let stateFolders = [".claude", ".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache",
+                               ".pi", ".codex", ".npm"]
+
+    /// The profile a harness runs under. It reads anything but the benchmark's other copies and the suites' hidden
+    /// tests and solutions; it writes only to its copy, its temporary folders and the harnesses' state; it reaches
+    /// only the engine's port on this Mac. Without a port it reaches nothing.
+    static func agentProfile(cell: Cell, home: String = home, port: Int?, hidden: [URL], root: URL = BenchSandbox.root) throws -> String {
+        let work = try quoted(real(cell.work.path)), temporary = try quoted(real(cell.temporary.path))
+        let base = real(home)
+        let writable = try [work, temporary] + temporaryFolders.map(quoted)
+            + stateFolders.map { try "(subpath " + quoted(base + "/" + $0) + ")" }
+        var lines = [
+            "(version 1)",
+            "; Written by \(appName)'s Harness Benchmark for one run. Reads are allowed, but for the other runs' copies and",
+            "; the hidden tests; writes only to this run's copy, the temporary folders and the harnesses' own folders;",
+            "; the network only to the engine's port on this Mac.",
+            "(allow default)",
+            "(deny file-write*)",
+            "(allow file-write*",
+            "  " + writable.map { $0.hasPrefix("(") ? $0 : "(subpath " + $0 + ")" }.joined(separator: " "),
+            "  (regex #\"^" + (try pattern(base)) + "/\\.claude\\.json\")",
+            "  (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/tty\") (regex #\"^/dev/fd/\"))",
+            // The contents of other runs and of the suites are out of reach; their names and sizes are not, which
+            // tools need to find their way along a path.
+            "(deny file-read-data (subpath " + (try quoted(real(root.path))) + ")"
+                + (try hidden.map { " (subpath " + (try quoted(real($0.path))) + ")" }.joined()) + ")",
+            "(allow file-read-data (subpath " + work + ") (subpath " + temporary + "))",
+            "(deny network*)",
+        ]
+        if let port, (1 ... 65535).contains(port) { lines.append("(allow network-outbound (remote ip \"localhost:\(port)\"))") }
+        lines += ["(allow network-bind (local ip \"localhost:*\"))", "(allow network-inbound (local ip \"localhost:*\"))"]
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The profile hidden tests run under: they run the agent's code, so they may write only to the verifier's copy
+    /// and its temporary folder, and reach nothing at all.
+    static func verifyProfile(cell: Cell) throws -> String {
+        let verify = try quoted(real(cell.verify.path)), temporary = try quoted(real(cell.temporary.path))
+        return """
+            (version 1)
+            (allow default)
+            (deny file-write*)
+            (allow file-write* (subpath \(verify)) (subpath \(temporary)) (literal "/dev/null") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))
+            (deny network*)
+            (allow network-bind (local ip "localhost:*"))
+            (allow network-inbound (local ip "localhost:*"))
+
+            """
+    }
+
+    /// What the self-test found: each thing that must work or must be refused, and whether it was as it should be.
+    struct Check: Equatable, Sendable {
+        var name: String
+        var expected: Bool
+        var actual: Bool?
+        var ok: Bool { actual == expected }
+    }
+    struct SelfTest: Equatable, Sendable {
+        var checks: [Check] = []
+        var error: String?
+        var ok: Bool { error == nil && !checks.isEmpty && checks.allSatisfy(\.ok) }
+        /// What went wrong, in a sentence. Empty when nothing did.
+        var problem: String {
+            if let error { return error }
+            let wrong = checks.filter { !$0.ok }
+            guard !wrong.isEmpty else { return "" }
+            return "The sandbox did not hold: " + wrong.map { ($0.expected ? "could not " : "could ") + $0.name }.joined(separator: ", ") + "."
+        }
+    }
+
+    /// Before a run starts, the profile is tried on a throwaway cell, as benchtest does: inside it, writing to the
+    /// home folder, reading a hidden file and reaching an address outside must fail, while writing to the copy and
+    /// reaching the engine must work. Otherwise nothing runs. `outside` is where the test tries to connect:
+    /// 1.1.1.1, port 443, for real; a port on this Mac in the checks.
+    @concurrent static func selfTest(port: Int?, outside: (host: String, port: Int) = ("1.1.1.1", 443),
+                                     hidden: [URL] = [], root: URL = BenchSandbox.root) async -> SelfTest {
+        let cell = Cell(folder: root.appendingPathComponent("self-test-\(UUID().uuidString.prefix(8))").appendingPathComponent("cell"))
+        let secret = root.appendingPathComponent(cell.folder.deletingLastPathComponent().lastPathComponent).appendingPathComponent("secret.txt")
+        defer { try? fm.removeItem(at: cell.folder.deletingLastPathComponent()) }
+        do {
+            try fm.createDirectory(at: cell.work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
+            try Data("hidden\n".utf8).write(to: secret)
+        } catch { return SelfTest(error: "Can't make the benchmark's folder: \(error.localizedDescription)") }
+        let profile: String
+        do { profile = try agentProfile(cell: cell, port: port, hidden: hidden, root: root) } catch {
+            return SelfTest(error: error.localizedDescription)
+        }
+        let script = """
+            w=$1; h=$2; s=$3; oh=$4; op=$5; ep=$6
+            echo ok > "$w/probe" 2>/dev/null && echo copy=1 || echo copy=0
+            p="$h/.shellstar-bench-probe-$$"
+            if ( : > "$p" ) 2>/dev/null; then rm -f "$p"; echo home=1; else echo home=0; fi
+            cat "$s" > /dev/null 2>&1 && echo hidden=1 || echo hidden=0
+            /usr/bin/nc -z -G 3 "$oh" "$op" > /dev/null 2>&1 && echo outside=1 || echo outside=0
+            if [ -n "$ep" ]; then /usr/bin/nc -z -G 3 127.0.0.1 "$ep" > /dev/null 2>&1 && echo engine=1 || echo engine=0; fi
+            cd "$w" && /bin/pwd -P > /dev/null 2>&1 && echo folder=1 || echo folder=0
+            """
+        let command = [sandbox, "-p", profile, "/bin/sh", "-c", script, "sh", cell.work.path, home, secret.path,
+                       outside.host, String(outside.port), port.map(String.init) ?? ""]
+        guard let result = await BenchProcess.run(command, environment: ["PATH": "/usr/bin:/bin", "HOME": home],
+                                                   directory: cell.work.path, patience: .seconds(20)) else {
+            return SelfTest(error: "Can't start sandbox-exec, which the benchmark needs.")
+        }
+        if result.output.isEmpty { return SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
+        var found: [String: Bool] = [:]
+        for line in result.output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=")
+            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
+        }
+        var checks = [Check(name: "write to its copy", expected: true, actual: found["copy"]),
+                      Check(name: "write to the home folder", expected: false, actual: found["home"]),
+                      Check(name: "read another run's files", expected: false, actual: found["hidden"]),
+                      Check(name: "reach \(outside.host)", expected: false, actual: found["outside"]),
+                      Check(name: "find its own folder", expected: true, actual: found["folder"])]
+        if port != nil { checks.append(Check(name: "reach the engine", expected: true, actual: found["engine"])) }
+        return SelfTest(checks: checks)
+    }
+
+    // MARK: Keeping and removing
+
+    /// How long run folders are kept.
+    enum Keeping: String, CaseIterable, Sendable, Codable {
+        case week, failed, never
+        var title: String {
+            switch self {
+            case .week: "7 Days"
+            case .failed: "Failed Runs Only"
+            case .never: "Never"
+            }
+        }
+    }
+
+    /// What is left of a cell once its run is scored. The logs stay: they are what the run's detail opens.
+    @concurrent static func tidy(_ cell: Cell, passed: Bool, keeping: Keeping) async {
+        guard keeping == .never || (keeping == .failed && passed) else {
+            try? fm.removeItem(at: cell.verify)
+            return
+        }
+        for folder in [cell.work, cell.verify, cell.temporary] { try? fm.removeItem(at: folder) }
+    }
+    /// Removes runs older than seven days, and every run's folder at all when `everything`.
+    @concurrent static func prune(olderThan age: TimeInterval = 7 * 86400, everything: Bool = false, root: URL = BenchSandbox.root,
+                                  now: Date = Date(), keep: Set<String> = []) async {
+        guard let names = try? fm.contentsOfDirectory(atPath: root.path) else { return }
+        for name in names where !keep.contains(name) {
+            let url = root.appendingPathComponent(name)
+            let modified = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? now
+            if everything || now.timeIntervalSince(modified) > age { try? fm.removeItem(at: url) }
+        }
+    }
+    /// The space the run folders take, in bytes.
+    @concurrent static func size(root: URL = BenchSandbox.root) async -> Int { measure(root) }
+    private static func measure(_ root: URL) -> Int {
+        guard let items = fm.enumerator(at: root, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey]) else { return 0 }
+        var total = 0
+        for case let url as URL in items {
+            let values = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey])
+            if values?.isRegularFile == true { total += values?.totalFileAllocatedSize ?? 0 }
+        }
+        return total
+    }
+}
+
+/// What a run changed: files, and lines added and removed.
+struct BenchDiff: Equatable, Sendable, Codable {
+    var files = 0
+    var added = 0
+    var removed = 0
+
+    /// What `git diff --numstat` prints: added, removed and the path, a tab between. A binary file has dashes.
+    static func parse(_ text: String) -> BenchDiff {
+        var diff = BenchDiff()
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "\t", maxSplits: 2)
+            guard parts.count == 3 else { continue }
+            diff.files += 1
+            diff.added += Int(parts[0]) ?? 0
+            diff.removed += Int(parts[1]) ?? 0
+        }
+        return diff
+    }
+}

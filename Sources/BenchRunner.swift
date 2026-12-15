@@ -1,0 +1,558 @@
+import Foundation
+import Synchronization
+
+/// What the benchmark knows of a harness beyond what chats know: how it is run headless, with its own JSON events
+/// and every permission, and what it needs at a small context. The words were tried in the macOS 26 VM on
+/// Claude Code 2.1.346, OpenCode 1.19.6 and Pi 1.10.0 (Tests/BenchFixtures has their streams).
+struct BenchHarness: Identifiable, Equatable, Sendable {
+    let id: String
+    /// Whether it takes a limit of turns. The others are bounded by time alone.
+    var takesTurns = false
+
+    var name: String { Harness.named(id).name }
+
+    /// The words after `--`: the instruction as one argument, never pasted into a shell's string.
+    /// `model` is the model as the harness names it in its own words, such as `omlx/M`.
+    func arguments(prompt: String, model: String, turns: Int) -> [String] {
+        switch id {
+        case "claude":
+            // The person's MCP servers are left out: they would not reach their network anyway, and they would make
+            // one Mac's results unlike another's.
+            ["-p", prompt, "--output-format", "stream-json", "--verbose", "--max-turns", String(turns),
+             "--no-session-persistence", "--strict-mcp-config", "--dangerously-skip-permissions"]
+        case "opencode":
+            // Without --auto a question about a permission is answered no.
+            ["run", "--format", "json", "--auto", "-m", model, prompt]
+        case "pi":
+            ["--mode", "json", "--no-session", "--offline", "--no-extensions", prompt]
+        case "codex":
+            // Codex's own sandbox cannot run inside the benchmark's, which fences it in instead.
+            ["exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", prompt]
+        default: []
+        }
+    }
+
+    /// What it is given in its environment beyond what oMLX sets. `window` is the model's context window.
+    func environment(window: Int?) -> [String: String] {
+        switch id {
+        case "claude":
+            // At a small context Claude Code's default room for a reply does not fit beside its own prompt, and it
+            // refuses with "Prompt is too long" (engines-vm.md). A quarter of the window, at most its own default.
+            ["CLAUDE_CODE_MAX_OUTPUT_TOKENS": String(min((window ?? 128 * 1024) / 4, 32000))]
+        case "opencode":
+            // No fetch of models.dev and no update check: neither would get through, and both would cost time.
+            ["OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"]
+        default: [:]
+        }
+    }
+
+    /// The harnesses the benchmark runs: the three that run headless through `omlx-cli launch` as they are.
+    static let supported: [BenchHarness] = [
+        BenchHarness(id: "claude", takesTurns: true),
+        BenchHarness(id: "opencode"),
+        BenchHarness(id: "pi"),
+    ]
+    static func named(_ id: String) -> BenchHarness? { supported.first { $0.id == id } }
+    /// Why a harness that chats can use is not in the benchmark, in a few words.
+    static func reason(_ id: String) -> String {
+        switch id {
+        case "hermes": "Can't run headless through oMLX yet"
+        case "openclaw": "Can't run headless through oMLX yet"
+        default: "Not in the benchmark yet"
+        }
+    }
+}
+
+/// How a run ended, from the hidden tests and the harness's own stream.
+enum BenchOutcome: String, Equatable, Sendable, Codable, CaseIterable {
+    case passed, failed, timeout, crashed, memory, infra
+
+    var title: String {
+        switch self {
+        case .passed: "Passed"
+        case .failed: "Failed"
+        case .timeout: "Timed Out"
+        case .crashed: "Crashed"
+        case .memory: "Out of Memory"
+        case .infra: "Setup Problem"
+        }
+    }
+    /// Setup problems say nothing about the harness: they are left out of every rate, and run once more.
+    var counts: Bool { self != .infra }
+}
+
+/// The hidden tests' word on a run.
+struct BenchVerdict: Equatable, Sendable, Codable {
+    var passed = false
+    /// Tests that passed, of all.
+    var tests: Int?
+    var total: Int?
+    var editedTests = false
+    var seconds = 0.0
+    var timedOut = false
+    var problem: String?
+    var score: Double? {
+        guard let tests, let total, total > 0 else { return nil }
+        return Double(tests) / Double(total)
+    }
+
+    /// The last `SCORE: a/b` line a test script printed.
+    static func score(_ text: String) -> (Int, Int)? {
+        for line in text.split(whereSeparator: \.isNewline).reversed() {
+            let words = line.trimmingCharacters(in: .whitespaces)
+            guard words.hasPrefix("SCORE: ") else { continue }
+            let parts = words.dropFirst(7).split(separator: "/")
+            if parts.count == 2, let a = Int(parts[0]), let b = Int(parts[1]), a >= 0, b >= a { return (a, b) }
+        }
+        return nil
+    }
+}
+
+/// Memory while a run worked: peaks, and the worst pressure macOS reported.
+struct BenchMemory: Equatable, Sendable, Codable {
+    /// What the engine's models took, at most. Nil when the engine does not say.
+    var modelPeak: Int?
+    /// The harness and everything it started, together.
+    var harnessPeak: Int?
+    /// The Mac's memory in use.
+    var macPeak: Int?
+    var pressure = "normal"
+    /// How much the swap grew, in bytes.
+    var swapGrowth: Int?
+}
+
+/// Where a run's files are, for its detail: Reveal Folder and Open Event Log.
+struct BenchFiles: Equatable, Sendable, Codable {
+    var folder: String
+    var events: String
+    var errors: String
+    var verify: String
+}
+
+/// One run: one task, one harness, one repeat. Figures a harness or the engine does not give are nil, never 0.
+struct BenchRun: Equatable, Sendable, Codable, Identifiable {
+    var task: String
+    var harness: String
+    var `repeat`: Int
+    /// Its place in the run's order, from 1.
+    var order: Int
+    var outcome: BenchOutcome
+    var verdict: BenchVerdict
+    /// Seconds from start to end, and to the first reply.
+    var wall: Double
+    var firstReply: Double?
+    /// The engine's own count: the authority on tokens and model time.
+    var server: BenchUsage?
+    /// What the harness said, the cross-check.
+    var reported: BenchTokens
+    var firstPrompt: Int?
+    var largestPrompt: Int?
+    var tools: BenchTools
+    var retries: Int
+    var compactions: Int
+    var turns: Int?
+    var stop: String?
+    var error: String?
+    var exit: Int32
+    /// Which limit ended it, if one did: "time" or "turns".
+    var limit: String?
+    var memory: BenchMemory
+    var thermal: String
+    /// Whether the engine served requests during the run that the harness did not make.
+    var contended: Bool
+    var diff: BenchDiff?
+    var files: BenchFiles
+    var steps: [BenchStep]
+    var nonce: String
+    var started: Date
+
+    var id: String { "\(task)/\(harness)/\(self.repeat)" }
+    var score: Double? { verdict.score }
+    /// Seconds in the model, reading and writing, from the engine's count.
+    var modelSeconds: Double? { server.map { $0.prefill + $0.generation } }
+}
+
+/// The figures of a run that is under way, for the window's live view.
+struct BenchLive: Equatable, Sendable {
+    var elapsed = 0.0
+    var steps: [BenchStep] = []
+    var calls: Int?
+    var harnessMemory: Int?
+}
+
+/// Reads what a harness prints while it runs: drops the events that only repeat, writes the rest to the run's log,
+/// and hands every line to the harness's parser, stamped with when it came.
+final class BenchStream: Sendable {
+    private let state: Mutex<(parser: BenchParser, partial: Data)>
+    private let ended = Mutex(false)
+    private let stopping = Mutex(false)
+    private let descriptor: Int32
+    private let log: FileHandle?
+    private let began: ContinuousClock.Instant
+
+    init(harness: String, reading descriptor: Int32, log: URL) {
+        state = Mutex((BenchParser(harness: harness), Data()))
+        self.descriptor = descriptor
+        fm.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        self.log = FileHandle(forWritingAtPath: log.path)
+        began = ContinuousClock.now
+        let flags = fcntl(descriptor, F_GETFL)
+        _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
+        Thread.detachNewThread { [self] in loop() }
+    }
+
+    var trace: BenchTrace { state.withLock { $0.parser.trace } }
+
+    private func loop() {
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        var poller = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+        while true {
+            let ready = poll(&poller, 1, 200)
+            if ready < 0 && errno != EINTR { break }
+            if ready == 0 {
+                if stopping.withLock({ $0 }) { break }
+                continue
+            }
+            let count = read(descriptor, &buffer, buffer.count)
+            if count == 0 { break }
+            if count < 0 {
+                if errno == EAGAIN || errno == EINTR { continue }
+                break
+            }
+            take(Data(buffer[0 ..< count]))
+        }
+        take(nil)
+        close(descriptor)
+        try? log?.close()
+        ended.withLock { $0 = true }
+    }
+
+    private func take(_ chunk: Data?) {
+        let seconds = Double((ContinuousClock.now - began).components.seconds) + Double((ContinuousClock.now - began).components.attoseconds) / 1e18
+        var kept = Data()
+        state.withLock { state in
+            if let chunk { state.partial.append(chunk) } else if !state.partial.isEmpty { state.partial.append(10) }
+            while let end = state.partial.firstIndex(of: 10) {
+                let line = state.partial[state.partial.startIndex ..< end]
+                state.partial.removeSubrange(state.partial.startIndex ... end)
+                let text = String(decoding: line, as: UTF8.self)[...]
+                if BenchParser.repeats(text) { continue }
+                kept.append(line)
+                kept.append(10)
+                state.parser.feed(text, at: seconds)
+            }
+            // A line that never ends is not held for ever: past a few megabytes it is let go.
+            if state.partial.count > 8 << 20 { state.partial.removeAll() }
+        }
+        if !kept.isEmpty { try? log?.write(contentsOf: kept) }
+    }
+
+    /// Waits for the end of the output: the harness and everything that held it open have gone. After `patience`
+    /// it stops reading, whatever is left.
+    @concurrent func finish(patience: Duration = .seconds(3)) async -> BenchTrace {
+        let clock = ContinuousClock(), began = clock.now
+        while !ended.withLock({ $0 }) {
+            if clock.now - began >= patience { stopping.withLock { $0 = true } }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return state.withLock { $0.parser.finished() }
+    }
+}
+
+/// The highest figures seen while a run works.
+final class BenchPeaks: Sendable {
+    private let values = Mutex(BenchMemory())
+    private let swapStart: UInt64?
+    init() { swapStart = BenchProcess.swap() }
+
+    func sample(harness: UInt64?, mac: UInt64?, pressure: MemoryPressure) {
+        values.withLock { memory in
+            if let harness { memory.harnessPeak = max(memory.harnessPeak ?? 0, Int(clamping: harness)) }
+            if let mac { memory.macPeak = max(memory.macPeak ?? 0, Int(clamping: mac)) }
+            let order: [String] = ["normal", "warning", "critical"]
+            let now = pressure == .critical ? "critical" : pressure == .warning ? "warning" : "normal"
+            if (order.firstIndex(of: now) ?? 0) > (order.firstIndex(of: memory.pressure) ?? 0) { memory.pressure = now }
+        }
+    }
+    func model(_ bytes: Int?) {
+        guard let bytes else { return }
+        values.withLock { $0.modelPeak = max($0.modelPeak ?? 0, bytes) }
+    }
+    var memory: BenchMemory {
+        var result = values.withLock { $0 }
+        if let start = swapStart, let now = BenchProcess.swap() { result.swapGrowth = now > start ? Int(now - start) : 0 }
+        return result
+    }
+    var harness: Int? { values.withLock { $0.harnessPeak } }
+}
+
+/// Runs one cell: copies the task, starts the harness in the sandbox through the engine, watches it, ends it at its
+/// time, scores the work with the hidden tests, and puts it all into one `BenchRun`.
+struct BenchRunner: Sendable {
+    var engine: BenchEngine
+    var shell = ChatShell.account
+    var environment = env
+    var root = BenchSandbox.root
+    /// The folders whose contents a run must not read: the suites, with their hidden tests and solutions.
+    var hidden: [URL] = BenchSuite.shipped.map { [$0] } ?? []
+    var git: String? = Git.tool()
+    var keeping = BenchSandbox.Keeping.week
+    /// How long the engine's count must hold still after a run before it is read.
+    var settle = BenchLedger.still
+
+    /// One cell to run.
+    struct Cell: Sendable, Equatable {
+        var run: String
+        var task: BenchTask
+        var harness: BenchHarness
+        var model: String
+        /// The model's context window, for the harness's needs at a small one.
+        var window: Int?
+        var `repeat` = 1
+        var order = 1
+        /// The time limit's multiplier.
+        var patience = 1.0
+        var nonce = BenchTask.nonce()
+    }
+
+    /// The environment a run starts with: the app's, without another terminal's identity or the app's own words to
+    /// its chats, with temporary files in the run's folder and what the harness needs beside.
+    func environment(for cell: Cell, folders: BenchSandbox.Cell) -> [String: String] {
+        var values = environment.filter { key, _ in
+            !ChatEnvironment.foreign.contains(key) && !ChatEnvironment.foreignPrefixes.contains(where: key.hasPrefix)
+        }
+        values["TERM"] = "dumb"
+        values["NO_COLOR"] = "1"
+        values["TMPDIR"] = folders.temporary.path + "/"
+        if (values["LANG"] ?? "").isEmpty && (values["LC_ALL"] ?? "").isEmpty { values["LANG"] = "en_US.UTF-8" }
+        values.merge(cell.harness.environment(window: cell.window)) { $1 }
+        return values
+    }
+
+    /// The whole command: the account's login shell, which finds the harness as a chat's does, then the sandbox,
+    /// then the engine's launcher with the harness's own words. Nil when the engine cannot start this harness.
+    func command(for cell: Cell, folders: BenchSandbox.Cell, prompt: String) -> [String]? {
+        guard let launch = engine.launch(cell.harness.id, cell.model) else { return nil }
+        let words = cell.harness.arguments(prompt: prompt, model: engine.reference(cell.harness.id, cell.model), turns: cell.task.maxTurns)
+        return [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + launch + words)
+    }
+
+    @concurrent func run(_ cell: Cell, stop: @escaping @Sendable () -> Bool = { false },
+                         live: @escaping @Sendable (BenchLive) -> Void = { _ in }) async -> BenchRun {
+        let folders = BenchSandbox.Cell(run: cell.run, task: cell.task.id, harness: cell.harness.id, repeat: cell.repeat, root: root)
+        let started = Date()
+        var record = BenchRun(task: cell.task.id, harness: cell.harness.id, repeat: cell.repeat, order: cell.order, outcome: .infra,
+                              verdict: BenchVerdict(), wall: 0, reported: BenchTokens(), tools: BenchTools(), retries: 0, compactions: 0,
+                              exit: -1, memory: BenchMemory(), thermal: BenchRunner.thermal(), contended: false,
+                              files: BenchFiles(folder: folders.folder.path, events: folders.events.path, errors: folders.errors.path,
+                                                verify: folders.verifyLog.path),
+                              steps: [], nonce: cell.nonce, started: started)
+        func failing(_ problem: String) -> BenchRun {
+            record.error = problem
+            return record
+        }
+        let prompt: String
+        do {
+            prompt = BenchTask.prompt(try cell.task.instruction(), nonce: cell.nonce)
+            try await BenchSandbox.prepare(folders, task: cell.task, root: root, git: git)
+            try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden, root: root)
+                .write(to: folders.profile, atomically: true, encoding: .utf8)
+        } catch { return failing(error.localizedDescription) }
+        guard let command = command(for: cell, folders: folders, prompt: prompt) else {
+            return failing("\(engine.name) can't start \(cell.harness.name).")
+        }
+
+        // The engine's count before, from the start of this hour, so that a run that crosses into the next is whole.
+        let before = engine.usage(started)
+        var ends: [Int32] = [0, 0]
+        guard pipe(&ends) == 0 else { return failing("Can't make a pipe.") }
+        _ = fcntl(ends[0], F_SETFD, FD_CLOEXEC)
+        let errors = open(folders.errors.path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0o600)
+        let process: BenchProcess.Started
+        do {
+            process = try BenchProcess.spawn(command, environment: environment(for: cell, folders: folders),
+                                             directory: folders.work.path, output: ends[1], errors: errors)
+        } catch {
+            close(ends[0]); close(ends[1]); close(errors)
+            return failing(error.localizedDescription)
+        }
+        close(ends[1])
+        close(errors)
+        let stream = BenchStream(harness: cell.harness.id, reading: ends[0], log: folders.events)
+        let peaks = BenchPeaks()
+        let clock = ContinuousClock(), began = clock.now
+        // The model's memory is asked of the engine over HTTP, every two seconds, beside the run.
+        let engine = engine
+        let watch = Task {
+            while !Task.isCancelled {
+                peaks.model(await engine.memory())
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        let limit = Duration.seconds(Double(cell.task.timeout) * max(cell.patience, 0.001))
+        let ending = await BenchProcess.wait(process, limit: limit, stop: stop) {
+            peaks.sample(harness: BenchProcess.footprint(of: process), mac: LoadReader.used(), pressure: LoadReader.pressure())
+            let trace = stream.trace
+            let seconds = clock.now - began
+            live(BenchLive(elapsed: Double(seconds.components.seconds), steps: Array(trace.steps.suffix(12)),
+                           calls: trace.reported.calls, harnessMemory: peaks.harness))
+        }
+        let wall = clock.now - began
+        watch.cancel()
+        let trace = await stream.finish()
+        record.wall = Double(wall.components.seconds) + Double(wall.components.attoseconds) / 1e18
+        record.exit = ending.status
+        record.memory = peaks.memory
+        record.thermal = BenchRunner.thermal()
+        if ending.stopped {
+            record.error = "Stopped."
+            return record
+        }
+
+        // The engine writes its count every few seconds: it is read again once it holds still.
+        let usage = self.engine.usage
+        if let before, let after = await BenchLedger.settled({ usage(started) }, still: settle) { record.server = after - before }
+
+        let verdict = await BenchVerifier.verify(cell.task, cell: folders, shell: shell,
+                                                 environment: environment(for: cell, folders: folders))
+        record.verdict = verdict
+        record.diff = await BenchSandbox.diff(folders.work, git: git)
+        record.reported = trace.reported
+        record.firstReply = trace.firstReply
+        record.firstPrompt = trace.firstPrompt
+        record.largestPrompt = trace.largestPrompt
+        record.tools = trace.tools
+        record.retries = trace.retries
+        record.compactions = trace.compactions
+        record.turns = trace.turns
+        record.stop = trace.stop
+        record.steps = trace.steps
+        record.limit = ending.timedOut ? "time" : (trace.stop == "error_max_turns" ? "turns" : nil)
+        let complaint = (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? ""
+        let (outcome, problem) = BenchRunner.outcome(trace: trace, ending: ending, verdict: verdict, errors: complaint)
+        record.outcome = outcome
+        record.error = problem
+        if let server = record.server, let calls = trace.reported.calls {
+            record.contended = BenchRunner.contended(served: server.requests, made: calls)
+        }
+        await BenchSandbox.tidy(folders, passed: outcome == .passed, keeping: keeping)
+        return record
+    }
+
+    /// The outcome, and what went wrong in a line. Setup problems come first: they are not the harness's.
+    static func outcome(trace: BenchTrace, ending: BenchProcess.Ending, verdict: BenchVerdict, errors: String) -> (BenchOutcome, String?) {
+        let said = trace.error
+        let words = (trace.notes + errors.split(whereSeparator: \.isNewline).map(String.init)).filter { !$0.isEmpty }
+        let complaint = words.joined(separator: "\n").lowercased()
+        // oMLX's launcher says so when the server is not there, before any harness starts.
+        let offline = trace.events == 0 && (complaint.contains("server is not running") || complaint.contains("connection refused"))
+        if ending.status == 127 || complaint.contains("sandbox-exec:") || complaint.contains("command not found") || offline {
+            let why = words.last { !$0.hasPrefix("Launching ") } ?? "The harness did not start."
+            return (.infra, BenchParser.line(why, 200))
+        }
+        // Nothing reached the model: the engine was not there, or had no such model. That says nothing of the harness.
+        if let said, (trace.reported.calls ?? 0) == 0 {
+            let lost = ["connection_failed", "econnrefused", "unable to connect", "connection refused", "fetch failed", "not found"]
+            if [404, 401, 403].contains(trace.errorStatus ?? 0) || lost.contains(where: said.lowercased().contains) {
+                return (.infra, "The engine did not answer: " + said)
+            }
+        }
+        if trace.memory { return (.memory, said) }
+        if verdict.passed { return (.passed, nil) }
+        if ending.timedOut { return (.timeout, "Ran out of time.") }
+        if trace.failed || !trace.finished || ending.status != 0 {
+            return (.crashed, said ?? (trace.finished ? "Exited with status \(ending.status)." : "Ended without a result."))
+        }
+        return (.failed, verdict.problem)
+    }
+
+    /// Whether the engine served clearly more requests than the harness made: another client used it meanwhile.
+    /// Harnesses make a few of their own that their streams leave out, such as OpenCode's title.
+    static func contended(served: Int, made: Int) -> Bool { served > made + max(3, made / 2) }
+
+    static func thermal(_ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) -> String {
+        switch state {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
+        }
+    }
+}
+
+/// Scores a run's work with the task's hidden tests, in a copy of its own, after the harness has gone.
+enum BenchVerifier {
+    /// Copies the work, puts back the files the task protects, lays the hidden tests over it as `hidden_tests/`, and
+    /// runs the task's test command in a stricter sandbox: no network, writes only to the copy.
+    @concurrent static func verify(_ task: BenchTask, cell: BenchSandbox.Cell, shell: ChatShell = .account,
+                                   environment: [String: String] = env, sandboxed: Bool = true) async -> BenchVerdict {
+        var verdict = BenchVerdict()
+        let clock = ContinuousClock(), began = clock.now
+        defer {
+            let spent = clock.now - began
+            verdict.seconds = Double(spent.components.seconds) + Double(spent.components.attoseconds) / 1e18
+        }
+        do {
+            try? fm.removeItem(at: cell.verify)
+            try fm.copyItem(at: cell.work, to: cell.verify)
+            try? fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
+            for path in task.protected {
+                let original = task.repository.appendingPathComponent(path), copy = cell.verify.appendingPathComponent(path)
+                if !same(original, cell.work.appendingPathComponent(path)) { verdict.editedTests = true }
+                try? fm.removeItem(at: copy)
+                if fm.fileExists(atPath: original.path) {
+                    try fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.copyItem(at: original, to: copy)
+                }
+            }
+            let tests = cell.verify.appendingPathComponent("hidden_tests")
+            try? fm.removeItem(at: tests)
+            try fm.copyItem(at: task.hidden, to: tests)
+        } catch {
+            verdict.problem = "Can't prepare the tests: \(error.localizedDescription)"
+            return verdict
+        }
+        var command = task.verify.command
+        if sandboxed {
+            guard let profile = try? BenchSandbox.verifyProfile(cell: cell) else {
+                verdict.problem = "Can't fence in the tests."
+                return verdict
+            }
+            command = [BenchSandbox.sandbox, "-p", profile] + command
+        }
+        var values = environment
+        values["TMPDIR"] = cell.temporary.path + "/"
+        guard let result = await BenchProcess.run([shell.path] + shell.arguments(command), environment: values,
+                                                  directory: cell.verify.path, patience: .seconds(task.verify.timeout)) else {
+            verdict.problem = "Can't run the tests."
+            return verdict
+        }
+        try? (result.output + (result.errors.isEmpty ? "" : "\n--- stderr ---\n" + result.errors))
+            .write(to: cell.verifyLog, atomically: true, encoding: .utf8)
+        verdict.timedOut = result.ending.timedOut
+        if let (passed, total) = BenchVerdict.score(result.output) {
+            verdict.tests = passed
+            verdict.total = total
+        }
+        verdict.passed = result.ending.status == 0 && !result.ending.timedOut && verdict.total.map { $0 > 0 && verdict.tests == $0 } == true
+        if !verdict.passed {
+            verdict.problem = verdict.timedOut ? "The tests ran out of time."
+                : verdict.total == nil ? "The tests said no score." : "\(verdict.tests ?? 0) of \(verdict.total ?? 0) tests passed."
+        }
+        return verdict
+    }
+
+    /// Whether two files or folders hold the same, file by file.
+    static func same(_ a: URL, _ b: URL) -> Bool {
+        var folderA: ObjCBool = false, folderB: ObjCBool = false
+        let hasA = fm.fileExists(atPath: a.path, isDirectory: &folderA), hasB = fm.fileExists(atPath: b.path, isDirectory: &folderB)
+        guard hasA == hasB else { return false }
+        guard hasA else { return true }
+        guard folderA.boolValue == folderB.boolValue else { return false }
+        if !folderA.boolValue { return fm.contentsEqual(atPath: a.path, andPath: b.path) }
+        let names = Set((try? fm.contentsOfDirectory(atPath: a.path)) ?? []).union((try? fm.contentsOfDirectory(atPath: b.path)) ?? [])
+            .filter { $0 != "__pycache__" && $0 != ".DS_Store" }
+        return names.allSatisfy { same(a.appendingPathComponent($0), b.appendingPathComponent($0)) }
+    }
+}

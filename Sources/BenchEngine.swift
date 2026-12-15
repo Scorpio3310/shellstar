@@ -158,10 +158,11 @@ struct BenchEngine: Sendable {
                 return [cli, "launch", tool, "--model", model] + tiers + ["--"]
             },
             reference: { _, model in "omlx/" + model },
-            catalog: { await Catalog.fetch($0) },
-            load: { await Catalog.change(.load, $0) },
-            unload: { await Catalog.change(.unload, $0) },
-            busy: { await Catalog.activity() },
+            // The app's own requests, outside the runs, go to oMLX itself, by the same settings as the rest.
+            catalog: { await Catalog.fetch($0, settings: settings()) },
+            load: { await Catalog.change(.load, $0, settings: settings()) },
+            unload: { await Catalog.change(.unload, $0, settings: settings()) },
+            busy: { await Catalog.activity(settings: settings()) },
             memory: { await BenchEngine.omlxMemory(settings: settings()) },
             usage: { BenchEngine.totals(at: history, since: $0) },
             version: { await BenchEngine.omlxVersion(cli: cli) },

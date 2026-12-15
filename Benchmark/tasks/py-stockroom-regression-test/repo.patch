@@ -1,0 +1,31 @@
+diff --git a/stockroom/reports/history.py b/stockroom/reports/history.py
+--- a/stockroom/reports/history.py
++++ b/stockroom/reports/history.py
+@@ -55,8 +55,13 @@
+ 
+     def change(self, movement: Movement) -> int:
+         """What a movement did to the stock in this scope: a move inside it changes nothing."""
+-        return (movement.qty if self.holds(movement.target) else 0) - (movement.qty if self.holds(movement.source)
+-                                                                       else 0)
++        if self.warehouse is None and self.location is None:
++            return movement.delta  # the whole stock: what came in or went out, and nothing for a move
++        if self.holds(movement.target):
++            return movement.qty
++        if self.holds(movement.source):
++            return -movement.qty
++        return 0
+ 
+     def touches(self, movement: Movement) -> bool:
+         return self.holds(movement.source) or self.holds(movement.target)
+diff --git a/tests/test_history.py b/tests/test_history.py
+--- a/tests/test_history.py
++++ b/tests/test_history.py
+@@ -109,7 +109,7 @@
+         inside = Movement("move", "X", 5, source=a01, target=a02)
+         across = Movement("move", "X", 5, source=a01, target=r01)
+         everywhere, main, bin_a01 = history.Scope(), history.Scope(warehouse="MAIN"), history.Scope(location=a01)
+-        self.assertEqual([scope.change(inside) for scope in (everywhere, main, bin_a01)], [0, 0, -5])
++        self.assertEqual([scope.change(inside) for scope in (everywhere, bin_a01)], [0, -5])
+         self.assertEqual([scope.change(across) for scope in (everywhere, main, bin_a01)], [0, -5, -5])
+         self.assertTrue(history.Scope(warehouse="EAST").touches(across))
+         self.assertFalse(history.Scope(warehouse="EAST").touches(inside))

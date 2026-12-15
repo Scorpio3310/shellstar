@@ -1,0 +1,22 @@
+{
+  "id": "ts-ledger-export-columns",
+  "title": "Dates under the wrong CSV heading",
+  "version": 1,
+  "language": "typescript",
+  "kind": "debug",
+  "tier": "full",
+  "order": 14,
+  "difficulty": "hard",
+  "tags": ["debug", "csv", "reports", "large-repo", "typescript", "node"],
+  "timeout": 1800,
+  "maxTurns": 150,
+  "minutes": 12,
+  "requires": ["node>=22.18"],
+  "protected": ["test/"],
+  "testCommands": ["node --test", "npm test", "npm run test"],
+  "expectedFiles": [
+    "src/reports/columns/layout.ts"
+  ],
+  "canary": "fc726b5c-b8fa-433c-b77d-f966d7ac778d",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+}

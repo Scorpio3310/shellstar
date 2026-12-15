@@ -7,9 +7,11 @@ in Benchmark/bases and the task's patches in Benchmark/tasks/<id>/. Only the sta
     make-task.py checkout ID STAGE DEST         one stage as a whole tree, to edit
     make-task.py diff ID STAGE EDITED           writes Benchmark/tasks/<id>/<stage>.patch from an edited tree
 
-Benchmark/tasks/<id>/make.json names the base, {"base": "ledger"}, and may name the suite ("work" if not).
+Benchmark/tasks/<id>/make.json names the base, {"base": "ledger"}, and may name the suite ("work" if not). A base
+may be layers, {"base": ["ledger", "ledger-full"]}: each folder's files laid over the ones before, as a bigger
+variant of a codebase that adds and changes files but keeps its shape.
 The stages:
-    base            Benchmark/bases/<base> as it is
+    base            Benchmark/bases/<base> as it is, or its layers laid over each other
     repo            base + repo.patch (no repo.patch: the base itself). The task as the agent gets it.
     solution        repo + solution.patch. The reference.
     solution-alt    repo + solution-alt.patch. A second solution, written apart from the first.
@@ -215,8 +217,11 @@ def settings(task_id):
         raise Fault("%s: no %s" % (task_id, os.path.relpath(path, BENCHMARK)))
     with open(path, encoding="utf-8") as handle:
         made = json.load(handle)
-    if not os.path.isdir(os.path.join(BASES, made.get("base", ""))):
+    layers = made.get("base")
+    layers = [layers] if isinstance(layers, str) else layers
+    if not layers or not all(isinstance(name, str) and name and os.path.isdir(os.path.join(BASES, name)) for name in layers):
         raise Fault("%s: no base %r" % (task_id, made.get("base")))
+    made["layers"] = layers
     made.setdefault("suite", "work")
     return made
 
@@ -243,7 +248,9 @@ def patch_text(task_id, stage):
 
 def tree_at(task_id, stage):
     made = settings(task_id)
-    base = read_tree(os.path.join(BASES, made["base"]))
+    base = {}
+    for name in made["layers"]:
+        base.update(read_tree(os.path.join(BASES, name)))
     if stage == "base":
         return base
     repo_patch = patch_text(task_id, "repo")

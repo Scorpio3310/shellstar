@@ -6,8 +6,10 @@ The library is organised in layers, each using only those below it:
 - ``config``: the settings schema and the INI loader;
 - ``db``: the SQLite connection and its migrations;
 - ``model`` and ``repo``: the records and the queries that read and write them;
-- ``services``: receiving, shipping, moving, adjusting and counting stock, costing, reordering;
+- ``services``: receiving, shipping, moving, adjusting and counting stock, lots, costing, reordering, purchase
+  orders, price lists, transfers between warehouses;
 - ``importer``: CSV imports; ``reports``: the reports and how they are printed; ``exporting``: CSV exports;
+  ``labels``: labels as text or ZPL;
 - ``cli``: the `stock` command.
 """
 

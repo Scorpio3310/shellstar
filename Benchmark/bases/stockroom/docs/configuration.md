@@ -31,7 +31,7 @@ and says where the bad value came from, such as
 | `stock.costing` | choice | `average` | `average`: a receipt's price is averaged with the stock on hand; `last`: the last price paid becomes the unit cost |
 | `reorder.default_lead_days` | int 0–365 | `7` | lead time for suppliers that state none |
 | `reorder.safety_days` | int 0–365 | `2` | days of stock kept beyond the lead time |
-| `reorder.pack_size` | int ≥ 1 | `1` | suggested quantities are rounded up to a multiple of this |
+| `reorder.pack_size` | int ≥ 1 | `1` | suggested quantities are rounded up to a multiple of this, for items whose supplier's price list gives no pack |
 | `reorder.min_order_value` | decimal ≥ 0 | `0` | `po suggest` makes no draft worth less than this; 0 for no minimum |
 
 Booleans take `1/0`, `true/false`, `yes/no` and `on/off`, in any case. Lists are comma-separated.

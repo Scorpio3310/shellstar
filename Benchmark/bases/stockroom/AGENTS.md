@@ -20,14 +20,16 @@ update the expected text in the test, do not loosen the assertion.
 ```
 stockroom/
   cli/        argparse commands; one module per group (items, locations, stock, purchasing, reports, ...)
-  services/   the rules: inventory (every stock change), catalog, costing, reorder, purchasing, stocktake, audit
+  services/   the rules: inventory (every stock change), lots (picking by expiry), catalog, costing, reorder,
+              purchasing, prices, transfers, stocktake, audit
   repo/       SQL, one module per table group; returns model objects
   reports/    report rows, their fields, and output.py, which prints rows as table, CSV or JSON
-  importer/   CSV import of items and stock
+  importer/   CSV import of items, stock and price lists
   config/     the settings schema and the INI loader
   db/         connection, transactions and migrations
   util/       decimals, dates, the clock, text cleaning
-  model.py    dataclasses for items, locations, movements, purchase orders
+  model.py    dataclasses for items, locations, movements, lots, purchase orders, price lists, transfers
+  labels.py   item, bin and lot labels as text or ZPL
   errors.py   the exceptions that become `stock: <message>` and exit status 2
 vendor/tabletext/   table rendering library (vendored; see below)
 tests/              unittest suite; fixtures in tests/fixtures
@@ -44,7 +46,8 @@ nothing but through `Context.out`/`Context.err`.
 - Money is `Decimal`, never float. Unit costs keep four decimals, values two, rounding half up
   (`util/decimals.py`). JSON output carries them as strings.
 - Every stock change goes through `services/inventory.py`, which writes exactly one movement per change inside
-  one transaction. Nothing else writes the `stock` table.
+  one transaction. Nothing else writes the `stock` table, or `lot_stock` (what each bin holds of each lot of an
+  item that tracks lots) beyond turning lot tracking on and off.
 - Errors a user can cause raise a `StockError` subclass from `errors.py`; `cli/app.py` turns it into
   `stock: <message>` on standard error and exit status 2. Use `UsageError("unknown field: x")` for bad
   arguments and `ValidationError(message, field)` for values that break a rule.

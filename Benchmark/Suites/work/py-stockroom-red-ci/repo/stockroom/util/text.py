@@ -8,6 +8,7 @@ from ..errors import ValidationError
 
 _SKU = re.compile(r"^[A-Z0-9][A-Z0-9-]{1,31}$")
 _CODE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{0,15}$")
+_LOT = re.compile(r"^[A-Z0-9][A-Z0-9._-]{0,23}$")
 
 
 def sku(text: str) -> str:
@@ -23,6 +24,15 @@ def code(text: str, kind: str) -> str:
     cleaned = text.strip().upper()
     if not _CODE.match(cleaned):
         raise ValidationError("not a %s code (1-16 letters, digits, - and _): %r" % (kind, text), kind)
+    return cleaned
+
+
+def lot(text: str) -> str:
+    """A lot (batch) number as the supplier prints it, upper-cased: 1 to 24 letters, digits, dots, dashes and
+    underscores."""
+    cleaned = text.strip().upper()
+    if not _LOT.match(cleaned):
+        raise ValidationError("not a lot number (1-24 letters, digits, ., - and _): %r" % text, "lot")
     return cleaned
 
 

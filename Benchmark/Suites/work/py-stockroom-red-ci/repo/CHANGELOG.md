@@ -9,6 +9,18 @@
 - `stock check` compares the stock levels with the ledger.
 - Settings `stock.costing` (`average` or `last`) and `reorder.min_order_value`.
 - Vendored tabletext updated from 2.4.0 to 3.0.0. Output is unchanged.
+- Lots: `stock lot track/untrack/list` and `--lot`/`--expires` on receiving, shipping, moving, adjusting,
+  counting, `po receive` and `import stock`. Shipping and moving pick lots first expiry first out; shipping
+  passes over expired lots. `stock expiring` lists what is past its date or soon will be, with its value.
+  Stocktake sheets get a `lot` column where lots are held; `stock check` checks lots against the levels.
+- Transfers between warehouses: `stock transfer new/add/remove/send/receive/cancel/list/show`, through the
+  receiving warehouse's `TRANSIT` bin.
+- Suppliers' price lists: `stock price set/remove/list` and `stock import prices`. Purchase order lines take the
+  list price and must be whole packs; a supplier that lists an item can be ordered it from; low-stock rounds to
+  the supplier's pack. `stock po suggest --all` drafts an order for every supplier.
+- `stock history SKU`: an item's movements with the running balance, overall or per warehouse or bin.
+- `stock label item/bin/lot`: labels as framed text or ZPL.
+- Schema step 5.
 
 ## 1.7.0 (2026-09-14)
 

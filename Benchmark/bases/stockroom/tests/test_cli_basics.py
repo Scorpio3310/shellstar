@@ -26,7 +26,7 @@ class CommandLineTest(StockroomTest):
     def test_init_makes_a_database(self):
         path = os.path.join(self.folder, "new.db")
         code, out, _ = run(["--db", path, "init"])
-        self.assertEqual((code, out), (0, "database %s is ready (schema 4)\n" % path))
+        self.assertEqual((code, out), (0, "database %s is ready (schema 5)\n" % path))
         self.assertTrue(os.path.exists(path))
 
     def test_other_commands_need_one(self):

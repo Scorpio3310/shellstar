@@ -1,15 +1,16 @@
 # stockroom
 
 Inventory for a small warehouse, from the command line: items and suppliers, warehouses and bins, every
-receipt, shipment, move, adjustment and count in one ledger, purchase orders, and reports for people (tables),
-spreadsheets (CSV) and scripts (JSON).
+receipt, shipment, move, adjustment and count in one ledger, lots with expiry dates, purchase orders and
+suppliers' price lists, transfers between warehouses, labels, and reports for people (tables), spreadsheets
+(CSV) and scripts (JSON).
 
 It is one Python package with no dependencies beyond the standard library (Python 3.9 or later) and a
 SQLite database file.
 
 ```
 $ stock init
-database stockroom.db is ready (schema 4)
+database stockroom.db is ready (schema 5)
 $ stock warehouse add MAIN --name "Main warehouse"
 added warehouse MAIN (Main warehouse)
 $ stock bin add MAIN/A-01
@@ -46,14 +47,19 @@ brings an older one up to the current schema; every other command needs one to e
 | `supplier add/list` | who items are bought from, with their lead times |
 | `warehouse add/list`, `bin add/list` | where stock is kept; a location is `WAREHOUSE/BIN` |
 | `receive`, `ship`, `move`, `adjust`, `count` | change what the bins hold; each writes one movement |
+| `lot track/untrack/list`, `expiring` | lots and expiry dates, first expiry first out |
+| `transfer new/add/remove/send/receive/cancel/list/show` | send stock to another warehouse |
 | `po new/add/remove/send/receive/cancel/list/show/suggest` | purchase orders |
+| `price set/remove/list` | suppliers' price lists |
 | `report` | stock levels, one row per item and bin |
 | `valuation` | what the stock is worth, item by item |
 | `movements` | the ledger |
 | `low-stock` | what to reorder |
+| `history` | one item's movements with the running balance |
 | `stocktake sheet/post` | count a whole warehouse from a printed sheet |
 | `check` | check the stock levels against the ledger |
-| `import items/stock`, `export items/stock/movements` | CSV in and out |
+| `import items/stock/prices`, `export items/stock/movements` | CSV in and out |
+| `label item/bin/lot` | labels as text or ZPL |
 | `config show/check` | the settings |
 
 [docs/commands.md](docs/commands.md) has every option. Reports take `--format table|csv|json`.

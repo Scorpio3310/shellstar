@@ -1,8 +1,8 @@
 """Importing stock from CSV: each row receives units into a bin, as `stock receive` would. Used for the opening
 balance of a new site and for suppliers' delivery notes. All or nothing, like the item import.
 
-Columns: ``sku``, ``location`` (WAREHOUSE/BIN) and ``qty`` are required; ``unit_cost`` and ``reference`` are
-optional.
+Columns: ``sku``, ``location`` (WAREHOUSE/BIN) and ``qty`` are required; ``unit_cost``, ``reference``, ``lot`` and
+``expires`` are optional. Rows of items that track lots need a lot.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from ..services import inventory
 from . import reader
 
 REQUIRED = ("sku", "location", "qty")
-OPTIONAL = ("unit_cost", "reference")
+OPTIONAL = ("unit_cost", "reference", "lot", "expires")
 
 
 def import_stock(conn: sqlite3.Connection, path: str, config: Config, *, dry_run: bool = False,
@@ -36,7 +36,8 @@ def import_stock(conn: sqlite3.Connection, path: str, config: Config, *, dry_run
             try:
                 inventory.receive(conn, row.get("sku"), row.get("qty"), row.get("location"),
                                   unit_cost=row.get("unit_cost") or None, reference=row.get("reference") or None,
-                                  costing_method=config["stock.costing"], at=at)
+                                  costing_method=config["stock.costing"], lot=row.get("lot") or None,
+                                  expires=row.get("expires") or None, at=at)
             except StockError as error:
                 problems.append((row.line, str(error)))
                 if len(problems) >= limit:

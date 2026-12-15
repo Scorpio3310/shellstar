@@ -26,7 +26,8 @@ def register(commands: argparse._SubParsersAction) -> None:
     new.set_defaults(run=run_new)
 
     suggest = actions.add_parser("suggest", help="a draft with everything of a supplier's that low-stock suggests")
-    suggest.add_argument("supplier")
+    suggest.add_argument("supplier", nargs="?")
+    suggest.add_argument("--all", action="store_true", help="a draft for every supplier with something to order")
     suggest.set_defaults(run=run_suggest)
 
     add = actions.add_parser("add", help="add a line to a draft, or change one")
@@ -50,6 +51,10 @@ def register(commands: argparse._SubParsersAction) -> None:
     receive.add_argument("--line", action="append", default=[], dest="lines", metavar="SKU=QTY",
                          help="what arrived of one item; may be repeated (default: everything outstanding)")
     receive.add_argument("--to", required=True, metavar="WAREHOUSE/BIN")
+    receive.add_argument("--lot", action="append", default=[], dest="lots", metavar="SKU=LOT",
+                         help="the lot that arrived of an item that tracks lots; may be repeated")
+    receive.add_argument("--expires", action="append", default=[], metavar="SKU=DATE",
+                         help="that lot's expiry date; may be repeated")
     receive.set_defaults(run=run_receive)
 
     cancel = actions.add_parser("cancel", help="cancel an order nothing of which has arrived")
@@ -75,8 +80,21 @@ def run_new(ctx: Context, args: argparse.Namespace) -> int:
 
 
 def run_suggest(ctx: Context, args: argparse.Namespace) -> int:
-    order = purchasing.from_suggestions(ctx.db(), args.supplier, ctx.config)
-    ctx.say("started %s for %s with %s" % (order.number, order.supplier, text.plural(len(order.lines), "line")))
+    if args.all == bool(args.supplier):
+        raise UsageError("give a supplier or --all")
+    if args.supplier:
+        order = purchasing.from_suggestions(ctx.db(), args.supplier, ctx.config)
+        ctx.say("started %s for %s with %s" % (order.number, order.supplier, text.plural(len(order.lines), "line")))
+        return 0
+    drafts = purchasing.from_all_suggestions(ctx.db(), ctx.config)
+    for order in drafts.orders:
+        ctx.say("started %s for %s with %s" % (order.number, order.supplier, text.plural(len(order.lines), "line")))
+    for supplier, reason in drafts.skipped:
+        ctx.say("skipped %s: %s" % (supplier, reason))
+    if drafts.unsourced:
+        ctx.say("no supplier to order from: %s" % ", ".join(drafts.unsourced))
+    if not (drafts.orders or drafts.skipped or drafts.unsourced):
+        ctx.say("nothing needs ordering")
     return 0
 
 
@@ -99,19 +117,22 @@ def run_send(ctx: Context, args: argparse.Namespace) -> int:
     return 0
 
 
-def _quantities(pairs: list) -> dict:
+def _pairs(pairs: list, shape: str) -> dict:
+    """SKU=VALUE options as a mapping; ``shape`` names the form in the error for one that is not."""
     found = {}
     for pair in pairs:
-        sku, sep, qty = pair.partition("=")
+        sku, sep, value = pair.partition("=")
         if not sep or not sku.strip():
-            raise UsageError("a delivered line is SKU=QTY, not %r" % pair)
-        found[sku.strip()] = qty.strip()
+            raise UsageError("%s, not %r" % (shape, pair))
+        found[sku.strip()] = value.strip()
     return found
 
 
 def run_receive(ctx: Context, args: argparse.Namespace) -> int:
-    order = purchasing.receive(ctx.db(), args.number, args.to, _quantities(args.lines) if args.lines else None,
-                               costing_method=ctx.config["stock.costing"])
+    quantities = _pairs(args.lines, "a delivered line is SKU=QTY") if args.lines else None
+    order = purchasing.receive(ctx.db(), args.number, args.to, quantities, costing_method=ctx.config["stock.costing"],
+                               lots=_pairs(args.lots, "a lot is SKU=LOT"),
+                               expires=_pairs(args.expires, "an expiry date is SKU=DATE"))
     outstanding = sum(line.outstanding for line in order.lines)
     if outstanding:
         ctx.say("%s is partly received: %d still outstanding" % (order.number, outstanding))

@@ -10,13 +10,15 @@ from ..errors import AlreadyExists, NotFound
 from ..model import Item
 from ..util import decimals
 
-COLUMNS = "sku, name, category, unit, supplier, unit_cost, reorder_point, reorder_qty, active, created_at"
+COLUMNS = ("sku, name, category, unit, supplier, unit_cost, reorder_point, reorder_qty, active, created_at, "
+           "lot_tracked")
 
 
 def _item(row: sqlite3.Row) -> Item:
     return Item(sku=row["sku"], name=row["name"], category=row["category"], unit=row["unit"],
                 supplier=row["supplier"], unit_cost=Decimal(row["unit_cost"]), reorder_point=row["reorder_point"],
-                reorder_qty=row["reorder_qty"], active=bool(row["active"]), created_at=row["created_at"])
+                reorder_qty=row["reorder_qty"], active=bool(row["active"]), created_at=row["created_at"],
+                lot_tracked=bool(row["lot_tracked"]))
 
 
 def find(conn: sqlite3.Connection, sku: str) -> Optional[Item]:
@@ -39,12 +41,13 @@ def insert(conn: sqlite3.Connection, item: Item) -> None:
     if exists(conn, item.sku):
         raise AlreadyExists("item", item.sku)
     conn.execute(
-        "INSERT INTO items (%s) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" % COLUMNS,
+        "INSERT INTO items (%s) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" % COLUMNS,
         (item.sku, item.name, item.category, item.unit, item.supplier, decimals.stored(item.unit_cost),
-         item.reorder_point, item.reorder_qty, int(item.active), item.created_at))
+         item.reorder_point, item.reorder_qty, int(item.active), item.created_at, int(item.lot_tracked)))
 
 
 def update(conn: sqlite3.Connection, item: Item) -> None:
+    """Writes an item's fields back. Whether it tracks lots is not among them: see ``set_lot_tracked``."""
     done = conn.execute(
         "UPDATE items SET name = ?, category = ?, unit = ?, supplier = ?, unit_cost = ?, reorder_point = ?, "
         "reorder_qty = ?, active = ? WHERE sku = ?",
@@ -52,6 +55,10 @@ def update(conn: sqlite3.Connection, item: Item) -> None:
          item.reorder_qty, int(item.active), item.sku))
     if done.rowcount == 0:
         raise NotFound("item", item.sku)
+
+
+def set_lot_tracked(conn: sqlite3.Connection, sku: str, tracked: bool) -> None:
+    conn.execute("UPDATE items SET lot_tracked = ? WHERE sku = ?", (int(tracked), sku))
 
 
 def set_cost(conn: sqlite3.Connection, sku: str, unit_cost: Decimal) -> None:

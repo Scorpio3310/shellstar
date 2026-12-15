@@ -1,6 +1,6 @@
 """Reorder suggestions. An item needs ordering when what is on hand, plus what is already on order, has fallen
 to its reorder point; the suggestion tops it up to the reorder point plus its reorder quantity, rounded up to
-whole packs.
+whole packs: the pack its supplier's price list sells it in, else ``reorder.pack_size``.
 
 Items with a reorder point of zero are never suggested: zero means "we don't reorder this automatically".
 """
@@ -14,6 +14,7 @@ from typing import Optional
 from ..config import Config
 from ..model import Item
 from ..repo import items as item_repo
+from ..repo import prices as price_repo
 from ..repo import purchase_orders as po_repo
 from ..repo import stock as stock_repo
 from ..repo import suppliers as supplier_repo
@@ -64,6 +65,7 @@ def suggestions(conn: sqlite3.Connection, config: Config, *, supplier: Optional[
     lead = {found.code: found.lead_days for found in supplier_repo.listing(conn)}
     default_lead = config["reorder.default_lead_days"]
     pack = config["reorder.pack_size"]
+    packs = price_repo.packs(conn)
     found = []
     for item in item_repo.listing(conn, supplier=supplier):
         on_hand = held.get(item.sku, 0)
@@ -71,7 +73,8 @@ def suggestions(conn: sqlite3.Connection, config: Config, *, supplier: Optional[
         if not needs_order(item, on_hand, on_order):
             continue
         days = lead.get(item.supplier) if item.supplier else None
-        found.append(Suggestion(item, on_hand, suggest_qty(item, on_hand, pack, on_order),
+        item_pack = packs.get((item.supplier, item.sku), pack)
+        found.append(Suggestion(item, on_hand, suggest_qty(item, on_hand, item_pack, on_order),
                                 (days if days is not None else default_lead) + config["reorder.safety_days"],
                                 on_order))
     found.sort(key=lambda suggestion: (-suggestion.shortfall, suggestion.item.sku))

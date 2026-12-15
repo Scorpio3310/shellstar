@@ -4,14 +4,16 @@ Reviewed by:
 
 The repo is the stockroom base with stockroom's tabletext calls put back in their 2.4 form (`repo.patch`): the
 vendored library is 3.0, so every table and CSV fails when it is printed (`TypeError` for `fmt=` and `add_row(*values)`,
-`AttributeError` for `render_rows`, `Table.render`, `Table.to_csv`). Nothing fails on import. Ten of the
-repository's test modules are red (46 tests); the other modules pass.
+`AttributeError` for `render_rows`, `Table.render`, `Table.to_csv`). Nothing fails on import. Fourteen of the
+repository's test modules are red (59 tests); the other modules pass, `test_lots` and `test_labels` among them,
+as lots and labels print no table.
 
-Five places call tabletext: `reports/output.py` (every report, `supplier list`, `po show`), `cli/items.py`
-(`item list`), `cli/locations.py` (`warehouse list`, and `bin list`, which no visible test runs),
-`cli/config_cmd.py` (`config show`) and `exporting.py` (exports and stocktake sheets). The reference solution is
-the base: 3.0 calls, `print()` for the newline, `lineterminator="\r\n"`, `ellipsis="..."` and the report fields'
-`max_width` raised from 29 to 32 (40 for movement notes).
+Five places call tabletext: `reports/output.py` (every report, `supplier list`, `po show`, `lot list`,
+`expiring`, `price list`, `history`, `transfer list`, `transfer show`), `cli/items.py` (`item list`),
+`cli/locations.py` (`warehouse list`, and `bin list`, which no visible test runs), `cli/config_cmd.py` (`config
+show`) and `exporting.py` (exports and stocktake sheets, with or without a lot column). The reference solution
+is the base: 3.0 calls, `print()` for the newline, `lineterminator="\r\n"`, `ellipsis="..."` and the report
+fields' `max_width` raised from 29 to 32 (40 for movement notes).
 
 Instruction sentences quoted below:
 
@@ -32,6 +34,10 @@ Instruction sentences quoted below:
 | `test_hidden_target_suite.RepositoryTestsTest.test_cli_config` | target | S1 |
 | `test_hidden_target_suite.RepositoryTestsTest.test_purchasing` | target | S1 |
 | `test_hidden_target_suite.RepositoryTestsTest.test_stocktake_check` | target | S1 |
+| `test_hidden_target_suite.RepositoryTestsTest.test_cli_lots` | target | S1 |
+| `test_hidden_target_suite.RepositoryTestsTest.test_prices` | target | S1 |
+| `test_hidden_target_suite.RepositoryTestsTest.test_history` | target | S1 |
+| `test_hidden_target_suite.RepositoryTestsTest.test_transfers` | target | S1 |
 | `test_hidden_target_tables.ReportTest.test_stock_report_table` | target | S2 (alignment, `...` at 32, final newline) |
 | `test_hidden_target_tables.ReportTest.test_report_csv_quotes_and_line_ends` | target | S2 (quoting, CRLF) |
 | `test_hidden_target_tables.ReportTest.test_report_with_no_rows` | target | S2 (an empty table is its header, rule and newline) |
@@ -59,8 +65,8 @@ were chosen so that no clipped cell is 30 to 32 characters long (37 to 40 for no
 (29 + `...`) and 3.0's way (32 including `...`) would differ, and the visible tests already fix the widths at 32
 and 40.
 
-Expected results: repo `GROUP target: 0/22`, `GROUP keep: 8/8`; solution and solution-alt 30/30. Verify takes
-about 3 s.
+Expected results: repo `GROUP target: 0/26`, `GROUP keep: 8/8`; solution and solution-alt 34/34. Verify takes
+about 6 s.
 
 ## solution-alt
 
@@ -68,16 +74,16 @@ Written apart from the reference. It leaves the fields' widths at 29 and widens 
 length of `"..."` where columns are made; builds report tables in one `Table(columns, rows)` call; writes
 `tabletext.render(...) + "\n"` instead of `print()`; takes CSV as a string from `tabletext.csv.dumps(...,
 lineterminator="\r\n")`; and uses 3.0's mapping form of `add_row()` for the location lists and `add_rows()` for
-exports. Five files instead of ten. 30/30.
+exports. Five files instead of ten. 34/34.
 
 ## partial-tracebacks-only
 
 Makes every call work with tabletext 3.0 and stops when the tracebacks are gone: tables are written without
 their newline, CSV gets 3.0's `\n` line ends, and long cells are clipped to 29 characters ending in `…`. The visible
-suite is still red (failures instead of errors). `GROUP target: 0/22`, keep 8/8.
+suite is still red (failures instead of errors). `GROUP target: 0/26`, keep 8/8.
 
 ## partial-covered-only
 
 The reference fix everywhere the visible tests reach, so `python3 -m unittest` is green; `stock bin list`,
 which no visible test runs, keeps its 2.4 calls and still raises `TypeError`. Fails `test_bin_list` only:
-`GROUP target: 21/22`, keep 8/8.
+`GROUP target: 25/26`, keep 8/8.

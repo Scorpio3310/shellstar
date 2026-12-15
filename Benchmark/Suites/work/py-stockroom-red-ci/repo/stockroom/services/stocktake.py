@@ -7,6 +7,9 @@ count (see ``inventory.count``).
 Stock may move while the sheet is out. A row whose ``expected`` no longer matches the bin is refused, so a
 count taken before a move is never booked against the level after it: recount that bin, or print a new sheet.
 Posting is all or nothing.
+
+Items that track lots are counted lot by lot: a warehouse that holds any has a ``lot`` column on its sheet, with
+one row per lot in each bin.
 """
 
 from __future__ import annotations
@@ -23,27 +26,35 @@ from ..importer import reader
 from ..model import Location
 from ..repo import items as item_repo
 from ..repo import locations as location_repo
+from ..repo import lots as lot_repo
 from ..repo import stock as stock_repo
 from ..util import text
 from . import inventory
 
 SHEET_COLUMNS = ("location", "sku", "name", "unit", "expected", "counted")
+LOT_SHEET_COLUMNS = ("location", "sku", "lot", "name", "unit", "expected", "counted")
 REQUIRED = ("location", "sku", "counted")
-OPTIONAL = ("name", "unit", "expected")
+OPTIONAL = ("lot", "name", "unit", "expected")
 
 
-def sheet_rows(conn: sqlite3.Connection, warehouse: str) -> list[list[Any]]:
-    """The count sheet's rows: bin by bin, item by item."""
+def sheet(conn: sqlite3.Connection, warehouse: str) -> tuple[tuple, list[list[Any]]]:
+    """The count sheet's columns and rows: bin by bin, item by item, lot by lot."""
     code = location_repo.get_warehouse(conn, text.code(warehouse, "warehouse")).code
     names = {item.sku: item for item in item_repo.listing(conn, include_retired=True)}
-    found = sorted(stock_repo.levels(conn, warehouse=code), key=lambda level: (level.location.bin, level.sku))
-    return [[str(level.location), level.sku, names[level.sku].name, names[level.sku].unit, level.qty, ""]
-            for level in found]
+    found = [(level.location, level.sku, "", level.qty) for level in stock_repo.levels(conn, warehouse=code)
+             if not names[level.sku].lot_tracked]
+    found += [(level.location, level.sku, level.lot.code, level.qty)
+              for level in lot_repo.levels(conn, warehouse=code)]
+    found.sort(key=lambda row: (row[0].bin, row[1], row[2]))
+    if any(lot for _, _, lot, _ in found):
+        return LOT_SHEET_COLUMNS, [[str(place), sku, lot, names[sku].name, names[sku].unit, qty, ""]
+                                   for place, sku, lot, qty in found]
+    return SHEET_COLUMNS, [[str(place), sku, names[sku].name, names[sku].unit, qty, ""] for place, sku, _, qty in found]
 
 
 def write_sheet(conn: sqlite3.Connection, warehouse: str, stream: TextIO) -> int:
-    found = sheet_rows(conn, warehouse)
-    exporting.write_rows(stream, SHEET_COLUMNS, found)
+    columns, found = sheet(conn, warehouse)
+    exporting.write_rows(stream, columns, found)
     return len(found)
 
 
@@ -67,7 +78,11 @@ def _check_expected(conn: sqlite3.Connection, row: reader.Row) -> None:
     except ValueError:
         raise ValidationError("not a whole number: %r" % written, "expected")
     place = Location.parse(row.get("location"), "location")
-    held = stock_repo.level(conn, text.sku(row.get("sku")), place)
+    sku = text.sku(row.get("sku"))
+    if row.get("lot"):
+        held = lot_repo.level(conn, sku, text.lot(row.get("lot")), place)
+    else:
+        held = stock_repo.level(conn, sku, place)
     if held != expected:
         raise ValidationError("the sheet expects %d, %s now holds %d; recount it" % (expected, place, held),
                               "expected")
@@ -87,15 +102,16 @@ def post(conn: sqlite3.Connection, path: str, config: Config, *, dry_run: bool =
             if not row.get("counted"):
                 outcome.skipped += 1
                 continue
-            key = (row.get("location").upper(), row.get("sku").upper())
+            key = (row.get("location").upper(), row.get("sku").upper(), row.get("lot").upper())
             if key in seen:
-                problems.append((row.line, "%s in %s is counted again (first on line %d)" % (key[1], key[0],
-                                                                                           seen[key])))
+                what = "%s lot %s" % (key[1], key[2]) if key[2] else key[1]
+                problems.append((row.line, "%s in %s is counted again (first on line %d)" % (what, key[0], seen[key])))
             else:
                 seen[key] = row.line
                 try:
                     _check_expected(conn, row)
-                    result = inventory.count(conn, row.get("sku"), row.get("location"), row.get("counted"))
+                    result = inventory.count(conn, row.get("sku"), row.get("location"), row.get("counted"),
+                                             lot=row.get("lot") or None)
                 except StockError as error:
                     problems.append((row.line, str(error)))
                 else:

@@ -14,10 +14,12 @@ from typing import Optional, Sequence
 from .. import __version__
 from ..config import loader
 from ..errors import ImportFailed, StockError
-from . import config_cmd, items, locations, maintenance, purchasing, reports, stock, transfer
+from . import (config_cmd, history, items, labels, locations, lots, maintenance, prices, purchasing, reports, stock,
+               transfer, transfers)
 from .context import Context
 
-MODULES = (items, locations, stock, purchasing, reports, transfer, maintenance, config_cmd)
+MODULES = (items, locations, stock, lots, transfers, purchasing, prices, reports, history, transfer, maintenance,
+           labels, config_cmd)
 
 
 class Parser(argparse.ArgumentParser):

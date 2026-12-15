@@ -3,7 +3,8 @@
 The ledger is the record of truth. Replaying every movement from an empty stockroom must give the levels the
 stock table holds; a difference means something changed the stock table without a movement (an old bug, or a
 hand edit with sqlite3). Other checks: negative levels where the settings do not allow them, stock held of
-retired items, and purchase order lines that received more than was ordered.
+retired items, purchase order and transfer lines that received more than was ordered or sent, and bins whose
+lots do not add up to what they hold of an item that tracks lots.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from ..config import Config
 from ..model import Location
 from ..repo import items as item_repo
+from ..repo import lots as lot_repo
 from ..repo import movements as movement_repo
 from ..repo import stock as stock_repo
 
@@ -51,6 +53,20 @@ def _ledger_problems(conn: sqlite3.Connection) -> list[Problem]:
     return problems
 
 
+def _lot_problems(conn: sqlite3.Connection) -> list[Problem]:
+    tracked = {item.sku for item in item_repo.listing(conn, include_retired=True) if item.lot_tracked}
+    in_lots = lot_repo.bin_totals(conn)
+    held = {(level.sku, level.location.warehouse, level.location.bin): level.qty
+            for level in stock_repo.levels(conn) if level.sku in tracked}
+    problems = []
+    for key in sorted(set(in_lots) | set(held)):
+        if in_lots.get(key, 0) != held.get(key, 0):
+            sku, warehouse, bin_code = key
+            problems.append(Problem("lots", "%s in %s holds %d, its lots add up to %d"
+                                    % (sku, Location(warehouse, bin_code), held.get(key, 0), in_lots.get(key, 0))))
+    return problems
+
+
 def check(conn: sqlite3.Connection, config: Config) -> list[Problem]:
     """Every problem found, in a stable order; an empty list when the database is consistent."""
     problems = _ledger_problems(conn)
@@ -66,4 +82,9 @@ def check(conn: sqlite3.Connection, config: Config) -> list[Problem]:
     for row in rows:
         problems.append(Problem("purchase", "%s received %d of %s, %d were ordered"
                                 % (row["number"], row["received"], row["sku"], row["qty"])))
+    rows = conn.execute("SELECT number, sku, qty, received FROM transfer_lines WHERE received > qty ORDER BY number, sku")
+    for row in rows:
+        problems.append(Problem("transfer", "%s received %d of %s, %d were sent"
+                                % (row["number"], row["received"], row["sku"], row["qty"])))
+    problems.extend(_lot_problems(conn))
     return problems

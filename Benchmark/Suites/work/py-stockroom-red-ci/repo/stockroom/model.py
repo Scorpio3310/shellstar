@@ -52,6 +52,7 @@ class Item:
     reorder_qty: int = 0
     active: bool = True
     created_at: str = ""
+    lot_tracked: bool = False
 
     def check(self) -> "Item":
         """The item with its fields cleaned, or a ValidationError for the first field that breaks a rule."""
@@ -111,6 +112,7 @@ class Movement:
     note: Optional[str] = None
     at: str = ""
     id: Optional[int] = field(default=None)
+    lot: Optional[str] = None
 
     @property
     def delta(self) -> int:
@@ -118,6 +120,47 @@ class Movement:
         if self.kind == "move":
             return 0
         return self.qty if self.target is not None else -self.qty
+
+
+@dataclass
+class Lot:
+    """A batch of an item, by the number its supplier printed on it. A lot has one expiry date, or none for
+    goods that do not expire but are still traced by batch."""
+
+    sku: str
+    code: str
+    expires_on: Optional[str] = None
+    received_on: str = ""
+
+    def expired(self, today: str) -> bool:
+        """Whether the lot is past its date on ``today`` (YYYY-MM-DD). A lot is good through its expiry day."""
+        return self.expires_on is not None and self.expires_on < today
+
+
+@dataclass
+class LotLevel:
+    """What one bin holds of one lot."""
+
+    lot: Lot
+    location: Location
+    qty: int
+
+    @property
+    def sku(self) -> str:
+        return self.lot.sku
+
+
+@dataclass
+class SupplierPrice:
+    """A line of a supplier's price list: what they charge per unit for an item, and the pack they sell it in
+    (an order of it must be whole packs). ``supplier_sku`` is the supplier's own code for the item."""
+
+    supplier: str
+    sku: str
+    price: Decimal
+    pack: int = 1
+    supplier_sku: Optional[str] = None
+    updated_at: str = ""
 
 
 PO_STATUSES = ("draft", "sent", "partial", "received", "cancelled")
@@ -153,6 +196,49 @@ class PurchaseOrder:
         return self.status in ("sent", "partial")
 
     def line(self, sku: str) -> Optional[OrderLine]:
+        for found in self.lines:
+            if found.sku == sku:
+                return found
+        return None
+
+
+TRANSFER_STATUSES = ("draft", "sent", "partial", "received", "cancelled")
+
+
+@dataclass
+class TransferLine:
+    """An item a transfer takes, and the bin of the sending warehouse it is taken from."""
+
+    sku: str
+    bin: str
+    qty: int
+    received: int = 0
+
+    @property
+    def outstanding(self) -> int:
+        return max(0, self.qty - self.received)
+
+
+@dataclass
+class Transfer:
+    """Stock sent from one warehouse to another. Once sent it is in transit: in the receiving warehouse's transit
+    bin until it is received into a bin there."""
+
+    number: str
+    source: str
+    target: str
+    status: str = "draft"
+    created_at: str = ""
+    sent_at: Optional[str] = None
+    received_at: Optional[str] = None
+    note: Optional[str] = None
+    lines: list = field(default_factory=list)
+
+    @property
+    def open(self) -> bool:
+        return self.status in ("sent", "partial")
+
+    def line(self, sku: str) -> Optional[TransferLine]:
         for found in self.lines:
             if found.sku == sku:
                 return found

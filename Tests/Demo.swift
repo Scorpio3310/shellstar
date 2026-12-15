@@ -29,6 +29,7 @@
 // project runs on it. The Harness Benchmark's history holds one finished result, made up here.
 //
 // SHELLSTAR_DEMO_FIRST_START set to anything opens the window as on a first start: no projects yet.
+// SHELLSTAR_DEMO_TIDY set to anything makes the pretend chats read like real ones, for the README's pictures.
 import Foundation
 import Network
 import SQLite3
@@ -638,6 +639,8 @@ enum Wake {
     var due = 0.0
     var typed: [Character] = [], caret = 0
     var topic = "", note = ""
+    /// In a tidy chat, the first message in full: the record keeps it, as Claude Code's does, and the title has a summary.
+    var asked = ""
     var messages = 0
     var width = 80, height = 24
     /// What the next write sends to the terminal.
@@ -656,6 +659,9 @@ enum Wake {
     var failing: Double?
     /// The pretend agent's steps in the chat's browser, while they run.
     var browsing: Process?
+    /// In a tidy chat, the command that the answer asks to run once its first part is out, and the part
+    /// that follows once it may.
+    var command = "", after: [Paragraph] = []
     var saved = termios()
 
     init(tool: String, model: String, own: [String]) {
@@ -688,7 +694,7 @@ enum Wake {
         var lines: [[String: Any]] = []
         if !FileManager.default.fileExists(atPath: file.path) {
             lines.append(["type": "user", "entrypoint": "cli", "promptSource": "typed", "isSidechain": false,
-                          "message": ["role": "user", "content": topic.isEmpty ? "A pretend chat" : topic]])
+                          "message": ["role": "user", "content": !asked.isEmpty ? asked : topic.isEmpty ? "A pretend chat" : topic]])
         }
         if let error {
             lines.append(["type": "user", "isSidechain": false, "message": ["role": "user", "content": "Summarise every log in the project"]])
@@ -781,7 +787,10 @@ enum Wake {
         asking = nil
         blocked = true
         note = "Return answers"
-        say([Paragraph(lead: "\u{1B}[38;5;208m?\u{1B}[0m ", pieces: [Piece(text: shown, style: "1")] + words("Press Return to answer.", "2")), Paragraph()])
+        // In a tidy chat what the command printed follows the question at once.
+        let tidy = PretendChat.tidy && kind == "permission"
+        say([Paragraph(lead: "\u{1B}[38;5;208m?\u{1B}[0m ", pieces: [Piece(text: shown, style: "1")]
+            + words(tidy ? "Return allows it." : "Press Return to answer.", "2"))] + (tidy ? [] : [Paragraph()]))
         report("blocked", kind: kind, message: message)
     }
     func uptime() -> Double { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 }
@@ -813,7 +822,8 @@ enum Wake {
         }
     }
     func title() {
-        out += "\u{1B}]0;\(answer.isEmpty ? "✳" : "⠂") \(topic.isEmpty ? "Pretend chat" : "Pretend: " + topic)\u{07}"
+        let name = PretendChat.tidy ? (topic.isEmpty ? self.name : topic) : topic.isEmpty ? "Pretend chat" : "Pretend: " + topic
+        out += "\u{1B}]0;\(answer.isEmpty ? "✳" : "⠂") \(name)\u{07}"
     }
     func flush() {
         // One synchronized update, so that the terminal never shows the live part half drawn.
@@ -886,7 +896,8 @@ enum Wake {
             rows.append(boxed ? "\(edge)│\(plain) \(line)\(String(repeating: " ", count: room - used[index])) \(edge)│\(plain)" : line)
         }
         if boxed {
-            let state = [note, "\(width)×\(height)", kitty ? "kitty keyboard" : "plain keyboard", "/exit /fail /hang /long /ask /permit"]
+            let state = PretendChat.tidy ? [note, "\(model) · \(effort) effort"]
+                : [note, "\(width)×\(height)", kitty ? "kitty keyboard" : "plain keyboard", "/exit /fail /hang /long /ask /permit"]
             rows.append("\(edge)╰\(rule)╯\(plain)")
             rows.append("\u{1B}[2m  " + state.filter { !$0.isEmpty }.joined(separator: " · ").prefix(width - 3) + plain)
         }
@@ -972,7 +983,7 @@ enum Wake {
             // Esc and Ctrl+C stop the answer. Ctrl+C also empties the box, and quits when it is empty.
             if !answer.isEmpty {
                 say([Paragraph(lead: answer[0].lead, pieces: Array(answer[0].pieces.prefix(told))), remark("Interrupted.")])
-                (answer, told) = ([], 0)
+                (answer, told, command, after) = ([], 0, "", [])
                 title()
                 report("idle")
             } else if code == 99 {
@@ -999,6 +1010,25 @@ enum Wake {
 
     func remark(_ text: String) -> Paragraph { Paragraph(pieces: words(text, "2")) }
     func opening() -> [Paragraph] {
+        // Each harness has its own words for going on: "--continue", or Codex's "resume --last".
+        let last = own.contains("--continue") || own.contains("--last")
+        if PretendChat.tidy {
+            // A short header, and for a chat that goes on, the end of what was said before.
+            let version = Listed.programs.first { $0.name == tool }?.version
+            var paragraphs = [
+                Paragraph(),
+                Paragraph(lead: "\u{1B}[38;5;208m✳\u{1B}[0m ", pieces: [Piece(text: name, style: "1")] + words(version ?? "", "2")),
+                Paragraph(pieces: [Piece(text: model, style: "38;5;208")] + words("· " + folder, "2")),
+                Paragraph(),
+            ]
+            if last || ["--resume", "resume"].contains(own.first ?? "") {
+                let script = PretendChat.script(path)
+                topic = script.title
+                paragraphs += [Paragraph(lead: "\u{1B}[2m>\u{1B}[0m ", pieces: words(script.prompt, "2")),
+                               Paragraph(lead: "\u{1B}[2m●\u{1B}[0m ", pieces: words(script.summary, "2")), Paragraph()]
+            }
+            return paragraphs
+        }
         var paragraphs = [
             Paragraph(),
             Paragraph(lead: "\u{1B}[38;5;208m✳\u{1B}[0m ", pieces: [Piece(text: "Pretend chat", style: "1")]
@@ -1011,8 +1041,6 @@ enum Wake {
                 + "/browse uses the browser beside the chat."),
             Paragraph(),
         ]
-        // Each harness has its own words for going on: "--continue", or Codex's "resume --last".
-        let last = own.contains("--continue") || own.contains("--last")
         if last || ["--resume", "resume"].contains(own.first ?? "") {
             // Without a session the real tool lists its chats to choose from. Here one is as good as another.
             let which = last ? "Continuing the last pretend chat."
@@ -1032,7 +1060,8 @@ enum Wake {
             // Any Return answers a pretend question, and the pretend work goes on to its canned answer.
             (blocked, typed, caret, note) = (false, [], 0, "")
             messages += 1
-            answer = [Paragraph()] + canned(message.count, 1)
+            answer = after.isEmpty ? [Paragraph()] + canned(message.count, 1) : after
+            after = []
             (told, due) = (0, uptime() + pace)
             report("working")
             title()
@@ -1043,7 +1072,11 @@ enum Wake {
         (typed, caret, note) = ([], 0, "")
         // /oom stands for a prompt too long for the Mac's memory, and shows one.
         let lines = (message == "/oom" ? PretendChat.longPrompt : message).split(separator: "\n", omittingEmptySubsequences: false)
-        say(lines.enumerated().map { Paragraph(lead: $0.offset == 0 ? "\u{1B}[1m>\u{1B}[0m " : "  ", pieces: [Piece(text: String($0.element), style: "1")]) })
+        // A tidy chat wraps a long prompt between words, as a real one does.
+        say(lines.enumerated().map {
+            Paragraph(lead: $0.offset == 0 ? "\u{1B}[1m>\u{1B}[0m " : "  ",
+                      pieces: PretendChat.tidy ? words(String($0.element), "1") : [Piece(text: String($0.element), style: "1")])
+        })
         switch message {
         case "/exit": quit(0)
         case "/fail":
@@ -1088,10 +1121,21 @@ enum Wake {
             browse(message == "/browse" ? "http://127.0.0.1:5173" : String(message.dropFirst("/browse ".count)).trimmingCharacters(in: .whitespaces))
         case "/long":
             say((1...300).map { Paragraph(pieces: [Piece(text: String($0), style: "38;5;\(16 + $0 % 216)")] + words("of 300 pretend lines", "2")) })
+        case _ where PretendChat.tidy && path.hasSuffix("/coffee-store"):
+            // The coffee shop's chat sends the pretend agent to the shop in the browser, whatever it is asked.
+            if topic.isEmpty { (topic, asked) = ("Check the cart in the browser", lines.joined(separator: " ")) }
+            title()
+            browse("http://127.0.0.1:5173")
         default:
             messages += 1
-            if topic.isEmpty { topic = String(lines[0].prefix(40)) }
-            answer = [Paragraph()] + canned(message.count, lines.count)
+            if PretendChat.tidy {
+                let script = PretendChat.script(path, turn: messages)
+                if topic.isEmpty { (topic, asked) = (script.title, lines.joined(separator: " ")) }
+                (answer, command, after) = ([Paragraph()] + script.work, script.command, script.rest)
+            } else {
+                if topic.isEmpty { topic = String(lines[0].prefix(40)) }
+                answer = [Paragraph()] + canned(message.count, lines.count)
+            }
             (told, due) = (0, uptime() + pace)
             report("working")
             title()
@@ -1155,11 +1199,96 @@ enum Wake {
         say([answer.removeFirst()])
         told = 0
         guard answer.isEmpty else { return }
+        if !command.isEmpty {
+            // A tidy chat asks before it runs its command, and goes on once it may.
+            asking = (uptime() + 0.6, "permission", "approve Bash: \(command)", "Run \(command)?")
+            command = ""
+            record()
+            return
+        }
         // Complete: the title says so, the bell rings, and the terminal is asked to post a notification.
         title()
         record()
         report("done")
-        out += "\u{07}\u{1B}]9;Pretend chat: answer \(messages) is complete\u{07}"
+        out += "\u{07}\u{1B}]9;" + (PretendChat.tidy ? "\(name): \(topic)" : "Pretend chat: answer \(messages) is complete") + "\u{07}"
+    }
+
+    // MARK: A tidy chat
+
+    /// For the README's pictures (`SHELLSTAR_DEMO_TIDY`): the chat reads like a real one, with a short header, an
+    /// answer that fits the project, and a command that it asks to run before it goes on.
+    static let tidy = !(ProcessInfo.processInfo.environment["SHELLSTAR_DEMO_TIDY"] ?? "").isEmpty
+    /// The harness's name, as oMLX lists it.
+    var name: String { Listed.harnesses.first { $0.0 == tool }?.1 ?? tool }
+    /// What a tidy chat says in a project: the prompt it fits, its work up to the command it asks to run,
+    /// and the rest, which ends with what it did.
+    struct Script {
+        /// The first message, and the summary of it that the chat's title shows.
+        let prompt: String, title: String
+        let work: [Paragraph]
+        let command: String
+        let rest: [Paragraph]
+        var summary: String { rest.last { !$0.pieces.isEmpty }.map { $0.pieces.map(\.text).joined(separator: " ") } ?? "" }
+    }
+    static func said(_ text: String) -> [Paragraph] { [Paragraph(lead: "● ", pieces: words(text)), Paragraph()] }
+    /// A tool the agent used, and what came of it.
+    static func step(_ call: String, _ result: String? = nil) -> [Paragraph] {
+        [Paragraph(lead: "\u{1B}[32m●\u{1B}[0m ", pieces: [Piece(text: call, style: "1")])]
+            + (result.map { [Paragraph(pieces: [Piece(text: "⎿", style: "2")] + words($0, "2")), Paragraph()] } ?? [])
+    }
+    /// The lines of a change by their numbers: "-" marks one taken out, "+" one put in.
+    static func change(_ lines: [(Int, String, String)]) -> [Paragraph] {
+        lines.map { number, mark, text in
+            let line = String(repeating: " ", count: 6 - String(number).count) + "\(number) \(mark.isEmpty ? " " : mark)  \(text)"
+            return Paragraph(pieces: [Piece(text: line, style: mark == "-" ? "31" : mark == "+" ? "32" : "2")])
+        } + [Paragraph()]
+    }
+    /// What the chat in a folder does for its first message, and for the next ones.
+    static func script(_ path: String, turn: Int = 1) -> Script {
+        if path.hasSuffix("/design-system") {
+            return Script(
+                prompt: "The primary button is hard to read in dark mode. Fix the colour tokens and check the other buttons.",
+                title: "Fix button contrast in dark mode",
+                work: said("I'll check the colour tokens of the buttons.")
+                    + step("Read(tokens/color.json)", "Read 112 lines")
+                    + said("The dark primary button puts #D0D7F7 text on #4263EB: a contrast of 3.5:1, under the 4.5:1 that WCAG AA asks for.")
+                    + step("Update(tokens/color.json)", "Updated tokens/color.json with 2 additions and 2 removals")
+                    + change([(48, "", "\"button-primary\": {"), (50, "-", "  \"dark\": \"#4263EB\","), (50, "+", "  \"dark\": \"#3B5BDB\","),
+                              (51, "-", "  \"text-dark\": \"#D0D7F7\""), (51, "+", "  \"text-dark\": \"#FFFFFF\""), (52, "", "},")])
+                    + step("Bash(npm run test:contrast)"),
+                command: "npm run test:contrast",
+                rest: [Paragraph(pieces: [Piece(text: "⎿", style: "2")] + words("24 of 24 button pairs pass WCAG AA", "2")), Paragraph()]
+                    + said("Fixed. White text on #3B5BDB has a contrast of 5.7:1 in dark mode. The other buttons already passed."))
+        }
+        if turn > 1 {
+            return Script(
+                prompt: "Check the sign-up page for the same loop.",
+                title: "Fix the login redirect loop",
+                work: said("I'll check the sign-up route the same way.")
+                    + step("Read(src/routes/signup.ts)", "Read 52 lines")
+                    + said("The sign-up route has the same loop: after a new account it goes to ?next= without a check.")
+                    + step("Update(src/routes/signup.ts)", "Updated src/routes/signup.ts with 2 additions and 1 removal")
+                    + change([(33, "-", "return res.redirect(next);"), (33, "+", "const target = next.startsWith(\"/signup\") ? \"/\" : next;"),
+                              (34, "+", "return res.redirect(target);")])
+                    + step("Bash(npm test -- signup)"),
+                command: "npm test -- signup",
+                rest: [Paragraph(pieces: [Piece(text: "⎿", style: "2")] + words("Tests: 9 passed, 9 total", "2")), Paragraph()]
+                    + said("Fixed. A new account now lands on the page it came from, or on the home page."))
+        }
+        return Script(
+            prompt: "After signing in, the login page sends me straight back to itself. Find out why and fix it.",
+            title: "Fix the login redirect loop",
+            work: said("I'll follow a request from the login form to the page after it.")
+                + step("Read(src/routes/login.ts)", "Read 64 lines")
+                + step("Read(src/middleware/session.ts)", "Read 41 lines")
+                + said("After signing in, the login route goes to the page in ?next=. When the form was opened from the login page itself, that page is /login, so a signed-in visitor lands on the login form again.")
+                + step("Update(src/routes/login.ts)", "Updated src/routes/login.ts with 2 additions and 1 removal")
+                + change([(27, "", "const next = req.query.next ?? \"/\";"), (28, "-", "return res.redirect(next);"),
+                          (28, "+", "const target = next.startsWith(\"/login\") ? \"/\" : next;"), (29, "+", "return res.redirect(target);")])
+                + step("Bash(npm test -- login)"),
+            command: "npm test -- login",
+            rest: [Paragraph(pieces: [Piece(text: "⎿", style: "2")] + words("Tests: 12 passed, 12 total", "2")), Paragraph()]
+                + said("Fixed. After signing in you land on the page you came from, or on the home page when that was the login form. The login tests pass."))
     }
     /// The answer to every message: one of each thing a terminal has to draw.
     func canned(_ characters: Int, _ lines: Int) -> [Paragraph] {

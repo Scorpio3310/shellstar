@@ -68,7 +68,7 @@ enum EngineRun {
                      folder: URL, environment: [String: String]) -> Result<Plan, Refusal> {
         if let why = refusal(launch.tool, on: engine) { return .failure(Refusal(why)) }
         switch (engine.kind, launch.tool) {
-        case (.ollama, "claude"):
+        case (.ollama, "claude") where (engine as? OllamaEngine)?.proxied != true:
             // Ollama's own launcher sets Claude Code up as oMLX's does and changes no file of Claude Code's.
             // It gives no reply limit and no patience for a slow first answer, so those come from here.
             guard let ollama = OllamaEngine.program(environment) else {
@@ -130,12 +130,33 @@ enum EngineRun {
         if let given = environment[Recipe.keyVariable], !given.isEmpty, given != Recipe.noKey { return given }
         return HookAsk.key(socket: HookControl.socket(in: store))
     }
+    /// The engine as a benchmark run reaches it: the benchmark's proxy, which `SHELLSTAR_BENCH_PROXY` names, with the
+    /// run's token as its key. The proxy forwards what a harness asks of a model, and the few reads of Ollama's or the
+    /// endpoint's own that this helper makes. Nil outside a run, and for an address that is not this Mac's.
+    static func proxied(_ engine: any Engine, environment: [String: String]) -> (any Engine)? {
+        guard let text = environment[BenchEngine.proxyVariable], let url = URL(string: text), url.scheme == "http", let host = url.host,
+              ServerLink.loopback(host), let port = url.port, (1 ... 65535).contains(port), url.path.isEmpty, url.query == nil,
+              url.user == nil else { return nil }
+        let key = environment[Recipe.keyVariable] ?? ""
+        switch engine {
+        case let ollama as OllamaEngine:
+            return OllamaEngine(base: url, helper: ollama.helper, folder: ollama.folder, token: key)
+        case let endpoint as EndpointEngine:
+            var settings = endpoint.settings
+            settings.url = text
+            settings.confirmed = ""
+            return EndpointEngine(settings: settings, key: key, helper: endpoint.helper, live: endpoint.live)
+        default:
+            return nil
+        }
+    }
+
     /// Said after a refused key when the app gave none, as in Terminal or with the app closed.
     static let keylessNote = "Shellstar gives the endpoint's key only to chats in its own window."
 
     /// What `--run <engine> …` comes to. `keyless`: the endpoint's key could not be had.
     static func step(_ args: [String], engine given: any Engine, store: Store, environment: [String: String], keyless: Bool = false) async -> Step {
-        var engine = given
+        var engine = proxied(given, environment: environment) ?? given
         if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
         switch args.first {
         case "start":

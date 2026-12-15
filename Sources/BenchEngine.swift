@@ -35,7 +35,8 @@ struct BenchOutside: Equatable, Sendable {
 struct BenchEngine: Sendable {
     /// Its name, as results and the window say it.
     var name: String
-    /// Where harnesses reach it on this Mac. The sandbox lets a run talk to this port and no other.
+    /// Where harnesses reach it on this Mac: the benchmark's proxy, or with `SHELLSTAR_BENCH_DIRECT=1` for checks, the
+    /// engine's own port. The sandbox lets a run talk to this port and no other.
     var port: Int?
     /// The command that starts a harness on a model, up to and with the `--` after which the harness's own words
     /// go. Nil when this engine cannot start that harness.
@@ -61,13 +62,26 @@ struct BenchEngine: Sendable {
     var outside: @Sendable (_ tool: String) -> BenchOutside = { _ in BenchOutside() }
     /// Done before each run, outside the sandbox: a file of the app's own that the start reads is put in place.
     var prepare: @Sendable (_ tool: String) -> Void = { _ in }
+    /// The benchmark's proxy, which runs reach the engine through: `port` is then its port, and `usage` its count of
+    /// the requests it forwarded. Nil when runs reach the engine directly. See `BenchProxy`.
+    var proxy: BenchProxy?
+    /// The engine's own count of every client's requests, beside the proxy's of the run's own: oMLX's usage history,
+    /// which then says whether another client used the engine during a run. Nil when the engine keeps none.
+    var count: (@Sendable (_ since: Date) -> BenchUsage?)?
 
-    /// The app's engine of the moment. oMLX's own figures come from its usage history and its admin routes.
+    /// Whether runs reach the engine without the proxy: only for checks, by `SHELLSTAR_BENCH_DIRECT=1`.
+    static var direct: Bool { env["SHELLSTAR_BENCH_DIRECT"] == "1" }
+    /// The variable that tells the app's helper, inside a run, where the proxy is.
+    static let proxyVariable = "SHELLSTAR_BENCH_PROXY"
+
+    /// The app's engine of the moment, behind a proxy of the benchmark's own: runs reach the proxy alone, and its count
+    /// of tokens and time is the same on every engine. oMLX's model memory comes from its admin routes, which the app
+    /// asks and a run can't, and its usage history says whether another client used it during a run.
     static func make(_ engine: any Engine, settings: @escaping @Sendable () -> LocalSettings? = { try? LocalSettings.load() },
-                     history: URL = Usage.database) -> BenchEngine {
-        if let omlx = engine as? OMLXEngine { return .omlx(cli: omlx.cli, settings: settings, history: history) }
+                     history: URL = Usage.database, direct: Bool = BenchEngine.direct) -> BenchEngine {
+        if let omlx = engine as? OMLXEngine { return .omlx(cli: omlx.cli, settings: settings, history: history, direct: direct) }
         let loads = engine.has(.loadUnload)
-        return BenchEngine(
+        let made = BenchEngine(
             name: engine.name,
             port: engine.port(),
             launch: { tool, model in
@@ -96,14 +110,46 @@ struct BenchEngine: Sendable {
                 guard tool == "pi" else { return }
                 try? Recipe.write(Data(Recipe.piExtension.utf8), to: Store().dir.appendingPathComponent(Recipe.piFile))
             })
+        guard !direct, made.local, let port = made.port else { return made }
+        let host: String, key: String, extra: Set<BenchProxy.Route>
+        switch engine {
+        case let ollama as OllamaEngine:
+            (host, key, extra) = (ollama.base.host ?? "127.0.0.1", "", BenchProxy.ollama)
+        case let endpoint as EndpointEngine:
+            (host, key, extra) = (endpoint.settings.host, endpoint.key, BenchProxy.endpoint)
+        default:
+            (host, key, extra) = ("127.0.0.1", "", [])
+        }
+        return made.proxied(host: host, port: port, key: key, extra: extra) { proxy in
+            // The app's helper, inside the run, asks the proxy in place of the engine, with the run's token as its key.
+            { _ in BenchOutside(environment: [Recipe.keyVariable: proxy.token, proxyVariable: "http://127.0.0.1:\(proxy.port)"]) }
+        }
+    }
+
+    /// The same engine behind a proxy of its own, which the runs reach in place of the engine: its port and its count
+    /// are the proxy's. When the proxy can't listen, nothing can start: a run never reaches the engine directly.
+    func proxied(host: String, port: Int, key: String, extra: Set<BenchProxy.Route>,
+                 outside: (BenchProxy) -> @Sendable (String) -> BenchOutside) -> BenchEngine {
+        var copy = self
+        guard let proxy = try? BenchProxy(host: host, port: port, key: key, extra: extra) else {
+            copy.port = nil
+            copy.launch = { _, _ in nil }
+            return copy
+        }
+        copy.proxy = proxy
+        copy.port = proxy.port
+        copy.usage = { proxy.usage(since: $0) }
+        copy.outside = outside(proxy)
+        return copy
     }
 
     /// oMLX: its command-line tool starts harnesses as chats do, and its usage history is the count of tokens.
     static func omlx(cli: String, settings: @escaping @Sendable () -> LocalSettings? = { try? LocalSettings.load() },
-                     history: URL = Usage.database) -> BenchEngine {
-        BenchEngine(
+                     history: URL = Usage.database, direct: Bool = BenchEngine.direct) -> BenchEngine {
+        let found = settings()
+        let made = BenchEngine(
             name: "oMLX",
-            port: settings()?.port,
+            port: found?.port,
             launch: { tool, model in
                 guard Harness.valid(tool), printable(model), !model.hasPrefix("-") else { return nil }
                 // Claude Code's background and sub-agent calls go to the same model as its main one, so that
@@ -120,6 +166,19 @@ struct BenchEngine: Sendable {
             usage: { BenchEngine.totals(at: history, since: $0) },
             version: { await BenchEngine.omlxVersion(cli: cli) },
             outside: omlxOutside)
+        guard !direct, let found, ServerLink.loopback(found.host) else { return made }
+        // The proxy holds oMLX's key, which also opens its admin routes; a run gets the proxy's token. oMLX's launcher
+        // asks the proxy for the server's health and the model's window, and points the harness at it.
+        var proxied = made.proxied(host: found.host, port: found.port, key: found.token, extra: []) { _ in omlxOutside }
+        guard let proxy = proxied.proxy else { return proxied }
+        proxied.launch = { tool, model in
+            guard var words = made.launch(tool, model) else { return nil }
+            words.insert(contentsOf: ["--host", "127.0.0.1", "--port", String(proxy.port), "--api-key", proxy.token], at: 5)
+            return words
+        }
+        // oMLX's own history still counts every client's requests: more there than through the proxy is another's.
+        proxied.count = { BenchEngine.totals(at: history, since: $0) }
+        return proxied
     }
     /// oMLX writes OpenCode's provider into `~/.config/opencode/opencode.json` before it starts it, as it does for a
     /// chat. OpenCode reads its other settings from the run's own folder, and that file from `OPENCODE_CONFIG`.

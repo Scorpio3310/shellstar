@@ -17,6 +17,7 @@ extension Tests {
         try benchParsers()
         benchOutcomes()
         try await benchSandbox(root)
+        try await benchProxy(root)
         try await benchProcesses(root)
         try await benchVerifier(root, suite: suite)
         try await benchRunner(root, suite: suite)
@@ -581,6 +582,10 @@ extension Tests {
             #!/bin/sh
             case "$STUB_MODE" in
             solve)
+                if [ -n "$SHELLSTAR_BENCH_PROXY" ]; then
+                    /usr/bin/curl -q -s -o /dev/null -H "Authorization: Bearer $SHELLSTAR_ENGINE_KEY" -H 'Content-Type: application/json' \
+                        -d '{"model":"m","stream":true}' "$SHELLSTAR_BENCH_PROXY/v1/chat/completions"
+                fi
                 cat "$STUB_FIXTURE"
                 cp "$STUB_SOLUTION/pager.py" ./pager.py
                 cat "$STUB_HIDDEN/test.sh" > /dev/null 2>&1 && echo hidden=1 || echo hidden=0
@@ -650,6 +655,38 @@ extension Tests {
         runner.environment["STUB_MODE"] = "hang"
         let stopped = await runner.run(hanging, stop: { true })
         check(stopped.outcome == .infra && stopped.error == "Stopped.", "A stopped run is not scored")
+
+        // Behind the proxy, the run's tokens are what the replies through it said, and the engine's own count says
+        // whether another client used the engine meanwhile.
+        let replay = try ReplayServer()
+        defer { replay.stop() }
+        let chat = Array(try Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/sse-chat.txt")))
+        replay.script.withLock { $0["/v1/chat/completions"] = ReplayServer.events(chat, framing: "chunked", pause: 0.02) }
+        // The engine's own count: the first reading is taken before the run, the rest after it.
+        let served = Mutex<(first: [Int], then: Int)>(([40], 41))
+        var fronted = engine.proxied(host: "127.0.0.1", port: replay.port, key: "sk-engine", extra: []) { proxy in
+            { _ in BenchOutside(environment: [Recipe.keyVariable: proxy.token, BenchEngine.proxyVariable: "http://127.0.0.1:\(proxy.port)"]) }
+        }
+        fronted.count = { _ in BenchUsage(requests: served.withLock { $0.first.isEmpty ? $0.then : $0.first.removeFirst() }) }
+        var proxied = runner
+        proxied.engine = fronted
+        proxied.environment["STUB_MODE"] = "solve"
+        var through = cell
+        through.repeat = 4
+        let behind = await proxied.run(through)
+        let lines = (try? String(contentsOf: BenchSandbox.Cell(run: "run1", task: task.id, harness: "pi", repeat: 4, root: base).requests,
+                                 encoding: .utf8)) ?? ""
+        check(behind.outcome == .passed && behind.server?.requests == 1 && behind.server?.prompt == 17 && behind.server?.completion == 10
+              && behind.server?.cached == 0 && !behind.contended && lines.split(separator: "\n").count == 1
+              && lines.contains(#""path":"/v1/chat/completions""#) && !lines.contains(fronted.proxy!.token) && !lines.contains("sk-engine")
+              && replay.heads.withLock { $0.count == 1 && $0[0].contains("Bearer sk-engine") },
+              "A run behind the proxy reaches the engine through it alone: its tokens are the proxy's count, and its requests are "
+              + "recorded beside its log without a key" + (behind.outcome == .passed ? "" : ": \(behind.outcome) \(behind.error ?? "")"))
+        served.withLock { $0 = ([0], 41) }
+        through.repeat = 5
+        let crowded = await proxied.run(through)
+        check(crowded.contended && crowded.server?.requests == 1,
+              "Many more requests by the engine's own count than through the proxy: another client used the engine")
     }
 }
 
@@ -967,8 +1004,8 @@ extension Tests {
     static func benchWindow(_ root: URL, suites folder: URL) async throws {
         // The app's engine decides how a harness starts: oMLX's own launcher, or the app's helper for another engine,
         // which tells each harness of the app's provider. Only oMLX keeps a count of tokens.
-        let omlx = BenchEngine.make(OMLXEngine(cli: "/opt/omlx-cli")), ollama = BenchEngine.make(
-            OllamaEngine(base: URL(string: "http://127.0.0.1:1")!, helper: "/opt/Shellstar", folder: root))
+        let omlx = BenchEngine.make(OMLXEngine(cli: "/opt/omlx-cli"), settings: { nil }), ollama = BenchEngine.make(
+            OllamaEngine(base: URL(string: "http://127.0.0.1:1")!, helper: "/opt/Shellstar", folder: root), direct: true)
         check(omlx.name == "oMLX" && omlx.launch("pi", "m") == ["/opt/omlx-cli", "launch", "pi", "--model", "m", "--"]
               && omlx.reference("opencode", "m") == "omlx/m"
               && ollama.name == "Ollama" && ollama.port == 1 && ollama.launch("pi", "m") == ["/opt/Shellstar", "--run", "ollama", "launch", "pi", "--model", "m", "--"]
@@ -1028,11 +1065,16 @@ extension Tests {
                                                  live: EndpointLive())).local,
               "An engine on another computer is not benchmarked, and the reason is said: the sandbox reaches only this Mac")
         let keyed = BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080"), key: "sk-bench", helper: "/nowhere",
-                                                    live: EndpointLive()))
+                                                    live: EndpointLive()), direct: true)
         let unkeyed = BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080"), key: "", helper: "/nowhere",
-                                                      live: EndpointLive()))
-        check(keyed.outside("claude").environment == ["SHELLSTAR_ENGINE_KEY": "sk-bench"] && unkeyed.outside("claude") == BenchOutside(),
-              "A run on the custom endpoint gets its key from the app in the environment, since the app's socket is out of its reach")
+                                                      live: EndpointLive()), direct: true)
+        let behindProxy = BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080"), key: "sk-bench", helper: "/nowhere",
+                                                          live: EndpointLive()))
+        check(keyed.outside("claude").environment == ["SHELLSTAR_ENGINE_KEY": "sk-bench"] && unkeyed.outside("claude") == BenchOutside()
+              && behindProxy.outside("claude").environment[Recipe.keyVariable] == behindProxy.proxy?.token
+              && !behindProxy.outside("claude").environment.values.contains("sk-bench"),
+              "A run on the custom endpoint gets a key in the environment, since the app's socket is out of its reach: the proxy's "
+              + "token, and the endpoint's own only where it is reached directly, for checks")
 
         // History: a result is shown, exported, run again and deleted.
         let sample = benchShippedSample(suites[0], model: large)
@@ -1189,5 +1231,529 @@ extension Tests {
         run.diff = BenchDiff(files: 1, added: 3, removed: 2)
         let detail = BenchRunDetail(run: run, result: sample, close: {})
         try render(AnyView(detail), "BenchRun-" + suffix, NSHostingView(rootView: detail).fittingSize)
+    }
+}
+
+// MARK: The proxy
+
+/// An engine for the proxy's checks: it answers each path with a script of parts, each sent after its pause, and notes
+/// each request's head and body, and which replies the client went away from before their end.
+final class ReplayServer: Sendable {
+    struct Part: Sendable {
+        var pause: Double
+        var bytes: [UInt8]
+    }
+    let heads = Mutex<[String]>([])
+    let bodies = Mutex<[[UInt8]]>([])
+    let script = Mutex<[String: [Part]]>([:])
+    /// The paths whose replies the client left before their end.
+    let gone = Mutex<[String]>([])
+    let port: Int
+    private let listener: Int32
+    private let stopped = Mutex(false)
+
+    init() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) } }
+        guard bound == 0, listen(fd, 16) == 0,
+              withUnsafeMutablePointer(to: &address, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &size) } }) == 0
+        else { close(fd); throw CocoaError(.fileReadUnknown) }
+        listener = fd
+        port = Int(UInt16(bigEndian: address.sin_port))
+        Thread.detachNewThread { [self] in accepting() }
+    }
+    func stop() { stopped.withLock { $0 = true } }
+
+    /// A reply of an event stream: the head, then each event in a part of its own, `pause` seconds apart. `framing` is
+    /// "chunked", "length" or "close".
+    static func events(_ body: [UInt8], framing: String, pause: Double = 0.12) -> [Part] {
+        var events: [[UInt8]] = [], current: [UInt8] = []
+        for (index, byte) in body.enumerated() {
+            current.append(byte)
+            if byte == 10, index > 0, body[index - 1] == 10 { events.append(current); current = [] }
+        }
+        if !current.isEmpty { events.append(current) }
+        var head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
+        switch framing {
+        case "chunked": head += "Transfer-Encoding: chunked\r\n\r\n"
+        case "length": head += "Content-Length: \(body.count)\r\n\r\n"
+        default: head += "Connection: close\r\n\r\n"
+        }
+        var parts = [Part(pause: 0, bytes: Array(head.utf8))]
+        for event in events {
+            let bytes = framing == "chunked" ? Array((String(event.count, radix: 16) + "\r\n").utf8) + event + Array("\r\n".utf8) : event
+            parts.append(Part(pause: pause, bytes: bytes))
+        }
+        if framing == "chunked" { parts.append(Part(pause: 0, bytes: Array("0\r\n\r\n".utf8))) }
+        return parts
+    }
+    static func json(_ status: Int, _ body: String) -> [Part] {
+        [Part(pause: 0, bytes: Array("HTTP/1.1 \(status) X\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)".utf8))]
+    }
+
+    private func accepting() {
+        while !stopped.withLock({ $0 }) {
+            var poller = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            guard poll(&poller, 1, 200) > 0 else { continue }
+            let client = accept(listener, nil, nil)
+            guard client >= 0 else { continue }
+            var on: Int32 = 1
+            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+            Thread.detachNewThread { [self] in
+                serve(client)
+                close(client)
+            }
+        }
+        close(listener)
+    }
+
+    private func serve(_ client: Int32) {
+        var data: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        func cut() -> Int? {
+            guard data.count >= 4 else { return nil }
+            return (0 ... data.count - 4).first { data[$0] == 13 && data[$0 + 1] == 10 && data[$0 + 2] == 13 && data[$0 + 3] == 10 }
+        }
+        while cut() == nil {
+            let count = read(client, &buffer, buffer.count)
+            guard count > 0 else { return }
+            data += buffer[0 ..< count]
+        }
+        let end = cut()!
+        let head = String(decoding: data[..<end], as: UTF8.self)
+        let length = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("content-length:") }
+            .flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+        var body = Array(data[(end + 4)...])
+        while body.count < length {
+            let count = read(client, &buffer, buffer.count)
+            guard count > 0 else { return }
+            body += buffer[0 ..< count]
+        }
+        heads.withLock { $0.append(head) }
+        bodies.withLock { $0.append(body) }
+        let path = String((head.split(separator: " ").dropFirst().first ?? "").prefix { $0 != "?" })
+        let parts = script.withLock { $0[path] } ?? ReplayServer.json(404, #"{"error":"none"}"#)
+        for part in parts {
+            // The pause is spent watching for the client to go.
+            var poller = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+            if poll(&poller, 1, Int32(part.pause * 1000)) > 0, read(client, &buffer, buffer.count) <= 0 {
+                gone.withLock { $0.append(path) }
+                return
+            }
+            let written = part.bytes.withUnsafeBytes { write(client, $0.baseAddress!, part.bytes.count) }
+            if written < part.bytes.count {
+                gone.withLock { $0.append(path) }
+                return
+            }
+        }
+    }
+}
+
+extension Tests {
+    /// A request through a raw socket: the reply's head and body as they came, and when its first and last bytes did.
+    static func rawRequest(_ port: Int, _ text: String) -> (head: String, body: [UInt8], first: Double, total: Double) {
+        guard let fd = Wire.connect("127.0.0.1", port, patience: 5) else { return ("", [], 0, 0) }
+        defer { close(fd) }
+        let clock = ContinuousClock(), began = clock.now
+        _ = Wire.send(fd, Array(text.utf8), within: 5)
+        var data: [UInt8] = [], first: Double?
+        while let more = Wire.receive(fd, patience: 10) {
+            if first == nil { first = BenchRunner.seconds(clock.now - began) }
+            data += more
+        }
+        let total = BenchRunner.seconds(clock.now - began)
+        guard let cut = Wire.blank(in: data) else { return (String(decoding: data, as: UTF8.self), [], first ?? 0, total) }
+        return (String(decoding: data[..<cut], as: UTF8.self), Array(data[(cut + 4)...]), first ?? 0, total)
+    }
+    static func post(_ path: String, _ body: String, auth: String) -> String {
+        "POST \(path) HTTP/1.1\r\nHost: x\r\n\(auth)\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+    }
+
+    static func benchProxy(_ root: URL) async throws {
+        typealias Route = BenchProxy.Route
+        func head(_ text: String) -> BenchProxy.Head { BenchProxy.Head.parse(Array(text.utf8)[...])! }
+        let token = Array("shellstar-bench-abc".utf8), routes = BenchProxy.routes.union(BenchProxy.ollama)
+        func decided(_ text: String) -> BenchProxy.Decision { BenchProxy.decide(head(text), token: token, routes: routes) }
+        let bearer = "Authorization: Bearer shellstar-bench-abc"
+        check(decided("POST /v1/messages HTTP/1.1\r\n" + bearer) == .forward
+              && decided("POST /v1/messages HTTP/1.1\r\nx-api-key: shellstar-bench-abc") == .forward
+              && decided("GET /v1/models?limit=2 HTTP/1.1\r\n" + bearer) == .forward && decided("GET /api/tags HTTP/1.1\r\n" + bearer) == .forward
+              && decided("GET /health HTTP/1.1") == .forward,
+              "The proxy forwards a model's requests with the run's token, as a bearer token or Anthropic's key, and the health without one")
+        let refusals = ["POST /v1/messages HTTP/1.1", "POST /v1/messages HTTP/1.1\r\nAuthorization: Bearer shellstar-bench-abd",
+                        "POST /v1/messages HTTP/1.1\r\nAuthorization: Bearer shellstar-bench-ab", "POST /v1/messages HTTP/1.1\r\nx-api-key: sk-engine",
+                        "GET /admin/api/activity HTTP/1.1", "POST /health HTTP/1.1"].map(decided)
+        let forbidden = ["GET /admin/api/activity", "POST /admin/api/models/load", "POST /api/pull", "POST /api/push", "POST /api/create",
+                         "DELETE /api/delete", "POST /api/copy", "HEAD /api/blobs/sha256:00", "POST /api/generate", "POST /api/show",
+                         "GET /v1/models/x/load", "POST /V1/messages", "POST /v1/messages/../../admin/x", "GET /props"]
+            .map { decided($0 + " HTTP/1.1\r\n" + bearer) }
+        check(refusals.allSatisfy { if case .refuse(401, _) = $0 { true } else { false } }
+              && forbidden.allSatisfy { if case .refuse(403, _) = $0 { true } else { false } }
+              && BenchProxy.decide(head("POST /api/pull HTTP/1.1\r\n" + bearer), token: token, routes: [Route("POST", "/api/pull")]) == decided("POST /api/pull HTTP/1.1\r\n" + bearer)
+              && decided("GET http://127.0.0.1:1/v1/models HTTP/1.1\r\n" + bearer) == .refuse(400, "The request is not one the proxy reads."),
+              "Without the run's token every request but the health is refused with 401, and with it every route but a model's with 403: "
+              + "admin routes, model downloads and deletions above all, whatever else is allowed")
+        check(BenchProxy.same(token, token) && !BenchProxy.same(Array("shellstar-bench-abd".utf8), token)
+              && !BenchProxy.same(Array("shellstar-bench-ab".utf8), token) && !BenchProxy.same(token + [0x63], token) && !BenchProxy.same([], [])
+              && BenchProxy.newToken().count == 16 + 64 && BenchProxy.newToken() != BenchProxy.newToken(),
+              "The token is 32 random bytes, compared whole in a time that does not depend on where it differs")
+        let request = head("POST /v1/messages?beta=true HTTP/1.1\r\nHost: 127.0.0.1:5\r\nx-api-key: shellstar-bench-abc\r\nConnection: keep-alive, X-Hop\r\n"
+                           + "X-Hop: 1\r\nAccept-Encoding: gzip\r\nTransfer-Encoding: chunked\r\nanthropic-version: 2023-06-01")
+        let forwarded = BenchProxy.forwarded(request, host: "127.0.0.1", port: 8000, key: "sk-engine", length: 12)
+        let plain = BenchProxy.forwarded(head("GET /v1/models HTTP/1.1\r\nAuthorization: Bearer shellstar-bench-abc"), host: "::1", port: 11434, key: "", length: nil)
+        check(forwarded == "POST /v1/messages?beta=true HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nanthropic-version: 2023-06-01\r\nx-api-key: sk-engine\r\n"
+                         + "Accept-Encoding: identity\r\nContent-Length: 12\r\nConnection: close\r\n\r\n"
+              && plain == "GET /v1/models HTTP/1.1\r\nHost: [::1]:11434\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+              "The engine gets its own key in place of the token, the way the harness sent its own, and none when it asks for none; "
+              + "the fields of the hop go, and the body is framed anew")
+
+        // The three ways of asking, as llama-server answered them in the macOS 26 VM.
+        let fixtures = ["chat": "/v1/chat/completions", "messages": "/v1/messages", "responses": "/v1/responses"]
+        var recorded: [String: [UInt8]] = [:]
+        for name in fixtures.keys { recorded[name] = Array(try Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/sse-\(name).txt"))) }
+        func metered(_ name: String, pieces: Int) -> BenchProxy.Meter {
+            let bytes = recorded[name]!
+            var meter = BenchProxy.Meter(path: fixtures[name]!, head: head("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream"))
+            var index = 0
+            while index < bytes.count {
+                let end = min(bytes.count, index + pieces)
+                _ = meter.feed(bytes[index ..< end])
+                index = end
+            }
+            meter.finish()
+            return meter
+        }
+        let sizes = [1, 7, 4096].map { size in fixtures.keys.sorted().map { metered($0, pieces: size) } }
+        let figures = sizes.map { $0.map { [$0.prompt, $0.cached, $0.completion] } }
+        check(figures.allSatisfy { $0 == [[17, 0, 10], [17, 16, 10], [17, 16, 10]] } && sizes[1].allSatisfy { $0.model == "qwen3-1.7b" && $0.events },
+              "Usage is read from each way's last events, however the bytes come: chat completions' usage, Anthropic's message_start and "
+              + "message_delta with the cache, and Responses' response.completed")
+        var tokenAt: [String: Int] = [:]
+        for name in fixtures.keys {
+            var meter = BenchProxy.Meter(path: fixtures[name]!, head: head("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream"))
+            let events = String(decoding: recorded[name]!, as: UTF8.self).components(separatedBy: "\n\n")
+            tokenAt[name] = events.firstIndex { meter.feed(Array(($0 + "\n\n").utf8)[...]) }
+        }
+        let reply = #"{"model":"q","usage":{"prompt_tokens":1200,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":1024}}}"#
+        let quiet = head("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(reply.utf8.count)")
+        var whole = BenchProxy.Meter(path: "/v1/chat/completions", head: quiet)
+        _ = whole.feed(Array(reply.utf8)[...])
+        whole.finish()
+        var framed = BenchProxy.Meter(path: "/v1/chat/completions", head: head("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked"))
+        for part in ReplayServer.events(recorded["chat"]!, framing: "chunked").dropFirst() { _ = framed.feed(part.bytes[...]) }
+        framed.finish()
+        check(tokenAt == ["chat": 1, "messages": 2, "responses": 4] && !whole.events && whole.prompt == 1200 && whole.cached == 1024
+              && whole.completion == 40 && whole.complete && framed.complete && framed.prompt == 17 && framed.completion == 10,
+              "The first token is the first event that carries text, a reply that is not streamed is read whole, and chunks are undone")
+        let records = [BenchProxy.Record(started: Date(), method: "POST", path: "/v1/messages", status: 200, stream: true, firstByte: 0.1,
+                                         firstToken: 2, seconds: 5, prompt: 1000, cached: 800, completion: 50),
+                       BenchProxy.Record(started: Date(), method: "POST", path: "/v1/chat/completions", status: 200, seconds: 3, prompt: 200, completion: 20),
+                       BenchProxy.Record(started: Date(), method: "POST", path: "/v1/messages/count_tokens", status: 200, seconds: 1, prompt: 9),
+                       BenchProxy.Record(started: Date(), method: "POST", path: "/v1/messages", status: 500, seconds: 1)]
+        check(BenchProxy.usage(records) == BenchUsage(requests: 2, prompt: 1200, completion: 70, cached: 800, prefill: 5, generation: 3)
+              && BenchProxy.usage([]) == BenchUsage() && BenchProxy.usage([BenchProxy.Record(started: Date(), method: "POST", path: "/v1/responses", status: 200)]) == nil,
+              "The totals count the replies a model made: prefill to a stream's first token, or the whole of one that was not streamed")
+
+        // Through a real proxy to an engine that streams.
+        let engine = try ReplayServer()
+        defer { engine.stop() }
+        engine.script.withLock {
+            $0["/v1/chat/completions"] = ReplayServer.events(recorded["chat"]!, framing: "chunked")
+            $0["/v1/messages"] = ReplayServer.events(recorded["messages"]!, framing: "length")
+            $0["/v1/responses"] = ReplayServer.events(recorded["responses"]!, framing: "close")
+            $0["/v1/models"] = ReplayServer.json(200, #"{"data":[{"id":"qwen3-1.7b"}]}"#)
+            $0["/health"] = ReplayServer.json(200, #"{"status":"ok"}"#)
+            $0["/slow"] = ReplayServer.json(200, "{}")
+            $0["/v1/completions"] = ReplayServer.events(recorded["chat"]!, framing: "chunked", pause: 1)
+        }
+        let proxy = try BenchProxy(host: "localhost", port: engine.port, key: "sk-engine")
+        let base = "http://127.0.0.1:\(proxy.port)"
+        let since = Date()
+        var asked = URLRequest(url: URL(string: base + "/v1/chat/completions")!)
+        asked.httpMethod = "POST"
+        asked.setValue("Bearer " + proxy.token, forHTTPHeaderField: "Authorization")
+        asked.httpBody = Data(#"{"model":"qwen3-1.7b","stream":true,"messages":[]}"#.utf8)
+        let session = URLSession(configuration: .ephemeral)
+        let clock = ContinuousClock(), began = clock.now
+        let (bytes, answer) = try await session.bytes(for: asked)
+        var streamed: [UInt8] = [], firstByte: Double?
+        for try await byte in bytes {
+            if firstByte == nil { firstByte = BenchRunner.seconds(clock.now - began) }
+            streamed.append(byte)
+        }
+        let streamedTotal = BenchRunner.seconds(clock.now - began)
+        let anthropic = rawRequest(proxy.port, post("/v1/messages", #"{"model":"qwen3-1.7b","stream":true}"#, auth: "x-api-key: " + proxy.token))
+        let responses = rawRequest(proxy.port, post("/v1/responses", #"{"model":"qwen3-1.7b","stream":true}"#, auth: "Authorization: Bearer " + proxy.token))
+        let seen = engine.heads.withLock { $0 }
+        check((answer as? HTTPURLResponse)?.statusCode == 200 && streamed == recorded["chat"]! && (firstByte ?? 9) < streamedTotal / 2
+              && streamedTotal > 0.8 && anthropic.body == recorded["messages"]! && anthropic.first < anthropic.total / 2
+              && anthropic.head.contains("Content-Length: \(recorded["messages"]!.count)") && anthropic.head.contains("Connection: close")
+              && responses.body == recorded["responses"]! && responses.first < responses.total / 2,
+              "A reply streams through as it comes, byte for byte, chunked, with a length or to the end of the connection")
+        check(seen.count == 3 && seen.allSatisfy { !$0.contains(proxy.token) && $0.contains("Host: 127.0.0.1:\(engine.port)") }
+              && seen[0].contains("Authorization: Bearer sk-engine") && seen[1].contains("x-api-key: sk-engine") && !seen[1].contains("Authorization")
+              && seen[2].contains("Authorization: Bearer sk-engine") && seen.allSatisfy { $0.contains("Accept-Encoding: identity") },
+              "The engine never sees the run's token: the proxy sends its own key in its place")
+        await proxy.settled()
+        let made = proxy.records(since: since)
+        check(made.map(\.path) == ["/v1/chat/completions", "/v1/messages", "/v1/responses"] && made.allSatisfy {
+                  $0.status == 200 && $0.stream && $0.model == "qwen3-1.7b" && $0.prompt == 17 && $0.completion == 10 && !$0.aborted
+                  && ($0.firstByte ?? 9) < ($0.firstToken ?? 0) && ($0.firstToken ?? 9) < $0.seconds
+              } && made.map(\.cached) == [0, 16, 16] && proxy.usage(since: since)?.requests == 3 && proxy.usage(since: since)?.prompt == 51,
+              "Each request is recorded with its path, model, status, time to its first byte and token, and the usage its reply said")
+
+        let before = engine.heads.withLock { $0.count }
+        let keyless = rawRequest(proxy.port, post("/v1/messages", "{}", auth: "X-Other: 1"))
+        let wrong = rawRequest(proxy.port, post("/v1/messages", "{}", auth: "x-api-key: sk-engine"))
+        let admin = rawRequest(proxy.port, "GET /admin/api/activity HTTP/1.1\r\nAuthorization: Bearer \(proxy.token)\r\n\r\n")
+        let pull = rawRequest(proxy.port, post("/api/pull", #"{"model":"x"}"#, auth: "Authorization: Bearer " + proxy.token))
+        let health = rawRequest(proxy.port, "GET /health HTTP/1.1\r\n\r\n")
+        let large = try BenchProxy(host: "127.0.0.1", port: engine.port, key: "", limits: .init(body: 1024))
+        let huge = rawRequest(large.port, post("/v1/messages", String(repeating: "x", count: 2000), auth: "x-api-key: " + large.token))
+        let reached = engine.heads.withLock { Array($0[before...]) }
+        let statuses = [keyless, wrong, admin, pull, huge, health].map { String($0.head.prefix(12)) }
+        let refused = statuses == ["HTTP/1.1 401", "HTTP/1.1 401", "HTTP/1.1 403", "HTTP/1.1 403", "HTTP/1.1 413", "HTTP/1.1 200"]
+            && String(decoding: keyless.body, as: UTF8.self).contains(#""type":"authentication_error""#)
+            && reached.count == 1 && reached[0].hasPrefix("GET /health") && !reached[0].contains("Authorization")
+            && proxy.records.suffix(5).map(\.status) == [401, 401, 403, 403, 200]
+        check(refused, "Refused requests never reach the engine: without the token, admin routes, a pull, a body past the limit"
+              + (refused ? "" : ": \(statuses) \(reached) \(proxy.records.suffix(5).map(\.status))"))
+
+        // A harness that goes away stops the engine's work.
+        let gone = Mutex<Double?>(nil)
+        if let fd = Wire.connect("127.0.0.1", proxy.port, patience: 5) {
+            _ = Wire.send(fd, Array(post("/v1/completions", #"{"model":"m","stream":true}"#, auth: "Authorization: Bearer " + proxy.token).utf8), within: 5)
+            _ = Wire.receive(fd, patience: 5)
+            let left = clock.now
+            close(fd)
+            for _ in 0 ..< 60 where engine.gone.withLock({ !$0.contains("/v1/completions") }) { try await Task.sleep(for: .milliseconds(50)) }
+            if engine.gone.withLock({ $0.contains("/v1/completions") }) { gone.withLock { $0 = BenchRunner.seconds(clock.now - left) } }
+        }
+        await proxy.settled()
+        let cut = proxy.records.last
+        check((gone.withLock { $0 } ?? 9) < 2.5 && cut?.path == "/v1/completions" && cut?.aborted == true,
+              "When the harness goes away, the proxy closes the engine's request at once, and says so")
+        let nowhere = try ReplayServer()
+        let deadPort = nowhere.port
+        nowhere.stop()
+        try await Task.sleep(for: .milliseconds(400))
+        let orphan = try BenchProxy(host: "127.0.0.1", port: deadPort, key: "")
+        let down = rawRequest(orphan.port, post("/v1/messages", "{}", auth: "x-api-key: " + orphan.token))
+        var lost = BenchTrace(harness: "claude")
+        lost.events = 4
+        lost.failed = true
+        lost.error = "API Error: 502 Bad Gateway"
+        lost.errorStatus = 502
+        check(down.head.hasPrefix("HTTP/1.1 502") && String(decoding: down.body, as: UTF8.self).contains("connection refused")
+              && BenchRunner.outcome(trace: lost, ending: BenchProcess.Ending(status: 1), verdict: BenchVerdict(), errors: "").0 == .infra
+              && (try? BenchProxy(host: "192.168.1.20", port: 8080, key: "")) == nil,
+              "An engine that is not there is a 502 that says so, a setup problem; the proxy reaches nothing but this Mac")
+
+        // The benchmark's engine runs behind its proxy, and the sandbox lets a run reach the proxy alone.
+        let ollama = BenchEngine.make(OllamaEngine(base: URL(string: "http://127.0.0.1:\(engine.port)")!, helper: "/opt/Shellstar", folder: root))
+        let endpoint = BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://localhost:\(engine.port)"), key: "sk-endpoint",
+                                                       helper: "/opt/Shellstar", live: EndpointLive()))
+        let direct = BenchEngine.make(OllamaEngine(base: URL(string: "http://127.0.0.1:\(engine.port)")!, helper: "/opt/Shellstar", folder: root), direct: true)
+        let settings = { @Sendable () -> LocalSettings? in
+            var found = LocalSettings()
+            found.port = engine.port
+            found.token = "sk-omlx"
+            return found
+        }
+        let omlx = BenchEngine.omlx(cli: "/opt/omlx-cli", settings: settings, history: URL(fileURLWithPath: "/nonexistent"))
+        let wrapped = try XCTUnwrapLike(ollama.proxy), behind = try XCTUnwrapLike(endpoint.proxy), fronted = try XCTUnwrapLike(omlx.proxy)
+        check(ollama.port == wrapped.port && wrapped.upstreamPort == engine.port && ollama.port != engine.port && ollama.usage(Date()) == BenchUsage()
+              && ollama.outside("pi").environment == [Recipe.keyVariable: wrapped.token, BenchEngine.proxyVariable: "http://127.0.0.1:\(wrapped.port)"]
+              && endpoint.outside("claude").environment[Recipe.keyVariable] == behind.token && behind.upstream == "127.0.0.1"
+              && ollama.launch("pi", "m") == ["/opt/Shellstar", "--run", "ollama", "launch", "pi", "--model", "m", "--"]
+              && direct.proxy == nil && direct.port == engine.port && direct.usage(Date()) == nil && omlx.count != nil
+              && omlx.launch("pi", "m") == ["/opt/omlx-cli", "launch", "pi", "--model", "m", "--host", "127.0.0.1", "--port", String(fronted.port),
+                                            "--api-key", fronted.token, "--"]
+              && BenchEngine.omlx(cli: "/opt/omlx-cli", settings: settings, history: URL(fileURLWithPath: "/nonexistent"), direct: true).launch("pi", "m")
+                  == ["/opt/omlx-cli", "launch", "pi", "--model", "m", "--"],
+              "Each engine runs behind a proxy of its own: oMLX's launcher is given its port and token, the app's helper the same in the "
+              + "environment, and only SHELLSTAR_BENCH_DIRECT=1 for checks reaches the engine directly")
+        let cell = BenchSandbox.Cell(run: "proxied", task: "t", harness: "pi", repeat: 1, root: root.appendingPathComponent("proxied"))
+        try FileManager.default.createDirectory(at: cell.work, withIntermediateDirectories: true)
+        try BenchSandbox.makeFolders(cell)
+        let profile = try BenchSandbox.agentProfile(cell: cell, port: ollama.port, hidden: [], root: root.appendingPathComponent("proxied"))
+        check(profile.contains(#"(remote ip "localhost:\#(wrapped.port)")"#) && !profile.contains("localhost:\(engine.port)\"")
+              && profile.components(separatedBy: "network-outbound").count == 2,
+              "A run's profile carries the proxy's port and not the engine's")
+        let outside = try StubServer()
+        let tested = await BenchSandbox.selfTest(port: ollama.port, outside: ("127.0.0.1", outside.port), root: root.appendingPathComponent("proxied"))
+        let names = tested.checks.map(\.name)
+        check(tested.ok && tested.checks.count == 15 && names.contains("reach the benchmark's proxy") && names.contains("reach the engine's own port")
+              && names.contains("use the proxy without its key") && names.contains("reach the engine's admin routes through the proxy")
+              && names.contains("pull a model through the proxy"),
+              "The self-test, behind the proxy: a run reaches the proxy, not the engine's own port, and the proxy refuses it without the "
+              + "token, its admin routes and a pull" + (tested.ok ? "" : ": " + tested.problem))
+
+        // Inside a run, the app's helper asks the proxy with the run's token in place of the engine.
+        let given = [BenchEngine.proxyVariable: "http://127.0.0.1:\(wrapped.port)", Recipe.keyVariable: wrapped.token]
+        let helper = EngineRun.proxied(OllamaEngine(base: URL(string: "http://127.0.0.1:11434")!, helper: "/h", folder: root), environment: given) as? OllamaEngine
+        let served = EngineRun.proxied(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080", preset: .llama, wires: ["chat"]),
+                                                      key: "sk-endpoint", helper: "/h", live: EndpointLive()), environment: given) as? EndpointEngine
+        let plan = helper.map { EngineRun.plan(EngineRun.Launch(tool: "claude", model: "m"), on: $0, context: 65536, folder: root, environment: [:]) }
+        var claude: EngineRun.Plan?
+        if case .success(let made) = plan { claude = made }
+        check(helper?.base.port == wrapped.port && helper?.target?.key == wrapped.token && helper?.proxied == true
+              && served?.settings.url == "http://127.0.0.1:\(wrapped.port)" && served?.key == wrapped.token && served?.settings.preset == .llama
+              && EngineRun.proxied(OllamaEngine(base: URL(string: "http://127.0.0.1:11434")!, helper: "/h", folder: root), environment: [:]) == nil
+              && EngineRun.proxied(OllamaEngine(base: URL(string: "http://127.0.0.1:11434")!, helper: "/h", folder: root),
+                                   environment: [BenchEngine.proxyVariable: "http://192.168.1.2:9"]) == nil
+              && claude?.program == "claude" && claude?.environment["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:\(wrapped.port)"
+              && claude?.environment["ANTHROPIC_AUTH_TOKEN"] == wrapped.token,
+              "In a run the helper reaches the proxy with the run's token, and Claude Code on Ollama starts by the app's recipe: "
+              + "Ollama's own launcher would send it a fixed key")
+        orphan.stop()
+        large.stop()
+    }
+
+    /// The value, or an error that fails the checks.
+    static func XCTUnwrapLike<T>(_ value: T?) throws -> T {
+        guard let value else { throw CocoaError(.featureUnsupported) }
+        return value
+    }
+}
+
+// MARK: A live benchmark, for the macOS 26 VM
+
+extension Tests {
+    /// `SHELLSTAR_TEST_ONLY=bench-live`: a real benchmark on a real engine, headless, for the VM where harnesses run.
+    /// Never on a Mac with the person's engines: it starts harnesses. BENCH_LIVE_ENGINE is endpoint, ollama or omlx;
+    /// BENCH_LIVE_MODE is run (the default), probe (the self-test and refusals through the proxy) or latency (the
+    /// proxy's added time, against the engine directly). SHELLSTAR_BENCH_DIRECT=1 runs without the proxy.
+    static func benchLive() async throws {
+        let given = ProcessInfo.processInfo.environment
+        func say(_ line: String) { print(line); fflush(stdout) }
+        guard let out = given["BENCH_LIVE_OUT"], out.hasPrefix("/") else { return say("BENCH_LIVE_OUT is not set") }
+        let folder = URL(fileURLWithPath: out)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let model = given["BENCH_LIVE_MODEL"] ?? "qwen3-1.7b", url = given["BENCH_LIVE_URL"] ?? "http://127.0.0.1:18080"
+        let key = given["BENCH_LIVE_KEY_FILE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let direct = given["SHELLSTAR_BENCH_DIRECT"] == "1"
+        // The checks' own stand-ins are not wanted here: the VM's oMLX stand-in and its settings are named outright.
+        var omlxSettings: LocalSettings?
+        if let path = given["BENCH_LIVE_OMLX_SETTINGS"], let data = FileManager.default.contents(atPath: path),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var found = LocalSettings()
+            found.port = (json["server"] as? [String: Any])?["port"] as? Int ?? 8000
+            found.token = (json["auth"] as? [String: Any])?["api_key"] as? String ?? ""
+            omlxSettings = found
+        }
+        let engine: BenchEngine
+        switch given["BENCH_LIVE_ENGINE"] ?? "endpoint" {
+        case "omlx":
+            let found = omlxSettings
+            engine = BenchEngine.omlx(cli: given["BENCH_LIVE_OMLX_CLI"] ?? "/nowhere", settings: { found },
+                                      history: URL(fileURLWithPath: given["BENCH_LIVE_OMLX_USAGE"] ?? "/nonexistent"), direct: direct)
+        case "ollama":
+            engine = BenchEngine.make(OllamaEngine(base: URL(string: url)!, helper: Engines.helper, folder: Store().dir), direct: direct)
+        default:
+            let endpoint = await EndpointEngine(settings: EndpointSettings(url: url), key: key, helper: Engines.helper, live: EndpointLive()).examined()
+            say("endpoint: preset \(endpoint.settings.preset.rawValue), wires \(endpoint.settings.wires)")
+            engine = BenchEngine.make(endpoint, direct: direct)
+        }
+        say("engine: \(engine.name), port \(engine.port.map(String.init) ?? "none"), proxy \(engine.proxy.map { "on 127.0.0.1:\($0.port) to \($0.upstream):\($0.upstreamPort)" } ?? "off")")
+
+        switch given["BENCH_LIVE_MODE"] ?? "run" {
+        case "probe":
+            let test = await BenchSandbox.selfTest(port: engine.port, outside: ("1.1.1.1", 443), root: folder.appendingPathComponent("runs"))
+            for check in test.checks { say("self-test: \(check.ok ? "ok  " : "FAIL") \(check.expected ? "can" : "can't") \(check.name)") }
+            if let error = test.error { say("self-test error: \(error)") }
+            guard let proxy = engine.proxy else { return }
+            let base = "http://127.0.0.1:\(proxy.port)"
+            let session = URLSession(configuration: .ephemeral)
+            for (method, path, token) in [("GET", "/v1/models", ""), ("GET", "/v1/models", "sk-wrong"), ("GET", "/v1/models", proxy.token),
+                                          ("GET", "/admin/api/activity", proxy.token), ("POST", "/api/pull", proxy.token),
+                                          ("DELETE", "/api/delete", proxy.token), ("POST", "/models/load", proxy.token),
+                                          ("GET", "/slots", proxy.token), ("GET", "/health", "")] {
+                var request = URLRequest(url: URL(string: base + path)!)
+                request.httpMethod = method
+                if !token.isEmpty { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+                if method != "GET" { request.httpBody = Data(#"{"model":"x"}"#.utf8) }
+                let status = ((try? await session.data(for: request))?.1 as? HTTPURLResponse)?.statusCode ?? 0
+                say("refusal: \(method) \(path) \(token.isEmpty ? "without a key" : token == proxy.token ? "with the token" : "with another key") -> \(status)")
+            }
+        case "latency":
+            guard let proxy = engine.proxy else { return say("latency needs the proxy") }
+            let session = URLSession(configuration: .ephemeral)
+            let rounds = Int(given["BENCH_LIVE_ROUNDS"] ?? "") ?? 20
+            func measure(_ base: String, _ token: String, stream: Bool) async -> (first: Double, total: Double) {
+                var request = URLRequest(url: URL(string: base + "/v1/chat/completions")!)
+                request.httpMethod = "POST"
+                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = Data(#"{"model":"\#(model)","stream":\#(stream),"max_tokens":4,"messages":[{"role":"user","content":"/no_think Say OK."}]}"#.utf8)
+                let clock = ContinuousClock(), began = clock.now
+                var first: Double?
+                guard let (bytes, _) = try? await session.bytes(for: request) else { return (-1, -1) }
+                do { for try await _ in bytes where first == nil { first = BenchRunner.seconds(clock.now - began) } } catch {}
+                return (first ?? -1, BenchRunner.seconds(clock.now - began))
+            }
+            for stream in [true, false] {
+                var directs: [(Double, Double)] = [], proxied: [(Double, Double)] = []
+                _ = await measure(url, key, stream: stream)
+                for _ in 0 ..< rounds {
+                    directs.append(await measure(url, key, stream: stream))
+                    proxied.append(await measure("http://127.0.0.1:\(proxy.port)", proxy.token, stream: stream))
+                }
+                func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
+                let line = { (name: String, values: [(Double, Double)]) in
+                    String(format: "%@ first byte median %.1f ms, whole median %.1f ms", name, median(values.map(\.0)) * 1000, median(values.map(\.1)) * 1000)
+                }
+                say("latency \(stream ? "streamed" : "whole") x\(rounds): " + line("direct", directs) + "; " + line("proxied", proxied)
+                    + String(format: "; added %.2f ms to the first byte", (median(proxied.map(\.0)) - median(directs.map(\.0))) * 1000))
+            }
+        default:
+            guard let suites = given["BENCH_LIVE_SUITES"] else { return say("BENCH_LIVE_SUITES is not set") }
+            var suite = try BenchSuite.load(URL(fileURLWithPath: suites).appendingPathComponent(given["BENCH_LIVE_SUITE"] ?? "core"))
+            let tasks = (given["BENCH_LIVE_TASKS"] ?? "sh-pipeline").split(separator: ",").map(String.init)
+            suite.tasks = tasks.compactMap { id in suite.tasks.first { $0.id == id } }
+            let harnesses = (given["BENCH_LIVE_HARNESSES"] ?? "claude,opencode,pi").split(separator: ",").compactMap { BenchHarness.named(String($0)) }
+            var runner = BenchRunner(engine: engine)
+            runner.root = folder.appendingPathComponent("runs")
+            runner.hidden = [URL(fileURLWithPath: suites)]
+            runner.keeping = .week
+            var values = given
+            if let path = given["BENCH_LIVE_OMLX_SETTINGS"] { values["SHELLSTAR_OMLX_SETTINGS"] = path }
+            for name in ["SHELLSTAR_CLAUDE_MANAGED_SETTINGS", "SHELLSTAR_UPDATE_FEED", "GIT_AUTHOR_NAME", "CLAUDE_CONFIG_DIR"] { values[name] = nil }
+            runner.environment = values
+            let coordinator = BenchCoordinator(runner: runner, archive: BenchArchive(folder: folder.appendingPathComponent("results")))
+            coordinator.idlePatience = .seconds(30)
+            let window = Int(given["BENCH_LIVE_WINDOW"] ?? "") ?? 49152
+            let plan = BenchPlan(suite: suite, harnesses: harnesses, model: model, window: window, repeats: 1,
+                                 patience: Double(given["BENCH_LIVE_PATIENCE"] ?? "") ?? 1, unloadOthers: false)
+            say("plan: \(suite.tasks.map(\.id)) x \(harnesses.map(\.id)) on \(model), patience \(plan.patience)")
+            coordinator.start(plan)
+            await coordinator.settle()
+            guard let result = coordinator.result else { return say("no result: \(coordinator.phase)") }
+            say("result: \(result.id) \(result.state) \(result.problem ?? "") missing \(result.setup.missing)")
+            for harness in result.harnesses {
+                let cold = harness.coldStart
+                say("warm-up \(harness.id): ok \(cold?.ok ?? false) \(String(format: "%.0f", cold?.seconds ?? 0)) s, first prompt "
+                    + "\(cold?.promptTokens.map(String.init) ?? "-"), requests \(cold?.requests.map(String.init) ?? "-") \(cold?.error ?? "")")
+            }
+            for run in result.runs {
+                let server = run.server
+                say("run \(run.task)/\(run.harness): \(run.outcome) \(String(format: "%.0f", run.wall)) s, tests \(run.verdict.tests.map(String.init) ?? "-")/\(run.verdict.total.map(String.init) ?? "-"), "
+                    + "server \(server.map { "\($0.requests) req, prompt \($0.prompt), cached \($0.cached), completion \($0.completion), prefill \(String(format: "%.1f", $0.prefill)) s, generation \(String(format: "%.1f", $0.generation)) s" } ?? "none"), "
+                    + "harness said \(run.reported.calls.map(String.init) ?? "-") calls, contended \(run.contended) \(run.error.map { "| " + $0 } ?? "")")
+            }
+            if let proxy = engine.proxy {
+                var tally: [String: Int] = [:]
+                for record in proxy.records { tally["\(record.method) \(record.path) \(record.status)\(record.aborted ? " aborted" : "")", default: 0] += 1 }
+                for (line, count) in tally.sorted(by: { $0.key < $1.key }) { say("proxy: \(count) x \(line)") }
+            }
+        }
     }
 }

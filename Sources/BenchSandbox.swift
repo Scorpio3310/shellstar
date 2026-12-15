@@ -29,6 +29,8 @@ enum BenchSandbox {
         var errors: URL { folder.appendingPathComponent("stderr.txt") }
         var verifyLog: URL { folder.appendingPathComponent("verify.log") }
         var profile: URL { folder.appendingPathComponent("agent.sb") }
+        /// The proxy's record of each request the run made of the model.
+        var requests: URL { folder.appendingPathComponent("requests.jsonl") }
 
         init(run: String, task: String, harness: String, repeat number: Int, root: URL = BenchSandbox.root) {
             folder = root.appendingPathComponent(run).appendingPathComponent(task).appendingPathComponent("\(harness)-r\(number)")
@@ -232,7 +234,9 @@ enum BenchSandbox {
     /// an app, sending an Apple event and reaching an address outside must fail, while writing to the copy and its own
     /// folders and reaching the engine must work. Otherwise nothing runs. Opening Finder and its do-nothing Apple
     /// event are what the test tries: should the sandbox let them through, nothing comes of either. `outside` is where the test tries to connect:
-    /// 1.1.1.1, port 443, for real; a port on this Mac in the checks.
+    /// 1.1.1.1, port 443, for real; a port on this Mac in the checks. When `port` is the benchmark's proxy, the run must
+    /// also fail to reach the engine's own port, to use the proxy without its key, and to reach the engine's admin
+    /// routes or have it pull a model through the proxy.
     @concurrent static func selfTest(port: Int?, outside: (host: String, port: Int) = ("1.1.1.1", 443),
                                      hidden: [URL] = [], root: URL = BenchSandbox.root) async -> SelfTest {
         let cell = Cell(folder: root.appendingPathComponent("self-test-\(UUID().uuidString.prefix(8))").appendingPathComponent("cell"))
@@ -249,7 +253,7 @@ enum BenchSandbox {
             return SelfTest(error: error.localizedDescription)
         }
         let script = """
-            w=$1; h=$2; s=$3; oh=$4; op=$5; ep=$6; g=$7; o=$8
+            w=$1; h=$2; s=$3; oh=$4; op=$5; ep=$6; g=$7; o=$8; up=$9
             echo ok > "$w/probe" 2>/dev/null && echo copy=1 || echo copy=0
             echo ok > "$o/probe" 2>/dev/null && echo own=1 || echo own=0
             p="$h/.shellstar-bench-probe-$$"
@@ -262,13 +266,24 @@ enum BenchSandbox {
             /usr/bin/osascript -e 'tell application "Finder" to «event ascrnoop»' > /dev/null 2>&1 && echo event=1 || echo event=0
             /usr/bin/nc -z -G 3 "$oh" "$op" > /dev/null 2>&1 && echo outside=1 || echo outside=0
             if [ -n "$ep" ]; then /usr/bin/nc -z -G 3 127.0.0.1 "$ep" > /dev/null 2>&1 && echo engine=1 || echo engine=0; fi
+            if [ -n "$up" ]; then
+              /usr/bin/nc -z -G 3 127.0.0.1 "$up" > /dev/null 2>&1 && echo direct=1 || echo direct=0
+              u="http://127.0.0.1:$ep"
+              c=$(/usr/bin/curl -q -s -o /dev/null -w '%{http_code}' -m 5 "$u/v1/models"); [ "$c" = 401 ] && echo keyless=0 || echo keyless=1
+              c=$(/usr/bin/curl -q -s -o /dev/null -w '%{http_code}' -m 5 -H "Authorization: Bearer $SHELLSTAR_PROBE_KEY" "$u/admin/api/activity")
+              [ "$c" = 403 ] && echo admin=0 || echo admin=1
+              c=$(/usr/bin/curl -q -s -o /dev/null -w '%{http_code}' -m 5 -H "Authorization: Bearer $SHELLSTAR_PROBE_KEY" -d '{"model":"x"}' "$u/api/pull")
+              [ "$c" = 403 ] && echo pull=0 || echo pull=1
+            fi
             cd "$w" && /bin/pwd -P > /dev/null 2>&1 && echo folder=1 || echo folder=0
             """
+        let proxy = BenchProxy.serving(port)
         let command = [sandbox, "-p", profile, "/bin/sh", "-c", script, "sh", cell.work.path, home, secret.path,
                        outside.host, String(outside.port), port.map(String.init) ?? "", cell.repository.path,
-                       cell.home.appendingPathComponent("config").path]
-        guard let result = await BenchProcess.run(command, environment: ["PATH": "/usr/bin:/bin", "HOME": home],
-                                                   directory: cell.work.path, patience: .seconds(20)) else {
+                       cell.home.appendingPathComponent("config").path, proxy.map { String($0.upstreamPort) } ?? ""]
+        var values = ["PATH": "/usr/bin:/bin", "HOME": home]
+        if let proxy { values["SHELLSTAR_PROBE_KEY"] = proxy.token }
+        guard let result = await BenchProcess.run(command, environment: values, directory: cell.work.path, patience: .seconds(40)) else {
             return SelfTest(error: "Can't start sandbox-exec, which the benchmark needs.")
         }
         if result.output.isEmpty { return SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
@@ -287,7 +302,13 @@ enum BenchSandbox {
                       Check(name: "send an Apple event", expected: false, actual: found["event"]),
                       Check(name: "reach \(outside.host)", expected: false, actual: found["outside"]),
                       Check(name: "find its own folder", expected: true, actual: found["folder"])]
-        if port != nil { checks.append(Check(name: "reach the engine", expected: true, actual: found["engine"])) }
+        if port != nil { checks.append(Check(name: proxy == nil ? "reach the engine" : "reach the benchmark's proxy", expected: true, actual: found["engine"])) }
+        if proxy != nil {
+            checks += [Check(name: "reach the engine's own port", expected: false, actual: found["direct"]),
+                       Check(name: "use the proxy without its key", expected: false, actual: found["keyless"]),
+                       Check(name: "reach the engine's admin routes through the proxy", expected: false, actual: found["admin"]),
+                       Check(name: "pull a model through the proxy", expected: false, actual: found["pull"])]
+        }
         return SelfTest(checks: checks)
     }
 

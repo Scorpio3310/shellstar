@@ -12,6 +12,10 @@ struct OllamaEngine: Engine {
     let helper: String
     /// The settings folder, where a server this app started is noted with its context window.
     let folder: URL
+    /// The key a benchmark run gives the benchmark's proxy, which stands in for Ollama there. Ollama asks for none.
+    var token = ""
+    /// Whether it is the benchmark's proxy in front of Ollama: Ollama's own launcher could not give the proxy its key.
+    var proxied: Bool { !token.isEmpty }
     var kind: EngineKind { .ollama }
     var name: String { kind.name }
     var capabilities: EngineCapabilities { [.details, .loadUnload, .memory, .start] }
@@ -23,7 +27,7 @@ struct OllamaEngine: Engine {
     var target: Recipe.Target? {
         var text = base.absoluteString
         while text.hasSuffix("/") { text.removeLast() }
-        return Recipe.Target(base: text, name: name)
+        return Recipe.Target(base: text, name: name, key: token)
     }
 
     static let standardPort = 11434
@@ -134,7 +138,7 @@ struct OllamaEngine: Engine {
     }
 
     func catalog(for tool: String) async -> Catalog {
-        guard let link = ServerLink(base: base) else { return Catalog(state: .localOnly, engine: name) }
+        guard let link = ServerLink(base: base, token: token) else { return Catalog(state: .localOnly, engine: name) }
         defer { link.close() }
         do {
             let (code, _) = try await link.send("/api/version")
@@ -150,7 +154,7 @@ struct OllamaEngine: Engine {
     }
 
     func health() async -> Catalog.State {
-        guard let link = ServerLink(base: base, wait: 10, total: 10) else { return .localOnly }
+        guard let link = ServerLink(base: base, token: token, wait: 10, total: 10) else { return .localOnly }
         defer { link.close() }
         do {
             let (code, _) = try await link.send("/api/version")
@@ -162,7 +166,7 @@ struct OllamaEngine: Engine {
     /// unloaded or a chat's request asks for another time. An unload asks it to keep the model no time at all.
     func change(_ change: Catalog.Change, _ id: String) async -> Outcome {
         let patience: TimeInterval = change == .load ? 1800 : 15
-        guard let link = ServerLink(base: base, wait: patience, total: patience) else { return .failed(Catalog(state: .localOnly, engine: name).message) }
+        guard let link = ServerLink(base: base, token: token, wait: patience, total: patience) else { return .failed(Catalog(state: .localOnly, engine: name).message) }
         defer { link.close() }
         let body = try? JSONSerialization.data(withJSONObject: ["model": id, "keep_alive": change == .load ? -1 : 0])
         do {

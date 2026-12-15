@@ -194,7 +194,8 @@ struct BenchRun: Equatable, Sendable, Codable, Identifiable {
     /// Seconds from start to end, and to the first reply.
     var wall: Double
     var firstReply: Double?
-    /// The engine's own count: the authority on tokens and model time.
+    /// The count of the requests the run made of the model: the authority on tokens and model time. The benchmark's
+    /// proxy's, or where runs reach the engine directly, the engine's own.
     var server: BenchUsage?
     /// What the harness said, the cross-check.
     var reported: BenchTokens
@@ -417,10 +418,15 @@ struct BenchRunner: Sendable {
         var server: BenchUsage?
         /// What it wrote to its error output.
         var errors: String
+        /// The requests the proxy forwarded for it, the oldest first. Empty when it reached the engine directly.
+        var requests: [BenchProxy.Record] = []
+        /// The requests the engine served meanwhile by its own count, whoever made them. Nil where it keeps none.
+        var served: Int?
     }
 
     /// Starts a harness in its cell's copy, inside the sandbox, and watches it until it ends or its time is up.
-    /// The engine's count is taken before and, once it holds still, after. A problem before the start is thrown.
+    /// The proxy's count is the run's own requests; without the proxy the engine's is taken before and, once it holds
+    /// still, after. A problem before the start is thrown.
     @concurrent func execute(harness: BenchHarness, model: String, window: Int?, folders: BenchSandbox.Cell, prompt: String,
                              turns: Int, limit: Duration, stop: @escaping @Sendable () -> Bool,
                              live: @escaping @Sendable (BenchLive) -> Void) async throws -> Execution {
@@ -447,7 +453,7 @@ struct BenchRunner: Sendable {
 
         // The engine's count before, from the start of this hour, so that a run that crosses into the next is whole.
         let started = Date()
-        let before = engine.usage(started)
+        let before = engine.usage(started), counted = engine.count?(started)
         var ends: [Int32] = [0, 0]
         guard pipe(&ends) == 0 else { throw Problem("Can't make a pipe.") }
         _ = fcntl(ends[0], F_SETFD, FD_CLOEXEC)
@@ -484,11 +490,29 @@ struct BenchRunner: Sendable {
         let trace = await stream.finish()
         var result = Execution(ending: ending, trace: trace, wall: Self.seconds(wall), memory: peaks.memory, server: nil,
                                errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "")
-        // The engine writes its count every few seconds: it is read again once it holds still.
-        if !ending.stopped, let before, let after = await BenchLedger.settled({ engine.usage(started) }, still: settle) {
+        if let proxy = engine.proxy {
+            // A reply's usage comes in its last events: the requests under way are let finish first.
+            await proxy.settled()
+            result.requests = proxy.records(since: started)
+            BenchRunner.write(result.requests, to: folders.requests)
+            if !ending.stopped, let before, let after = engine.usage(started) { result.server = after - before }
+        } else if !ending.stopped, let before, let after = await BenchLedger.settled({ engine.usage(started) }, still: settle) {
+            // The engine writes its count every few seconds: it is read again once it holds still.
             result.server = after - before
         }
+        if !ending.stopped, let counted, let count = engine.count, let after = await BenchLedger.settled({ count(started) }, still: settle) {
+            result.served = (after - counted).requests
+        }
         return result
+    }
+
+    /// The proxy's records of a run, a line of JSON each. No header, key or body is in them.
+    static func write(_ records: [BenchProxy.Record], to url: URL) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        let lines = records.compactMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+        try? Data((lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")).utf8).write(to: url, options: .atomic)
     }
 
     /// The files as they are before a run: their bytes, or nil for one that is not there. Their folder is made, since
@@ -548,8 +572,10 @@ struct BenchRunner: Sendable {
         record.diff = await BenchSandbox.diff(folders, git: git)
         record.reported = trace.reported
         record.firstReply = trace.firstReply
-        record.firstPrompt = trace.firstPrompt
-        record.largestPrompt = trace.largestPrompt
+        // What the harness does not say of its prompts, the replies through the proxy do.
+        let prompts = execution.requests.filter { BenchProxy.generating.contains($0.path) }.compactMap(\.prompt)
+        record.firstPrompt = trace.firstPrompt ?? prompts.first
+        record.largestPrompt = trace.largestPrompt ?? prompts.max()
         record.tools = trace.tools
         record.retries = trace.retries
         record.compactions = trace.compactions
@@ -560,7 +586,12 @@ struct BenchRunner: Sendable {
         let (outcome, problem) = BenchRunner.outcome(trace: trace, ending: ending, verdict: verdict, errors: execution.errors)
         record.outcome = outcome
         record.error = problem
-        if let server = record.server, let calls = trace.reported.calls {
+        if engine.proxy != nil {
+            // The proxy forwards the run's requests alone: the engine's own count says whether another client's came.
+            if let served = execution.served, let server = record.server {
+                record.contended = BenchRunner.contended(served: served, made: server.requests)
+            }
+        } else if let server = record.server, let calls = trace.reported.calls {
             record.contended = BenchRunner.contended(served: server.requests, made: calls)
         }
         await BenchSandbox.tidy(folders, passed: outcome == .passed, keeping: keeping)
@@ -629,7 +660,8 @@ struct BenchRunner: Sendable {
         // Nothing reached the model: the engine was not there, or had no such model. That says nothing of the harness.
         if let said, (trace.reported.calls ?? 0) == 0 {
             let lost = ["connection_failed", "econnrefused", "unable to connect", "connection refused", "fetch failed", "not found"]
-            if [404, 401, 403].contains(trace.errorStatus ?? 0) || lost.contains(where: said.lowercased().contains) {
+            // 502 is the benchmark's proxy finding no engine behind it.
+            if [404, 401, 403, 502].contains(trace.errorStatus ?? 0) || lost.contains(where: said.lowercased().contains) {
                 return (.infra, "The engine did not answer: " + said)
             }
         }

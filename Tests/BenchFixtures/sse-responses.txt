@@ -1,0 +1,33 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_lBWH79tt4FmAn236bZiSNaD15UwmjpET","object":"response","status":"in_progress"}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","response":{"id":"resp_lBWH79tt4FmAn236bZiSNaD15UwmjpET","object":"response","status":"in_progress"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"content":[],"id":"msg_wg88iJq8whD6zsEHxppmcSw4QMSjsJDb","role":"assistant","status":"in_progress","type":"message"}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","item_id":"msg_wg88iJq8whD6zsEHxppmcSw4QMSjsJDb","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_wg88iJq8whD6zsEHxppmcSw4QMSjsJDb","output_index":0,"content_index":0,"delta":"Hello"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_wg88iJq8whD6zsEHxppmcSw4QMSjsJDb","output_index":0,"content_index":0,"delta":"!"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_wg88iJq8whD6zsEHxppmcSw4QMSjsJDb","output_index":0,"content_index":0,"delta":" 🌟"}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","item_id":"msg_wg88iJq8whD6zsEHxppmcSw4QMSjsJDb","output_index":0,"content_index":0,"text":"Hello! 🌟"}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","item_id":"msg_wg88iJq8whD6zsEHxppmcSw4QMSjsJDb","output_index":0,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":"Hello! 🌟"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","status":"completed","id":"msg_wg88iJq8whD6zsEHxppmcSw4QMSjsJDb","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"Hello! 🌟"}],"role":"assistant"}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_lBWH79tt4FmAn236bZiSNaD15UwmjpET","object":"response","created_at":1797336314,"status":"completed","model":"qwen3-1.7b","output":[{"type":"message","status":"completed","id":"msg_wg88iJq8whD6zsEHxppmcSw4QMSjsJDb","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"Hello! 🌟"}],"role":"assistant"}],"usage":{"input_tokens":17,"output_tokens":10,"total_tokens":27,"input_tokens_details":{"cached_tokens":16}}},"timings":{"cache_n":16,"prompt_n":1,"prompt_ms":84.806,"prompt_per_token_ms":84.806,"prompt_per_second":11.79161851755772,"predicted_n":10,"predicted_ms":759.25,"predicted_per_token_ms":84.36111111111111,"predicted_per_second":11.853803095159698}}
+

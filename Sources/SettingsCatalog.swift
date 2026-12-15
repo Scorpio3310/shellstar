@@ -144,7 +144,7 @@ enum SettingsCatalog {
                     keywords: ["URL", "llama.cpp", "llama-server", "LM Studio", "mlx-lm", "vLLM", "Jan", "LocalAI", "OpenAI", "remote", "host", "port"]),
         SettingText(id: "endpoint-key", pane: .engine, section: "Custom Endpoint", title: "API Key",
                     detail: "Optional. Kept in the Keychain, for this address alone.",
-                    help: "Sent to the endpoint with each request, and to the harnesses of chats in this window. Claude Code and Pi ask \(appName) for it as they start; Codex, OpenCode and Copilot CLI get it in their environment, where any program of your account can read it. It is kept in the Keychain under the endpoint's address, never in the settings folder, and a new address starts without one.",
+                    help: "Sent to the endpoint with each request, and to the harnesses of chats in this window. Claude Code, Pi and Mistral Vibe ask \(appName) for it as they start; Codex, OpenCode and Copilot CLI get it in their environment, where any program of your account can read it. It is kept in the Keychain under the endpoint's address, never in the settings folder, and a new address starts without one.",
                     keywords: ["token", "secret", "Keychain", "bearer", "password"]),
 
         SettingText(id: "chats", pane: .chats, section: "Opening Chats", title: "Open Chats In",

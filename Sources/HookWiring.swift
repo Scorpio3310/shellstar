@@ -10,7 +10,8 @@ import Synchronization
 /// app is moved: Codex asks the person to trust a hook once, and asks again when its command changes.
 ///
 /// Claude Code reports its state through the terminal already, so it is given only a status line, for the tokens.
-/// Mistral Vibe, Hermes and OpenClaw have no hooks that can be given for one run, and get nothing.
+/// Hermes and OpenClaw have no hooks that can be given for one run, and get nothing. Mistral Vibe has none either,
+/// and gets the socket and the helper alone, through which it asks the app for the engine's key (see `Recipe.asks`).
 enum HookWiring {
     struct Setup: Sendable, Equatable {
         /// The `shellstar-hook` binary.
@@ -26,6 +27,8 @@ enum HookWiring {
 
     /// The harnesses that are given hooks, by oMLX's names for them.
     static let harnesses: Set<String> = ["claude", "codex", "copilot", "opencode", "pi"]
+    /// Harnesses given no hooks, but the socket and the helper: they run the helper for the engine's key.
+    static let asking: Set<String> = ["vibe"]
     /// Harnesses whose state comes from the hooks. Claude Code's comes from the terminal.
     static func reportsState(_ tool: String) -> Bool { harnesses.contains(tool) && tool != Harness.standard }
 
@@ -43,7 +46,7 @@ enum HookWiring {
     /// `SHELLSTAR_HOOK_WORDS` for what follows "--", or the harness's own variable where it reads plugins from one.
     /// A harness without hooks, or a setup that cannot be said safely, gets nothing.
     static func environment(tool: String, setup: Setup, base: [String: String]) -> [String: String] {
-        guard harnesses.contains(tool), plain(setup.helper), plain(setup.socket), plain(setup.files) else { return [:] }
+        guard harnesses.contains(tool) || asking.contains(tool), plain(setup.helper), plain(setup.socket), plain(setup.files) else { return [:] }
         var words: [String] = [], result: [String: String] = [:]
         switch tool {
         case "claude":
@@ -62,6 +65,8 @@ enum HookWiring {
         case "pi":
             guard let file = BrowserWiring.save(Data(piExtension.utf8), as: piFile, in: setup.files) else { return [:] }
             words = ["-e", file]
+        case _ where asking.contains(tool):
+            break
         default:
             return [:]
         }

@@ -176,9 +176,12 @@ extension Tests {
         let activated = HookWiring.active
         HookWiring.activate(previous)
         check(activated == setup, "What new chats are started with is set and taken back")
-        for tool in ["vibe", "hermes", "openclaw", "newcomer"] {
+        for tool in ["hermes", "openclaw", "newcomer"] {
             check(HookWiring.environment(tool: tool, setup: setup, base: [:]).isEmpty, "\(tool) has no hooks that can be given for one run, and gets nothing")
         }
+        let vibe = HookWiring.environment(tool: "vibe", setup: setup, base: [:])
+        check(carries(vibe) && vibe.count == 2 && !HookWiring.reportsState("vibe"),
+              "Mistral Vibe gets no hooks, only the socket and the helper, through which it asks the app for the engine's key")
         var broken = setup
         broken.helper = "shellstar-hook"
         var unlined = setup

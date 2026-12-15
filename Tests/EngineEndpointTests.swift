@@ -90,7 +90,7 @@ extension Tests {
         check(EndpointSettings.read(store) == nil && EndpointEngine.make(store: store).target == nil,
               "Without an address there is nothing to start harnesses on")
         let nowhere = Harness.parse(EngineRun.list(EndpointEngine.make(store: store)) { _ in "/bin/true" })
-        check(nowhere.filter { !$0.unavailable.isEmpty }.map(\.id).sorted() == ["hermes", "openclaw", "vibe"],
+        check(nowhere.filter { !$0.unavailable.isEmpty }.map(\.id).sorted() == ["hermes", "openclaw"],
               "Without an address, the harnesses that have no recipe are still listed as not available")
         try Data(#"{"url":"http://127.0.0.1:8081"}"#.utf8).write(to: store.file(EndpointSettings.file))
         check(EndpointSettings.read(store) == EndpointSettings(url: "http://127.0.0.1:8081"),

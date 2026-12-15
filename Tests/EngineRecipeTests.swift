@@ -97,6 +97,27 @@ extension Tests {
               && pi.environment["SHELLSTAR_ENGINE_KEY"] == "s3cret" && !(pi.environment[Recipe.piVariable] ?? "").contains("s3cret"),
               "Pi loads the app's extension, which registers the engine from a variable, and the key stays in the environment")
 
+        // MARK: Mistral Vibe, through its VIBE_* variables, as oMLX starts it
+        let vibe = try plan(["vibe", "--model", "qwen3-0.6b", "--", "--continue"], Recipe.Target(base: "http://127.0.0.1:8080", name: "x", key: "s3cret"))
+        func decoded(_ text: String?) -> [[String: Any]] {
+            (text?.data(using: .utf8)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+        }
+        let vibeProviders = decoded(vibe.environment["VIBE_PROVIDERS"]), vibeModels = decoded(vibe.environment["VIBE_MODELS"])
+        let alias = "shellstar-" + Recipe.digest("http://127.0.0.1:8080/v1\nqwen3-0.6b")
+        check(vibe.program == "vibe" && vibe.arguments == ["--continue"] && vibe.environment["VIBE_ACTIVE_MODEL"] == alias
+              && vibeProviders.count == 1 && vibeProviders[0]["name"] as? String == alias
+              && vibeProviders[0]["api_base"] as? String == "http://127.0.0.1:8080/v1" && vibeProviders[0]["api_key_env_var"] as? String == "SHELLSTAR_ENGINE_KEY"
+              && vibeProviders[0]["api_style"] as? String == "openai" && vibeProviders[0]["backend"] as? String == "generic"
+              && vibeProviders[0]["credential_command"] == nil
+              && vibeModels.count == 1 && vibeModels[0]["name"] as? String == "qwen3-0.6b" && vibeModels[0]["alias"] as? String == alias
+              && vibeModels[0]["provider"] as? String == alias && vibeModels[0]["max_context_length"] as? Int == 65536
+              && vibe.environment["VIBE_ENABLE_TELEMETRY"] == "false" && vibe.environment["SHELLSTAR_ENGINE_KEY"] == "s3cret"
+              && !vibe.environment.contains { $0.key != "SHELLSTAR_ENGINE_KEY" && $0.value.contains("s3cret") } && vibe.removed.isEmpty,
+              "Mistral Vibe gets one provider and model of this run in its variables, with the window, and the key in the variable they name")
+        let unkeyedVibe = try plan(["vibe", "--model", "qwen3-0.6b"], context: nil)
+        check(unkeyedVibe.environment["SHELLSTAR_ENGINE_KEY"] == "shellstar" && decoded(unkeyedVibe.environment["VIBE_MODELS"]).first?["max_context_length"] == nil,
+              "On an engine without a key Vibe sends one that says nothing, and without a known window it gets none")
+
         // MARK: Copilot CLI, with a providers file of the app's
         let copilot = try plan(["copilot", "--model", "qwen3-0.6b"])
         let registryFile = folder.appendingPathComponent("copilot-providers-\(Recipe.digest(local.base)).json")
@@ -115,10 +136,11 @@ extension Tests {
         check(Recipe.refusal("claude", target: chatOnly) == "Claude Code needs Anthropic's Messages API at /v1/messages, which mlx-lm does not answer."
               && Recipe.refusal("codex", target: chatOnly)?.hasPrefix("Codex needs OpenAI's Responses API") == true
               && Recipe.refusal("opencode", target: chatOnly) == nil && Recipe.refusal("pi", target: chatOnly) == nil
-              && Recipe.refusal("copilot", target: chatOnly) == nil
+              && Recipe.refusal("copilot", target: chatOnly) == nil && Recipe.refusal("vibe", target: chatOnly) == nil
+              && Recipe.refusal("vibe", target: Recipe.Target(base: "x", name: "y", wires: .responses))?.hasPrefix("Mistral Vibe needs chat completions") == true
               && Recipe.refusal("opencode", target: Recipe.Target(base: "x", name: "y", wires: .messages)) != nil
               && Recipe.refusal("copilot", target: Recipe.Target(base: "x", name: "y", key: "k"))?.contains("Keychain") == true
-              && ["hermes", "vibe", "openclaw"].allSatisfy { Recipe.refusal($0, target: local)?.contains("own settings files") == true },
+              && ["hermes", "openclaw"].allSatisfy { Recipe.refusal($0, target: local)?.contains("own settings files") == true },
               "A harness the engine cannot serve says which API it needs, and those set up only by their own files are not started")
         var refused = false
         do { _ = try plan(["hermes", "--model", "qwen3-0.6b"]) } catch is EngineRun.Refusal { refused = true }
@@ -154,8 +176,8 @@ extension Tests {
                   "A refused key, when the app gave none, says that only chats in the window are given it")
         } else { check(false, "A refused key, when the app gave none, says that only chats in the window are given it") }
         let listed = Harness.parse(EngineRun.list(engine) { EngineRun.find($0, in: values) })
-        check(listed.filter(\.usable).map(\.id) == ["claude", "codex", "opencode", "pi", "copilot"]
-              && listed.filter { !$0.unavailable.isEmpty }.count == 3,
+        check(listed.filter(\.usable).map(\.id) == ["claude", "codex", "opencode", "pi", "vibe", "copilot"]
+              && listed.filter { !$0.unavailable.isEmpty }.map(\.id) == ["openclaw", "hermes"],
               "An endpoint lists the harnesses its recipes serve as installed, and the others with why not")
 
         // MARK: oMLX: its own launcher starts the harnesses it has an integration for, and the helper only the others
@@ -264,6 +286,12 @@ extension Tests {
         check(keyedPi != nil && keyedPi?.environment[Recipe.keyVariable] == nil && !secret(keyedPi)
               && piDescribed?["apiKey"] as? String == "$SHELLSTAR_ENGINE_KEY" && keyedPi?.environment[HookWire.helperVariable] == hookSetup.helper,
               "In a chat in the window Pi's provider asks the app for the key through the helper, and no variable carries it")
+        let keyedVibe = await chat("vibe")
+        let vibeAsking = decoded(keyedVibe?.environment["VIBE_PROVIDERS"]).first
+        check(keyedVibe != nil && keyedVibe?.environment[Recipe.keyVariable] == nil && !secret(keyedVibe)
+              && vibeAsking?["credential_command"] as? [String] == [hookSetup.helper, "key"]
+              && keyedVibe?.environment[HookWire.helperVariable] == hookSetup.helper,
+              "In a chat in the window Vibe runs the app's helper for the key, as its provider's credential command, and no variable carries it")
         let keyedCodex = await chat("codex"), keyedOpencode = await chat("opencode")
         check(keyedCodex?.environment[Recipe.keyVariable] == "s3cret"
               && keyedOpencode?.environment[BrowserWiring.opencodeVariable]?.contains(#""apiKey":"s3cret""#) == true,

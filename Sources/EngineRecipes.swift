@@ -3,8 +3,9 @@ import Foundation
 /// How the app itself sets a harness up for an engine that has no launcher of its own for it, or one that
 /// would change the person's own settings of that harness. Every recipe works through the harness's
 /// environment and arguments, and through files in the app's own folder: none writes a file of the
-/// harness's, and none holds the engine's key. In a chat in the window Claude Code and Pi ask the app for the
-/// key through its helper (see `asks`); the other harnesses, and a benchmark run, get it in their environment.
+/// harness's, and none holds the engine's key. In a chat in the window a harness that can run a command for its key
+/// asks the app for it through its helper (see `asks`); the other harnesses, and a benchmark run, get it in their
+/// environment. Never in their arguments, which any program of the account can read.
 enum Recipe {
     /// The ways of asking an engine for a reply that the harnesses use.
     struct Wires: OptionSet, Sendable, Hashable {
@@ -13,7 +14,7 @@ enum Recipe {
         static let messages = Wires(rawValue: 1 << 0)
         /// OpenAI's Responses API, `/v1/responses`: Codex, which takes no other.
         static let responses = Wires(rawValue: 1 << 1)
-        /// OpenAI's chat completions, `/v1/chat/completions`: OpenCode, Pi and Copilot CLI.
+        /// OpenAI's chat completions, `/v1/chat/completions`: OpenCode, Pi, Mistral Vibe and Copilot CLI.
         static let chat = Wires(rawValue: 1 << 2)
         static let all: Wires = [.messages, .responses, .chat]
         /// As the settings folder keeps them.
@@ -94,7 +95,7 @@ enum Recipe {
         case "codex":
             return target.wires.contains(.responses) ? nil
                 : "\(name) needs OpenAI's Responses API at /v1/responses, which \(target.name) does not answer."
-        case "opencode", "pi":
+        case "opencode", "pi", "vibe":
             return target.wires.contains(.chat) ? nil
                 : "\(name) needs chat completions at /v1/chat/completions, which \(target.name) does not answer."
         case "copilot":
@@ -158,6 +159,8 @@ enum Recipe {
             if !asking { values[keyVariable] = key }
             return EngineRun.Plan(program: "pi", arguments: ["-e", file.path, "--model", provider + "/" + model] + launch.words,
                                   environment: values, removed: asking ? [keyVariable] : [])
+        case "vibe":
+            return try vibe(launch, target: target, context: context, environment: environment)
         case "copilot":
             // Copilot CLI reads its providers from the file the variable names, in place of its own providers.json.
             // The file is the app's, one for each engine's address, and lists every model with its window.
@@ -257,6 +260,32 @@ enum Recipe {
         return EngineRun.Plan(program: "claude", arguments: words, environment: values,
                               removed: ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
                                   + (asking ? ["ANTHROPIC_AUTH_TOKEN"] : []))
+    }
+
+    /// Mistral Vibe through its `VIBE_*` variables, as oMLX starts it: one provider and one model for this run, over the
+    /// person's own config.toml, which stays as it is. In a chat in the window Vibe runs the app's helper for the key (its
+    /// provider's `credential_command`); otherwise the key is in the variable that `api_key_env_var` names.
+    static func vibe(_ launch: EngineRun.Launch, target: Target, context: Int?, environment: [String: String]) throws -> EngineRun.Plan {
+        let model = launch.model
+        // Vibe picks a model by its alias, which here names the provider too: one for each address and model, as oMLX's.
+        let alias = provider + "-" + digest(target.openAI + "\n" + model)
+        var described: [String: Any] = ["name": alias, "api_base": target.openAI, "api_key_env_var": keyVariable,
+                                        "api_style": "openai", "backend": "generic"]
+        let asking = asks(target, environment: environment)
+        if asking, let helper = environment[HookWire.helperVariable] { described["credential_command"] = [helper, "key"] }
+        var entry: [String: Any] = ["name": model, "provider": alias, "alias": alias, "display_name": model,
+                                    "input_price": 0, "output_price": 0, "thinking": "off"]
+        if let context { entry["max_context_length"] = context }
+        var values = ["VIBE_PROVIDERS": try text([described]), "VIBE_MODELS": try text([entry]), "VIBE_ACTIVE_MODEL": alias,
+                      // Vibe sends its usage to Mistral unless told not to. A local model's chat has no business there.
+                      "VIBE_ENABLE_TELEMETRY": "false"]
+        if !asking { values[keyVariable] = target.key.isEmpty ? noKey : target.key }
+        return EngineRun.Plan(program: "vibe", arguments: launch.words, environment: values, removed: asking ? [keyVariable] : [])
+    }
+
+    /// JSON for a variable, the same text for the same content.
+    static func text(_ object: Any) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
     }
 
     /// A TOML basic string. JSON's escapes are TOML's for these characters, but a slash stays as it is.

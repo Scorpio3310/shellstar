@@ -114,7 +114,7 @@ extension Tests {
         let codex = listed.first { $0.id == "codex" }, hermes = listed.first { $0.id == "hermes" }
         check(listed.map(\.id) == Harness.known.map(\.id) && listed[0].usable && codex?.installed == false && codex?.unavailable == ""
               && hermes?.unavailable == "Hermes Agent can be set up only by changing its own settings files, which \(appName) leaves alone."
-              && listed.filter { !$0.unavailable.isEmpty }.map(\.id).sorted() == ["hermes", "openclaw", "vibe"],
+              && listed.filter { !$0.unavailable.isEmpty }.map(\.id).sorted() == ["hermes", "openclaw"],
               "Ollama lists every harness: those it starts as found on the PATH, the others with why it cannot")
         check(EngineRun.output(16384) == 4096 && EngineRun.output(49152) == 12288 && EngineRun.output(262144) == 32000
               && EngineRun.output(2048) == 1024, "A reply may take a quarter of the context window, and no more than 32,000 tokens")

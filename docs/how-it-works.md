@@ -499,6 +499,8 @@ Everything the app asks of the program that serves the models goes through one `
 
 An engine says what it can tell with a set of capabilities, and the window leaves out what it cannot: an engine without loading on request has no Load or Unload, by button, menu, key or **Unload Other Models…**; one without live speed has none in the status bar; one without a memory limit shows a model's size without it. A figure that is not known is left out, never shown as zero.
 
+The **Engine** row is always there, the first of the welcome screen and of every project's details, above the harness and the model, also while oMLX is the only engine on the Mac. Its menu, and **Settings › Engine › Default Engine**, name an engine that cannot run yet by why: **Ollama (Not Installed)** while Ollama was looked for and neither its program nor its answer was found, and **Custom Endpoint (No Address)** until an address is set. Either can still be chosen, and the rows below it then say what to do.
+
 ### Where the choice is kept
 
 | File in `~/.config/shellstar` | Holds |
@@ -516,6 +518,8 @@ Only the app reads it. The helper that starts a harness (below) asks the app for
 ### Starting a harness
 
 `Shellstar.command` runs `omlx-cli` for oMLX, as before. For another engine it runs the app's helper with the same words: `Launcher --run <engine> start`, `launch list` and `launch <harness> --model <id> [options] [-- words]`. The helper asks the engine for its models, refuses a model below the harness's minimum or a harness the engine cannot serve, finds the harness on the `PATH` and replaces itself with it (`execve`), with the arguments and environment of the engine's recipe. Variables that would send the harness elsewhere (`CLAUDE_CODE_USE_BEDROCK` and its kind, `COPILOT_PROVIDER_*`) are taken out. What a recipe needs that is not an argument or a variable, Pi's extension and Copilot CLI's providers file, is written to the settings folder, readable by you alone, and named in the arguments or the environment.
+
+What each harness needs from the server: Claude Code Anthropic's Messages API (`/v1/messages`), Codex the Responses API (`/v1/responses`), and OpenCode, Pi and Copilot CLI chat completions (`/v1/chat/completions`), Copilot CLI with no key. On a custom endpoint, the app offers only the harnesses whose way of asking the server answers ([The custom endpoint](#the-custom-endpoint)).
 
 - **Claude Code** on Ollama goes through `ollama launch claude --model <id>`, never with `--yes`; it sets Claude Code up through its environment and writes no file. Elsewhere the helper sets what `omlx launch claude` sets (see [below](#the-environment-claude-code-gets)): the base URL, the key in `ANTHROPIC_AUTH_TOKEN`, the model for every tier (or the `--opus`, `--sonnet` and `--haiku` of the launch options), `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and the auto-compact window, and `--settings` and `--disallowedTools LSP`.
 - **Codex** gets `-c model_provider=shellstar`, a provider of that name with the base URL, `wire_api="responses"` and `env_key=SHELLSTAR_ENGINE_KEY`, and `model_context_window`. omlx-cli also writes a model catalog to `~/.codex`, which needs Codex's own base instructions; Codex works without one, so the helper writes none.

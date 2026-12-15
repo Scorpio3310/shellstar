@@ -73,7 +73,7 @@ Claude Code keeps every conversation as a transcript on your Mac, grouped by the
 
 ### Waiting chats and notifications
 
-When a chat's harness asks for permission, has a question or has finished while you are looking at something else, the chat gets a bell in the sidebar and says what it waits for. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. Claude Code, Codex, Copilot CLI, OpenCode and Pi say so.
+When a chat's harness asks for permission, has a question or has finished while you are looking at something else, the chat gets a bell in the sidebar and says what it waits for. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. Claude Code, Codex, Copilot CLI, OpenCode, Pi, Qwen Code, Oh My Pi and Goose say so.
 
 The item in the menu bar counts the waiting chats too. Its menu lists the open chats, says what each is doing, and brings the window back with the one you choose. **Settings › Chats › Notify When a Chat Is Waiting** turns the notifications off. The bell and the number stay.
 
@@ -84,14 +84,14 @@ The mark before a chat says how it is doing: a green dot while its harness runs 
 A chat that stops by itself is told the same way, with an orange exclamation mark and the reason: oMLX's memory guard refused a long prompt, the connection to the model server failed, or the harness quit with an error. The reason shows in its row, in the menu bar and in the notification:
 
 - a Claude Code turn that ended in an error of the model's server. Claude Code reports such a turn as finished, so the app reads the newest record of the conversation: oMLX's memory guard refusing a long prompt reads "The prompt is too long for this Mac's memory", a lost connection (as when the Mac slept) "The connection to the model server failed", and any other error the server's own first line;
-- a Codex, Copilot CLI, OpenCode or Pi turn that ended in an error, as the harness's hooks or its own reports say, with the harness's words: "Codex stopped", "We're currently experiencing high demand", or the app's words above for oMLX's memory guard and a refused connection. Copilot CLI tries a failed request again without saying when it gives up, so its chat is marked at once, and the mark goes when the turn then ends well or with the next prompt;
+- a Codex, Copilot CLI, OpenCode, Pi, Qwen Code or Oh My Pi turn that ended in an error, as the harness's hooks or its own reports say, with the harness's words: "Codex stopped", "We're currently experiencing high demand", or the app's words above for oMLX's memory guard and a refused connection. Copilot CLI tries a failed request again without saying when it gives up, so its chat is marked at once, and the mark goes when the turn then ends well or with the next prompt;
 - a harness that quits with an error or is killed: "Codex stopped (exit code 1)", "Claude Code stopped (SIGKILL)".
 
 Ending a chat yourself tells nobody: **Close**, **End Chat**, quitting the app, or Ctrl+C in the chat. [When a chat stops by itself](how-it-works.md#when-a-chat-stops-by-itself) has the whole list.
 
 When the turn stops while the harness runs on, a bar over the terminal says why and offers what can help:
 
-- **Compact** types the harness's compact command into the chat, for you to send with Return, so that the conversation takes less of the model's memory and context. It is offered for Claude Code, Codex, OpenCode and Pi, whose own command it is, and not for a harness whose command is not known for certain.
+- **Compact** types the harness's compact command into the chat, for you to send with Return, so that the conversation takes less of the model's memory and context. It is offered for Claude Code, Codex, OpenCode, Pi, Qwen Code, Oh My Pi and Goose, whose own command it is, and not for a harness whose command is not known for certain.
 - **Unload Other Models…**, after oMLX's memory guard refused a prompt, unloads the other models oMLX has loaded, after it has listed them and asked. It keeps the models this chat uses.
 - **Resume with Another Model…** goes on with the same conversation on a model you choose, in the same row.
 
@@ -175,7 +175,7 @@ The Terminal menu runs each folder on the same engine as the window. An engine t
 - **oMLX** works as it always has: `omlx-cli` sets up the harness and starts it.
 - **Ollama**, at `127.0.0.1:11434`, or where `OLLAMA_HOST` says when that is this Mac. The window lists its chat models with the context window each gets, loads and unloads them, and shows the memory a loaded one takes. Ollama's own context window is 4K to 32K by the Mac's memory, and it cuts a longer prompt without a word, so **Start Ollama** runs `ollama serve` with `OLLAMA_CONTEXT_LENGTH` at 64K unless you set it. An Ollama you started yourself keeps its own window: the window says when that is too small for the harness, and a model below the harness's minimum cannot be chosen.
 - **Custom Endpoint**: a server that lists its models at `/v1/models`, at the address in **Settings › Engine › Address**. An address on this Mac is used at once. One on another computer is used only once you agree that chats then leave this Mac, for that scheme, host and port; over plain http the question says that prompts and the key travel unencrypted. The key, if the server needs one, goes into the Keychain under that address and nowhere else. On saving, the app asks the server which ways of asking it answers, and offers the harnesses those serve. It recognizes **llama-server**, whose router mode loads and unloads models and whose slots give the live speed, and **LM Studio**, which it asks to load a model with a context window long enough for every harness. Any other server, such as mlx-lm, vLLM, Jan, LocalAI, exo or Osaurus, gets its model list and no more.
-- On Ollama and on an endpoint the app sets up each harness itself: Claude Code (through `ollama launch claude` on Ollama, never with `--yes`), Codex, OpenCode, Pi and Copilot CLI, each from what the server answers. Hermes Agent, Mistral Vibe and OpenClaw can be set up only in their own settings files, so there they are listed as not available, with the reason. [Starting a harness](how-it-works.md#starting-a-harness) says what each is given.
+- On Ollama and on an endpoint the app sets up each harness itself: Claude Code (through `ollama launch claude` on Ollama, never with `--yes`), Codex, OpenCode, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose, each from what the server answers. Hermes Agent and OpenClaw can be set up only in their own settings files, so there they are listed as not available, with the reason. [Starting a harness](how-it-works.md#starting-a-harness) says what each is given.
 
 What each engine tells the window:
 
@@ -193,9 +193,9 @@ On every engine Claude Code gets a reply limit of a quarter of the context windo
 
 ## Harnesses
 
-Claude Code is what a folder starts until you choose otherwise. **Harness** in a project's details lists the others: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe and Copilot CLI. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
+Claude Code is what a folder starts until you choose otherwise. **Harness** in a project's details lists the others: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
 
-- On oMLX, oMLX configures the harness for the model and starts it. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words. On Ollama and on a custom endpoint the app sets the harness up, for that chat alone, and writes no file of the harness's own. **Harness** is in the Terminal menu as well (T).
+- On oMLX, oMLX configures the harnesses it has an integration for (Claude Code to Copilot CLI) and starts them. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words. Qwen Code, Oh My Pi and Goose are not among oMLX's, so the app sets them up itself on oMLX too, with oMLX's address, key and models. On Ollama and on a custom endpoint the app sets every harness up, for that chat alone, and writes no file of the harness's own. **Harness** is in the Terminal menu as well (T).
 - A harness the engine does not find on your `PATH` is listed under **Not Installed**. Choosing it shows the command that installs it, to copy. The launcher installs nothing itself.
 - **Continue** and **Resume…** appear for the harnesses that have them. For **Codex** and **OpenCode** the window lists the folder's earlier conversations as it does for Claude Code, from Codex's own list and OpenCode's own database, with each chat's name, its model and its size, and for Codex the branch. A click goes on with that very conversation: `codex resume <id>`, `opencode --session <id>`. The list leaves out what the harness itself would: archived chats, the ones a helper ran, and `codex exec` runs. **Codex Picker** opens Codex's own list in a chat. OpenCode has no such list to open.
 - The status bar under a running Codex or OpenCode chat shows the model of the newest reply and how much of the context window the conversation takes, and for Codex the effort. A chat that was open when you quit goes on with its own conversation at the next start, as with Claude Code.
@@ -203,9 +203,13 @@ Claude Code is what a folder starts until you choose otherwise. **Harness** in a
 - For the other harnesses Resume opens the harness's own list of earlier conversations, in a chat, and the status bar shows the model the chat was started with and what the engine measures.
 - The model list follows the harness: Claude Code needs a context window of 48K and holds every model to the Opus, Sonnet and Haiku models set in oMLX, Hermes needs 64K, and the others take any model.
 - OpenClaw has neither Continue nor Resume: its chat always goes on with OpenClaw's own main session, and it needs OpenClaw's gateway, which oMLX starts.
+- **Qwen Code** and **Oh My Pi** have Continue (`--continue`) and Resume, which opens their own list of earlier conversations (`--resume`). **Goose** has neither: its `--resume` goes on with the newest session of any folder, not of this one, and it has no list to open. A Goose chat always begins a new conversation.
+- Qwen Code, Oh My Pi and Goose report what they are doing through the terminal, as Codex and Pi do. Qwen Code and Oh My Pi also get the app's hooks, for what the terminal leaves out: why a turn failed, the tokens (Qwen Code's hooks say what the conversation takes, not what each reply took), and what an approval is for when the terminal does not say it. A waiting Qwen Code chat says it in Qwen Code's own words, such as "Permission needed: Shell". Goose gets no hooks: its own say no more than "waiting" and "thinking", and its plugins' hooks come only from its own folders. Its chat shows working, waiting for an approval with the tool's name, done and stopped, without a reason or tokens.
+- **Compact** types `/compress` in Qwen Code and `/compact` in Oh My Pi and Goose. Goose then asks whether to compact; Return says yes.
+- The browser for agents is not given to Qwen Code, Oh My Pi or Goose in this version. Pages still open in the pane when you type an address.
 - Codex and Pi report what they are doing through the terminal, as Claude Code does, and so do Hermes and Mistral Vibe, which carry the same reports. Copilot CLI and OpenCode report through hooks that the app gives each chat it starts. Their chats get the same marks, Dock number and notifications as Claude Code's, "Copilot CLI asks for permission" with `approve bash: npm test`, and a turn that fails says why. Codex and Pi also get hooks for what the terminal leaves out: what an approval is for, why a turn failed, and the tokens.
 - The hooks are given for that chat only, on the command line or in a file in the app's own folder; no file of the harness's own is written, and hooks of your own go on working. Codex asks once whether to trust them (**Hooks need review**). OpenClaw has no hooks to give and does not report: its chat shows the bell when it rings it or sends a notification. [The harnesses' hooks](how-it-works.md#the-harnesses-hooks) says what each harness is given.
-- The status bar's context comes from the hooks of Codex, OpenCode and Pi, and from Claude Code's status line, and resting the pointer on it says how many tokens the chat has read and written so far. For that the app gives Claude Code a status line of its own, which runs yours, if you have one, and shows what it prints.
+- The status bar's context comes from the hooks of Codex, OpenCode, Pi, Qwen Code and Oh My Pi, and from Claude Code's status line, and resting the pointer on it says how many tokens the chat has read and written so far. For that the app gives Claude Code a status line of its own, which runs yours, if you have one, and shows what it prints.
 - Approving is done in the chat's terminal. The app tells you that an approval waits, and offers no Allow or Deny of its own.
 - oMLX also sets up desktop apps (Claude Desktop, the Codex app, DeepSeek Harness). They are not chats in a folder, and the launcher leaves them to oMLX.
 - **Settings › Harnesses › Default Harness** names the harness of every folder that has none of its own, in the window and in the Terminal menu. Until one is chosen there, `TOOL` in the config file names it.
@@ -217,7 +221,7 @@ oMLX starts a harness with the harness's own updater switched off. Claude Code, 
 - It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, the line under **Harness** says so: **Claude Code 2.1.346 is available**.
 - **Update…** on that line runs the harness's own update command in the window, after asking: `claude update`, `codex update`, `opencode upgrade`, and so on. You see what it prints and can answer when it asks. **Update *Harness*…** in the Harness menu and in the Project menu does the same at any time, and the Harness menu also shows the installed version.
 - The update is for your whole account, not for one project. Chats that are running keep the version they started with. When it has finished, **New Chat** under it starts one with the new version.
-- Hermes and Mistral Vibe are not on npm, so the launcher cannot say when they have something newer. Their update command is offered all the same.
+- Hermes, Mistral Vibe and Goose are not on npm, so the launcher cannot say when they have something newer. Their update command is offered all the same: `hermes update`, `vibe update`, `goose update`. Qwen Code and Oh My Pi are asked for at npm (`@qwen-code/qwen-code`, `@oh-my-pi/pi-coding-agent`) and updated with `qwen update` and `omp update`.
 - **Settings › Harnesses › Check for Harness Updates** switches the daily question off. The Terminal menu neither checks nor updates.
 
 ### Launch options
@@ -283,19 +287,116 @@ A chat in the window can have a browser beside its terminal (⌥⌘B). The chat'
 - **Settings › Browser for Agents › Let Agents Use a Browser** turns the browser off and on. While it is off, a new chat is not told of it, and the agent of a running chat hears that it is off. **Forget Allowed Sites…** in that pane takes back every **Always Allow**.
 - **Use Browser Tools Without Asking**, there too and off at first, starts new chats with the browser's tools allowed, so that Claude Code, Codex, Copilot CLI and Mistral Vibe stop asking you before every step in the browser. It allows those tools and nothing else: the harness asks about everything else as it did. Chats that are already open keep asking, and a site beyond your Mac still asks in the pane.
 - **Open Dev Servers Beside the Chat**, on at first, is what sends a chat's dev servers to its browser. Turn it off, and their pages open in your default browser as before.
-- Each harness is told of the browser in its own words when the chat starts, for that chat alone: Claude Code, Codex, OpenCode, Copilot CLI and Mistral Vibe get MCP tools, and Pi a skill for the `shellstar-browser` command. Hermes and OpenClaw get nothing yet. Nothing is written into a harness's own settings, so a harness you start yourself in Terminal is as it always was. [What each harness is told](how-it-works.md#what-each-harness-is-told) has the words.
+- Each harness is told of the browser in its own words when the chat starts, for that chat alone: Claude Code, Codex, OpenCode, Copilot CLI and Mistral Vibe get MCP tools, and Pi a skill for the `shellstar-browser` command. Hermes, OpenClaw, Qwen Code, Oh My Pi and Goose get nothing yet. Nothing is written into a harness's own settings, so a harness you start yourself in Terminal is as it always was. [What each harness is told](how-it-works.md#what-each-harness-is-told) has the words.
 - The tools are `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_wait`, `browser_console`, `browser_network`, `browser_resize` and thirteen more. [The browser for agents](how-it-works.md#the-browser-for-agents) in How it works lists them all. Only chats in the window get the browser: one in Terminal.app or from the Terminal menu does not.
 
 ## The Harness Benchmark
 
-**Window › Harness Benchmark** (⇧⌘B) compares harnesses on your Mac with one model. Each harness gets the same coding tasks, one at a time, in a sandbox, and hidden tests score what it left. The window shows which tasks each solved, in how long, with how many tokens and requests, how its tool calls went, and what the result means in a few plain sentences. Claude Code, OpenCode and Pi take part. It is also **Open…** in **Settings › Harnesses**.
+**Window › Harness Benchmark** (⇧⌘B) compares harnesses on your Mac. Each harness gets the same coding tasks, one at a time, in a sandbox, and hidden tests score what it left. The window shows:
 
-- Choose the model, the harnesses, the tasks (**Core**, eight tasks of Python, JavaScript and shell, or **Quick**, the three shortest), and how many times each runs. Before the start a sheet says what will happen: which model is loaded and which are unloaded, how many runs, and about how long it takes. The Mac stays awake meanwhile, and chats should wait: they would share the engine.
-- Each harness first answers one short prompt, its cold start. Then every run works in a fresh copy of its task with every permission, inside a macOS sandbox that lets it write only in that copy and settings folders of its own, not yours, open no other app, read nothing of the other runs or of the tests that score it, and reach nothing on the network but the engine. Hidden tests score the copy afterwards.
-- While it runs, the window shows each run's mark and the steps of the one under way. **Pause After This Run** stops after the run in progress is scored and **Resume** goes on later; **Stop** ends it now. Quitting, or closing the main window when the app has no item in the menu bar, asks first while a run is under way.
-- The result has a summary per harness (runs passed with a 95% interval, median time, tokens, requests, tool errors, cold start and memory), a mark per task, each run's steps and its tests' output, and a few plain sentences on what it means, such as which harness solved most and whether the gap is more than chance. One repeat gives a rough picture; three tell harnesses apart far better.
-- Results are kept in `~/.config/shellstar/benchmark/results`, one file each, and listed in the window's sidebar. **Export** saves one as CSV, JSON or Markdown, ready for an issue. The Markdown of a paused or stopped benchmark says so, and how many of its runs were done. Each run's folder is in `~/Library/Caches/Shellstar/Benchmark` for a week, or as **Keep run folders** in the window's setup says; **Delete Run Folders…** under the history removes them.
-- Codex and the others are not in the benchmark yet. On oMLX the tokens are oMLX's own count; on another engine the result says which figures it could not give.
+- which tasks each harness solved;
+- the time and tokens it took per task solved;
+- whether it broke what worked before, and whether it ran the project's tests;
+- how its tool calls went;
+- what the result means, in a few plain sentences.
+
+Claude Code, OpenCode and Pi take part. Codex and the other harnesses are not in the benchmark yet, and the window names them under its list of harnesses. The window is also **Open…** in **Settings › Harnesses**.
+
+### Asking from a project
+
+A project's rows can open the window already set up for a question. Each opens it with the **Quick** tier and one repeat:
+
+- **Harness** row:
+  - **Compare Harnesses on *model*…** runs every harness that can on the project's model.
+  - **Compare Models for *harness*…** runs the project's harness on its model and on up to two more that it can use, your favourites first, then those nearest in size. It is there when the project's harness is one the benchmark runs.
+- **Model** row: **Which Harness Suits *model*?…** asks the same as Compare Harnesses.
+
+When a result names a best harness, as Likely or Clear, **Use *harness* for *project*** beside that sentence makes it the project's harness, as the Harness row does.
+
+### Choosing what runs
+
+- **Tasks.** Each choice shows its count of tasks and about how long it takes with the models and harnesses chosen.
+  - **Quick**, the default, has four tasks.
+  - **Standard** has eight: Quick's and four more.
+  - **Full** has fourteen: Standard's and six more, for a night. Its Go and Rust tasks need Go 1.22 or later and Rust's `cargo`.
+  - **Classic** is the eight tasks of before, for comparing with older results. It stays for one release.
+
+  A task this Mac lacks a program for is left out, and the window says so before the start. Quick, Standard and Full are tiers of the Work suite. Its tasks are mostly tickets, a symptom and what was expected without a file's name, in repositories too large to read whole: four codebases of our own, in TypeScript, Python, Go and Rust, and four tasks from Classic. [The tasks](how-it-works.md#the-tasks) lists them.
+- **Models.**
+  - Choose the model.
+  - Add others under **Compare With** to run the same harnesses and tasks on each.
+  - Each model is loaded in its turn, with the one before unloaded, and every harness is warmed up on it.
+  - The time adds up over the models.
+- **Repeats.** Choose how many times each task runs with each harness: 1, 3 or 5. **Patience** multiplies each task's time limit, for a slow model or Mac.
+
+Before the start, a sheet says what will happen:
+
+- which models are loaded and unloaded;
+- how many runs there are;
+- about how long it takes.
+
+Each task's time is reckoned from what it takes at a known speed, scaled by how fast the model has been on this Mac. Earlier runs of the same task count instead, once there are some. The Mac stays awake meanwhile, and chats should wait, since they would share the engine.
+
+**Quick run once cannot tell success apart.** With four tasks, no gap in success can be called: an exact test needs at least six tasks that one harness solved and the other did not. The window says so before the start, and the result says it again. Quick still tells time, tokens, broken tests and how well a harness's tools suit the model. To tell success apart, use **Repeat the Close Calls** afterwards, or run **Standard** with three repeats.
+
+### While it runs
+
+- Each harness first answers one short prompt on each model, its cold start.
+- Then every run works in a fresh copy of its task with every permission, inside a macOS sandbox. The sandbox lets it:
+  - write only in that copy and in settings folders of its own, not yours;
+  - open no other app;
+  - read nothing of the other runs, or of the tests that score it;
+  - reach nothing on the network but a proxy of the app's, which passes on only its requests for the model's replies: no admin route of the engine's, no model download, and not the engine's own key.
+- Hidden tests score the copy afterwards.
+
+The window shows each run's mark and the steps of the one under way, on the model being run.
+
+- **Pause After This Run** stops after the run in progress is scored.
+- **Resume** goes on later.
+- **Stop** ends it now.
+
+Quitting asks first while a run is under way. So does closing the main window when the app has no item in the menu bar.
+
+### The result
+
+- **What the Results Say** opens with the few lines that decide, one line each:
+  - the winner on each model, marked Tie, Likely or Clear, with **Use *harness* for *project***;
+  - who broke tests that passed before;
+  - who ran the project's tests, and who said it was done while they failed;
+  - the prompt a harness reads before each task, and what it costs in time;
+  - on Quick, that no gap in success can be called.
+
+  **Show All** adds the rest: time per task solved, which model each harness did better on, the pairs best at both, pass^3, tool errors, crashes, memory and limits. With several models, each model's lines sit under its name, and the grid below gives the counts. Hover over a line for the whole sentence, with every figure.
+- **With several models**, a grid comes next: harnesses as rows, models as columns. Each cell holds:
+  - the tasks solved, with the 95% interval;
+  - the time per task solved.
+
+  The most solved on each model is bold. The pairs that no other beats at both are tinted. A picker chooses the model whose summary and tasks are shown.
+- **The summary** has a row per harness:
+  - **Solved**, with its 95% interval. Its tooltip says why the other runs failed: a wrong fix, broke what worked, changed nothing, tool errors, out of time or turns, stopped by the memory guard, or crashed.
+  - **Per Solved**: the time of every run, failed ones too, over the tasks solved.
+  - **Time**: the median time of a run that passed.
+  - **Tokens** per task solved.
+  - **Broke**: the runs that broke tests which passed before.
+  - **Ran Tests**: the runs that ran the project's tests, and how many ended with them passing.
+  - **Tool Errors**.
+  - **Cold Start**.
+  - **Memory**: the harness's peak. Its tooltip also gives the model's peak in the engine.
+
+  The best in each column is bold.
+- **Success Against Time** plots each harness, or each harness on each model, by the share it solved against its minutes per task solved.
+- **The task grid** has a mark per run, with each task's kind and language. A half-filled mark is a run that failed but solved part of what was asked. Click a mark for the run's steps, the tests' groups, what it broke, how it used the tests, and its folder.
+
+**Repeat the Close Calls**, on a finished result, runs twice more only the tasks where the harnesses disagreed, or a run solved part. It runs them on every model, into the same result. A task every harness solved, or none did, adds nothing to a comparison. So this buys most of what three repeats would, in a fraction of the time. With three runs of a task, the summary and the advice also say **pass^3**: the tasks a harness solved every time.
+
+Tokens, the cache and the model's time are counted from the replies themselves, on every engine; on oMLX its own history also says whether another app used it during a run. A figure the engine does not give, such as the model's memory, is left out, and the result says so.
+
+### Where results go
+
+- Results are kept in `~/.config/shellstar/benchmark/results`, one file each, and listed in the window's sidebar.
+- **Export** saves one as CSV, JSON or Markdown, ready for an issue. The Markdown of a paused or stopped benchmark says so, and how many of its runs were done.
+- Each run's folder is in `~/Library/Caches/Shellstar/Benchmark` for a week, or as **Keep run folders** in the window's setup says. **Delete Run Folders…** under the history removes them.
+- Results made by earlier versions open as they did. They are called Classic, and figures they did not count show as a dash.
 
 ## Software Update
 
@@ -339,7 +440,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 - The Terminal menu reads `~/.config/shellstar/config`, which is a shell file. Only use a config you wrote or trust. The menu refuses a config that belongs to another user or that others can write to.
 - A chat in the window is a program of this app as far as macOS is concerned. When Claude Code or a tool it runs first reaches for your Documents, Desktop or Downloads folder, the camera, your contacts and the like, macOS asks on behalf of **Shellstar**. What you allowed Terminal does not carry over.
 - What is printed in a chat cannot read or replace the clipboard. Only you copy and paste.
-- The app learns that a chat waits from what its harness tells the terminal (the program status protocol, and a bell or a notification escape from other tools), and from the hooks it gives Codex, Copilot CLI, OpenCode and Pi. A hook passes on only the state, one short line (the tool and the command of an approval, the first line of an error) and token counts: no prompt, reply or tool output. It reaches the app through `shellstar-hook` in the app, over a socket that only your user can open, `hooks.sock` in `~/.config/shellstar`, and the app takes a report only from a process in one of its chats. The notification shows those words, such as the command that needs approval. It is made on your Mac and sent nowhere, and the app keeps none of it in a file or a log.
+- The app learns that a chat waits from what its harness tells the terminal (the program status protocol, and a bell or a notification escape from other tools), and from the hooks it gives Codex, Copilot CLI, OpenCode, Pi, Qwen Code and Oh My Pi. A hook passes on only the state, one short line (the tool and the command of an approval, the first line of an error) and token counts: no prompt, reply or tool output. It reaches the app through `shellstar-hook` in the app, over a socket that only your user can open, `hooks.sock` in `~/.config/shellstar`, and the app takes a report only from a process in one of its chats. The notification shows those words, such as the command that needs approval. It is made on your Mac and sent nowhere, and the app keeps none of it in a file or a log.
 - Claude Code's status line is the app's while a chat runs in the window: it reports the tokens and then runs the status line of your own settings, as Claude Code would have, and shows what it prints. Your settings are read, not changed.
 - When a Claude Code turn ends, the app reads the newest record of that conversation in Claude Code's transcript, and of it only whether it is an error and the error's type and first line. Nothing else of the conversation is read, and the reason is shown, not logged.
 - To warn about Claude Code's settings, the app reads the `env` block of Claude Code's settings files and keeps only the names of the variables it knows, and for a base URL whether it points at this Mac. It never keeps or shows a value, a token or a key.
@@ -351,6 +452,6 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 - `BROWSER` in a chat names a script inside the app. It sends pages on your Mac to the chat's browser and every other address to the `BROWSER` you had, or else to macOS's `open`, so other sites open in your default browser as before.
 - What opens without asking is decided for the page in the tab, the address it shows. What that page then loads (scripts, images, fonts, frames) loads as it would in any browser.
 - On Ollama the app talks to Ollama on this Mac alone, at `127.0.0.1:11434` or where `OLLAMA_HOST` says when that is this Mac, and starts `ollama serve` only when you press **Start Ollama**.
-- A custom endpoint on another computer gets nothing, not even a question, until you agree that chats go there. The app then asks it `GET /v1/models`, and when you save or check the address it sends each of `/v1/messages`, `/v1/responses` and `/v1/chat/completions` a request with no model and no message, which a server refuses without writing a reply. Its key is kept in the Keychain under the endpoint's address, and is never written to the settings folder or a log. It is sent to that address and to the harnesses the endpoint starts. In a chat in the window Claude Code and Pi ask the app for it through `shellstar-hook`, as they start, and hold it in no variable; Codex, OpenCode and Copilot CLI read a key only from their environment or configuration, and get it there, where any program of your account can read it while the chat runs. So does Claude Code in a folder that gives it settings of its own with `--settings`, and every harness in a benchmark run. Only the app reads the Keychain: the launcher that starts a harness asks the app, which answers only a process in one of its own chats on the endpoint, so a chat in Terminal starts without the key.
-- The Harness Benchmark runs harnesses only when you press **Start**. Each run works in a copy of a task in `~/Library/Caches/Shellstar/Benchmark`, in a macOS sandbox that allows no network connection but to the engine on this Mac. Results stay in `~/.config/shellstar/benchmark`, readable by you alone, and leave the Mac only when you export one and send it yourself. Nothing of a benchmark goes anywhere but to the engine.
+- A custom endpoint on another computer gets nothing, not even a question, until you agree that chats go there. The app then asks it `GET /v1/models`, and when you save or check the address it sends each of `/v1/messages`, `/v1/responses` and `/v1/chat/completions` a request with no model and no message, which a server refuses without writing a reply. Its key is kept in the Keychain under the endpoint's address, and is never written to the settings folder or a log. It is sent to that address and to the harnesses the endpoint starts. In a chat in the window Claude Code, Pi, Oh My Pi and Mistral Vibe ask the app for it through `shellstar-hook`, as they start, and hold it in no variable; Codex, OpenCode, Qwen Code and Goose read a key only from their environment or configuration, and get it there, where any program of your account can read it while the chat runs. So does Claude Code in a folder that gives it settings of its own with `--settings`. A benchmark run never gets the key: it gets a token that only the benchmark's proxy takes, and the proxy puts the key in. Only the app reads the Keychain: the launcher that starts a harness asks the app, which answers only a process in one of its own chats on the endpoint, so a chat in Terminal starts without the key.
+- The Harness Benchmark runs harnesses only when you press **Start**. Each run works in a copy of a task in `~/Library/Caches/Shellstar/Benchmark`, in a macOS sandbox that allows no network connection but to the benchmark's proxy on this Mac, which passes on only requests for a model's reply, to the engine on this Mac. Results stay in `~/.config/shellstar/benchmark`, readable by you alone, and leave the Mac only when you export one and send it yourself. Nothing of a benchmark goes anywhere but to the engine.
 - What Claude Code, its tools and your project scripts connect to is up to them.

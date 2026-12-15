@@ -76,7 +76,7 @@ oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custo
 
 ### Harnesses
 
-Claude Code is what a folder starts until you choose otherwise. **Harness** lists Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe and Copilot CLI too, and the choice is kept for that folder alone. On oMLX, oMLX sets the harness up for the model; on Ollama and on an endpoint the app does, for that chat alone, and writes no file of the harness's own. When a newer version of a harness is out, a line under **Harness** says so, and **Update…** runs the harness's own update in the window.
+Claude Code is what a folder starts until you choose otherwise. **Harness** lists Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose too, and the choice is kept for that folder alone. On oMLX, oMLX sets up the harnesses it knows for the model; the app sets up the others itself on every engine, oMLX included, as it sets up every harness on Ollama and on an endpoint: for that chat alone, without writing a file of the harness's own. When a newer version of a harness is out, a line under **Harness** says so, and **Update…** runs the harness's own update in the window.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/harness-dark.png">
@@ -107,7 +107,7 @@ A chat can have a browser beside its terminal (⌥⌘B). The agent opens your de
 
 ### Harness Benchmark
 
-**Window › Harness Benchmark** (⇧⌘B) gives Claude Code, OpenCode and Pi the same coding tasks with one model on your Mac, each run in a sandbox, and hidden tests score what each left. The result shows which tasks each solved, in how long, with how many tokens and requests, and what that means in a few plain sentences.
+**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several to see which harness suits which model. Each run works in a sandbox, and hidden tests score what each harness left. **Quick**, the default, takes four tasks and about half an hour per harness; **Standard** and **Full** take eight and fourteen. The result shows what each harness solved, its time and tokens per task solved, the tests it broke that had passed before, whether it ran the project's tests, and what all that means in a few plain sentences. From a project's **Harness** and **Model** rows, **Compare Harnesses on *model*…**, **Which Harness Suits *model*?…** and **Compare Models for *harness*…** open the window set up for that question. [The Harness Benchmark](docs/guide.md#the-harness-benchmark) in the guide says which harnesses take part.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
@@ -160,7 +160,7 @@ MIT. See [LICENSE](LICENSE). SwiftTerm is MIT as well. Its notice is in [THIRD-P
 - [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) by Miguel de Icaza: the terminal every chat runs in, built through `TerminalKit/` and linked into the app.
 - [oMLX](https://github.com/jundot/omlx): the engine Shellstar starts first, whose `omlx-cli launch` sets up the harnesses for its models. The layout of this README follows oMLX's.
 - [Ollama](https://ollama.com), [llama.cpp](https://github.com/ggml-org/llama.cpp)'s llama-server and [LM Studio](https://lmstudio.ai): the other engines Shellstar can run chats on.
-- The harnesses it starts: Claude Code, Codex, OpenCode, OpenClaw, Hermes Agent, Pi, Mistral Vibe and Copilot CLI.
+- The harnesses it starts: Claude Code, Codex, OpenCode, OpenClaw, Hermes Agent, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose.
 
 ## Not affiliated
 

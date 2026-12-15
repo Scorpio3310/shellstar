@@ -206,7 +206,7 @@ extension Tests {
         let activated = HookWiring.active
         HookWiring.activate(previous)
         check(activated == setup, "What new chats are started with is set and taken back")
-        for tool in ["hermes", "openclaw", "newcomer"] {
+        for tool in ["hermes", "openclaw", "goose", "newcomer"] {
             check(HookWiring.environment(tool: tool, setup: setup, base: [:]).isEmpty, "\(tool) has no hooks that can be given for one run, and gets nothing")
         }
         let omp = HookWiring.environment(tool: "omp", setup: setup, base: [:])

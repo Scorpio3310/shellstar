@@ -13,6 +13,7 @@ extension Tests {
         ".hermes/config.yaml": "model: theirs\n",
         ".vibe/config.toml": "active_model = \"theirs\"\n",
         ".omp/agent/config.yml": "defaultModel: theirs\n",
+        ".config/goose/config.yaml": "GOOSE_PROVIDER: anthropic\nGOOSE_MODEL: theirs\n",
         ".qwen/settings.json": #"{"model":{"name":"theirs"},"security":{"auth":{"selectedType":"qwen-oauth"}}}"#,
     ]
 
@@ -25,7 +26,7 @@ extension Tests {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: file)
         }
-        for name in ["claude", "codex", "opencode", "pi", "copilot", "hermes", "vibe", "openclaw", "qwen", "omp"] {
+        for name in ["claude", "codex", "opencode", "pi", "copilot", "hermes", "vibe", "openclaw", "qwen", "omp", "goose"] {
             let file = bin.appendingPathComponent(name)
             try Data("#!/bin/sh\nexit 0\n".utf8).write(to: file)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
@@ -194,6 +195,20 @@ extension Tests {
               && value(ompConfig, "update", "auto") as? Bool == false && value(ompConfig, "marketplace", "autoUpdate") as? String == "off",
               "Its settings for the run look for no updates, install none, and skip the setup wizard")
 
+        // MARK: Goose, through its variables, which win over its config.yaml
+        let goose = try plan(["goose", "--model", "qwen3-0.6b", "--", "--name", "fix"], Recipe.Target(base: "http://127.0.0.1:8080", name: "x", key: "s3cret"))
+        check(goose.program == "goose" && goose.arguments == ["session", "--with-builtin", "developer", "--name", "fix"]
+              && goose.environment == ["GOOSE_PROVIDER": "openai", "GOOSE_MODEL": "qwen3-0.6b", "OPENAI_HOST": "http://127.0.0.1:8080",
+                                       "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": "s3cret", "GOOSE_CONTEXT_LIMIT": "65536",
+                                       "GOOSE_MAX_TOKENS": "16384", "GOOSE_TELEMETRY_ENABLED": "false", "GOOSE_TELEMETRY_OFF": "1"]
+              && goose.removed.isEmpty,
+              "Goose gets its OpenAI provider at the engine's address, the model, its window and a reply limit, no telemetry, and the key in the environment alone")
+        let unkeyedGoose = try plan(["goose", "--model", "qwen3-0.6b"], context: nil,
+                                    environment: values.merging(["GOOSE_MAX_TOKENS": "2000"]) { $1 })
+        check(unkeyedGoose.environment["OPENAI_API_KEY"] == "shellstar" && unkeyedGoose.environment["GOOSE_CONTEXT_LIMIT"] == nil
+              && unkeyedGoose.environment["GOOSE_MAX_TOKENS"] == nil && unkeyedGoose.arguments == ["session", "--with-builtin", "developer"],
+              "Without a key Goose sends one that says nothing, and without a known window it is told none")
+
         // MARK: Copilot CLI, with a providers file of the app's
         let copilot = try plan(["copilot", "--model", "qwen3-0.6b"])
         let registryFile = folder.appendingPathComponent("copilot-providers-\(Recipe.digest(local.base)).json")
@@ -213,7 +228,8 @@ extension Tests {
               && Recipe.refusal("codex", target: chatOnly)?.hasPrefix("Codex needs OpenAI's Responses API") == true
               && Recipe.refusal("opencode", target: chatOnly) == nil && Recipe.refusal("pi", target: chatOnly) == nil
               && Recipe.refusal("copilot", target: chatOnly) == nil && Recipe.refusal("vibe", target: chatOnly) == nil
-              && Recipe.refusal("qwen", target: chatOnly) == nil && Recipe.refusal("omp", target: chatOnly) == nil && Recipe.refusal("qwen", target: Recipe.Target(base: "x", name: "y", wires: .messages)) != nil
+              && Recipe.refusal("qwen", target: chatOnly) == nil && Recipe.refusal("omp", target: chatOnly) == nil
+              && Recipe.refusal("goose", target: chatOnly) == nil && Recipe.refusal("goose", target: Recipe.Target(base: "x", name: "y", wires: .responses)) != nil && Recipe.refusal("qwen", target: Recipe.Target(base: "x", name: "y", wires: .messages)) != nil
               && Recipe.refusal("vibe", target: Recipe.Target(base: "x", name: "y", wires: .responses))?.hasPrefix("Mistral Vibe needs chat completions") == true
               && Recipe.refusal("opencode", target: Recipe.Target(base: "x", name: "y", wires: .messages)) != nil
               && Recipe.refusal("copilot", target: Recipe.Target(base: "x", name: "y", key: "k"))?.contains("Keychain") == true
@@ -253,7 +269,7 @@ extension Tests {
                   "A refused key, when the app gave none, says that only chats in the window are given it")
         } else { check(false, "A refused key, when the app gave none, says that only chats in the window are given it") }
         let listed = Harness.parse(EngineRun.list(engine) { EngineRun.find($0, in: values) })
-        check(listed.filter(\.usable).map(\.id) == ["claude", "codex", "opencode", "pi", "vibe", "copilot", "qwen", "omp"]
+        check(listed.filter(\.usable).map(\.id) == ["claude", "codex", "opencode", "pi", "vibe", "copilot", "qwen", "omp", "goose"]
               && listed.filter { !$0.unavailable.isEmpty }.map(\.id) == ["openclaw", "hermes"],
               "An endpoint lists the harnesses its recipes serve as installed, and the others with why not")
 
@@ -380,6 +396,10 @@ extension Tests {
         check(keyedOmp != nil && keyedOmp?.environment[Recipe.keyVariable] == nil && !secret(keyedOmp)
               && ompAsking?["apiKey"] as? String == #"!"$SHELLSTAR_HOOK_HELPER" key"# && keyedOmp?.environment[HookWire.helperVariable] == hookSetup.helper,
               "In a chat in the window Oh My Pi runs the app's helper for the key, as its provider's key command, and no variable carries it")
+        let keyedGoose = await chat("goose")
+        check(keyedGoose?.environment["OPENAI_API_KEY"] == "s3cret" && keyedGoose?.arguments.contains { $0.contains("s3cret") } == false
+              && keyedGoose?.environment[HookWire.helperVariable] == nil,
+              "Goose, which cannot run a command for its key, gets it in its environment and never in its arguments")
         let keyedQwen = await chat("qwen")
         let keyedQwenSettings = (keyedQwen?.environment[Recipe.qwenSettingsVariable]).flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
         check(keyedQwen?.environment["OPENAI_API_KEY"] == "s3cret" && keyedQwen?.arguments.contains { $0.contains("s3cret") } == false

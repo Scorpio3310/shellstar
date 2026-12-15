@@ -12,7 +12,8 @@ import Synchronization
 /// Claude Code reports its state through the terminal already, so it is given only a status line, for the tokens.
 /// Oh My Pi is given an extension, as Pi is. Qwen Code's hooks are in the system settings that its recipe writes for the run (see `Recipe.qwen`), so it gets the
 /// socket and the helper here, and the recipe adds the hooks when it sees them.
-/// Hermes and OpenClaw have no hooks that can be given for one run, and get nothing. Mistral Vibe has none either,
+/// Hermes, OpenClaw and Goose have no hooks that can be given for one run, and get nothing: Goose reports through the
+/// terminal, and its plugins' hooks come only from its own folders. Mistral Vibe has none either,
 /// and gets the socket and the helper alone, through which it asks the app for the engine's key (see `Recipe.asks`).
 enum HookWiring {
     struct Setup: Sendable, Equatable {

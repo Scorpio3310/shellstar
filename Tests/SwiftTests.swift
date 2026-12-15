@@ -1432,7 +1432,8 @@ struct Tests {
                         "vibe|--continue|--resume|vibe update|",
                         "copilot|--continue|--resume|copilot update|@github/copilot",
                         "qwen|--continue|--resume|qwen update|@qwen-code/qwen-code",
-                        "omp|--continue|--resume|omp update|@oh-my-pi/pi-coding-agent"]
+                        "omp|--continue|--resume|omp update|@oh-my-pi/pi-coding-agent",
+                        "goose|||goose update|"]
               && Harness.known.allSatisfy { $0.update.first == $0.id } && Harness.named("newcomer").update.isEmpty,
               "What each harness is asked for is what its own help says: how it goes on, lists, and updates itself")
 
@@ -2455,7 +2456,7 @@ struct Tests {
               && !["", "Codex", "1x", "_x", "co dex", "co-dex", "../claude", "--help", "claude\n", "codex;id", "čaj",
                    String(repeating: "a", count: 41), "claude_desktop", "codex_app", "dsh"].contains(where: Harness.valid),
               "A harness name is lower-case letters, digits and underscores, and not a desktop app")
-        check(Harness.known.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "pi", "vibe", "copilot", "qwen", "omp"]
+        check(Harness.known.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "pi", "vibe", "copilot", "qwen", "omp", "goose"]
               && Harness.known.allSatisfy { Harness.valid($0.id) && !$0.install.isEmpty && $0.installed }
               && Harness.known.filter(\.tiered).map(\.id) == ["claude"] && Harness.known.filter(\.keepsTranscripts).map(\.id) == ["claude", "codex", "opencode"]
               && Harness.known.filter(\.reportsSession) == Harness.known.filter(\.keepsTranscripts) && Harness.known.filter { !$0.opens.isEmpty } == Harness.known.filter(\.keepsTranscripts)
@@ -6752,10 +6753,10 @@ extension Tests {
         func still(_ tool: String, _ phase: OpenChat.Phase = .running, _ trouble: ChatCall? = stopped) -> OpenChat {
             OpenChat.still(folder: site.path, model: large, tool: tool, phase: phase, trouble: trouble)
         }
-        check(Harness.known.filter { !$0.compact.isEmpty }.map(\.id) == ["claude", "codex", "opencode", "pi", "qwen", "omp"]
-              && ["claude", "codex", "opencode", "pi", "omp"].allSatisfy { Harness.named($0).compact == "/compact" } && Harness.named("qwen").compact == "/compress",
-              "Claude Code, Codex, OpenCode, Pi and Oh My Pi compact with /compact, and Qwen Code with /compress, as their own sources say")
-        check(["claude", "codex", "opencode", "pi", "qwen", "omp"].allSatisfy { still($0).compacts }
+        check(Harness.known.filter { !$0.compact.isEmpty }.map(\.id) == ["claude", "codex", "opencode", "pi", "qwen", "omp", "goose"]
+              && ["claude", "codex", "opencode", "pi", "omp", "goose"].allSatisfy { Harness.named($0).compact == "/compact" } && Harness.named("qwen").compact == "/compress",
+              "Claude Code, Codex, OpenCode, Pi, Oh My Pi and Goose compact with /compact, and Qwen Code with /compress, as their own sources say")
+        check(["claude", "codex", "opencode", "pi", "qwen", "omp", "goose"].allSatisfy { still($0).compacts }
               && !["openclaw", "hermes", "vibe", "copilot", "newcomer"].contains { still($0).compacts },
               "Compact is offered for those. A harness whose command is not known for certain is left out")
         check(!still("claude", .ended(1)).compacts && !still("claude", .running, nil).compacts && !still("claude", .ended(1)).compact(),

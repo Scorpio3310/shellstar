@@ -86,6 +86,12 @@ struct Harness: Identifiable, Equatable, Sendable {
         Harness(id: "omp", name: "Oh My Pi", continues: ["--continue"], resumes: ["--resume"],
                 install: "curl -fsSL https://omp.sh/install | sh", update: ["omp", "update"], package: "@oh-my-pi/pi-coding-agent",
                 compact: "/compact", integrated: false),
+        // Its --resume without a name goes on with the newest session of any folder, and it has no list to open, so it
+        // gets neither. It is not on npm. Its /compact, "Compact the current conversation to reduce context length while
+        // preserving key information", asks to confirm, and Return says yes (Goose 1.63).
+        Harness(id: "goose", name: "Goose",
+                install: "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash",
+                update: ["goose", "update"], compact: "/compact", integrated: false),
     ]
 
     /// A name oMLX could take: lower-case letters, digits and underscores, and not one of the apps.

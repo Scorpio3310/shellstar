@@ -14,7 +14,8 @@ enum Recipe {
         static let messages = Wires(rawValue: 1 << 0)
         /// OpenAI's Responses API, `/v1/responses`: Codex, which takes no other.
         static let responses = Wires(rawValue: 1 << 1)
-        /// OpenAI's chat completions, `/v1/chat/completions`: OpenCode, Pi, Oh My Pi, Mistral Vibe, Copilot CLI and Qwen Code.
+        /// OpenAI's chat completions, `/v1/chat/completions`: OpenCode, Pi, Oh My Pi, Mistral Vibe, Copilot CLI, Qwen Code
+        /// and Goose.
         static let chat = Wires(rawValue: 1 << 2)
         static let all: Wires = [.messages, .responses, .chat]
         /// As the settings folder keeps them.
@@ -117,7 +118,7 @@ enum Recipe {
         case "codex":
             return target.wires.contains(.responses) ? nil
                 : "\(name) needs OpenAI's Responses API at /v1/responses, which \(target.name) does not answer."
-        case "opencode", "pi", "omp", "vibe", "qwen":
+        case "opencode", "pi", "omp", "vibe", "qwen", "goose":
             return target.wires.contains(.chat) ? nil
                 : "\(name) needs chat completions at /v1/chat/completions, which \(target.name) does not answer."
         case "copilot":
@@ -185,6 +186,8 @@ enum Recipe {
             return try omp(launch, target: target, context: context, folder: folder, environment: environment)
         case "vibe":
             return try vibe(launch, target: target, context: context, environment: environment)
+        case "goose":
+            return goose(launch, target: target, context: context, environment: environment)
         case "qwen":
             return try qwen(launch, target: target, context: context, folder: folder, environment: environment)
         case "copilot":
@@ -306,6 +309,21 @@ enum Recipe {
         if !asking { values[keyVariable] = target.key.isEmpty ? noKey : target.key }
         return EngineRun.Plan(program: "omp", arguments: ["-e", file.path, "--config", config.path, "--model", provider + "/" + model]
                                 + launch.words, environment: values, removed: asking ? [keyVariable] : [])
+    }
+
+    /// Goose through its variables, which win over its config.yaml: its OpenAI provider at the engine's address, the model,
+    /// its window and a reply limit, and no telemetry. The key is in its environment: Goose cannot run a command for one.
+    /// `--with-builtin developer` gives it its tools when its own configuration has none; one that has them keeps its own.
+    static func goose(_ launch: EngineRun.Launch, target: Target, context: Int?, environment: [String: String]) -> EngineRun.Plan {
+        var values = ["GOOSE_PROVIDER": "openai", "GOOSE_MODEL": launch.model, "OPENAI_HOST": target.base,
+                      "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": target.key.isEmpty ? noKey : target.key,
+                      // Goose's anonymous usage data, by either of the names it reads.
+                      "GOOSE_TELEMETRY_ENABLED": "false", "GOOSE_TELEMETRY_OFF": "1"]
+        if let context {
+            values["GOOSE_CONTEXT_LIMIT"] = String(context)
+            if (environment["GOOSE_MAX_TOKENS"] ?? "").isEmpty { values["GOOSE_MAX_TOKENS"] = String(EngineRun.output(context)) }
+        }
+        return EngineRun.Plan(program: "goose", arguments: ["session", "--with-builtin", "developer"] + launch.words, environment: values)
     }
 
     /// Mistral Vibe through its `VIBE_*` variables, as oMLX starts it: one provider and one model for this run, over the

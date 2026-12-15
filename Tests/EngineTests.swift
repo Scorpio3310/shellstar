@@ -184,8 +184,8 @@ extension Tests {
         let saved = EndpointSettings.read(store)
         check(saved?.url == "127.0.0.1:\(stub.port)/v1" && saved?.preset == .generic && saved?.wires == ["chat"]
               && window.endpointKeyed && keys.key(for: "http://127.0.0.1:\(stub.port)") == secret
-              && window.endpointFinding == "Custom Endpoint · 1 model · 6 harnesses"
-              && window.endpointHarnesses == ["OpenCode", "Pi", "Mistral Vibe", "Copilot CLI", "Qwen Code", "Oh My Pi"]
+              && window.endpointFinding == "Custom Endpoint · 1 model · 7 harnesses"
+              && window.endpointHarnesses == ["OpenCode", "Pi", "Mistral Vibe", "Copilot CLI", "Qwen Code", "Oh My Pi", "Goose"]
               && stub.asked.withLock { $0 }.allSatisfy { $0.hasSuffix("| Authorization: Bearer \(secret)") },
               "Saved, the endpoint is asked what it serves with its key, and Settings says which harnesses it can start")
         let files = try FileManager.default.subpathsOfDirectory(atPath: store.dir.path)

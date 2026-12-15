@@ -547,12 +547,14 @@ When you save or check the address, the app asks `GET /v1/models`, then tells th
 
 | | llama-server | LM Studio | Any other |
 | --- | --- | --- | --- |
-| Models | `GET /v1/models`, with each model's state and window from its router (`status`, `meta.n_ctx`, or the `--ctx-size` it starts the model with) | `GET /api/v1/models`: chat models with size, a loaded one's window, and the most each takes | `GET /v1/models`: ids only |
+| Models | `GET /v1/models`, with each model's state and window from its router (`status`, `meta.n_ctx`, or the `--ctx-size` it starts the model with, cut to the length the model was trained for as the server cuts it) | `GET /api/v1/models`: chat models with size, a loaded one's window, and the most each takes | `GET /v1/models`: ids only |
 | Load | `POST /models/load {"model"}` | `POST /api/v1/models/load {"model","context_length"}` with as long a window as the model takes, up to 64K | None |
 | Unload | `POST /models/unload {"model"}` | `POST /api/v1/models/unload {"instance_id"}` for each loaded instance | None |
 | Busy, speed | `GET /slots` (`?model=` in router mode): replies under way, and from two looks the tokens a second | None | None |
 
 A server that says nothing of its windows gets no minimum check from the app; the window says that the harness needs a window of that size and to set it on the server.
+
+A model whose window is only an estimate, such as one Ollama has not loaded yet, is loaded before the harness starts, and the harness is told the window the engine then gives it. Told a window longer than the real one, a harness sends prompts that are cut without a word; told a shorter one, it compacts the chat again and again.
 
 ## What the launcher asks oMLX
 

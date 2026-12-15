@@ -32,6 +32,21 @@ struct EndpointSettings: Codable, Equatable, Sendable {
 
     static let file = "endpoint"
 
+    init(url: String, confirmed: String = "", preset: EndpointPreset = .generic, wires: [String] = []) {
+        self.url = url
+        self.confirmed = confirmed
+        self.preset = preset
+        self.wires = wires
+    }
+    /// A file with the address alone, as someone may write it by hand, is read with the rest as before an examination.
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        url = try values.decode(String.self, forKey: .url)
+        confirmed = try values.decodeIfPresent(String.self, forKey: .confirmed) ?? ""
+        preset = (try? values.decodeIfPresent(EndpointPreset.self, forKey: .preset)) ?? .generic
+        wires = (try? values.decodeIfPresent([String].self, forKey: .wires)) ?? []
+    }
+
     /// The address the app asks, without a slash or `/v1` at its end. Nil for one that is not an http or https
     /// address of a host, or that carries a name, a password, a query or a fragment.
     static func address(_ text: String) -> URL? {
@@ -264,6 +279,18 @@ struct EndpointEngine: Engine {
 
     /// OpenAI's model list, with what llama-server adds to it: each model's state, its size and its context window,
     /// from the server's own figures or from the `--ctx-size` it starts the model with.
+    /// The trained length that `--override-kv <arch>.context_length=int:N` sets, the last one given.
+    static func trainedLength(_ args: [String]) -> Int? {
+        var found: Int?
+        for (flag, value) in zip(args, args.dropFirst()) where flag == "--override-kv" {
+            for item in value.split(separator: ",") {
+                guard let range = item.range(of: ".context_length=int:"), let length = Int(item[range.upperBound...]) else { continue }
+                found = length
+            }
+        }
+        return found
+    }
+
     static func read(models data: Data, tool: String, preset: EndpointPreset) -> Catalog {
         let name = EngineKind.endpoint.name
         guard let list = object(data)?["data"] as? [[String: Any]] else { return Catalog(state: .invalid, engine: name) }
@@ -274,9 +301,14 @@ struct EndpointEngine: Engine {
             let status = (entry["status"] as? [String: Any])?["value"] as? String
             let meta = entry["meta"] as? [String: Any]
             let args = (entry["status"] as? [String: Any])?["args"] as? [String] ?? []
-            let given = args.firstIndex { $0 == "--ctx-size" || $0 == "-c" }.flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil }
-            let window = (meta?["n_ctx"] as? Int) ?? given ?? (entry["max_model_len"] as? Int)
-            let trained = (meta?["n_ctx_train"] as? Int) ?? (entry["context_length"] as? Int)
+            let given = args.firstIndex { $0 == "--ctx-size" || $0 == "-c" }
+                .flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil }.flatMap { $0 > 0 ? $0 : nil }
+            // A trained length given on the command line, as for YaRN, is the one the model is started with.
+            let overridden = trainedLength(args)
+            let trained = (meta?["n_ctx_train"] as? Int) ?? overridden ?? (entry["context_length"] as? Int)
+            // llama-server gives a model no longer a window than it was trained for, whatever --ctx-size asks.
+            let asked = given.map { given in trained.map { $0 > 0 ? min(given, $0) : given } ?? given }
+            let window = (meta?["n_ctx"] as? Int) ?? asked ?? (entry["max_model_len"] as? Int)
             let limit = (window ?? trained).flatMap { $0 > 0 ? $0 : nil }
             if limit == nil { unknown = true }
             var reason = "", blocked = false

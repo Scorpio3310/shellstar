@@ -12,14 +12,17 @@ final class MemoryKeys: KeyStore, Sendable {
 }
 
 extension Tests {
-    /// llama-server in its router mode, as it answered in a VM: one model loaded with a 16K window, one on disk.
+    /// llama-server in its router mode, as it answered in a VM: one model loaded with a 16K window, one on disk, and one
+    /// on disk that is asked for a longer window than it was trained for, which the server cuts to the trained length.
     static let llamaModels = #"""
     {"data":[
       {"id":"Qwen3-0.6B-Q8_0","object":"model","owned_by":"llamacpp",
        "status":{"value":"loaded","args":["llama-server","--host","127.0.0.1","--ctx-size","16384","--model","/m/Qwen3-0.6B-Q8_0.gguf"]},
        "meta":{"n_ctx":16384,"n_ctx_train":40960,"size":633495552}},
       {"id":"Qwen3-30B-A3B-Q4_K_M","object":"model","owned_by":"llamacpp",
-       "status":{"value":"unloaded","args":["llama-server","--ctx-size","65536"]}}
+       "status":{"value":"unloaded","args":["llama-server","--ctx-size","65536"]}},
+      {"id":"Qwen3-1.7B-Q8_0","object":"model","owned_by":"llamacpp","context_length":40960,
+       "status":{"value":"unloaded","args":["llama-server","--ctx-size","49152","--flash-attn","on"]}}
     ],"object":"list"}
     """#
     /// LM Studio's own model list: a chat model loaded with a 16K window, another on disk, and an embedding model.
@@ -74,6 +77,13 @@ extension Tests {
         try store.saveEndpoint(nil)
         check(EndpointSettings.read(store) == nil && EndpointEngine.make(store: store).target == nil,
               "Without an address there is nothing to start harnesses on")
+        let nowhere = Harness.parse(EngineRun.list(EndpointEngine.make(store: store)) { _ in "/bin/true" })
+        check(nowhere.filter { !$0.unavailable.isEmpty }.map(\.id).sorted() == ["hermes", "openclaw", "vibe"],
+              "Without an address, the harnesses that have no recipe are still listed as not available")
+        try Data(#"{"url":"http://127.0.0.1:8081"}"#.utf8).write(to: store.file(EndpointSettings.file))
+        check(EndpointSettings.read(store) == EndpointSettings(url: "http://127.0.0.1:8081"),
+              "A file with the address alone, written by hand, is read")
+        try store.saveEndpoint(nil)
 
         // MARK: Looking at a server, as a stand-in on a port of its own
         let stub = try StubServer()
@@ -87,7 +97,7 @@ extension Tests {
         }
         var found = await EndpointEngine.examine(here, key: "local-key")
         check(found.state == .ready && found.preset == .llama && found.wires == [.messages, .chat]
-              && found.models == ["Qwen3-0.6B-Q8_0", "Qwen3-30B-A3B-Q4_K_M"],
+              && found.models == ["Qwen3-0.6B-Q8_0", "Qwen3-30B-A3B-Q4_K_M", "Qwen3-1.7B-Q8_0"],
               "llama-server is recognized, and the ways it answers are found: a way it lacks says 404")
         let asked = stub.asked.withLock { $0 }
         check(asked.first == "GET /v1/models | Authorization: Bearer local-key" && asked.contains("POST /v1/responses | Authorization: Bearer local-key"),
@@ -124,6 +134,14 @@ extension Tests {
               && small?.reason == "Requires 48K" && large?.loaded == false && large?.limit == 65536 && large?.blocked == false
               && large?.estimated == false && large?.availability == "On disk",
               "llama-server's models show the window each is given, and Claude Code's minimum holds")
+        let capped = list.model("Qwen3-1.7B-Q8_0")
+        check(capped?.limit == 40960 && capped?.blocked == true && capped?.reason == "Requires 48K",
+              "A window asked longer than the model was trained for is the trained length, as llama-server gives it")
+        let yarn = EndpointEngine.read(models: Data(#"""
+            {"data":[{"id":"Qwen3-0.6B-Q8_0","context_length":40960,"status":{"value":"unloaded","args":["llama-server",
+             "--ctx-size","49152","--rope-scaling","yarn","--override-kv","qwen3.context_length=int:65536,qwen3.x=bool:true"]}}]}
+            """#.utf8), tool: "claude", preset: .llama).model("Qwen3-0.6B-Q8_0")
+        check(yarn?.limit == 49152 && yarn?.blocked == false, "A trained length set on the server's command line, as for YaRN, is the one it goes by")
         list = EndpointEngine.read(models: Data(#"{"data":[{"id":"mlx-community/Qwen3-4B"},{"id":"-x"}]}"#.utf8), tool: "claude", preset: .generic)
         check(list.models.map(\.id) == ["mlx-community/Qwen3-4B"] && list.models[0].availability == "Available"
               && list.models[0].limit == nil && !list.models[0].blocked

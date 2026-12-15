@@ -57,7 +57,8 @@ enum EngineRun {
     static func refusal(_ tool: String, on engine: any Engine) -> String? {
         // Ollama's own launcher sets Claude Code up without a file of Claude Code's.
         if engine.kind == .ollama && tool == "claude" { return nil }
-        guard let target = engine.target else { return nil }
+        // Without an address to send chats to, whatever the server answers, a harness that has no recipe has none.
+        guard let target = engine.target else { return Recipe.refusal(tool, target: Recipe.Target(base: "", name: engine.name)) }
         return Recipe.refusal(tool, target: target)
     }
 

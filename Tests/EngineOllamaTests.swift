@@ -38,7 +38,7 @@ extension Tests {
               && list.issue.contains("OLLAMA_CONTEXT_LENGTH"), "Claude Code is held to 48K, and the window says why and what to change")
         list = try OllamaEngine.read(tags: tags, running: Data(#"{"models":[]}"#.utf8), tool: "claude", server: nil, memory: 16 << 30)
         check(list.model("gemma4:31b")?.limit == 4096 && list.model("gemma4:31b")?.estimated == true
-              && list.issue.contains("most likely a 4K context window"),
+              && list.issue.contains("Ollama most likely gives a 4K context window"),
               "With nothing loaded, the window is Ollama's own default for this Mac's memory, and said to be an estimate")
         list = try OllamaEngine.read(tags: tags, running: Data(#"{"models":[]}"#.utf8), tool: "claude", server: 65536)
         check(list.model("gemma4:31b")?.limit == 65536 && list.model("gemma4:31b")?.blocked == false
@@ -104,7 +104,7 @@ extension Tests {
               "A launch is read as omlx-cli takes it")
         let bin = dir.appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        for name in ["ollama", "claude"] {
+        for name in ["ollama", "claude", "opencode"] {
             let file = bin.appendingPathComponent(name)
             try Data("#!/bin/sh\nexit 0\n".utf8).write(to: file)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
@@ -136,5 +136,17 @@ extension Tests {
         check(other == .say(hermes?.unavailable ?? "-", 1), "A harness Ollama cannot start is refused, and says why")
         let absent = await EngineRun.step(["launch", "codex", "--model", "gemma4:31b"], engine: engine, store: Store(dir), environment: values)
         check(absent == .say("Codex is not installed.", 127), "A harness that is not on the PATH is not started")
+        // A window that is only an estimate: the model is loaded first, and the harness gets the window Ollama then says.
+        stub.asked.withLock { $0 = [] }
+        stub.bodies.withLock { $0 = [] }
+        stub.answers.withLock { $0["GET /api/ps"] = (200, #"{"models":[]}"#); $0["POST /api/generate"] = (200, #"{"done":true}"#) }
+        stub.queued.withLock {
+            $0["GET /api/ps"] = [(200, #"{"models":[]}"#), (200, #"{"models":[{"name":"qwen3:0.6b","size":1937778933,"context_length":16384}]}"#)]
+        }
+        let first = await EngineRun.step(["launch", "opencode", "--model", "qwen3:0.6b"], engine: engine, store: Store(dir), environment: values)
+        guard case .become(_, _, let given) = first else { check(false, "OpenCode starts on Ollama"); return }
+        check(stub.asked.withLock { $0 }.contains("POST /api/generate") && stub.bodies.withLock { $0 }.contains { $0.contains(#""keep_alive":-1"#) }
+              && given[BrowserWiring.opencodeVariable]?.contains(#""context":16384"#) == true,
+              "A model whose window is an estimate is loaded before the harness starts, which is told the window Ollama gave it")
     }
 }

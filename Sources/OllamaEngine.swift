@@ -126,7 +126,7 @@ struct OllamaEngine: Engine {
         catalog.used = items.compactMap { $0.loaded ? $0.footprint : nil }.reduce(0, +)
         // Every model a harness could use runs at the server's window, and a longer prompt is cut without a word.
         if let floor = harness.minimum, window < floor {
-            catalog.issue = "Ollama gives \(estimated ? "most likely " : "")a \(Catalog.size(window)) context window, and \(harness.name) needs "
+            catalog.issue = "Ollama \(estimated ? "most likely gives" : "gives") a \(Catalog.size(window)) context window, and \(harness.name) needs "
                 + "\(Catalog.size(floor)). Ollama cuts longer prompts without saying so. Quit Ollama and start it from \(appName), which "
                 + "sets OLLAMA_CONTEXT_LENGTH to \(Catalog.size(context)), or set OLLAMA_CONTEXT_LENGTH to \(floor) or more where Ollama starts."
         }

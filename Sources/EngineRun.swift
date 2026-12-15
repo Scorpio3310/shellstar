@@ -134,8 +134,17 @@ enum EngineRun {
             return .say(list(engine) { find($0, in: environment) }, 0)
         case "launch":
             guard let launch = Launch.parse(Array(args.dropFirst())) else { return .say("Usage: launch <harness> --model <id> [-- arguments]", 2) }
-            let catalog = await engine.catalog(for: launch.tool)
+            var catalog = await engine.catalog(for: launch.tool)
             guard catalog.state == .ready else { return .say(catalog.message, 1) }
+            // An unloaded model's window can be an estimate: Ollama's, when another started it, depends on what
+            // that one was told. A harness told too small a window compacts without end, and one told too large
+            // a window is cut off without a word. Loaded, the engine says the window it gave, so the model is
+            // loaded first: its first request would load it anyway.
+            if let estimate = catalog.model(launch.model), estimate.estimated, !estimate.loaded,
+               engine.capabilities.contains(.loadUnload), await engine.change(.load, estimate.id) == .done {
+                let again = await engine.catalog(for: launch.tool)
+                if again.state == .ready { catalog = again }
+            }
             let model = catalog.model(launch.model)
             if let model, model.blocked { return .say("\(launch.model) is unavailable on \(engine.name): \(model.reason).", 1) }
             if let why = refusal(launch.tool, on: engine) { return .say(why, 1) }

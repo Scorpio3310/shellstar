@@ -20,6 +20,8 @@ final class StubServer: Sendable {
     /// What each request carried after its head, in order.
     let bodies = Mutex<[String]>([])
     let answers = Mutex<[String: (Int, String)]>([:])
+    /// Answers given once each, in order, before `answers`: a server whose answer changes between two requests.
+    let queued = Mutex<[String: [(Int, String)]]>([:])
     /// Seconds an answer is held back, by request.
     let delays = Mutex<[String: Double]>([:])
     private let listener: NWListener
@@ -60,7 +62,12 @@ final class StubServer: Sendable {
                 let request = lines[0].split(separator: " ").prefix(2).joined(separator: " ")
                 let key = lines.first { $0.lowercased().hasPrefix("authorization:") } ?? ""
                 self.asked.withLock { $0.append(request + (key.isEmpty ? "" : " | " + key)) }
-                let (code, body) = self.answers.withLock { $0[request] } ?? (404, #"{"detail":"Not Found"}"#)
+                let next = self.queued.withLock { queue -> (Int, String)? in
+                    guard let first = queue[request]?.first else { return nil }
+                    queue[request]?.removeFirst()
+                    return first
+                }
+                let (code, body) = next ?? self.answers.withLock { $0[request] } ?? (404, #"{"detail":"Not Found"}"#)
                 let elsewhere = code == 307 ? "Location: http://127.0.0.1:\(self.port)/elsewhere\r\n" : ""
                 let head = "HTTP/1.1 \(code) Stub\r\nContent-Type: application/json\r\n\(elsewhere)"
                     + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"

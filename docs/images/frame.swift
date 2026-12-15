@@ -1,5 +1,5 @@
 // Frames a capture of a window for the README: the window, with its own rounded corners and shadow,
-// on a soft, coloured backdrop with room around it, in a picture of a set size.
+// on a calm grey backdrop with room around it, in a picture of a set size.
 //
 //     swift -O docs/images/frame.swift <capture.png> <picture.png> [options]
 //
@@ -108,36 +108,28 @@ let scale = min(1, (size.width - 2 * room) / subject.width, (size.height - 2 * r
 var shift = CGPoint(x: size.width / 2 - subject.midX * scale, y: size.height / 2 - subject.midY * scale)
 if scale == 1 { shift = CGPoint(x: shift.x.rounded(), y: shift.y.rounded()) }
 
-// The backdrop, the same on every picture: the icon's white, or its black with --dark, lit softly by
-// three of the app's colours: the blue of its accent at the top left, a violet at the top right and
-// the coral of Claude Code's mark at the foot. So that it shows no bands, a colour that falls
-// between two shades is rounded up in some rows and down in others, by a pattern of 8 rows: a dither
-// that changes only from row to row, and so costs little in the file. Each pixel is worked out here rather than by CoreGraphics, whose dithering is
-// noise that does not compress.
-func color(_ hex: UInt32) -> [Double] { [16, 8, 0].map { Double((hex >> UInt32($0)) & 0xFF) / 255 } }
+// The backdrop, the same on every picture, in greys without a hue: lighter at the top left and darker
+// at the bottom right, and lit a little behind the window. So that it shows no bands, a grey that
+// falls between two shades is rounded up in some rows and down in others, by a pattern of 8 rows: a
+// dither that changes only from row to row, and so costs little in the file. Each pixel is worked out
+// here rather than by CoreGraphics, whose dithering is noise that does not compress.
 let (width, height) = (Int(size.width), Int(size.height))
-let paper = color(dark ? 0x111214 : 0xF7F7F8)
-let lights: [(x: Double, y: Double, reach: Double, color: [Double])] = dark
-    ? [(0.05, 0, 1, color(0x1C2C4F)), (1, 0.05, 0.85, color(0x2B2147)), (0.72, 1.1, 0.95, color(0x3F251E))]
-    : [(0.05, 0, 1, color(0xC9DAF6)), (1, 0.05, 0.85, color(0xDCD2F2)), (0.72, 1.1, 0.95, color(0xF5D7C8))]
+let (from, to, lit): (Double, Double, Double) = dark ? (0x1D, 0x0E, 0x26) : (0xF7, 0xE5, 0xFF)
+let glow = (x: 0.5, y: 0.42, reach: 0.85, strength: dark ? 0.6 : 0.7)
 let dither = [0, 4, 2, 6, 1, 5, 3, 7].map { (Double($0) + 0.5) / 8 - 0.5 }
 var pixels = [UInt8](repeating: 255, count: width * height * 4)
 pixels.withUnsafeMutableBufferPointer { buffer in
     for y in 0..<height {
         let down = Double(y) / size.height
         for x in 0..<width {
-            // Distances are in the picture's height, so that each light is round.
-            let across = Double(x) / size.height
-            var mix = paper
-            for light in lights {
-                let dx = across - light.x * size.width / size.height, dy = down - light.y
-                let distance = min(1, (dx * dx + dy * dy).squareRoot() / light.reach)
-                let weight = 1 - distance * distance * (3 - 2 * distance)
-                for channel in 0..<3 { mix[channel] += (light.color[channel] - mix[channel]) * weight }
-            }
-            for channel in 0..<3 {
-                buffer[(y * width + x) * 4 + channel] = UInt8(max(0, min(255, (mix[channel] * 255 + dither[y % 8]).rounded())))
-            }
+            let along = (Double(x) / size.width + Double(y) / size.height) / 2
+            // Distances are in the picture's height, so that the light is round.
+            let dx = (Double(x) / size.width - glow.x) * size.width / size.height, dy = down - glow.y
+            let distance = min(1, (dx * dx + dy * dy).squareRoot() / glow.reach)
+            let weight = glow.strength * (1 - distance * distance * (3 - 2 * distance))
+            let base = from + (to - from) * along
+            let grey = UInt8(max(0, min(255, (base + (lit - base) * weight + dither[y % 8]).rounded())))
+            for channel in 0..<3 { buffer[(y * width + x) * 4 + channel] = grey }
         }
     }
 }

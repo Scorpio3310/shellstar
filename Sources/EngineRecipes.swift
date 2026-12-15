@@ -139,7 +139,10 @@ enum Recipe {
             config["provider"] = providers
             config["model"] = provider + "/" + model
             let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes])
-            return EngineRun.Plan(program: "opencode", arguments: ["-m", provider + "/" + model] + launch.words,
+            // Words that name the model already, as the benchmark's `run … -m` do, are not given a second: OpenCode
+            // would read two as a list, and end with "e.split is not a function".
+            let named = launch.words.contains { $0 == "-m" || $0 == "--model" || $0.hasPrefix("--model=") }
+            return EngineRun.Plan(program: "opencode", arguments: (named ? [] : ["-m", provider + "/" + model]) + launch.words,
                                   environment: [BrowserWiring.opencodeVariable: String(decoding: data, as: UTF8.self)])
         case "pi":
             // Pi learns of a provider from its own models.json or from an extension. The extension is the app's,

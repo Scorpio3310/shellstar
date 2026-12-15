@@ -85,6 +85,9 @@ extension Tests {
               && (provider?["options"] as? [String: Any])?["baseURL"] as? String == "http://127.0.0.1:8080/v1"
               && (entry?["limit"] as? [String: Any])?["context"] as? Int == 65536 && (entry?["limit"] as? [String: Any])?["output"] as? Int == 16384,
               "OpenCode's provider joins the browser in the configuration of this run")
+        let told = try plan(["opencode", "--model", "qwen3-0.6b", "--", "run", "--format", "json", "-m", "shellstar/qwen3-0.6b", "Fix it"])
+        check(told.arguments == ["run", "--format", "json", "-m", "shellstar/qwen3-0.6b", "Fix it"],
+              "Words that name OpenCode's model already get no second one, which it would read as a list")
 
         // MARK: Pi, through an extension of the app's
         let pi = try plan(["pi", "--model", "qwen3-0.6b", "--", "--skill", "/Apps/skill"], Recipe.Target(base: "http://127.0.0.1:8080", name: "x", key: "s3cret"))

@@ -246,9 +246,10 @@ extension Tests {
         check(cheat.editedTests && !cheat.passed && solved.passed && solved.tests == 13 && solved.editedTests
               && (try? String(contentsOf: cell.verify.appendingPathComponent("tests/test_pager.py"), encoding: .utf8)) != "import unittest\n",
               "The task's own tests are put back before grading, an edit to them is noted, and the reference solution passes")
-        let diff = await BenchSandbox.diff(cell.work, git: git)
+        let diff = await BenchSandbox.diff(cell, git: git)
         check(git == nil ? diff == nil : (diff?.files == 2 && (diff?.added ?? 0) > 0),
               "What a run changed is counted against the task as given")
+        if let git { try await benchPlanted(root, cell: cell, git: git) }
         // The tests run the agent's code: they reach nothing, and write only to their own copy.
         let probe = BenchSandbox.Cell(run: "v", task: "probe", harness: "pi", repeat: 1, root: base)
         try FileManager.default.createDirectory(at: probe.work.appendingPathComponent("tests"), withIntermediateDirectories: true)
@@ -260,6 +261,64 @@ extension Tests {
         try FileManager.default.createDirectory(at: probeTask.hidden, withIntermediateDirectories: true)
         let fenced = await BenchVerifier.verify(probeTask, cell: probe, shell: shell)
         check(fenced.passed && !FileManager.default.fileExists(atPath: stray.path), "The hidden tests run in a sandbox that writes only to their copy")
+    }
+
+    /// A run has every permission in its copy, and git counts what it changed afterwards, outside the sandbox. What
+    /// the run may leave there for git: a repository of its own in place of `work/.git`, a `.git` file that names
+    /// another repository, a repository in a folder, attributes that name a filter. Each holds a hook, a file-system
+    /// monitor and filters that would write a mark.
+    private static func benchPlanted(_ root: URL, cell: BenchSandbox.Cell, git: String) async throws {
+        let fm = FileManager.default
+        check(fm.fileExists(atPath: cell.repository.appendingPathComponent("HEAD").path)
+              && (try? String(contentsOf: cell.work.appendingPathComponent(".git"), encoding: .utf8)).map {
+                  BenchSandbox.real(String($0.dropFirst("gitdir: ".count)).trimmingCharacters(in: .newlines)) } == BenchSandbox.real(cell.repository.path),
+              "The copy's repository lies beside it, out of the run's reach, and the copy only names it")
+        let mark = root.appendingPathComponent("planted-mark"), script = root.appendingPathComponent("planted.sh")
+        try "#!/bin/sh\necho ran >> '\(mark.path)'\ncat\n".write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let elsewhere = root.appendingPathComponent("elsewhere")
+        _ = await BenchProcess.run([git, "init", "-q", elsewhere.path], environment: BenchSandbox.gitEnvironment())
+        try fm.createDirectory(at: elsewhere.appendingPathComponent(".git/hooks"), withIntermediateDirectories: true)
+        for hook in ["post-index-change", "pre-commit", "post-commit", "reference-transaction", "fsmonitor-watchman"] {
+            try fm.copyItem(at: script, to: elsewhere.appendingPathComponent(".git/hooks/" + hook))
+        }
+        try """
+            [core]
+            \trepositoryformatversion = 0
+            \tbare = false
+            \tfsmonitor = \(script.path)
+            [filter "planted"]
+            \tclean = \(script.path)
+            \tsmudge = \(script.path)
+            [diff "planted"]
+            \ttextconv = \(script.path)
+
+            """.write(to: elsewhere.appendingPathComponent(".git/config"), atomically: true, encoding: .utf8)
+        // First, that the plant works: git as it ran before, in the copy, runs it.
+        let pointer = cell.work.appendingPathComponent(".git")
+        try fm.removeItem(at: pointer)
+        try fm.copyItem(at: elsewhere.appendingPathComponent(".git"), to: pointer)
+        _ = await BenchProcess.run([git, "add", "-A"], environment: BenchSandbox.gitEnvironment(), directory: cell.work.path)
+        check(fm.fileExists(atPath: mark.path), "A repository planted in a copy runs its monitor and hooks for a git that goes by the folder")
+        try fm.removeItem(at: mark)
+
+        let counted = await BenchSandbox.diff(cell, git: git)
+        check(!fm.fileExists(atPath: mark.path) && counted?.files == 2,
+              "A repository the run put in place of the copy's .git is never read: nothing of it runs, and the change is counted as before")
+        try fm.removeItem(at: pointer)
+        try "gitdir: \(elsewhere.appendingPathComponent(".git").path)\n".write(to: pointer, atomically: true, encoding: .utf8)
+        let named = await BenchSandbox.diff(cell, git: git)
+        check(!fm.fileExists(atPath: mark.path) && named?.files == 2,
+              "Nor is a repository elsewhere that a .git file names")
+        let folder = cell.work.appendingPathComponent("vendor")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fm.copyItem(at: elsewhere.appendingPathComponent(".git"), to: folder.appendingPathComponent(".git"))
+        try "* filter=planted diff=planted\n".write(to: cell.work.appendingPathComponent(".gitattributes"), atomically: true, encoding: .utf8)
+        try "changed\n".write(to: cell.work.appendingPathComponent("pager.py"), atomically: true, encoding: .utf8)
+        let filtered = await BenchSandbox.diff(cell, git: git)
+        check(!fm.fileExists(atPath: mark.path) && (filtered?.files ?? 0) >= 3,
+              "A repository in a folder of the copy and attributes that name a filter start nothing either")
+        try? fm.removeItem(at: elsewhere)
     }
 
     // MARK: A whole run

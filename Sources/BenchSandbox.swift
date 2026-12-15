@@ -1,7 +1,7 @@
 import Foundation
 
 /// Where a benchmark keeps the copies it works in, and how it fences a run in. Every run works on its own
-/// copy of a task, in a folder of the app's caches, with a git repository of its own and no remote; it runs inside
+/// copy of a task, in a folder of the app's caches, with a git repository of its own beside it and no remote; it runs inside
 /// a macOS sandbox that lets it write to that copy and the harness's own state folders, and talk to the engine on
 /// its port and to nothing else. Nothing here ever touches a project of the person's.
 enum BenchSandbox {
@@ -17,6 +17,9 @@ enum BenchSandbox {
     struct Cell: Sendable, Equatable {
         let folder: URL
         var work: URL { folder.appendingPathComponent("work") }
+        /// The copy's git repository. It lies beside the copy, where the run can read it and not write it, so that
+        /// nothing the run leaves behind is in the repository that git reads afterwards outside the sandbox.
+        var repository: URL { folder.appendingPathComponent("git") }
         var temporary: URL { folder.appendingPathComponent("tmp") }
         var verify: URL { folder.appendingPathComponent("verify") }
         var events: URL { folder.appendingPathComponent("events.jsonl") }
@@ -52,7 +55,8 @@ enum BenchSandbox {
 
     /// Makes a cell's folders and copies the task's repository into `work`, with a first commit. APFS makes the copy
     /// in an instant and shares the blocks until one changes. A git worktree is never used: it would share its
-    /// repository's settings and hooks with a run that has every permission.
+    /// repository's settings and hooks with a run that has every permission. The repository is kept beside the copy
+    /// (`--separate-git-dir`), out of the run's reach: `work/.git` is only a file that names it.
     @concurrent static func prepare(_ cell: Cell, task: BenchTask, root: URL = BenchSandbox.root, git: String? = Git.tool()) async throws {
         guard inside(cell.folder, root: root) else { throw Fault.outside(cell.folder.path) }
         try? fm.removeItem(at: cell.folder)
@@ -63,29 +67,47 @@ enum BenchSandbox {
         } catch { throw Fault.copy(error.localizedDescription) }
         guard let git else { return }
         let environment = gitEnvironment()
-        for command in [["init", "-q", "--template=", "-b", "main"], ["add", "-A"],
-                        ["commit", "-q", "--no-verify", "--no-gpg-sign", "-m", "The task as given"]] {
-            guard let result = await BenchProcess.run([git] + command, environment: environment, directory: cell.work.path),
-                  result.ending.status == 0 else { throw Fault.copy("git \(command[0]) failed.") }
+        let initial = [git] + gitSettings + ["init", "-q", "--template=", "-b", "main", "--separate-git-dir=" + cell.repository.path, cell.work.path]
+        for command in [initial, self.git(git, cell, ["add", "-A"]),
+                        self.git(git, cell, ["commit", "-q", "--no-verify", "--no-gpg-sign", "-m", "The task as given"])] {
+            guard let result = await BenchProcess.run(command, environment: environment, directory: cell.folder.path),
+                  result.ending.status == 0 else { throw Fault.copy("git \(command.first { ["init", "add", "commit"].contains($0) } ?? "") failed.") }
         }
     }
 
-    /// git without the person's own settings, hooks or templates, and with a fixed author and date: the first commit
-    /// is the same in every run.
+    /// git without the person's own settings, hooks, templates or attributes, and with a fixed author and date: the
+    /// first commit is the same in every run. The attributes are read from the empty tree, so that none in the copy
+    /// name a filter: what a run wrote is counted as it is.
     static func gitEnvironment() -> [String: String] {
         ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
-         "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+         "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_ATTR_NOSYSTEM": "1",
+         "GIT_ATTR_SOURCE": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
          "GIT_AUTHOR_NAME": appName, "GIT_AUTHOR_EMAIL": "benchmark@shellstar.invalid", "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
          "GIT_COMMITTER_NAME": appName, "GIT_COMMITTER_EMAIL": "benchmark@shellstar.invalid", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"]
     }
+    /// What every git on a run's files is told, whatever the files say: no file-system monitor, no hooks, no
+    /// attributes of the person's, and nothing run inside a repository the run made in its copy. The person's own
+    /// settings are left out and the repository's own are the app's, so no setting names a program for a filter or
+    /// a diff either.
+    static let gitSettings = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null",
+                              "-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false"]
+    /// A git command on a cell: on its own repository and its copy, named outright, so that a `.git` that the run
+    /// wrote in its copy, a folder or a file that names another repository, is never read.
+    static func git(_ git: String, _ cell: Cell, _ arguments: [String]) -> [String] {
+        [git, "--git-dir=" + cell.repository.path, "--work-tree=" + cell.work.path] + gitSettings + arguments
+    }
 
     /// What a run changed against the task as given: files, lines added and lines removed. Nil without git.
-    @concurrent static func diff(_ work: URL, git: String? = Git.tool()) async -> BenchDiff? {
-        guard let git else { return nil }
+    @concurrent static func diff(_ cell: Cell, git: String? = Git.tool()) async -> BenchDiff? {
+        guard let git, fm.fileExists(atPath: cell.repository.appendingPathComponent("HEAD").path) else { return nil }
         let environment = gitEnvironment()
-        guard let added = await BenchProcess.run([git, "add", "-A"], environment: environment, directory: work.path),
-              added.ending.status == 0,
-              let text = await BenchProcess.output([git, "diff", "--cached", "--numstat", "HEAD"], environment: environment, directory: work.path)
+        // A file git cannot take, such as a repository the run started in a folder and never committed to, is left
+        // out of the count rather than spoiling it.
+        guard let added = await BenchProcess.run(self.git(git, cell, ["add", "-A", "--ignore-errors"]), environment: environment,
+                                                 directory: cell.folder.path),
+              !added.ending.timedOut,
+              let text = await BenchProcess.output(self.git(git, cell, ["diff", "--cached", "--numstat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "HEAD"]),
+                                                   environment: environment, directory: cell.folder.path)
         else { return nil }
         return BenchDiff.parse(text)
     }
@@ -145,7 +167,7 @@ enum BenchSandbox {
             // tools need to find their way along a path.
             "(deny file-read-data (subpath " + (try quoted(real(root.path))) + ")"
                 + (try hidden.map { " (subpath " + (try quoted(real($0.path))) + ")" }.joined()) + ")",
-            "(allow file-read-data (subpath " + work + ") (subpath " + temporary + "))",
+            "(allow file-read-data (subpath " + work + ") (subpath " + temporary + ") (subpath " + (try quoted(real(cell.repository.path))) + "))",
             "(deny network*)",
         ]
         if let port, (1 ... 65535).contains(port) { lines.append("(allow network-outbound (remote ip \"localhost:\(port)\"))") }
@@ -258,7 +280,7 @@ enum BenchSandbox {
             try? fm.removeItem(at: cell.verify)
             return
         }
-        for folder in [cell.work, cell.verify, cell.temporary] { try? fm.removeItem(at: folder) }
+        for folder in [cell.work, cell.repository, cell.verify, cell.temporary] { try? fm.removeItem(at: folder) }
     }
     /// Removes runs older than seven days, and every run's folder at all when `everything`.
     @concurrent static func prune(olderThan age: TimeInterval = 7 * 86400, everything: Bool = false, root: URL = BenchSandbox.root,

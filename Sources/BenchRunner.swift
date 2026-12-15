@@ -445,7 +445,7 @@ struct BenchRunner: Sendable {
         values["TMPDIR"] = folders.temporary.path + "/"
         let verdict = await BenchVerifier.verify(cell.task, cell: folders, shell: shell, environment: values)
         record.verdict = verdict
-        record.diff = await BenchSandbox.diff(folders.work, git: git)
+        record.diff = await BenchSandbox.diff(folders, git: git)
         record.reported = trace.reported
         record.firstReply = trace.firstReply
         record.firstPrompt = trace.firstPrompt

@@ -570,11 +570,13 @@ The benchmark answers one question: on this Mac, with this model, which harness 
 
 ### Isolation
 
-Each run gets a copy of its task in `~/Library/Caches/Shellstar/Benchmark/<run>/<task>/<harness>-r<n>/work`, made with APFS clones and committed to a fresh git repository so that the change can be measured. The harness runs with every permission it has (Claude Code's `--dangerously-skip-permissions`, OpenCode's `--auto`), and `sandbox-exec` with a profile written for that run decides what that means:
+Each run gets a copy of its task in `~/Library/Caches/Shellstar/Benchmark/<run>/<task>/<harness>-r<n>/work`, made with APFS clones and committed to a fresh git repository so that the change can be measured. The repository is kept beside the copy, in `git` (`--separate-git-dir`): the run can read it but not write it, and `work/.git` is only a file that names it. The harness runs with every permission it has (Claude Code's `--dangerously-skip-permissions`, OpenCode's `--auto`), and `sandbox-exec` with a profile written for that run decides what that means:
 
 - It may write only in its copy, its own temporary folder, the system's temporary folders and the settings folders the harnesses keep (`~/.claude`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.pi`, `~/.cache` and the like). Writing anywhere else in the home folder fails.
 - It may read nothing in the benchmark's folder but its own copy, so no run sees another's work, and nothing of the hidden tests.
 - It may connect to the engine's port on this Mac and nowhere else: no other local port, no other machine, no name lookups.
+
+The change is counted after the run, by git outside the sandbox, so git is given nothing the run could have left for it. It is pointed at the run's repository and copy by name (`--git-dir`, `--work-tree`), so a `.git` that the run wrote in its copy, a folder or a file that names another repository, is never read. It runs with `core.fsmonitor=false`, `core.hooksPath=/dev/null` and no attributes file, without the person's own or the system's settings (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), and with the attributes read from the empty tree (`GIT_ATTR_SOURCE`), so that no filter or diff program named in the copy's `.gitattributes` runs. A repository that the run started in a folder of its copy is left out of the count, and nothing in it runs.
 
 Before the first run the app checks that the sandbox holds: a write to the copy works, a write to the home folder fails, another run's file cannot be read, an outside address cannot be reached, and the engine can. A failed check stops the benchmark before any harness starts. Each run's process gets a session of its own and only the descriptors named for it; a run that goes past its time limit, or a stop, ends the whole tree of processes it started. The hidden tests run afterwards in a second sandbox that may write only their own folder and reach no network.
 

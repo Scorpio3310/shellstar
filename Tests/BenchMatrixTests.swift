@@ -297,12 +297,36 @@ extension Tests {
         let both = BenchAdvisor.advise(matrix)
         let said = both.map(\.text)
         check(both.filter { $0.kind == .best }.count == 2 && said.contains { $0.hasPrefix("With Qwen3-8B, Pi solved 5 of 8") }
-              && said.contains("Pi solved most on Qwen3-Coder-30B, 8 of 8; on Qwen3-8B 5, likely fewer.")
-              && said.contains("Claude Code solved most on Qwen3-Coder-30B, 2 of 8; on Qwen3-8B 0, a tie.")
+              && said.contains { $0.contains("Pi solved most on Qwen3-Coder-30B, 8 of 8; on Qwen3-8B 5, likely fewer.") }
+              && said.contains { $0.hasSuffix("Claude Code solved most on Qwen3-Coder-30B, 2 of 8; on Qwen3-8B 0, a tie.") }
               && said.contains { $0.hasPrefix("No one pair is best at both: Pi on Qwen3-Coder-30B (8 of 8, ") }
               && said.contains("With Qwen3-Coder-30B, Claude Code made 16 malformed tool calls and 8 edits that did not apply in 8 runs. Pi made none: its tools suit Qwen3-Coder-30B better.")
               && !both.contains { $0.kind == .cost || $0.kind == .power },
               "Several models: the best on each, each harness's models against each other, and the pairs best at both")
+
+        // The card: the few items that decide, each model's under its name, and no line that names a model again.
+        let lead = BenchAdvisor.lead(both), lines = both.map { $0.line ?? $0.text }
+        let whole = BenchAdvisor.groups(both, models: matrix.models, all: true)
+        check(lead.count == BenchAdvisor.leading && lead.map(\.kind) == [.best, .best, .regressions, .tests, .overhead]
+              && BenchAdvisor.groups(both, models: matrix.models, all: false).map(\.model) == [matrix.models[0], matrix.models[1], nil]
+              && whole.map(\.model) == [matrix.models[0], matrix.models[1], nil] && whole.flatMap(\.items).count == both.count
+              && whole[0].items.map(\.kind) == [.best, .overhead, .tools]
+              && whole[0].items[1].line == "Claude Code reads 12K tokens before each task (27 s) to Pi's 1.3K, and took 3.0× as long on tasks both solved."
+              && !lines.contains { line in matrix.models.contains { line.contains($0) } },
+              "The card shows the winner on each model, what broke, test use and the prompt's cost first, under each model's name once")
+        check(lines.contains("Pi solved every task, in a median 1 min 44 s; OpenCode is too close to call.")
+              && lines.contains { $0.hasPrefix("Every harness did better on the first model: ") }
+              && lines.contains { $0.hasPrefix("No pair beats Pi on the first model or Pi on the second model at both") }
+              && lines.contains("Claude Code made 16 malformed tool calls and 8 edits that did not apply in 8 runs; Pi made none.")
+              && BenchAdviceCard.offers(whole).count == Set(both.compactMap(\.harness)).count,
+              "Each line is short, leaves the counts to the grid, and a harness is offered for the project once")
+        check(BenchAdvisor.lead(advice).map(\.kind) == [.best, .regressions, .tests, .overhead, .power]
+              && BenchAdvisor.groups(advice, models: [], all: true).map(\.model) == [nil]
+              && texts.count == advice.count && advice.allSatisfy { ($0.line ?? $0.text).count <= 125 }
+              && advice.contains { $0.line == "Claude Code broke tests that passed before in 1 of 4 runs, once every test; Pi and OpenCode broke none." }
+              && advice.contains { $0.line == "Pi and OpenCode ran the tests every time, Claude Code never. OpenCode in 2 runs said it was done while they failed." }
+              && advice.contains { $0.line == "With 4 tasks run once, no gap in success can be called: repeat the close calls, or run Standard 3 times." },
+              "A Quick result leads with its winner, what broke, test use and why no gap can be called, each in one line")
 
         // Three repeats, and the close calls run again.
         var three = benchSample()
@@ -565,13 +589,15 @@ extension Tests {
         model.reload()
         try render(AnyView(BenchmarkView(model: model)), "Benchmark-Tiers-" + suffix, BenchWindow.size)
 
-        model.selection = .result(matrix.id)
-        try render(AnyView(BenchmarkView(model: model)), "Benchmark-Matrix-" + suffix, BenchWindow.size)
-        try render(AnyView(BenchResultView(result: matrix, tasks: model.tasks).frame(width: 900)), "BenchMatrix-Whole-" + suffix,
-                   NSHostingView(rootView: BenchResultView(result: matrix).frame(width: 900, height: 1500)).fittingSize)
-
         state.path = state.projects.first?.path ?? state.path
         model.project = state.path
+        model.selection = .result(matrix.id)
+        try render(AnyView(BenchmarkView(model: model)), "Benchmark-Matrix-" + suffix, BenchWindow.size)
+        try render(AnyView(BenchResultView(result: matrix, useTitle: model.useTitle, tasks: model.tasks).frame(width: 900)), "BenchMatrix-Whole-" + suffix,
+                   NSHostingView(rootView: BenchResultView(result: matrix).frame(width: 900, height: 1500)).fittingSize)
+        let card = BenchAdviceCard(advice: BenchAdvisor.advise(matrix), models: matrix.models, useTitle: model.useTitle, all: true).padding(20).frame(width: 900)
+        try render(AnyView(card), "BenchAdvice-All-" + suffix, NSHostingView(rootView: card).fittingSize)
+
         model.selection = .result(quick.id)
         try render(AnyView(BenchmarkView(model: model)), "Benchmark-Quick-" + suffix, BenchWindow.size)
         try render(AnyView(BenchResultView(result: quick, useTitle: model.useTitle, tasks: model.tasks).frame(width: 900)), "BenchQuick-Whole-" + suffix,

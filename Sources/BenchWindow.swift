@@ -1023,7 +1023,7 @@ struct BenchResultView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                if !advice.isEmpty { BenchAdviceCard(advice: advice, useTitle: useTitle, use: use) }
+                if !advice.isEmpty { BenchAdviceCard(advice: advice, models: result.matrix ? result.models : [], useTitle: useTitle, use: use).id(result.id) }
                 if result.matrix {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Harnesses and Models").font(.headline)
@@ -1384,30 +1384,30 @@ struct BenchIntervalBar: View {
 
 struct BenchAdviceCard: View {
     let advice: [BenchAdvice]
+    /// The result's models, when it has several: each heads the items about it, so that no line repeats its name.
+    var models: [String] = []
     /// "Use <harness> for <project>" where a sentence recommends a harness that can be the project's.
     var useTitle: (String) -> String? = { _ in nil }
     var use: (String) -> Void = { _ in }
+    /// Every item, not only the few that decide.
+    @State var all = false
 
     var body: some View {
+        let groups = BenchAdvisor.groups(advice, models: models, all: all)
+        let offers = Self.offers(groups)
         GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(advice) { item in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Image(systemName: symbol(item.kind)).foregroundStyle(.secondary).frame(width: 18)
-                        Text(item.text).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        if let confidence = item.confidence, item.kind == .best {
-                            Text(confidence.rawValue.capitalized).font(.caption.weight(.medium))
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(confidence == .tie ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Color.accentColor.opacity(0.2)), in: Capsule())
-                                .help(confidence == .tie ? "The runs can't tell these apart." : "How sure the paired runs make it.")
-                        }
-                        if let harness = item.harness, let title = useTitle(harness) {
-                            Button(title) { use(harness) }
-                                .controlSize(.small).fixedSize()
-                                .help("Makes it the harness the project starts with, as its Harness row does")
-                        }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                    if models.count > 1 {
+                        Text(group.model ?? (models.count == 2 ? "Both Models" : "All Models"))
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            .padding(.top, index == 0 ? 0 : 6)
                     }
+                    ForEach(group.items) { item in row(item, offered: offers.contains(item.id)) }
+                }
+                if BenchAdvisor.lead(advice).count < advice.count {
+                    Button(all ? "Show Fewer" : "Show All (\(advice.count))") { withAnimation(.snappy) { all.toggle() } }
+                        .buttonStyle(.link).padding(.leading, 28).padding(.top, 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1415,6 +1415,36 @@ struct BenchAdviceCard: View {
         } label: {
             Label("What the Results Say", systemImage: "lightbulb")
         }
+    }
+
+    private func row(_ item: BenchAdvice, offered: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol(item.kind)).foregroundStyle(.secondary).frame(width: 18)
+            Text(item.line ?? item.text).fixedSize(horizontal: false, vertical: true)
+                .help(item.line == nil ? "" : item.text)
+            Spacer(minLength: 0)
+            if let confidence = item.confidence, item.kind == .best {
+                Text(confidence.rawValue.capitalized).font(.caption.weight(.medium))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(confidence == .tie ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Color.accentColor.opacity(0.2)), in: Capsule())
+                    .help(confidence == .tie ? "The runs can't tell these apart." : "How sure the paired runs make it.")
+            }
+            if offered, let harness = item.harness, let title = useTitle(harness) {
+                Button(title) { use(harness) }
+                    .controlSize(.small).fixedSize()
+                    .help("Makes it the harness the project starts with, as its Harness row does")
+            }
+        }
+    }
+
+    /// The items that offer "Use <harness>": the first shown that recommends each harness, so that a harness the
+    /// winner on two models is offered once.
+    static func offers(_ groups: [BenchAdviceGroup]) -> Set<String> {
+        var harnesses = Set<String>(), ids = Set<String>()
+        for item in groups.flatMap(\.items) {
+            if let harness = item.harness, harnesses.insert(harness).inserted { ids.insert(item.id) }
+        }
+        return ids
     }
     private func symbol(_ kind: BenchAdvice.Kind) -> String {
         switch kind {

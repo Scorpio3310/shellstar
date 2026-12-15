@@ -740,16 +740,65 @@ enum BenchExport {
 struct BenchAdvice: Equatable, Sendable, Identifiable {
     enum Kind: String, Sendable {
         case best, cost, models, pair, power, repeats, reliability, regressions, tests, crashes, overhead, tools, memory, limits, stale
+        /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, what
+        /// broke, who ran the tests, the prompt read before each task, and why a gap can't be called.
+        static let lead: [Kind] = [.best, .regressions, .tests, .overhead, .power, .crashes]
     }
     var kind: Kind
+    /// The whole sentence, naming all it speaks of: for the export, and the card's tooltip.
     var text: String
     var confidence: BenchStats.Confidence?
     /// The harness it recommends, for a button that makes it the project's.
     var harness: String?
+    /// The model it is about, in a result of several: the card writes it once, over the items about it.
+    var model: String? = nil
+    /// The same in one short line, for the card: the model heads the line's group, and the grid and the table
+    /// below give the counts.
+    var line: String? = nil
     var id: String { kind.rawValue + text }
 }
 
+/// Items of the advice card under one heading: a model's, or (`model` nil) those of every model.
+struct BenchAdviceGroup: Equatable, Identifiable {
+    var model: String?
+    var items: [BenchAdvice]
+    var id: String { model ?? "" }
+}
+
 enum BenchAdvisor {
+    /// How many items the card shows before Show All.
+    static let leading = 5
+
+    /// The few items that decide, in the order of `Kind.lead`; the first three items when none of them does.
+    static func lead(_ advice: [BenchAdvice]) -> [BenchAdvice] {
+        let ranked = advice.enumerated().compactMap { index, item in BenchAdvice.Kind.lead.firstIndex(of: item.kind).map { ($0, index, item) } }
+            .sorted { ($0.0, $0.1) < ($1.0, $1.1) }
+        return ranked.isEmpty ? Array(advice.prefix(3)) : ranked.prefix(leading).map(\.2)
+    }
+
+    /// The card's items under their models, in the models' order, and those of every model last; within a group the
+    /// deciding kinds first. Without `all`, only the `lead`.
+    static func groups(_ advice: [BenchAdvice], models: [String], all: Bool) -> [BenchAdviceGroup] {
+        let lead = Set(self.lead(advice).map(\.id))
+        func group(_ item: BenchAdvice) -> Int { item.model.flatMap { models.firstIndex(of: $0) } ?? models.count }
+        func rank(_ item: BenchAdvice) -> Int { BenchAdvice.Kind.lead.firstIndex(of: item.kind) ?? BenchAdvice.Kind.lead.count }
+        let shown = advice.enumerated().filter { all || lead.contains($0.element.id) }
+            .sorted { (group($0.element), rank($0.element), $0.offset) < (group($1.element), rank($1.element), $1.offset) }
+        var groups: [BenchAdviceGroup] = []
+        for (_, item) in shown {
+            let model = item.model.flatMap { models.contains($0) ? $0 : nil }
+            if groups.last?.model == model, !groups.isEmpty { groups[groups.count - 1].items.append(item) } else { groups.append(BenchAdviceGroup(model: model, items: [item])) }
+        }
+        return groups
+    }
+
+    /// "the first model", as the grid's columns go, for a line that does not repeat the model's name.
+    static func ordinal(_ model: String, in result: BenchResult) -> String {
+        let index = result.models.firstIndex(of: model) ?? 0
+        let words = ["first", "second", "third", "fourth", "fifth", "sixth"]
+        return index < words.count ? "the \(words[index]) model" : "model \(index + 1)"
+    }
+
     /// `installed` gives each harness's version on this Mac now, and the engine's and the suite's, to say what changed.
     /// A result of several models is judged model by model, then model against model for each harness.
     static func advise(_ result: BenchResult, installed: [String: String] = [:]) -> [BenchAdvice] {
@@ -766,7 +815,7 @@ enum BenchAdvisor {
             if let pair = pair(result, each.flatMap(\.1)) { advice.append(pair) }
         }
         if let power = power(result) { advice.append(power) }
-        advice += repeated(result, each.flatMap(\.1))
+        advice += repeated(result, each)
         advice += crashes(result, pooled)
         advice += regressions(pooled)
         advice += tests(pooled)
@@ -780,15 +829,19 @@ enum BenchAdvisor {
 
     private static func best(_ result: BenchResult, _ rows: [BenchSummary], model: String) -> BenchAdvice? {
         let ranked = rows.sorted { ($0.passed, -($0.medianPassed ?? .infinity)) > ($1.passed, -($1.medianPassed ?? .infinity)) }
+        let of = result.matrix ? model : nil
         guard let first = ranked.first, first.passed > 0 else {
             // Runs that crashed say nothing of the model. When nothing else ran, what crashed them is the advice.
             guard rows.contains(where: { $0.crashes < $0.total }) else { return nil }
-            return BenchAdvice(kind: .best, text: "No harness solved a task with \(model). A larger model may be needed.")
+            return BenchAdvice(kind: .best, text: "No harness solved a task with \(model). A larger model may be needed.", model: of,
+                               line: "No harness solved a task. A larger model may be needed.")
         }
         let tasks = first.total
-        var text = "With \(model), \(first.name) solved \(first.passed) of \(tasks)"
-            + (first.medianPassed.map { " in a median \(BenchFormat.duration($0))" } ?? "") + "."
-        guard ranked.count > 1 else { return BenchAdvice(kind: .best, text: text, confidence: nil, harness: first.harness) }
+        let median = first.medianPassed.map { " in a median \(BenchFormat.duration($0))" } ?? ""
+        var text = "With \(model), \(first.name) solved \(first.passed) of \(tasks)" + median + "."
+        guard ranked.count > 1 else {
+            return BenchAdvice(kind: .best, text: text, confidence: nil, harness: first.harness, model: of, line: "\(first.name) solved \(first.passed) of \(tasks)\(median).")
+        }
         let comparisons = ranked.dropFirst().map { BenchStats.compare(first.harness, $0.harness, in: result, model: result.matrix ? model : nil) }
         let ties = ranked.dropFirst().filter { row in comparisons.first { $0.b == row.harness }?.confidence == .tie }
         let behind = ranked.dropFirst().filter { row in comparisons.first { $0.b == row.harness }?.confidence != .tie }
@@ -800,7 +853,10 @@ enum BenchAdvisor {
         if !behind.isEmpty {
             text += " " + list(behind.map { "\($0.name) solved \($0.passed)" }) + "."
         }
-        return BenchAdvice(kind: .best, text: text, confidence: confidence, harness: confidence == .tie ? nil : first.harness)
+        // The counts are in the grid and the table: the line says who, how quickly, and who is too close to call.
+        let line = "\(first.name) solved \(first.passed == tasks ? "every task" : "most")" + (median.isEmpty ? "" : "," + median)
+            + (ties.isEmpty ? "." : "; " + list(ties.map(\.name)) + (ties.count == 1 ? " is" : " are") + " too close to call.")
+        return BenchAdvice(kind: .best, text: text, confidence: confidence, harness: confidence == .tie ? nil : first.harness, model: of, line: line)
     }
 
     /// Success weighed against time: what each harness took per task it solved, counting the runs that failed.
@@ -813,22 +869,29 @@ enum BenchAdvisor {
                 index == 0 ? "\(row.name) took \(BenchFormat.duration(row.perSolved))" : "\(row.name) \(BenchFormat.duration(row.perSolved))"
             })
         text += none.isEmpty ? "." : "; " + list(none) + " solved none."
+        var line = "Per task solved, counting the runs that failed, the harnesses took about as long."
         if let first = timed.first, let last = timed.last, let fast = first.perSolved, let slow = last.perSolved, fast > 0, slow / fast >= 1.5 {
             text += String(format: " That is %.1f× between the quickest and the slowest.", slow / fast)
+            line = String(format: "Per task solved, counting the runs that failed, %@ took %.1f× as long as %@.", last.name, slow / fast, first.name)
         }
-        return BenchAdvice(kind: .cost, text: text, confidence: .clear)
+        return BenchAdvice(kind: .cost, text: text, confidence: .clear, line: line)
     }
 
     /// For each harness that ran on several models: the model it did best on, and how sure the gap to each other is.
+    /// One item for all of them: the text gives each harness's counts, the line only where each did better and how surely.
     private static func models(_ result: BenchResult) -> [BenchAdvice] {
-        result.harnesses.compactMap { harness -> BenchAdvice? in
+        var sentences: [String] = [], none: [String] = []
+        var better: [(name: String, model: String, confidence: BenchStats.Confidence)] = []
+        for harness in result.harnesses {
             let rows = result.models.compactMap { model in BenchSummary.make(result, model: model).first { $0.harness == harness.id } }
                 .filter { $0.total > 0 }
-            guard rows.count > 1 else { return nil }
+            guard rows.count > 1 else { continue }
             let ranked = rows.sorted { ($0.passed, -($0.perSolved ?? .infinity)) > ($1.passed, -($1.perSolved ?? .infinity)) }
             let first = ranked[0]
             guard first.passed > 0, let best = first.model else {
-                return BenchAdvice(kind: .models, text: "\(harness.name) solved no task on any of the models.")
+                sentences.append("\(harness.name) solved no task on any of the models.")
+                none.append(harness.name)
+                continue
             }
             var text = "\(harness.name) solved most on \(best), \(first.passed) of \(first.total)"
             var sure: [BenchStats.Confidence] = []
@@ -843,10 +906,38 @@ enum BenchAdvisor {
                 }
                 text += "; on \(model) \(row.passed), \(verdict)"
             }
-            text += "."
-            let confidence: BenchStats.Confidence = sure.contains(.tie) ? .tie : sure.allSatisfy { $0 == .clear } ? .clear : .likely
-            return BenchAdvice(kind: .models, text: text, confidence: confidence)
+            sentences.append(text + ".")
+            better.append((harness.name, best, sure.contains(.tie) ? .tie : sure.allSatisfy { $0 == .clear } ? .clear : .likely))
         }
+        guard !sentences.isEmpty else { return [] }
+        // "Every harness did better on the first model: likely for Pi and OpenCode, too close to call for Claude Code."
+        var line = ""
+        if !better.isEmpty {
+            let wording = result.models.count == 2 ? "better" : "best"
+            let byModel = result.models.map { model in (model, better.filter { $0.model == model }.map(\.name)) }.filter { !$0.1.isEmpty }
+            let everyone = byModel.count == 1 && none.isEmpty && better.count > 1
+            line = byModel.enumerated().map { index, group in
+                index == 0 ? (everyone ? "Every harness" : list(group.1)) + " did \(wording) on \(ordinal(group.0, in: result))"
+                    : list(group.1) + " on \(ordinal(group.0, in: result).replacingOccurrences(of: " model", with: ""))"
+            }.joined(separator: ", ")
+            let words: [(BenchStats.Confidence, String)] = [(.clear, "clearly"), (.likely, "likely"), (.tie, "too close to call")]
+            let said = words.compactMap { confidence, word in
+                let names = better.filter { $0.confidence == confidence }.map(\.name)
+                return names.isEmpty ? nil : (word, names)
+            }
+            if said.count == 1, let only = said.first {
+                line += ": " + only.0 + (better.count > 1 ? " for each" : "")
+            } else {
+                line += ": " + said.map { "\($0.0) for \(list($0.1))" }.joined(separator: ", ")
+            }
+            line += "."
+        }
+        if !none.isEmpty {
+            line += (line.isEmpty ? "" : " ") + list(none) + " solved no task on \(result.models.count == 2 ? "either" : "any") model."
+        }
+        let sure = better.map(\.confidence)
+        let confidence: BenchStats.Confidence = sure.contains(.tie) || sure.isEmpty ? .tie : sure.allSatisfy { $0 == .clear } ? .clear : .likely
+        return [BenchAdvice(kind: .models, text: sentences.joined(separator: " "), confidence: confidence, line: line)]
     }
 
     /// The pairs of harness and model that no other beats at both success and time per task solved.
@@ -856,11 +947,15 @@ enum BenchAdvisor {
         func said(_ row: BenchSummary) -> String {
             "\(row.name) on \(row.model ?? "") (\(row.passed) of \(row.total), \(BenchFormat.duration(row.perSolved)) per task solved)"
         }
+        func named(_ row: BenchSummary) -> String { "\(row.name) on \(ordinal(row.model ?? "", in: result))" }
         if front.count == 1 {
             return BenchAdvice(kind: .pair, text: "No pair solved more in less time than \(first.name) on \(model): \(first.passed) of \(first.total), "
-                               + "\(BenchFormat.duration(first.perSolved)) per task solved.", harness: first.harness)
+                               + "\(BenchFormat.duration(first.perSolved)) per task solved.", harness: first.harness,
+                               line: "No pair solved more in less time than \(named(first)).")
         }
-        return BenchAdvice(kind: .pair, text: "No one pair is best at both: " + list(front.map(said)) + ". Each solved more, or took less time, than every other.")
+        let names = front.map(named)
+        return BenchAdvice(kind: .pair, text: "No one pair is best at both: " + list(front.map(said)) + ". Each solved more, or took less time, than every other.",
+                           line: "No pair beats " + names.dropLast().joined(separator: ", ") + " or " + names.last! + " at both success and time.")
     }
 
     /// Too few paired runs to call a gap in success, said plainly: what such a run is good for, and what would do.
@@ -888,24 +983,28 @@ enum BenchAdvisor {
         let what = once ? "\(tasks) \(tasks == 1 ? "task" : "tasks") run once" : "\(most) paired runs"
         return BenchAdvice(kind: .power, text: "With \(what), no gap in success can be called: it takes at least \(BenchStats.fewestPairs) "
                            + "tasks that one solved and the other did not. What this run tells is time, tokens, broken tests and tool fit. "
-                           + "To tell success apart, repeat the close calls, or run Standard with 3 repeats.")
+                           + "To tell success apart, repeat the close calls, or run Standard with 3 repeats.",
+                           line: "With \(what), no gap in success can be called: repeat the close calls, or run Standard 3 times.")
     }
 
-    /// What the repeats add: that the close calls were run again, and pass^3, the tasks solved every time.
-    private static func repeated(_ result: BenchResult, _ rows: [BenchSummary]) -> [BenchAdvice] {
+    /// What the repeats add: that the close calls were run again, and pass^3, the tasks solved every time, on each model.
+    private static func repeated(_ result: BenchResult, _ each: [(String, [BenchSummary])]) -> [BenchAdvice] {
         var advice: [BenchAdvice] = []
         if let close = result.settings.closeCalls, !close.isEmpty {
             let times = result.settings.repeats + BenchPlan.closeCallRepeats
+            let others = result.settings.repeats == 1 ? "once" : "\(result.settings.repeats) times"
             advice.append(BenchAdvice(kind: .repeats, text: "The close calls were run \(times) times: \(close.count) of the \(result.suite.tasks.count) tasks, "
-                                      + "where the harnesses disagreed or a run solved part. The others ran \(result.settings.repeats == 1 ? "once" : "\(result.settings.repeats) times"), "
-                                      + "so the rates weigh the close calls more."))
+                                      + "where the harnesses disagreed or a run solved part. The others ran \(others), "
+                                      + "so the rates weigh the close calls more.",
+                                      line: "The close calls ran \(times) times (\(close.count) of \(result.suite.tasks.count) tasks), the others \(others): "
+                                      + "the rates weigh them more."))
         }
-        let reliable = rows.filter { $0.passAll != nil }.sorted { ($0.passAll!.solved, $0.passed) > ($1.passAll!.solved, $1.passed) }
-        if let k = reliable.first?.passAll?.k, reliable.count == rows.count || reliable.count > 1 {
-            let parts = reliable.map { row in
-                "\(row.name)\(row.model.map { " on \($0)" } ?? "") \(row.passAll!.solved) of \(row.passAll!.tasks)"
-            }
-            advice.append(BenchAdvice(kind: .reliability, text: "Tasks solved in all \(k) of their runs (pass^\(k)): " + list(parts) + "."))
+        for (model, rows) in each {
+            let reliable = rows.filter { $0.passAll != nil }.sorted { ($0.passAll!.solved, $0.passed) > ($1.passAll!.solved, $1.passed) }
+            guard let k = reliable.first?.passAll?.k, reliable.count == rows.count || reliable.count > 1 else { continue }
+            let parts = list(reliable.map { row in "\(row.name) \(row.passAll!.solved) of \(row.passAll!.tasks)" })
+            advice.append(BenchAdvice(kind: .reliability, text: (result.matrix ? "On \(model), tasks" : "Tasks") + " solved in all \(k) of their runs (pass^\(k)): " + parts + ".",
+                                      model: result.matrix ? model : nil, line: "Solved in all \(k) runs (pass^\(k)): " + parts + "."))
         }
         return advice
     }
@@ -925,7 +1024,14 @@ enum BenchAdvisor {
         }
         let clean = measured.filter { $0.regressions == 0 }.map(\.name)
         if !clean.isEmpty { sentences.append(list(clean) + " broke none.") }
-        return [BenchAdvice(kind: .regressions, text: sentences.joined(separator: " "), confidence: .clear)]
+        // "Claude Code broke tests that passed before in 2 of 16 runs, once every test; Pi and OpenCode broke none."
+        let parts = broke.enumerated().map { index, row in
+            let times = row.brokeBuild == 1 ? "once" : row.brokeBuild == 2 ? "twice" : "\(row.brokeBuild) times"
+            return (index == 0 ? "\(row.name) broke tests that passed before in " : "\(row.name) in ")
+                + "\(row.regressions) of \(row.measured) runs" + (row.brokeBuild > 0 ? ", \(times) every test" : "")
+        }
+        let line = parts.joined(separator: "; ") + (clean.isEmpty ? "." : "; " + list(clean) + " broke none.")
+        return [BenchAdvice(kind: .regressions, text: sentences.joined(separator: " "), confidence: .clear, line: line)]
     }
 
     /// Test discipline: which harness ran the project's tests, ended with them green, or said it was done while red.
@@ -944,7 +1050,19 @@ enum BenchAdvisor {
             text += " " + list(red.map { "\($0.name) in \($0.doneWhileRed) \($0.doneWhileRed == 1 ? "run" : "runs")" })
                 + " said it was done while its last test run failed."
         }
-        return [BenchAdvice(kind: .tests, text: text, confidence: .clear)]
+        // "Pi and OpenCode ran the tests every time, Claude Code never. OpenCode said it was done while they failed in 2 runs."
+        let every = known.filter { $0.tested == $0.testKnown }.map(\.name), never = known.filter { $0.tested == 0 }.map(\.name)
+        let some = known.filter { $0.tested > 0 && $0.tested < $0.testKnown }.map { "\($0.name) in \($0.tested) of \($0.testKnown) runs" }
+        var said: [String] = []
+        if !every.isEmpty { said.append(list(every) + " ran the tests every time") }
+        if !some.isEmpty { said.append((every.isEmpty ? "Ran the tests: " : "") + list(some)) }
+        if !never.isEmpty { said.append(said.isEmpty ? list(never) + " never ran the tests" : list(never) + " never") }
+        var line = said.joined(separator: ", ") + "."
+        if !red.isEmpty {
+            line += " " + list(red.map { "\($0.name) in \($0.doneWhileRed) \($0.doneWhileRed == 1 ? "run" : "runs")" })
+                + (red.count == 1 ? " said it was" : " said they were") + " done while they failed."
+        }
+        return [BenchAdvice(kind: .tests, text: text, confidence: .clear, line: line)]
     }
 
     private static func overhead(_ result: BenchResult, _ rows: [BenchSummary], model: String?) -> BenchAdvice? {
@@ -957,12 +1075,16 @@ enum BenchAdvisor {
         let prompts = rows.compactMap { row in row.firstPrompt.map { (row, $0) } }.sorted { $0.1 > $1.1 }
         guard let heaviest = prompts.first, heaviest.1 >= 2000 else { return nil }
         var text = "\(heaviest.0.name) sends a \(BenchFormat.tokens(heaviest.1))-token prompt before any task"
+        // "Claude Code reads 12K tokens before each task (27 s) to Pi's 1.3K, and took 3.0× as long on tasks both solved."
+        var line = "\(heaviest.0.name) reads \(BenchFormat.tokens(heaviest.1)) tokens before each task"
         if let speed, speed > 0 {
             text += ": \(BenchFormat.duration(Double(heaviest.1) / speed)) at \(model.map { $0 + "'s" } ?? "this model's") prefill of \(Int(speed.rounded())) tok/s"
+            line += " (\(BenchFormat.duration(Double(heaviest.1) / speed)))"
         }
         text += "."
         if let lightest = prompts.last, lightest.0.harness != heaviest.0.harness, Double(heaviest.1) >= 1.5 * Double(lightest.1) {
             text += " \(lightest.0.name) sends \(BenchFormat.tokens(lightest.1))."
+            line += " to \(lightest.0.name)'s \(BenchFormat.tokens(lightest.1))"
             // Speed on the tasks both solved, so that a faster failure does not count.
             let mine = Dictionary(result.runs(of: heaviest.0.harness, model: model).filter { $0.outcome == .passed }.map { ("\($0.task)/\($0.repeat)", $0.wall) }, uniquingKeysWith: { $1 })
             let pairs = result.runs(of: lightest.0.harness, model: model).filter { $0.outcome == .passed }.compactMap { run in
@@ -970,9 +1092,11 @@ enum BenchAdvisor {
             }
             if pairs.count >= 2, let slow = BenchStats.median(pairs.map(\.0)), let fast = BenchStats.median(pairs.map(\.1)), fast > 0, slow / fast >= 1.3 {
                 text += String(format: " On the tasks both solved, %@ took %.1f× as long.", heaviest.0.name, slow / fast)
+                line += String(format: ", and took %.1f× as long on tasks both solved", slow / fast)
             }
         }
-        return BenchAdvice(kind: .overhead, text: text, confidence: .clear)
+        // Its time is the model's prefill: in a result of several, it is said under the model it was measured on.
+        return BenchAdvice(kind: .overhead, text: text, confidence: .clear, model: model, line: line + ".")
     }
 
     private static func tools(_ rows: [BenchSummary], model: String?) -> [BenchAdvice] {
@@ -982,30 +1106,39 @@ enum BenchAdvisor {
         var parts: [String] = []
         if invalid > 0 { parts.append("\(invalid) malformed tool \(invalid == 1 ? "call" : "calls")") }
         if failed > 0 { parts.append("\(failed) \(failed == 1 ? "edit" : "edits") that did not apply") }
-        var text = "With \(model ?? "this model"), \(worst.name) made " + parts.joined(separator: " and ") + " in \(worst.total) \(worst.total == 1 ? "run" : "runs")."
+        let made = parts.joined(separator: " and ") + " in \(worst.total) \(worst.total == 1 ? "run" : "runs")"
+        var text = "With \(model ?? "this model"), \(worst.name) made " + made + "."
+        // "Claude Code made 16 malformed tool calls and 8 edits that did not apply in 8 runs; Pi made none."
+        var line = "\(worst.name) made " + made
         if let cleanest = rows.min(by: { ($0.invalid ?? 0) + ($0.editFailed ?? 0) < ($1.invalid ?? 0) + ($1.editFailed ?? 0) }),
            cleanest.harness != worst.harness {
             let count = Int((((cleanest.invalid ?? 0) + (cleanest.editFailed ?? 0)) * Double(cleanest.total)).rounded())
             text += " \(cleanest.name) made \(count == 0 ? "none" : String(count)): its tools suit \(model ?? "this model") better."
+            line += "; \(cleanest.name) made \(count == 0 ? "none" : String(count))"
         }
-        return [BenchAdvice(kind: .tools, text: text, confidence: .clear)]
+        return [BenchAdvice(kind: .tools, text: text, confidence: .clear, model: model, line: line + ".")]
     }
 
     private static func memory(_ result: BenchResult, _ rows: [BenchSummary]) -> BenchAdvice? {
         let pressed = result.counted.filter { $0.memory.pressure != "normal" }.count
         let largest = rows.compactMap(\.largestPrompt).max()
-        var parts: [String] = []
+        var parts: [String] = [], lines: [String] = []
         if let peak = rows.compactMap(\.macPeak).max(), pressed > 0 {
             parts.append("The Mac used up to \(BenchFormat.memory(peak)) of \(result.mac.memoryGB) GB, with memory pressure in \(pressed) \(pressed == 1 ? "run" : "runs").")
+            lines.append("Memory pressure in \(pressed) \(pressed == 1 ? "run" : "runs"), at up to \(BenchFormat.memory(peak)) of \(result.mac.memoryGB) GB.")
         }
         // Of one model only: a result of several has a window for each.
         if !result.matrix, let largest, let window = result.setup.window, largest * 2 <= window {
             parts.append("No run used more than \(Chat.size(largest)) of the \(Catalog.size(window)) context window: a smaller window would leave room.")
+            lines.append("No run needed more than \(Chat.size(largest)) of the \(Catalog.size(window)) window: a smaller one would do.")
         }
         let guard_ = result.counted.filter { $0.outcome == .memory }.count
-        if guard_ > 0 { parts.insert("\(result.setup.engine)'s memory guard stopped \(guard_) \(guard_ == 1 ? "run" : "runs").", at: 0) }
+        if guard_ > 0 {
+            parts.insert("\(result.setup.engine)'s memory guard stopped \(guard_) \(guard_ == 1 ? "run" : "runs").", at: 0)
+            lines.insert(parts[0], at: 0)
+        }
         guard !parts.isEmpty else { return nil }
-        return BenchAdvice(kind: .memory, text: parts.joined(separator: " "), confidence: .clear)
+        return BenchAdvice(kind: .memory, text: parts.joined(separator: " "), confidence: .clear, line: lines.joined(separator: " "))
     }
 
     /// A harness whose runs crashed: a crash says something of the harness or of how it was started, not of the
@@ -1015,12 +1148,17 @@ enum BenchAdvisor {
             let every = row.crashes == row.total
             var text = every ? "\(row.name) crashed in \(row.total == 1 ? "its run" : "all \(row.total) runs")"
                 : "\(row.name) crashed in \(row.crashes) of \(row.total) runs"
+            // "Pi crashed in all 8 runs and tried no task: Error: unknown option --mode." Its whole reason is in the tooltip.
+            var line = text + (every ? " and tried no task" : "")
             if let reason = result.runs(of: row.harness).last(where: { $0.outcome == .crashed })?.error {
-                text += (row.crashes == 1 ? ", saying: " : ", the last saying: ") + reason.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+                let said = reason.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+                text += (row.crashes == 1 ? ", saying: " : ", the last saying: ") + said
+                let last = said.components(separatedBy: "It said: ").last ?? said
+                line += ": " + (last.count > 70 ? String(last.prefix(69)) + "…" : last)
             }
             text += every ? ". Its tasks were not tried, so this says nothing of the model. The run's details and its Event Log show why."
                 : ". The run's details and its Event Log show why."
-            return BenchAdvice(kind: .crashes, text: text)
+            return BenchAdvice(kind: .crashes, text: text, line: line + ".")
         }
     }
 

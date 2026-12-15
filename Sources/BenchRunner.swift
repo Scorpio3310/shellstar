@@ -564,7 +564,10 @@ struct BenchRunner: Sendable {
         if verdict.passed { return (.passed, nil) }
         if ending.timedOut { return (.timeout, "Ran out of time.") }
         if trace.failed || !trace.finished || ending.status != 0 {
-            return (.crashed, said ?? (trace.finished ? "Exited with status \(ending.status)." : "Ended without a result."))
+            // What the harness said last, where its trace says nothing: most often why it stopped.
+            let last = words.last { !$0.hasPrefix("Launching ") }.map { BenchParser.line($0, 200) }
+            let status = trace.finished ? "Exited with status \(ending.status)." : "Ended without a result."
+            return (.crashed, said ?? last.map { status + " It said: " + $0 } ?? status)
         }
         return (.failed, verdict.problem)
     }

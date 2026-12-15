@@ -935,6 +935,7 @@ struct BenchAdviceCard: View {
     private func symbol(_ kind: BenchAdvice.Kind) -> String {
         switch kind {
         case .best: "trophy"
+        case .crashes: "exclamationmark.octagon"
         case .overhead: "text.alignleft"
         case .tools: "wrench.and.screwdriver"
         case .memory: "memorychip"
@@ -969,8 +970,8 @@ struct BenchRunDetail: View {
                 row("Tokens", run.server.map { "\(BenchFormat.tokens($0.prompt)) in (\(BenchFormat.tokens($0.cached)) cached), \(BenchFormat.tokens($0.completion)) out, " + BenchRunDetail.count($0.requests, "request") } ?? "Unknown")
                 row("Tools", tools)
                 if let diff = run.diff { row("Changes", BenchRunDetail.count(diff.files, "file") + ", +\(diff.added) −\(diff.removed)") }
-                // A failed run's problem is often its score again, which the Tests row says already.
-                if let error = run.error, error != run.verdict.problem { row("Ended", error) }
+                // A failed run's problem is often its score again, which the Tests row says already. A crash always says why.
+                if let error = run.error, error != run.verdict.problem || run.outcome == .crashed { row("Ended", error) }
             }
             .font(.callout)
             GroupBox("Steps") {

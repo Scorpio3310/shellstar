@@ -144,7 +144,9 @@ extension Tests {
               && BenchRunner.outcome(trace: trace { _ in }, ending: .init(status: 137, timedOut: true), verdict: bad, errors: "").0 == .timeout
               && BenchRunner.outcome(trace: trace { _ in }, ending: .init(status: 137, timedOut: true), verdict: good, errors: "").0 == .passed
               && BenchRunner.outcome(trace: trace { $0.failed = true; $0.error = "boom" }, ending: .init(status: 1), verdict: bad, errors: "") == (.crashed, "boom")
-              && BenchRunner.outcome(trace: trace { $0.finished = false }, ending: clean, verdict: bad, errors: "").0 == .crashed,
+              && BenchRunner.outcome(trace: trace { $0.finished = false }, ending: clean, verdict: bad, errors: "").0 == .crashed
+              && BenchRunner.outcome(trace: trace { $0.finished = false }, ending: .init(status: 1), verdict: bad,
+                                     errors: "Error: unknown option --mode\n") == (.crashed, "Ended without a result. It said: Error: unknown option --mode"),
               "A run passes on the hidden tests alone; else it ran out of time, crashed, or failed")
         let down = trace { $0.events = 0; $0.finished = false; $0.reported.calls = nil; $0.notes = ["oMLX server is not running at http://127.0.0.1:1"] }
         let missing = trace { $0.failed = true; $0.reported.calls = nil; $0.errorStatus = 404; $0.error = "model 'x' not found" }
@@ -555,6 +557,18 @@ extension Tests {
         lone.harnesses = [lone.harnesses[0]]
         check(BenchAdvisor.advise(lone).first?.confidence == nil && BenchAdvisor.verdict(result).hasPrefix("With Qwen3-Coder-30B: Pi 8/8 in 1 min 44 s, OpenCode 6/8, Claude Code 2/8, "),
               "With one harness there is nothing to compare; the last verdict fits on one line")
+        // A crash says nothing of the model: it is named apart, with its reason, and no larger model is asked for.
+        var crashed = lone
+        crashed.runs = [benchRun("t1", "pi", .crashed, wall: 0)]
+        crashed.runs[0].error = "Ended without a result. It said: Error: unknown option --mode"
+        let fallen = BenchAdvisor.advise(crashed)
+        check(fallen.map(\.kind) == [.crashes] && fallen[0].text == "Pi crashed in its run, saying: Ended without a result. It said: Error: unknown option --mode. "
+              + "Its tasks were not tried, so this says nothing of the model. The run's details and its Event Log show why.",
+              "A harness whose runs crashed is named apart, with its reason, and the advisor does not ask for a larger model")
+        crashed.runs.append(benchRun("t2", "pi", .failed))
+        check(BenchAdvisor.advise(crashed).map(\.kind) == [.best, .crashes]
+              && BenchAdvisor.advise(crashed)[1].text.hasPrefix("Pi crashed in 1 of 2 runs, saying: Ended without a result."),
+              "A crash beside runs that worked and failed is named as well")
         // Memory is said in the units the Mac's own "12 GB" is in, so that a peak never seems more than the Mac has.
         var pressed = result
         pressed.mac.memoryGB = 12

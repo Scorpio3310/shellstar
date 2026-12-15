@@ -436,7 +436,7 @@ enum BenchExport {
 /// What the results say, in plain words, by fixed rules over the stored figures. It speaks only where the data
 /// supports it, and says how sure it is.
 struct BenchAdvice: Equatable, Sendable, Identifiable {
-    enum Kind: String, Sendable { case best, overhead, tools, memory, limits, stale }
+    enum Kind: String, Sendable { case best, crashes, overhead, tools, memory, limits, stale }
     var kind: Kind
     var text: String
     var confidence: BenchStats.Confidence?
@@ -451,6 +451,7 @@ enum BenchAdvisor {
         let rows = BenchSummary.make(result).filter { $0.total > 0 }
         var advice: [BenchAdvice] = []
         if let best = best(result, rows) { advice.append(best) }
+        advice += crashes(result, rows)
         if let overhead = overhead(result, rows) { advice.append(overhead) }
         advice += tools(rows)
         if let memory = memory(result, rows) { advice.append(memory) }
@@ -462,7 +463,9 @@ enum BenchAdvisor {
     private static func best(_ result: BenchResult, _ rows: [BenchSummary]) -> BenchAdvice? {
         let ranked = rows.sorted { ($0.passed, -($0.medianPassed ?? .infinity)) > ($1.passed, -($1.medianPassed ?? .infinity)) }
         guard let first = ranked.first, first.passed > 0 else {
-            return rows.isEmpty ? nil : BenchAdvice(kind: .best, text: "No harness solved a task with \(result.setup.model). A larger model may be needed.")
+            // Runs that crashed say nothing of the model. When nothing else ran, what crashed them is the advice.
+            guard rows.contains(where: { $0.crashes < $0.total }) else { return nil }
+            return BenchAdvice(kind: .best, text: "No harness solved a task with \(result.setup.model). A larger model may be needed.")
         }
         let tasks = first.total
         var text = "With \(result.setup.model), \(first.name) solved \(first.passed) of \(tasks)"
@@ -540,6 +543,22 @@ enum BenchAdvisor {
         if guard_ > 0 { parts.insert("\(result.setup.engine)'s memory guard stopped \(guard_) \(guard_ == 1 ? "run" : "runs").", at: 0) }
         guard !parts.isEmpty else { return nil }
         return BenchAdvice(kind: .memory, text: parts.joined(separator: " "), confidence: .clear)
+    }
+
+    /// A harness whose runs crashed: a crash says something of the harness or of how it was started, not of the
+    /// model, so it is named apart, with the reason its last crashed run gave.
+    private static func crashes(_ result: BenchResult, _ rows: [BenchSummary]) -> [BenchAdvice] {
+        rows.filter { $0.crashes > 0 }.map { row in
+            let every = row.crashes == row.total
+            var text = every ? "\(row.name) crashed in \(row.total == 1 ? "its run" : "all \(row.total) runs")"
+                : "\(row.name) crashed in \(row.crashes) of \(row.total) runs"
+            if let reason = result.runs(of: row.harness).last(where: { $0.outcome == .crashed })?.error {
+                text += (row.crashes == 1 ? ", saying: " : ", the last saying: ") + reason.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            }
+            text += every ? ". Its tasks were not tried, so this says nothing of the model. The run's details and its Event Log show why."
+                : ". The run's details and its Event Log show why."
+            return BenchAdvice(kind: .crashes, text: text)
+        }
     }
 
     private static func limits(_ result: BenchResult, _ rows: [BenchSummary]) -> [BenchAdvice] {

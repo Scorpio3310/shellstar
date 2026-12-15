@@ -109,6 +109,8 @@ struct Store {
     static let statusItems = "status-bar-items"
     /// Whether GitHub is asked once a day for a newer Shellstar: `on` or `off`, as the other switches are.
     static let appUpdates = "app-updates"
+    /// Which releases the app's own updates take: `stable` or `beta`. No file is Stable.
+    static let updateChannel = "update-channel"
     /// What the app's own update check keeps between starts: when GitHub last answered, and the version
     /// the person chose to skip. A record of what happened, not a choice, so the window does not watch it.
     static let appUpdate = "app-update.json"
@@ -151,7 +153,7 @@ struct Store {
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
           "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats",
-          Store.appUpdates, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep] + EngineKind.allCases.map(Store.models)).map {
+          Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -315,6 +317,13 @@ struct Store {
     func setAppUpdates(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", Store.appUpdates) }
     }
+    /// Which releases the app's own updates take. Stable, unless the file names another channel.
+    var updateChannel: UpdateChannel {
+        UpdateChannel(rawValue: ((try? read(Store.updateChannel)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .stable
+    }
+    func setUpdateChannel(_ channel: UpdateChannel) throws {
+        try locked { try write(channel.rawValue + "\n", Store.updateChannel) }
+    }
     /// When GitHub last answered the app's update check, and the version to pass over. A file that cannot
     /// be read counts as nothing kept, and so does a value in it that the app could not have written.
     func appUpdateRecord() -> AppUpdateRecord {
@@ -329,7 +338,7 @@ struct Store {
     }
     /// The version to pass over from now on, or none.
     func skip(appVersion version: String?) throws {
-        guard version.map(HarnessVersion.plain) ?? true else { throw LauncherError.invalid }
+        guard version.map({ AppVersion($0) != nil }) ?? true else { throw LauncherError.invalid }
         try changeAppUpdateRecord { $0.skipped = version }
     }
     private func changeAppUpdateRecord(_ change: (inout AppUpdateRecord) -> Void) throws {

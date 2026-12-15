@@ -37,7 +37,8 @@ extension Tests {
               && SettingsCatalog.item("status-bar") == nil && SettingsCatalog.item("status-item-warp") == nil,
               "Status Bar has a row for each of the bar's facts, in the bar's order, named as the bar's own menu names them, the Mac's memory as Mac Memory")
         check(SettingsCatalog.resetPanes == "General, Engine, Chats, Terminal, Harnesses, Status Bar and Browser for Agents"
-              && ResetControl.message.contains(SettingsCatalog.resetPanes) && ResetControl.message.contains("allowed sites and open chats stay"),
+              && ResetControl.message.contains(SettingsCatalog.resetPanes) && ResetControl.message.contains("allowed sites and open chats stay")
+              && ResetControl.message.contains("and so does Update Channel"),
               "Reset to Defaults names the panes it puts back and what stays")
 
         // The search: title, line, section, pane and keywords, every word of it.
@@ -279,6 +280,8 @@ extension Tests {
         try store.setTool("codex")
         try store.setHarnessUpdates(false)
         try store.setBenchmarkKeeping(.never)
+        try store.setUpdateChannel(.beta)
+        try store.setAppUpdates(false)
         let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         picker.browsers.start(store: store, helper: nil, resources: nil, chats: { [] })
         defer { picker.browsers.stop() }
@@ -313,6 +316,8 @@ extension Tests {
               && picker.settingsNotice.isEmpty && store.signature != before,
               "The window follows at once, as it does for a click, and a change is noticed elsewhere")
         check(store.benchmarkKeeping == .week && picker.benchmarkKeeping == .week, "And how long the benchmark keeps its run folders")
+        check(store.updateChannel == .stable && picker.updates.channel == .stable && !store.appUpdates && !picker.updates.automatic,
+              "The update channel goes back to Stable, and whether GitHub is asked at all stays as it was chosen")
         let browser = picker.browsers.policy
         check(browser.enabled == fresh.enabled && browser.scripts == fresh.scripts && browser.unasked == fresh.unasked
               && browser.devServers == fresh.devServers && browser.sites == policy.sites && BrowserPolicy.load(from: store) == browser,

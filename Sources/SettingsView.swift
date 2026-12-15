@@ -419,6 +419,17 @@ struct SettingsRow: View {
         switch text.id {
         case Store.appUpdates:
             toggle(Binding(get: { state.updates.automatic }, set: state.setAutomaticUpdates))
+        case Store.updateChannel:
+            // A copy that is a prerelease itself gets prereleases whatever is chosen, and its line says so.
+            let shown = UpdateChannel.widening(state.updates.channel, running: state.updates.running).map {
+                SettingText(id: text.id, pane: text.pane, section: text.section, title: text.title, detail: $0, help: text.help, keywords: text.keywords)
+            } ?? text
+            SettingLine(text: shown) {
+                Picker(text.title, selection: Binding(get: { state.updates.channel }, set: state.setUpdateChannel)) {
+                    ForEach(UpdateChannel.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
         case "check-updates":
             // The line says what the last look found. Until there is one, it says what the button does.
             SettingLine(text: text, detail: state.updates.line.map { Text($0) }, explainsControl: false) {
@@ -536,7 +547,7 @@ struct ResetControl: View {
     @State private var asking = false
 
     static let question = "Reset Settings to Their Defaults?"
-    static let message = "The choices in \(SettingsCatalog.resetPanes) go back to how they were at first. "
+    static let message = "The choices in \(SettingsCatalog.resetPanes) go back to how they were at first, and so does Update Channel. "
         + "Your projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay as they are."
 
     var body: some View {
@@ -552,10 +563,10 @@ struct ResetControl: View {
 
 /// The app itself, over the About pane's rows.
 struct AboutHero: View {
-    /// "Version 1.0.0 (7)". A build outside the app's bundle has no number.
+    /// "Version 1.0.0 (7)", and "Version 1.0.0 beta 1 (8)" for a prerelease. A build outside the app's bundle has no number.
     static var line: String {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
-        return "Version \(version)" + (build.map { " (\($0))" } ?? "")
+        return "Version \(AppVersion.words(version))" + (build.map { " (\($0))" } ?? "")
     }
 
     var body: some View {

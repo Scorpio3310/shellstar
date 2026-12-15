@@ -17,6 +17,10 @@
 #
 # The disk image lands in build/release/. Nothing is uploaded anywhere except to Apple's notary
 # service; the last lines say how to attach the image to a GitHub release.
+#
+# The version is Info.plist's: 1.0.1, or a prerelease such as 1.0.0-beta.1 (alpha, beta or rc, and a
+# number from 1). A prerelease is published as a GitHub pre-release, which the updater offers only to
+# prerelease builds; a final build is offered final releases only.
 set -euo pipefail
 cd "$(dirname "$0")"
 die() { echo "release: $*" >&2; exit 1; }
@@ -29,6 +33,11 @@ case "${1:-}" in
 esac
 name="Shellstar"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+# A version the updater does not read would never be offered, and its builds would never see another.
+grammar='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]*)?$'
+[[ "$version" =~ $grammar ]] || die "Info.plist's version $version is not X.Y.Z or X.Y.Z-(alpha|beta|rc).N"
+prerelease=0
+if [[ "$version" == *-* ]]; then prerelease=1; fi
 
 # A release is what a commit says it is.
 if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then die "there are uncommitted changes: commit them first"; fi
@@ -136,15 +145,21 @@ if (( notarize )); then
     spctl --assess --type open --context context:primary-signature "$dmg" || die "Gatekeeper does not accept the disk image"
 fi
 
-# The notes of this version, for the release page.
-awk -v heading="## $version" '$0 == heading { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > build/release/notes.md
+# The notes of this version, for the release page. A prerelease without a section of its own has those of the
+# version it leads to: 1.0.0-beta.1 the notes under "## 1.0.0".
+section=$version
+if (( prerelease )) && ! grep -qxF "## $version" CHANGELOG.md; then section=${version%%-*}; fi
+awk -v heading="## $section" '$0 == heading { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > build/release/notes.md
 
 echo
 echo "Disk image: $dmg ($(du -h "$dmg" | cut -f1 | tr -d ' '))"
 echo "SHA-256:    $(shasum -a 256 "$dmg" | cut -d' ' -f1)"
 if (( notarize )); then
     echo "Signed with a Developer ID and notarized. To publish it on GitHub:"
-    echo "    gh release create v$version \"$dmg\" --title \"Shellstar $version\" --notes-file build/release/notes.md"
+    # A prerelease goes out as a pre-release: only prerelease builds are offered it.
+    flag=""
+    if (( prerelease )); then flag=" --prerelease"; fi
+    echo "    gh release create v$version \"$dmg\" --title \"Shellstar $version\"$flag --notes-file build/release/notes.md"
 else
     echo "Signed with a Developer ID, NOT notarized: on another Mac, Gatekeeper warns about it."
 fi

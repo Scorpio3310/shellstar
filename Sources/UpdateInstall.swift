@@ -202,7 +202,7 @@ enum UpdateFailure: Error, Equatable {
         case .image: "The disk image could not be opened."
         case .missing: "The disk image does not hold \(appName).app."
         case .foreign: "The disk image holds another app than \(appName)."
-        case .version(let found): "The app in the disk image is version \(found), not the one GitHub named."
+        case .version(let found): "The app in the disk image is version \(AppVersion.words(found)), not the one GitHub named."
         case .older: "The app in the disk image is not newer than this one."
         case .signature: "The new app is not signed by the developer of this one."
         case .revoked: "Apple has revoked the signature of the new version, so it is not installed."
@@ -383,12 +383,13 @@ enum UpdateInstaller {
     }
 
     /// Whether an app is the release that was named: this app's identifier, the version GitHub gave, newer than the
-    /// one that runs, and signed so that it meets the requirement, all of its code and every architecture.
+    /// one that runs as `AppVersion` orders them (1.0.0-beta.1 before 1.0.0), and signed so that it meets the
+    /// requirement, all of its code and every architecture.
     static func check(_ app: URL, version: String, running: String, identifier: String, requirement: String, log: UpdateLog = UpdateLog(url: nil)) throws {
         guard let info = info(app), info["CFBundleIdentifier"] as? String == identifier else { throw UpdateFailure.foreign }
         let found = info["CFBundleShortVersionString"] as? String ?? ""
         guard found == version else { throw UpdateFailure.version(found) }
-        guard HarnessVersion.newer(found, than: running) else { throw UpdateFailure.older }
+        guard AppVersion.newer(found, than: running) else { throw UpdateFailure.older }
         if let problem = verify(app, requirement: requirement) {
             log.say("\(app.path) does not meet \(requirement): \(problem)")
             throw UpdateFailure.signature(problem)
@@ -878,7 +879,7 @@ enum UpdateWorker {
             throw Refusal("\(app.path) is not on the volume of \(home.path).")
         }
         guard UpdateInstaller.info(app)?["CFBundleIdentifier"] as? String == identifier else { throw Refusal("\(app.path) is not \(identifier).") }
-        guard let version = version(of: app), HarnessVersion.newer(version, than: current) else {
+        guard let version = version(of: app), AppVersion.newer(version, than: current) else {
             throw Refusal("\(app.path) is version \(version(of: app) ?? "unknown"), not newer than \(current).")
         }
         if let problem = UpdateInstaller.verify(app, requirement: requirement) { throw Refusal("\(app.path) does not meet \(requirement): \(problem)") }

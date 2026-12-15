@@ -3,9 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
-# Info.plist holds the version. The Terminal menu repeats it so that it also runs outside the app.
+# Info.plist holds the version: 1.0.1, or a prerelease such as 1.0.0-beta.1. The Terminal menu repeats it so that
+# it also runs outside the app. The line is matched as it is written, as the dots in a version mean nothing else.
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
-grep -q "^VERSION=\"$version\"$" Shellstar.command || { echo "Shellstar.command is not version $version" >&2; exit 1; }
+grep -qxF "VERSION=\"$version\"" Shellstar.command || { echo "Shellstar.command is not version $version" >&2; exit 1; }
 # The icon is compiled from AppIcon.icon, the Icon Composer document. Only Xcode has the compiler.
 actool=$(xcrun --find actool 2>/dev/null) || {
     echo "actool not found, so the app icon cannot be compiled." >&2

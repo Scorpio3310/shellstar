@@ -1,5 +1,80 @@
 import AppKit
 
+/// A version of Shellstar itself, as Info.plist, a release's tag and its disk image name it: a final version such as
+/// `1.0.1`, or a prerelease of one, `1.0.0-alpha.1`, `1.0.0-beta.2` or `1.0.0-rc.1`. Three numbers, and for a
+/// prerelease its stage and a number from 1, none with a leading zero, so that each version is written one way only.
+/// They are ordered as SemVer 2.0 orders them: 1.0.0-alpha.1 < 1.0.0-beta.1 < 1.0.0-beta.2 < 1.0.0-rc.1 < 1.0.0 <
+/// 1.0.1-beta.1. The harnesses' versions, as npm lists them, are compared by `HarnessVersion` instead.
+struct AppVersion: Comparable, Hashable, Sendable, CustomStringConvertible {
+    /// The stages of a prerelease, in the order they come.
+    enum Stage: String, CaseIterable, Comparable, Sendable {
+        case alpha, beta, rc
+
+        static func < (one: Stage, other: Stage) -> Bool {
+            (allCases.firstIndex(of: one) ?? 0) < (allCases.firstIndex(of: other) ?? 0)
+        }
+        /// As a person reads it: "beta", and "RC" for a release candidate.
+        var word: String { self == .rc ? "RC" : rawValue }
+    }
+    struct Prerelease: Comparable, Hashable, Sendable {
+        let stage: Stage
+        let number: Int
+
+        static func < (one: Prerelease, other: Prerelease) -> Bool { (one.stage, one.number) < (other.stage, other.number) }
+    }
+
+    let major: Int, minor: Int, patch: Int
+    /// The stage and its number. Nil for a final version.
+    let prerelease: Prerelease?
+
+    init?(_ text: String) {
+        let parts = text.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let numbers = parts[0].split(separator: ".", omittingEmptySubsequences: false).map(Self.number)
+        guard numbers.count == 3, let major = numbers[0], let minor = numbers[1], let patch = numbers[2] else { return nil }
+        (self.major, self.minor, self.patch) = (major, minor, patch)
+        guard parts.count == 2 else { prerelease = nil; return }
+        let suffix = parts[1].split(separator: ".", omittingEmptySubsequences: false)
+        guard suffix.count == 2, let stage = Stage(rawValue: String(suffix[0])), let number = Self.number(suffix[1]), number >= 1 else { return nil }
+        prerelease = Prerelease(stage: stage, number: number)
+    }
+    /// A number as SemVer writes one: one to eight digits, and no leading zero.
+    private static func number(_ text: Substring) -> Int? {
+        guard (1 ... 8).contains(text.count), text.unicodeScalars.allSatisfy({ ("0" ... "9").contains($0) }), text == "0" || text.first != "0"
+        else { return nil }
+        return Int(text)
+    }
+
+    var isPrerelease: Bool { prerelease != nil }
+    /// As it is written: "1.0.0-beta.1".
+    var description: String {
+        "\(major).\(minor).\(patch)" + (prerelease.map { "-\($0.stage.rawValue).\($0.number)" } ?? "")
+    }
+    /// As a person reads it: "1.0.0 beta 1".
+    var words: String {
+        "\(major).\(minor).\(patch)" + (prerelease.map { " \($0.stage.word) \($0.number)" } ?? "")
+    }
+
+    static func < (one: AppVersion, other: AppVersion) -> Bool {
+        if (one.major, one.minor, one.patch) != (other.major, other.minor, other.patch) {
+            return (one.major, one.minor, one.patch) < (other.major, other.minor, other.patch)
+        }
+        // A prerelease comes before its final version.
+        switch (one.prerelease, other.prerelease) {
+        case let (one?, other?): return one < other
+        case (.some, nil): return true
+        case (nil, _): return false
+        }
+    }
+    /// Whether `one` is a later version than `other`. Never when either is not a version of the app, as "dev" is not.
+    static func newer(_ one: String, than other: String) -> Bool {
+        guard let one = AppVersion(one), let other = AppVersion(other) else { return false }
+        return one > other
+    }
+    /// A version as the window, Settings and a notification say it: "1.0.0 beta 1" for 1.0.0-beta.1. A final version,
+    /// and anything that is no version, as it is written.
+    static func words(_ text: String) -> String { AppVersion(text)?.words ?? text }
+}
+
 /// What `app-update.json` keeps. See `Store.appUpdate`.
 struct AppUpdateRecord: Codable, Equatable, Sendable {
     /// When GitHub last answered, in seconds since 1970.
@@ -9,13 +84,13 @@ struct AppUpdateRecord: Codable, Equatable, Sendable {
 
     /// The record without what the app could not have written.
     var sound: AppUpdateRecord {
-        AppUpdateRecord(checked: checked.flatMap { $0 > 0 ? $0 : nil }, skipped: skipped.flatMap { HarnessVersion.plain($0) ? $0 : nil })
+        AppUpdateRecord(checked: checked.flatMap { $0 > 0 ? $0 : nil }, skipped: skipped.flatMap { AppVersion($0) != nil ? $0 : nil })
     }
 }
 
 /// A release of Shellstar as GitHub lists it, as far as an update needs it.
 struct UpdateRelease: Equatable, Sendable {
-    /// The version, from the release's tag: `v1.0.1` is 1.0.1.
+    /// The version, from the release's tag: `v1.0.1` is 1.0.1, and `v1.0.0-beta.1` is 1.0.0-beta.1.
     let version: String
     /// What the release says, in Markdown as it was written on GitHub.
     let notes: String
@@ -27,6 +102,49 @@ struct UpdateRelease: Equatable, Sendable {
     let size: Int64?
     /// Its SHA-256 in lower-case hex, when GitHub says.
     let digest: String?
+    /// Whether GitHub marks it as a pre-release. Only the Stable channel reads it: see `UpdateChannel.takes`.
+    var prerelease = false
+}
+
+/// Which releases the app's own updates take, as Settings › About › Update Channel chooses. Stable at first.
+/// A build that is a prerelease itself takes prereleases whatever the setting says: see `effective`.
+enum UpdateChannel: String, CaseIterable, Comparable, Identifiable, Sendable {
+    case stable, beta
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .stable: "Stable"
+        case .beta: "Beta"
+        }
+    }
+    /// Beta takes all that Stable does, and more.
+    static func < (one: UpdateChannel, other: UpdateChannel) -> Bool { one == .stable && other == .beta }
+    /// Whether a release of this version is on the channel. Stable takes final versions that GitHub does not mark as a
+    /// pre-release: only Stable reads the flag, to pass over a release marked as one whatever its tag says. Beta goes by
+    /// the tag alone, and takes final versions and every prerelease: alphas, betas and release candidates.
+    func takes(_ version: AppVersion, flagged: Bool) -> Bool {
+        switch self {
+        case .stable: !version.isPrerelease && !flagged
+        case .beta: true
+        }
+    }
+    /// The channel the updates of a build of `running` follow: this one, or Beta for a build that is a prerelease
+    /// itself. An alpha, a beta or a release candidate gets the next prerelease and the final even on Stable; a final
+    /// version gets what the setting says.
+    func effective(running: String) -> UpdateChannel {
+        AppVersion(running)?.isPrerelease == true ? .beta : self
+    }
+    /// What Settings says when the build that runs takes more than the setting does. Nil when it does not.
+    static func widening(_ channel: UpdateChannel, running: String) -> String? {
+        guard let stage = AppVersion(running)?.prerelease?.stage, channel.effective(running: running) > channel else { return nil }
+        let copy = switch stage {
+        case .alpha: "an alpha"
+        case .beta: "a beta"
+        case .rc: "a release candidate"
+        }
+        return "This copy is \(copy), so it gets beta versions too."
+    }
 }
 
 /// What asking GitHub came to.
@@ -60,6 +178,8 @@ enum UpdateProblem: Equatable, Sendable {
 /// without an account. The request names the repository and carries the app's version in its User-Agent, and
 /// nothing else: no key, no cookie, nothing about the person, their projects or their Mac.
 enum UpdateFeed {
+    /// The repository whose releases are asked for. The list, the releases page and the check of a release's own
+    /// page all follow it, so it is the one place to change for releases that come from another repository.
     static let repository = "Scorpio3310/shellstar"
     static let standard = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=20")!
     /// The releases page, for a release that names no page of its own.
@@ -89,11 +209,11 @@ enum UpdateFeed {
         guard let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return false }
         return scheme == "https" || scheme == "http" && allowsLoopback && loopback(url)
     }
-    /// The version a tag stands for: `v1.0.1` and `1.0.1` are 1.0.1. A tag with more to it, as a preview's has,
-    /// is no version.
+    /// The version a tag stands for: `v1.0.1` and `1.0.1` are 1.0.1, and `v1.0.0-beta.1` is 1.0.0-beta.1. A tag that
+    /// is not a version of the app, as `nightly` or `v1.0.1-preview` is, stands for none.
     static func version(tag: String) -> String? {
         let text = tag.first == "v" || tag.first == "V" ? String(tag.dropFirst()) : tag
-        return HarnessVersion.plain(text) ? text : nil
+        return AppVersion(text)?.description
     }
     /// A digest as GitHub gives it, `sha256:` and 64 hex digits, as lower-case hex. Nil for any other kind.
     static func sha256(_ digest: String) -> String? {
@@ -103,8 +223,9 @@ enum UpdateFeed {
         return hex.count == 64 && hex.allSatisfy({ ("0" ... "9").contains($0) || ("a" ... "f").contains($0) }) ? hex : nil
     }
 
-    /// The releases a list holds that an update could come from: published, not a preview, tagged with a version
-    /// and carrying the disk image of that version. Nil when the list is not one.
+    /// The releases a list holds that an update could come from: published, tagged with a version, and carrying the
+    /// disk image of that version. Final releases and prereleases both, each with GitHub's pre-release flag:
+    /// `newest` keeps to the channel. Nil when the list is not one.
     /// `loopback` lets a disk image be fetched over http from this Mac, as a list from a stand-in on it may say.
     static func releases(in data: Data, loopback: Bool = false) -> [UpdateRelease]? {
         guard data.count <= most, let list = try? JSONSerialization.jsonObject(with: data) as? [Any] else { return nil }
@@ -112,7 +233,7 @@ enum UpdateFeed {
     }
     private static func release(_ entry: [String: Any], loopback: Bool) -> UpdateRelease? {
         func present(_ value: Any?) -> Any? { value is NSNull ? nil : value }
-        guard entry["draft"] as? Bool != true, entry["prerelease"] as? Bool != true,
+        guard entry["draft"] as? Bool != true,
               let tag = entry["tag_name"] as? String, let version = version(tag: tag),
               let assets = entry["assets"] as? [[String: Any]],
               let asset = assets.first(where: { $0["name"] as? String == asset(version) }),
@@ -132,20 +253,31 @@ enum UpdateFeed {
         // Download opens the release's own page, when that is one of the repository's on GitHub.
         let named = (entry["html_url"] as? String).flatMap(URL.init(string:))
         let page = named.flatMap { url in
-            url.scheme == "https" && url.host == "github.com"
-                && url.path.lowercased().hasPrefix("/\(repository.lowercased())/releases") && url.user == nil ? url : nil
+            url.scheme == "https" && url.host == "github.com" && url.user == nil && ownPage(url.path) ? url : nil
         } ?? self.page
         let notes = String((entry["body"] as? String ?? "").prefix(200_000))
-        return UpdateRelease(version: version, notes: notes, page: page, asset: link, size: size, digest: digest)
+        return UpdateRelease(version: version, notes: notes, page: page, asset: link, size: size, digest: digest,
+                             prerelease: entry["prerelease"] as? Bool == true)
     }
-    /// The newest release that is newer than the one that runs. Nil when there is none.
-    static func newest(in releases: [UpdateRelease], than running: String) -> UpdateRelease? {
-        releases.filter { HarnessVersion.newer($0.version, than: running) }.max { HarnessVersion.newer($1.version, than: $0.version) }
+    /// Whether a path on github.com is the repository's releases page or one under it, as `/<repository>/releases/tag/v1.0.1`.
+    static func ownPage(_ path: String) -> Bool {
+        let releases = "/\(repository.lowercased())/releases", path = path.lowercased()
+        return path == releases || path.hasPrefix(releases + "/")
+    }
+    /// The newest release that is newer than the one that runs and on the channel, as it is widened for the build that
+    /// runs (see `UpdateChannel.effective`): a beta build gets the next beta and the final even on Stable. Nil when
+    /// there is none, or when what runs is no version, as "dev" is not.
+    static func newest(in releases: [UpdateRelease], than running: String, channel: UpdateChannel = .stable) -> UpdateRelease? {
+        guard let current = AppVersion(running) else { return nil }
+        let channel = channel.effective(running: running)
+        return releases.compactMap { release in AppVersion(release.version).map { (release: release, version: $0) } }
+            .filter { $0.version > current && channel.takes($0.version, flagged: $0.release.prerelease) }
+            .max { $0.version < $1.version }?.release
     }
 
-    /// Asks the list for a release newer than `running`. No answer, a refusal and an answer that cannot be read
-    /// are problems to report; 404 is an answer: there is nothing to have.
-    @concurrent static func ask(_ url: URL, running: String, timeout: TimeInterval = 15) async -> UpdateCheck {
+    /// Asks the list for a release newer than `running` on the channel. No answer, a refusal and an answer that cannot
+    /// be read are problems to report; 404 is an answer: there is nothing to have.
+    @concurrent static func ask(_ url: URL, running: String, channel: UpdateChannel = .stable, timeout: TimeInterval = 15) async -> UpdateCheck {
         let session = URLSession(configuration: configuration(for: url, timeout: timeout, accept: "application/vnd.github+json", running: running),
                                  delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -162,7 +294,7 @@ enum UpdateFeed {
             }
         } catch { return .failed(.unreachable) }
         guard let found = releases(in: data, loopback: url.scheme == "http" && loopback(url)) else { return .failed(.unreadable) }
-        return newest(in: found, than: running).map(UpdateCheck.found) ?? .none
+        return newest(in: found, than: running, channel: channel).map(UpdateCheck.found) ?? .none
     }
     /// A session that keeps nothing: no cookie, no cache, no credential. Its only words about the app are its name
     /// and version, in the User-Agent that GitHub asks every request to have, and nothing about the person.
@@ -242,6 +374,8 @@ final class SoftwareUpdate {
     var place = UpdatePlace.unknown
     /// Whether GitHub is asked once a day. `PickerState` saves it.
     var automatic = true
+    /// Which releases are offered, as chosen in Settings. `PickerState` saves it. A change counts from the next check.
+    var channel = UpdateChannel.stable
     /// On a first start, until the first project is opened: the daily look waits, so that the welcome screen, which
     /// shows the choice, comes before any question to GitHub. `PickerState` sets it.
     var held = false {
@@ -287,7 +421,9 @@ final class SoftwareUpdate {
     @ObservationIgnored var openPage: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Starts the worker that swaps the apps once this one has quit.
     @ObservationIgnored var spawn: (UpdateHandOff) throws -> Void = { try UpdateWorker.launch($0) }
-    @ObservationIgnored var fetch: @Sendable (_ feed: URL, _ running: String) async -> UpdateCheck = { await UpdateFeed.ask($0, running: $1) }
+    @ObservationIgnored var fetch: @Sendable (_ feed: URL, _ running: String, _ channel: UpdateChannel) async -> UpdateCheck = {
+        await UpdateFeed.ask($0, running: $1, channel: $2)
+    }
     @ObservationIgnored var clock: () -> Date = { Date() }
 
     init(store: Store, running: String = version) {
@@ -316,6 +452,7 @@ final class SoftwareUpdate {
         guard loop == nil else { return }
         // Read here as well, so that a check the person turned off is never asked before the window has read its files.
         automatic = store.appUpdates
+        channel = store.updateChannel
         reload()
         loop = Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -353,7 +490,7 @@ final class SoftwareUpdate {
         let before = phase
         phase = .checking
         unwanted = false
-        let answer = await fetch(feed, running)
+        let answer = await fetch(feed, running, channel)
         switch answer {
         case .found(let release):
             noteChecked()
@@ -511,7 +648,8 @@ final class SoftwareUpdate {
         switch phase {
         case .checking: return "Checking for updates…"
         case .available(let release):
-            return release.version == skipped ? "You skipped version \(release.version)." : "Version \(release.version) is available."
+            let named = AppVersion.words(release.version)
+            return release.version == skipped ? "You skipped version \(named)." : "Version \(named) is available."
         case .failed(let text): return text
         case .current: return "\(appName) is up to date." + (checked.map { " Checked \(Self.when($0, now: clock()))." } ?? "")
         case .idle: return checked.map { "Last checked \(Self.when($0, now: clock()))." }

@@ -5975,7 +5975,12 @@ extension Tests {
         check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
               && reasons.values.allSatisfy { $0.hasPrefix("A program running in Shellstar wants to ") && $0.hasSuffix(".") },
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
-        check(plist["CFBundleShortVersionString"] as? String == "1.0.0" && plist["CFBundleVersion"] as? String == "7", "This is version 1.0.0, build 7")
+        // 1.0.0 or a prerelease of it, such as 1.0.0-beta.1, as the updater reads a version. Shellstar.command repeats it.
+        let short = plist["CFBundleShortVersionString"] as? String ?? ""
+        let menuScript = (try? String(contentsOfFile: "Shellstar.command", encoding: .utf8)) ?? ""
+        check(AppVersion(short).map { "\($0.major).\($0.minor).\($0.patch)" } == "1.0.0" && plist["CFBundleVersion"] as? String == "7"
+              && menuScript.components(separatedBy: "\n").contains("VERSION=\"\(short)\""),
+              "This is version 1.0.0, or a prerelease of it, build 7, and the Terminal menu says the same version")
         check(plist["CFBundleName"] as? String == "Shellstar" && plist["CFBundleDisplayName"] as? String == "Shellstar"
               && plist["CFBundleIdentifier"] as? String == "io.github.scorpio3310.shellstar",
               "The app is Shellstar")

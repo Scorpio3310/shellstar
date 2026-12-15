@@ -84,7 +84,9 @@ extension Tests {
     static func updater(_ temp: URL) async throws {
         let root = temp.appendingPathComponent("updater")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        updateVersions()
         updateFeed()
+        updateChannels()
         updateSchedule()
         try updateStore(root)
         updateTrust(root)
@@ -104,12 +106,15 @@ extension Tests {
     // MARK: What GitHub lists
 
     private static func updateFeed() {
-        check(UpdateFeed.version(tag: "v1.0.1") == "1.0.1" && UpdateFeed.version(tag: "1.2.0") == "1.2.0" && UpdateFeed.version(tag: "V2.0") == "2.0"
-              && UpdateFeed.version(tag: "v1.0.1-beta.2") == nil && UpdateFeed.version(tag: "nightly") == nil && UpdateFeed.version(tag: "v") == nil
-              && UpdateFeed.version(tag: "vv1.0") == nil && UpdateFeed.version(tag: "v1") == nil,
-              "A release's version is its tag without the v, and a tag with more to it is no version")
-        check(HarnessVersion.newer("1.0.10", than: "1.0.9") && HarnessVersion.newer("1.1", than: "1.0.9") && HarnessVersion.newer("2.0.0", than: "1.99.99")
-              && !HarnessVersion.newer("1.0.0", than: "1.0") && !HarnessVersion.newer("1.0.0", than: "1.0.0") && !HarnessVersion.newer("1.0.1", than: "dev"),
+        check(UpdateFeed.version(tag: "v1.0.1") == "1.0.1" && UpdateFeed.version(tag: "1.2.0") == "1.2.0" && UpdateFeed.version(tag: "V2.0.0") == "2.0.0"
+              && UpdateFeed.version(tag: "v1.0.1-beta.2") == "1.0.1-beta.2" && UpdateFeed.version(tag: "v1.0.0-rc.1") == "1.0.0-rc.1"
+              && UpdateFeed.version(tag: "v1.0.0-alpha.3") == "1.0.0-alpha.3"
+              && UpdateFeed.version(tag: "v1.0.1-preview") == nil && UpdateFeed.version(tag: "v1.0.1-beta") == nil && UpdateFeed.version(tag: "V2.0") == nil
+              && UpdateFeed.version(tag: "nightly") == nil && UpdateFeed.version(tag: "v") == nil
+              && UpdateFeed.version(tag: "vv1.0.0") == nil && UpdateFeed.version(tag: "v1") == nil,
+              "A release's version is its tag without the v, a final version or an alpha, beta or release candidate, and any other tag is no version")
+        check(AppVersion.newer("1.0.10", than: "1.0.9") && AppVersion.newer("1.1.0", than: "1.0.9") && AppVersion.newer("2.0.0", than: "1.99.99")
+              && !AppVersion.newer("1.0.0", than: "1.0.0") && !AppVersion.newer("1.0.1", than: "dev") && !AppVersion.newer("dev", than: "1.0.0"),
               "Versions are compared number by number, and a build without a version finds nothing newer")
         let upper = String(repeating: "AB", count: 32), lower = String(repeating: "ab", count: 32)
         let link = "https://github.com/Scorpio3310/shellstar/releases/download"
@@ -139,16 +144,19 @@ extension Tests {
         ]
         """#.utf8)
         guard let found = UpdateFeed.releases(in: list) else { fatalError("FAILED: The list of releases is read") }
-        check(found.map(\.version) == ["1.1.0", "1.0.1", "0.9.0"],
-              "Drafts, previews, tags that are no version, releases without their disk image or with an odd size, digest or http link are passed over")
-        let newest = UpdateFeed.newest(in: found, than: "1.0.0"), second = found[1]
+        check(found.map(\.version) == ["1.2.0", "1.1.0", "1.0.1", "0.9.0"] && found.map(\.prerelease) == [true, false, false, false],
+              "Drafts, tags that are no version, releases without their disk image or with an odd size, digest or http link are passed over; "
+              + "a release GitHub marks as a pre-release is listed, with its mark")
+        let newest = UpdateFeed.newest(in: found, than: "1.0.0"), second = found[2]
         check(newest?.version == "1.1.0" && newest?.size == nil && newest?.digest == nil && newest?.page == UpdateFeed.page
               && newest?.notes == "## What's new\n- **Faster** start" && newest?.asset.absoluteString == "\(link)/v1.1.0/Shellstar-1.1.0.dmg",
               "The newest release is offered, and Download opens the releases page when the release names a page elsewhere")
         check(second.digest == lower && second.size == 31_000_000 && second.page.absoluteString == "https://github.com/Scorpio3310/shellstar/releases/tag/v1.0.1",
               "GitHub's digest is kept as lower-case hex, with the size and the release's own page")
         check(UpdateFeed.newest(in: found, than: "1.1.0") == nil && UpdateFeed.newest(in: found, than: "1.0.1")?.version == "1.1.0"
-              && UpdateFeed.newest(in: [], than: "1.0.0") == nil, "Only a release newer than the one that runs is offered")
+              && UpdateFeed.newest(in: [], than: "1.0.0") == nil, "Only a release newer than the one that runs is offered, and on Stable none GitHub marks as a pre-release")
+        check(UpdateFeed.newest(in: found, than: "1.1.0", channel: .beta)?.version == "1.2.0",
+              "On Beta, the release with a plain tag that GitHub marks as a pre-release is offered: Beta goes by the tag")
         check(UpdateFeed.releases(in: Data(#"{"message":"Not Found"}"#.utf8)) == nil && UpdateFeed.releases(in: Data("<html>".utf8)) == nil
               && UpdateFeed.releases(in: Data("[]".utf8)) == [], "An answer that is not a list cannot be read, and an empty list lists nothing")
         let near = Data(#"[{"tag_name":"v1.0.1","assets":[{"name":"Shellstar-1.0.1.dmg","browser_download_url":"http://127.0.0.1:9/Shellstar-1.0.1.dmg"}]}]"#.utf8)
@@ -202,6 +210,91 @@ extension Tests {
               "Notes of 230,000 characters are cut at a line after 20,000, and say that the rest is on the release's page")
     }
 
+    /// The app's own versions: what is one, how it is written and said, and their order.
+    private static func updateVersions() {
+        let order = ["0.9.0", "1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-beta.1", "1.0.0-beta.2", "1.0.0-beta.10", "1.0.0-rc.1", "1.0.0-rc.2",
+                     "1.0.0", "1.0.1-beta.1", "1.0.1", "1.1.0-rc.1", "1.1.0", "2.0.0"]
+        let parsed = order.compactMap(AppVersion.init)
+        check(parsed.count == order.count && parsed.map(\.description) == order && zip(parsed, parsed.dropFirst()).allSatisfy { $0 < $1 }
+              && parsed.shuffled().sorted() == parsed && Set(parsed).count == parsed.count,
+              "Versions are ordered as SemVer orders them: alpha before beta before release candidate before the final, each by its number, "
+              + "and 1.0.0 before 1.0.1-beta.1")
+        check(AppVersion.newer("1.0.0", than: "1.0.0-beta.1") && AppVersion.newer("1.0.0", than: "1.0.0-rc.3") && AppVersion.newer("1.0.0-beta.2", than: "1.0.0-beta.1")
+              && AppVersion.newer("1.0.0-rc.1", than: "1.0.0-beta.9") && AppVersion.newer("1.0.1-alpha.1", than: "1.0.0")
+              && !AppVersion.newer("1.0.0-beta.1", than: "1.0.0") && !AppVersion.newer("1.0.0-beta.1", than: "1.0.0-beta.1")
+              && !AppVersion.newer("1.0.0-beta.1", than: "dev") && AppVersion("1.0.0-beta.1") == AppVersion("1.0.0-beta.1"),
+              "The final version is newer than each of its prereleases, and a prerelease of the next one newer than it")
+        let wrong = ["", "dev", "1", "1.0", "1.0.0.0", "01.0.0", "1.00.0", "v1.0.0", " 1.0.0", "1.0.0 ", "1.0.0-", "1.0.0-beta", "1.0.0-beta.0",
+                     "1.0.0-beta.01", "1.0.0-Beta.1", "1.0.0-BETA.1", "1.0.0-preview.1", "1.0.0-beta.1.2", "1.0.0-beta-1", "1.0.0+7",
+                     "1.0.0-rc.1+7", "1.0.0-beta.x", "-1.0.0", "1.0.123456789", "１.0.0"]
+        check(wrong.allSatisfy { AppVersion($0) == nil }, "Anything else is no version: two or four numbers, a leading zero, another stage, "
+              + "a stage without a number or with 0, capitals, build metadata, or digits that are not ASCII")
+        check(AppVersion("1.0.0-beta.1")?.words == "1.0.0 beta 1" && AppVersion.words("1.0.0-alpha.2") == "1.0.0 alpha 2"
+              && AppVersion.words("1.0.0-rc.1") == "1.0.0 RC 1" && AppVersion.words("1.0.0") == "1.0.0" && AppVersion.words("dev") == "dev"
+              && AppVersion("1.2.3")?.isPrerelease == false && AppVersion("1.2.3-rc.4")?.isPrerelease == true,
+              "A prerelease reads as words where the app shows it: 1.0.0 beta 1, 1.0.0 RC 1")
+        check(HarnessVersion.newer("1.1", than: "1.0.9") && HarnessVersion.newer("1.0.0.1", than: "1.0") && !HarnessVersion.newer("1.0.1-rc", than: "1.0.0")
+              && HarnessVersion.plain("2.1") && !HarnessVersion.plain("1.0.0-beta.1"),
+              "A harness's version is still compared as before, apart from the app's own")
+        check(UpdateFeed.asset("1.0.0-beta.1") == "Shellstar-1.0.0-beta.1.dmg" && UpdateFeed.agent("1.0.0-beta.1") == "Shellstar/1.0.0-beta.1",
+              "A prerelease's disk image is Shellstar-1.0.0-beta.1.dmg, as release.sh names it, and the request names it as it is written")
+    }
+
+    /// Stable and Beta, and how the build that runs widens the setting.
+    private static func updateChannels() {
+        func release(_ version: String, flagged: Bool) -> UpdateRelease {
+            UpdateRelease(version: version, notes: "", page: UpdateFeed.page, asset: URL(string: "https://example.com/Shellstar-\(version).dmg")!,
+                          size: 100, digest: nil, prerelease: flagged)
+        }
+        /// What is offered from these releases, each "version" or "version!" where GitHub marks it as a pre-release.
+        func offered(_ listed: [String], running: String, _ channel: UpdateChannel) -> String? {
+            let releases = listed.map { $0.hasSuffix("!") ? release(String($0.dropLast()), flagged: true) : release($0, flagged: false) }
+            return UpdateFeed.newest(in: releases, than: running, channel: channel)?.version
+        }
+        check(UpdateChannel.allCases == [.stable, .beta] && UpdateChannel.allCases.map(\.title) == ["Stable", "Beta"] && UpdateChannel.stable < .beta
+              && UpdateChannel(rawValue: "beta") == .beta && UpdateChannel(rawValue: "release-candidate") == nil,
+              "Two channels, Stable and Beta, in that order")
+        check(UpdateChannel.stable.effective(running: "1.0.0") == .stable && UpdateChannel.beta.effective(running: "1.0.0") == .beta
+              && ["1.0.0-alpha.1", "1.0.0-beta.1", "1.0.0-rc.1"].allSatisfy { UpdateChannel.stable.effective(running: $0) == .beta }
+              && UpdateChannel.stable.effective(running: "dev") == .stable,
+              "A final build follows the setting; an alpha, a beta or a release candidate follows Beta even on Stable")
+        check(UpdateChannel.widening(.stable, running: "1.0.0-beta.1") == "This copy is a beta, so it gets beta versions too."
+              && UpdateChannel.widening(.stable, running: "1.0.0-rc.2") == "This copy is a release candidate, so it gets beta versions too."
+              && UpdateChannel.widening(.stable, running: "1.0.0-alpha.1") == "This copy is an alpha, so it gets beta versions too."
+              && UpdateChannel.widening(.beta, running: "1.0.0-beta.1") == nil && UpdateChannel.widening(.stable, running: "1.0.0") == nil
+              && UpdateChannel.widening(.stable, running: "dev") == nil,
+              "Settings says when the copy that runs gets more than the setting, and why")
+
+        // Each channel, with a final version, a release candidate and a beta running.
+        let listed = ["1.0.0", "1.0.1-alpha.1!", "1.0.1-beta.1!", "1.0.1-beta.2!", "1.0.1-rc.1!"]
+        check(offered(listed, running: "0.9.0", .stable) == "1.0.0" && offered(listed, running: "0.9.0", .beta) == "1.0.1-rc.1"
+              && offered(listed, running: "1.0.0", .stable) == nil && offered(listed, running: "1.0.0", .beta) == "1.0.1-rc.1",
+              "A final build gets final versions on Stable, and on Beta the newest of all, a release candidate here")
+        check(offered(listed, running: "1.0.0-rc.1", .stable) == "1.0.1-rc.1" && offered(listed, running: "1.0.0-rc.1", .beta) == "1.0.1-rc.1"
+              && offered(["1.0.0"], running: "1.0.0-rc.1", .stable) == "1.0.0" && offered(["1.0.0-beta.3!"], running: "1.0.0-rc.1", .stable) == nil,
+              "A release candidate gets the next prerelease and the final on either channel, and never an earlier beta")
+        check(offered(listed, running: "1.0.1-alpha.1", .stable) == "1.0.1-rc.1" && offered(listed, running: "1.0.1-beta.1", .beta) == "1.0.1-rc.1"
+              && offered(listed, running: "1.0.1-rc.1", .stable) == nil,
+              "An alpha or a beta gets the newest prerelease on either channel")
+
+        // What the owner's betas come to.
+        check(offered(["1.0.0-beta.2!"], running: "1.0.0-beta.1", .stable) == "1.0.0-beta.2"
+              && offered(["1.0.0-beta.2!", "1.0.0"], running: "1.0.0-beta.1", .stable) == "1.0.0"
+              && offered(["1.0.0-beta.2!", "1.0.0-rc.1!"], running: "1.0.0-beta.1", .stable) == "1.0.0-rc.1"
+              && offered(["0.9.0", "1.0.0-beta.1!"], running: "1.0.0-beta.1", .stable) == nil,
+              "A beta build on Stable still gets the next beta and the final, and nothing older")
+        let betas = ["1.0.1-alpha.1!", "1.0.1-beta.1!", "1.0.1-rc.1!", "1.0.2-beta.1", "1.0.2-rc.1"]
+        check(offered(betas, running: "1.0.0", .stable) == nil && offered(betas + ["1.0.1"], running: "1.0.0", .stable) == "1.0.1",
+              "A final build on Stable is never offered an alpha, a beta or a release candidate, even one that GitHub does not mark as a pre-release")
+
+        // GitHub's flag counts on Stable alone, where it passes over a release it marks; Beta goes by the tag.
+        check(offered(["1.0.1!"], running: "1.0.0", .stable) == nil && offered(["1.0.1!"], running: "1.0.0", .beta) == "1.0.1"
+              && offered(["1.0.1!"], running: "1.0.1-beta.1", .stable) == "1.0.1" && offered(["1.0.1-beta.1"], running: "1.0.0", .beta) == "1.0.1-beta.1"
+              && offered(["1.0.1-beta.1!"], running: "1.0.0", .beta) == "1.0.1-beta.1",
+              "A flag that disagrees with the tag passes a release over on Stable only; Beta and a beta build take it by its tag")
+        check(offered(listed, running: "dev", .beta) == nil, "A build without a version is offered nothing on any channel")
+    }
+
     private static func updateSchedule() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         check(UpdateSchedule.due(checked: nil, now: now, automatic: true)
@@ -235,10 +328,23 @@ extension Tests {
         try store.skip(appVersion: "1.0.1")
         check(store.appUpdateRecord() == AppUpdateRecord(checked: 1_800_000_000, skipped: "1.0.1") && store.signature == on,
               "When GitHub answered and the skipped version are kept in app-update.json, which the window does not watch")
+        try store.skip(appVersion: "1.0.1-beta.2")
+        check(store.appUpdateRecord().skipped == "1.0.1-beta.2", "A beta can be skipped as well")
         try store.skip(appVersion: nil)
         check(store.appUpdateRecord() == AppUpdateRecord(checked: 1_800_000_000, skipped: nil), "A skip can be taken back")
-        check((try? store.skip(appVersion: "1.0.1-beta")) == nil && (try? store.note(appChecked: 0)) == nil,
-              "Only a plain version is skipped, and only a real time is noted")
+        check((try? store.skip(appVersion: "1.0.1-beta")) == nil && (try? store.skip(appVersion: "1.1")) == nil && (try? store.note(appChecked: 0)) == nil,
+              "Only a version of the app is skipped, and only a real time is noted")
+
+        // The channel.
+        check(store.updateChannel == .stable && !fm.fileExists(atPath: store.file(Store.updateChannel).path), "Out of the box the channel is Stable")
+        let stable = store.signature
+        try store.setUpdateChannel(.beta)
+        check(store.updateChannel == .beta && (try? String(contentsOf: store.file(Store.updateChannel), encoding: .utf8)) == "beta\n"
+              && store.signature != stable && Store(store.dir).updateChannel == .beta,
+              "Beta is kept in update-channel, which the window watches as it does the other choices, and read again as it was")
+        try Data("release-candidate\n".utf8).write(to: store.file(Store.updateChannel))
+        check(store.updateChannel == .stable, "A channel the app does not know is Stable")
+        try store.setUpdateChannel(.stable)
         try Data(#"{"checked":-5,"skipped":"1.0.1\" or 1"}"#.utf8).write(to: store.file(Store.appUpdate))
         check(store.appUpdateRecord() == AppUpdateRecord(), "A record with values the app could not have written counts as none")
         try Data("not json".utf8).write(to: store.file(Store.appUpdate))
@@ -285,9 +391,11 @@ extension Tests {
         let store = Store(root.appendingPathComponent("checks"))
         let updates = SoftwareUpdate(store: store, running: "1.0.0")
         let answer = Shared<UpdateCheck>(.none), asked = Shared(0), told = Shared<[String]>([]), held = Shared(false)
-        updates.fetch = { _, running in
+        let channels = Shared<[UpdateChannel]>([])
+        updates.fetch = { _, running, channel in
             asked.update { $0 += 1 }
             told.update { $0.append(running) }
+            channels.update { $0.append(channel) }
             while held.get() { try? await Task.sleep(for: .milliseconds(5)) }
             return answer.get()
         }
@@ -394,6 +502,14 @@ extension Tests {
         held.set(false)
         await asking.value
         check(updates.release?.version == "1.0.3" && shown == showing, "A window closed while GitHub is asked stays closed when the answer comes")
+        // The channel counts from the next check: Check Now asks with it at once.
+        check(!channels.get().isEmpty && channels.get().allSatisfy { $0 == .stable }, "Out of the box every check asks for Stable")
+        updates.channel = .beta
+        answer.set(.found(release("1.0.4-beta.1")))
+        await updates.check(manual: true)
+        check(channels.get().last == .beta && updates.release?.version == "1.0.4-beta.1" && updates.line == "Version 1.0.4 beta 1 is available.",
+              "Check Now asks with the channel chosen, at once, and Settings says a beta in words")
+        updates.channel = .stable
 
         // The switch in Settings, through the window's state.
         let picker = PickerState(store: Store(root.appendingPathComponent("switch")), handoff: { _ in }, chats: { _ in [] },
@@ -409,6 +525,17 @@ extension Tests {
         try picker.store.setAppUpdates(true)
         picker.reload()
         check(picker.updates.automatic, "Turned on in the file, as by another copy, the window follows")
+        check(picker.updates.channel == .stable, "The window starts on Stable")
+        picker.setUpdateChannel(.beta)
+        await picker.settled()
+        let relaunched = PickerState(store: Store(picker.store.dir), handoff: { _ in }, chats: { _ in [] },
+                                     fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        relaunched.reload()
+        check(picker.store.updateChannel == .beta && relaunched.updates.channel == .beta,
+              "Beta chosen in Settings is kept in update-channel, and is the channel after a relaunch")
+        try picker.store.setUpdateChannel(.stable)
+        picker.reload()
+        check(picker.updates.channel == .stable, "Changed in the file, as by another copy, the window follows")
     }
 
     // MARK: Asking GitHub, over a loopback port
@@ -432,6 +559,29 @@ extension Tests {
               "The request names Shellstar and its version, and nothing else: no key, no cookie, not the person's language")
         let current = await UpdateFeed.ask(feed, running: "1.0.1")
         check(current == .none, "With that version running, there is nothing newer")
+
+        // Betas as GitHub lists them: marked as pre-releases, each with its own disk image.
+        func entry(_ tag: String, prerelease: Bool, draft: Bool = false, asset: String? = nil) -> String {
+            let version = String(tag.dropFirst()), name = asset ?? "Shellstar-\(version).dmg"
+            return #"{"tag_name":"\#(tag)","draft":\#(draft),"prerelease":\#(prerelease),"body":"Notes of \#(version)","#
+                + #""assets":[{"name":"\#(name)","size":1000,"browser_download_url":"\#(server.url("/" + name).absoluteString)"}]}"#
+        }
+        let betas = [entry("v1.0.1-beta.1", prerelease: true, draft: true), entry("v1.0.0-beta.3", prerelease: true, asset: "Shellstar-1.0.0-beta.3.zip"),
+                     entry("v1.0.0-beta.2", prerelease: true)]
+        server.answer("/betas", .init(body: Data(("[" + betas.joined(separator: ",") + "]").utf8)))
+        server.answer("/final", .init(body: Data(("[" + (betas + [entry("v1.0.0", prerelease: false)]).joined(separator: ",") + "]").utf8)))
+        func offered(_ check: UpdateCheck) -> String? { if case .found(let release) = check { release.version } else { nil } }
+        let nextBeta = await UpdateFeed.ask(server.url("/betas"), running: "1.0.0-beta.1")
+        let named = server.asked.withLock { $0.last?.headers["user-agent"] }
+        let finalForBeta = await UpdateFeed.ask(server.url("/final"), running: "1.0.0-beta.1")
+        let nothingForFinal = await UpdateFeed.ask(server.url("/betas"), running: "0.9.0")
+        let finalForFinal = await UpdateFeed.ask(server.url("/final"), running: "0.9.0")
+        let betaOnBeta = await UpdateFeed.ask(server.url("/betas"), running: "0.9.0", channel: .beta)
+        check(offered(nextBeta) == "1.0.0-beta.2" && named == "Shellstar/1.0.0-beta.1" && offered(finalForBeta) == "1.0.0"
+              && { if case .found(let release) = nextBeta { release.asset == server.url("/Shellstar-1.0.0-beta.2.dmg") && release.prerelease } else { false } }(),
+              "A beta build asks with its version and gets the next beta, Shellstar-1.0.0-beta.2.dmg, and then the final; a draft or a beta without its disk image is passed over")
+        check(nothingForFinal == .none && offered(finalForFinal) == "1.0.0" && offered(betaOnBeta) == "1.0.0-beta.2",
+              "A final build on Stable gets the final and never a beta from the same list; on Beta it gets the beta")
         let hidden = await UpdateFeed.ask(server.url("/private"), running: "1.0.0")
         check(hidden == .none,
               "A repository GitHub does not show answers 404, which is nothing new, not a problem")
@@ -645,6 +795,32 @@ extension Tests {
         check(version(of: via.staged) == "1.0.1", "A redirect to the file is followed")
         UpdateInstaller.discard(via)
         check(!fm.fileExists(atPath: via.staged.deletingLastPathComponent().path), "A new app that is not installed goes, with its folder")
+
+        // A beta build takes the final version it leads to; a build past it does not.
+        let final = try await UpdateInstaller.prepare(release("/Shellstar-1.0.1.dmg", size: images.size, digest: images.digest), setup: setup,
+                                                      running: "1.0.1-beta.2", progress: { _, _ in }, verifying: {})
+        check(version(of: final.staged) == "1.0.1" && device(final.staged) == device(installed),
+              "A beta build of 1.0.1 downloads, checks and stages the final 1.0.1, which is newer than each of its betas")
+        UpdateInstaller.discard(final)
+        let past = await failure(release("/Shellstar-1.0.1.dmg"), setup, running: "1.0.2-alpha.1")
+        check(past as? UpdateFailure == .older, "A prerelease of a later version does not take it")
+        let beta = root.appendingPathComponent("beta/Shellstar.app")
+        try tinyApp(beta, version: "1.0.1-beta.2")
+        func checked(_ named: String, running: String) -> UpdateFailure? {
+            do {
+                try UpdateInstaller.check(beta, version: named, running: running, identifier: updateIdentifier, requirement: "identifier \"\(updateIdentifier)\"")
+                return nil
+            } catch { return error as? UpdateFailure ?? .copy }
+        }
+        check(checked("1.0.1-beta.2", running: "1.0.1-beta.1") == nil && checked("1.0.1-beta.2", running: "1.0.1-alpha.3") == nil
+              && checked("1.0.1-beta.2", running: "1.0.0") == nil,
+              "The install check takes a beta that is newer by SemVer's order: after an earlier beta, an alpha, or the final before it")
+        check(checked("1.0.1-beta.2", running: "1.0.1-beta.2") == .older && checked("1.0.1-beta.2", running: "1.0.1-rc.1") == .older
+              && checked("1.0.1-beta.2", running: "1.0.1") == .older && checked("1.0.1-beta.2", running: "dev") == .older
+              && checked("1.0.1", running: "1.0.0") == .version("1.0.1-beta.2"),
+              "and refuses one that is not newer, or that is not the version GitHub named")
+        check(UpdateFailure.version("1.0.1-beta.2").text == "The app in the disk image is version 1.0.1 beta 2, not the one GitHub named.",
+              "The refusal says the version in words")
 
         // What is refused.
         let zeros = String(repeating: "0", count: 64)
@@ -887,6 +1063,15 @@ extension Tests {
         try fm.moveItem(at: moved, to: installed)
         clear(away)
 
+        // A beta in place: the worker takes the final version of it, and never an earlier prerelease.
+        check(run(try exited(), try staged("1.0.1-beta.1")) == 0 && version(of: installed) == "1.0.1-beta.1" && opened == [.app(home)],
+              "The worker puts a beta in place of the final version before it")
+        let alpha = try staged("1.0.1-alpha.1")
+        check(run(try exited(), alpha) == 1 && left(alpha) && version(of: installed) == "1.0.1-beta.1", "but no alpha in place of the beta")
+        clear(alpha)
+        check(run(try exited(), try staged("1.0.1")) == 0 && version(of: installed) == "1.0.1" && opened == [.app(home)],
+              "and the final version in place of the beta")
+
         let sleeper = Process()
         sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sleeper.arguments = ["1"]
@@ -1093,16 +1278,18 @@ extension Tests {
         check(Set(found("upgrade")).isSuperset(of: rows) && Set(found("update")).isSuperset(of: rows.union(["harness-updates"]))
               && Set(found("GitHub")).isSuperset(of: rows) && Set(found("new version")).isSuperset(of: rows) && found("GitHub release") == Array(rows).sorted(),
               "“upgrade”, “update”, “GitHub” and “new version” find the rows of Software Update")
-        check(SettingsCatalog.rows(in: .about).map(\.id) == [Store.appUpdates, "check-updates", "settings-folder", "reset"]
+        check(SettingsCatalog.rows(in: .about).map(\.id) == [Store.appUpdates, Store.updateChannel, "check-updates", "settings-folder", "reset"]
               && SettingsCatalog.sections(in: .about).map(\.title) == ["Software Update", "Settings"]
               && SettingsCatalog.sections(in: .about).first?.footer.contains("nothing else") == true,
               "About has Software Update above Settings, with a footer on what the request says")
+        check(found("beta") == [Store.updateChannel] && found("release candidate") == [Store.updateChannel] && found("channel") == [Store.updateChannel],
+              "“beta”, “release candidate” and “channel” find Update Channel")
 
         let store = Store(root.appendingPathComponent("settings-pane"))
         let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         picker.reload()
-        let asked = Shared(0)
-        picker.updates.fetch = { _, _ in asked.update { $0 += 1 }; return .none }
+        let asked = Shared(0), channels = Shared<[UpdateChannel]>([])
+        picker.updates.fetch = { _, _, channel in asked.update { $0 += 1 }; channels.update { $0.append(channel) }; return .none }
         picker.updates.setup = UpdateSetup(feed: URL(string: "http://127.0.0.1:1/releases")!, identity: nil, trust: .developer,
                                            app: root, log: UpdateLog(url: nil))
         picker.settingsNavigation.show(.about)
@@ -1124,6 +1311,26 @@ extension Tests {
         shown = elements(window)
         check(asked.get() == 1 && shown.contains { $0.role == "AXStaticText" && $0.text.hasPrefix("Shellstar is up to date. Checked today at ") },
               "asks GitHub, and the row says when, and that Shellstar is up to date")
+
+        // Update Channel, beside the switch.
+        let channel = SettingsCatalog.row(Store.updateChannel)
+        check(shown.contains { $0.text == "Update Channel" } && shown.contains { $0.text == channel.detail } && channels.get() == [.stable],
+              "About has Update Channel, which says what each channel gets, and Check Now asked for Stable")
+        picker.setUpdateChannel(.beta)
+        await picker.settled()
+        try await settle(window)
+        shown = elements(window)
+        check(button("Check Now")?.press() == true, "Check Now")
+        try await settle(window)
+        check(store.updateChannel == .beta && channels.get() == [.stable, .beta], "asks for Beta at once once Beta is chosen")
+        picker.updates.running = "1.0.0-beta.1"
+        picker.setUpdateChannel(.stable)
+        await picker.settled()
+        try await settle(window)
+        shown = elements(window)
+        check(shown.contains { $0.text == "This copy is a beta, so it gets beta versions too." } && !shown.contains { $0.text == channel.detail }
+              && channel.help.contains("A copy that is itself a beta gets beta versions whatever this says."),
+              "On a beta copy, Stable says that the copy gets beta versions too")
     }
 
     // MARK: Pictures

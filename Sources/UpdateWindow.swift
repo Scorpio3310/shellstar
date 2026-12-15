@@ -160,7 +160,7 @@ struct UpdateView: View {
     }
 
     @ViewBuilder private func available(_ release: UpdateRelease) -> some View {
-        let line = "\(appName) \(release.version) is out — you have \(updates.running)."
+        let line = "\(appName) \(AppVersion.words(release.version)) is out — you have \(AppVersion.words(updates.running))."
         heading("A new version of \(appName) is available",
                 updates.releaseSkipped ? line + " You skipped this version. Choose Later to be reminded of it again." : line)
         VStack(alignment: .leading, spacing: 6) {
@@ -188,7 +188,7 @@ struct UpdateView: View {
                 if updates.place.installable {
                     Button("Install and Relaunch") { updates.install() }
                         .keyboardShortcut(.defaultAction)
-                        .help("Downloads \(appName) \(release.version), checks that its developer signed it, and puts it in place of this one. \(appName) quits and opens again.")
+                        .help("Downloads \(appName) \(AppVersion.words(release.version)), checks that its developer signed it, and puts it in place of this one. \(appName) quits and opens again.")
                 } else {
                     Button("Download") { updates.download() }
                         .keyboardShortcut(.defaultAction)
@@ -227,7 +227,7 @@ struct UpdateView: View {
     }
 
     @ViewBuilder private var current: some View {
-        heading("\(appName) is up to date", "Version \(updates.running) is the newest version.")
+        heading("\(appName) is up to date", "Version \(AppVersion.words(updates.running)) is the newest version.")
         HStack {
             Spacer()
             Button("OK") { updates.later() }.keyboardShortcut(.defaultAction)

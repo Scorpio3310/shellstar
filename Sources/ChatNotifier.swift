@@ -75,7 +75,7 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
         let status = await center.notificationSettings().authorizationStatus
         guard status == .authorized || status == .provisional else { return false }
         let content = UNMutableNotificationContent()
-        content.title = "\(appName) \(release.version) is available"
+        content.title = "\(appName) \(AppVersion.words(release.version)) is available"
         content.body = "See what is new, and install it."
         content.userInfo = [ChatNotifier.updateKey: release.version]
         do { try await center.add(UNNotificationRequest(identifier: ChatNotifier.updateKey, content: content, trigger: nil)) }

@@ -213,6 +213,10 @@ enum SettingsCatalog {
                     detail: "Once a day, asks GitHub if a newer \(appName) is out.",
                     help: "Once a day, asks GitHub whether a newer version of \(appName) has been released, and offers it in a window when one has. The request names the repository and \(appName)'s version, and nothing else. Nothing is installed until you choose Install and Relaunch.",
                     keywords: ["update", "upgrade", "version", "new", "GitHub", "release", "privacy"]),
+        SettingText(id: Store.updateChannel, pane: .about, section: "Software Update", title: "Update Channel",
+                    detail: "Stable gets final versions. Beta gets betas too.",
+                    help: "Stable gets only final versions of \(appName). Beta gets alphas, betas and release candidates as well, before they are final, and the final versions too. A copy that is itself a beta gets beta versions whatever this says. A change counts from the next check, and Check Now uses it at once.",
+                    keywords: ["update", "beta", "prerelease", "release candidate", "alpha", "stable", "channel", "version"]),
         SettingText(id: "check-updates", pane: .about, section: "Software Update", title: "Latest Version",
                     detail: "Asks GitHub now whether a newer \(appName) is out.",
                     help: "Asks GitHub now, whether or not the daily check is on. When a newer version is out, a window shows what is new in it and offers to install it. \(appName) › Check for Updates… does the same.",
@@ -224,7 +228,7 @@ enum SettingsCatalog {
                     keywords: ["config", "files", "SHELLSTAR_CONFIG_DIR", "Finder", "path"]),
         SettingText(id: "reset", pane: .about, section: "Settings", title: "Reset to Defaults",
                     detail: "Every choice here back as it was at first. Projects and sites stay.",
-                    help: "The choices in \(resetPanes) go back to how they were at first. Projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay.",
+                    help: "The choices in \(resetPanes) go back to how they were at first, and so does Update Channel. Projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay.",
                     keywords: ["defaults", "restore", "factory"]),
     ]
 

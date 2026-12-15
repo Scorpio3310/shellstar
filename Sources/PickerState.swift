@@ -356,6 +356,7 @@ final class PickerState {
     private var checkSaves = 0
     /// The switch for the app's own daily check, on its way to the settings folder.
     private var appUpdateSaves = 0
+    private var channelSaves = 0
     /// The version each harness's own program says it is, read when a project that uses it is shown.
     private(set) var installedVersions: [String: String] = [:]
     /// The newest version of each, as the registry last said.
@@ -674,6 +675,10 @@ final class PickerState {
         if appUpdateSaves == 0 {
             let on = store.appUpdates
             if updates.automatic != on { updates.automatic = on }
+        }
+        if channelSaves == 0 {
+            let channel = store.updateChannel
+            if updates.channel != channel { updates.channel = channel }
         }
         updates.reload()
         if restoreSaves == 0 { restoresChats = store.restoresChats }
@@ -1057,6 +1062,8 @@ final class PickerState {
         forgetDefaultHarness()
         setDefaultEngine(.standard)
         setUpdateChecks(true)
+        // The app's own updates go back to Stable. Whether GitHub is asked at all stays as chosen: a reset starts no request.
+        setUpdateChannel(.stable)
         setBenchmarkKeeping(.week)
         setStatusBar(true)
         setStatusItems(StatusItem.Kind.standard)
@@ -1719,6 +1726,21 @@ final class PickerState {
                 updates.automaticChanged()
             } catch {
                 updates.automatic = previous
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+    }
+    /// Update Channel, for the app itself. It counts from the next check, and Check Now asks with it at once.
+    func setUpdateChannel(_ channel: UpdateChannel) {
+        let previous = updates.channel
+        guard channel != previous else { return }
+        updates.channel = channel
+        channelSaves += 1
+        enqueue { [self] in
+            defer { channelSaves -= 1 }
+            do { try await save { try $0.setUpdateChannel(channel) }; settingsNotice = "" }
+            catch {
+                updates.channel = previous
                 settingsNotice = explain(error, "Could not save your preference.")
             }
         }

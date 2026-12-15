@@ -34,8 +34,12 @@ extension Tests {
                                            "py-log-triage", "js-big-file-edit", "sh-pipeline"]
               && suite.tasks.allSatisfy { !$0.protected.isEmpty && $0.verify.command == ["sh", "hidden_tests/test.sh"] && $0.maxTurns > 0 },
               "The core suite reads with its eight tasks, each with protected tests and a hidden test command")
-        check(BenchSuite.available(in: suites).map(\.id) == ["core"] && BenchSuite.available(in: suites.appendingPathComponent("none")).isEmpty,
+        check(BenchSuite.available(in: suites).map(\.id).contains("core") && BenchSuite.available(in: suites.appendingPathComponent("none")).isEmpty,
               "The suites that come with the app are found by folder, and a missing folder has none")
+        check(suite.tiers.isEmpty && !suite.default && suite.tier(.quick) == suite && suite.tier(.full) == suite
+              && suite.tasks.allSatisfy { $0.kind == nil && $0.tier == nil && $0.order == nil && $0.testCommands == nil && $0.canary == nil
+                  && $0.verify.groups == nil && $0.requirements.map(\.program) == $0.requires },
+              "A suite and tasks of version 1 read as they did: no tiers, so every tier is all of it, and none of version 2's fields")
         let quick = suite.quick()
         check(quick.tasks.count == 3 && quick.id == suite.id && quick.tasks.allSatisfy { task in suite.tasks.contains(task) },
               "Quick is three of the suite's tasks, the shortest")
@@ -53,6 +57,77 @@ extension Tests {
         try? Data(#"{"id":"one","title":"One","version":1,"language":"sh","difficulty":"easy","timeout":10,"maxTurns":5,"verify":{"command":["true"],"timeout":5}}"#.utf8)
             .write(to: broken.appendingPathComponent("one/task.json"))
         check((try? BenchSuite.load(broken)) == nil, "A suite with a task whose folders are missing does not load at all")
+        benchSuiteVersion2()
+    }
+
+    /// A suite of version 2: tiers, a default, and tasks with every new field, written here so that the checks do not
+    /// hang on the suites that ship.
+    private static func benchSuiteVersion2() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bench-v2-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func task(_ id: String, tier: String, order: Int?) {
+            let place = folder.appendingPathComponent(id)
+            for part in ["repo", "tests", "solution"] {
+                try? FileManager.default.createDirectory(at: place.appendingPathComponent(part), withIntermediateDirectories: true)
+            }
+            try? Data("Do it.\n".utf8).write(to: place.appendingPathComponent("instruction.md"))
+            let order = order.map { #""order":\#($0),"# } ?? ""
+            try? Data(("""
+                {"id":"\(id)","title":"T","version":2,"language":"typescript","difficulty":"medium","tags":[],"timeout":900,"maxTurns":150,
+                 "requires":["node>=22.18","sh"],"protected":["tests/"],"kind":"bug","tier":"\(tier)",\(order)
+                 "testCommands":["node --test"],"expectedFiles":["src/money.ts","src/invoice.ts"],"minutes":5.5,"canary":"c4n4ry-0f9e",
+                 "verify":{"command":["sh","hidden_tests/test.sh"],"timeout":300,"groups":["target","keep"]}}
+                """).utf8).write(to: place.appendingPathComponent("task.json"))
+        }
+        func suite(_ tasks: [String], tiers: String = #","tiers":["quick","standard","full"],"default":true"#) -> BenchSuite? {
+            let list = tasks.map { "\"\($0)\"" }.joined(separator: ",")
+            try? Data(#"{"id":"work","version":1,"title":"Work","tasks":[\#(list)]\#(tiers)}"#.utf8)
+                .write(to: folder.appendingPathComponent("suite.json"))
+            return try? BenchSuite.load(folder)
+        }
+        task("full-a", tier: "full", order: 9)
+        task("quick-b", tier: "quick", order: 2)
+        task("standard-c", tier: "standard", order: 5)
+        task("quick-a", tier: "quick", order: 1)
+        task("quick-late", tier: "quick", order: nil)
+        let work = suite(["full-a", "quick-b", "standard-c", "quick-a", "quick-late"])
+        let first = work?.tasks.first { $0.id == "quick-a" }
+        check(work?.default == true && work?.tiers == [.quick, .standard, .full] && first?.kind == .bug && first?.tier == .quick
+              && first?.order == 1 && first?.testCommands == ["node --test"] && first?.expectedFiles == ["src/money.ts", "src/invoice.ts"]
+              && first?.minutes == 5.5 && first?.canary == "c4n4ry-0f9e" && first?.verify.groups == ["target", "keep"]
+              && first?.language == "typescript" && first?.timeout == 900
+              && first?.requirements == [BenchRequirement(program: "node", minimum: [22, 18]), BenchRequirement(program: "sh")],
+              "A task of version 2 reads with its kind, tier, order, test commands, expected files, minutes, canary, groups and versions")
+        check(work?.tier(.quick).tasks.map(\.id) == ["quick-a", "quick-b", "quick-late"] && work?.tier(.quick).title == "Quick"
+              && work?.tier(.standard).tasks.map(\.id) == ["quick-a", "quick-b", "standard-c", "quick-late"]
+              && work?.tier(.full).tasks.map(\.id) == ["quick-a", "quick-b", "standard-c", "full-a", "quick-late"]
+              && work?.tier(.full).id == "work" && BenchTask.Tier.quick < .standard && BenchTask.Tier.standard < .full,
+              "Tiers are nested: each holds the tasks of the tiers below it, in their order, and those without one after")
+        let found = BenchToolchains(found: ["node": "/opt/homebrew/bin/node", "sh": "/bin/sh", "go": nil])
+        check(first.map(found.missing) == [] && BenchToolchains(found: ["sh": "/bin/sh"]).reason(for: first!) == "Needs Node.js",
+              "A program with a version is looked for by its name")
+        check(BenchRequirement("go>=1.22") == BenchRequirement(program: "go", minimum: [1, 22]) && BenchRequirement("go>=1.22")?.version == "1.22"
+              && BenchRequirement("python3>=3.9")?.minimum == [3, 9] && BenchRequirement("cargo")?.minimum == nil
+              && BenchRequirement("node>=") == nil && BenchRequirement("node>=22.x") == nil && BenchRequirement(">=1") == nil
+              && BenchRequirement("node>=1>=2") == nil && BenchRequirement("Node") == nil && BenchRequirement("rm -rf") == nil,
+              "A requirement is a program's name and, after >=, the numbers of its oldest version")
+        check(suite(["full-a", "quick-a"], tiers: "")?.tier(.quick).tasks.count == 2 && suite(["full-a", "quick-a"], tiers: "")?.default == false,
+              "A suite without tiers is all one tier, whichever is asked for")
+        check(suite(["full-a"], tiers: #","tiers":["quick","standard"]"#) == nil && suite(["full-a"], tiers: #","tiers":["full","quick"]"#) == nil
+              && suite(["full-a"], tiers: #","tiers":["quick","huge"]"#) == nil,
+              "In a suite with tiers every task is in one of them, and the tiers are known and smallest first")
+        func spoiled(_ id: String, _ text: String, _ replacement: String) {
+            task(id, tier: "quick", order: 1)
+            let file = folder.appendingPathComponent(id + "/task.json")
+            try? Data(((try? String(contentsOf: file, encoding: .utf8)) ?? "").replacingOccurrences(of: text, with: replacement).utf8).write(to: file)
+        }
+        spoiled("bad-kind", #""kind":"bug""#, #""kind":"chore""#)
+        spoiled("bad-requires", "node>=22.18", "node>=22.x")
+        spoiled("bad-files", "src/money.ts", "../money.ts")
+        spoiled("bad-groups", #""groups":["target","keep"]"#, #""groups":["target","target"]"#)
+        check(suite(["quick-a"]) != nil && suite(["quick-a", "bad-kind"]) == nil && suite(["quick-a", "bad-requires"]) == nil
+              && suite(["quick-a", "bad-files"]) == nil && suite(["quick-a", "bad-groups"]) == nil,
+              "A task whose kind is unknown, whose version does not read, whose expected file climbs out or whose groups repeat does not load")
     }
 
     private static func benchToolchains() {
@@ -162,6 +237,15 @@ extension Tests {
               && BenchVerdict.score("ran\nSCORE: 2/3\nSCORE: 7/13\n")! == (7, 13) && BenchVerdict.score("SCORE: 4/3") == nil
               && BenchDiff.parse("3\t1\ta.py\n-\t-\tlogo.png\n") == BenchDiff(files: 2, added: 3, removed: 1),
               "Another client of the engine is noticed, the tests' last score is read, and a diff is counted")
+        let groups = BenchVerdict.groups("ok\nGROUP target: 3/8\nGROUP keep: 9/10\n  GROUP target: 5/8  \nGROUP Bad: 1/1\nGROUP x: 4/3\n"
+                                         + "GROUP y 1/1\nGROUP z: a/b\nSCORE: 14/18\n")
+        check(groups == [.init(name: "target", tests: 5, total: 8), .init(name: "keep", tests: 9, total: 10)]
+              && BenchVerdict.groups("SCORE: 2/3\n").isEmpty && !groups[0].complete
+              && BenchVerdict.complete(tests: 18, total: 18, groups: [.init(name: "target", tests: 8, total: 8), .init(name: "keep", tests: 10, total: 10)], named: ["target", "keep"])
+              && !BenchVerdict.complete(tests: 18, total: 18, groups: [.init(name: "target", tests: 8, total: 8)], named: ["target", "keep"])
+              && !BenchVerdict.complete(tests: 18, total: 18, groups: [.init(name: "keep", tests: 9, total: 10)], named: [])
+              && BenchVerdict.complete(tests: 4, total: 4, groups: [], named: []) && !BenchVerdict.complete(tests: 0, total: 0, groups: [], named: []),
+              "GROUP lines are read in their order, the last word on a group counts, and a line that is not one is passed over")
         check(BenchHarness.named("claude")!.environment(window: 49152)["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "12288"
               && BenchHarness.named("claude")!.environment(window: nil)["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
               && BenchHarness.named("claude")!.arguments(prompt: "P", model: "omlx/m", turns: 80).starts(with: ["-p", "P", "--output-format", "stream-json"])
@@ -407,6 +491,23 @@ extension Tests {
         try FileManager.default.createDirectory(at: probeTask.hidden, withIntermediateDirectories: true)
         let fenced = await BenchVerifier.verify(probeTask, cell: probe, shell: shell)
         check(fenced.passed && !FileManager.default.fileExists(atPath: stray.path), "The hidden tests run in a sandbox that writes only to their copy")
+        // Groups: the run passes only when each is whole, and every group the task names was said.
+        func grouped(_ output: String, groups: [String]? = ["target", "keep"]) async -> BenchVerdict {
+            var task = probeTask
+            task.verify = .init(command: ["/usr/bin/printf", output], timeout: 10, groups: groups)
+            return await BenchVerifier.verify(task, cell: probe, shell: shell)
+        }
+        let whole = await grouped("GROUP target: 8/8\nGROUP keep: 10/10\nSCORE: 18/18\n")
+        let broke = await grouped("GROUP target: 8/8\nGROUP keep: 7/10\nSCORE: 15/18\n")
+        let unsaid = await grouped("GROUP target: 8/8\nSCORE: 8/8\n")
+        let uneven = await grouped("GROUP target: 8/8\nGROUP keep: 9/10\nSCORE: 18/18\n")
+        let plain = await grouped("SCORE: 4/4\n", groups: nil)
+        check(whole.passed && whole.groups == [.init(name: "target", tests: 8, total: 8), .init(name: "keep", tests: 10, total: 10)]
+              && whole.group("keep")?.complete == true && whole.problem == nil
+              && !broke.passed && broke.problem == "15 of 18 tests passed: target 8/8, keep 7/10." && broke.group("keep")?.tests == 7
+              && !unsaid.passed && unsaid.problem == "The tests said no score for keep."
+              && !uneven.passed && plain.passed && plain.groups == nil,
+              "With groups a run passes only when every group is whole and said; without them on its score alone, as before")
     }
 
     /// A run has every permission in its copy, and git counts what it changed afterwards, outside the sandbox. What
@@ -652,9 +753,31 @@ extension Tests {
               && BenchExport.markdown(partial).contains("- State: paused, \(partial.done) of \(partial.planned) runs done, so the figures are partial\n"),
               "Markdown: the context window in the main window's units, and a run that did not finish says so, with how many runs it did")
         let json = BenchExport.text(result, as: .json)
-        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(json.utf8))) == result && json.contains("\"schema\" : 1")
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(json.utf8))) == result && json.contains("\"schema\" : 2")
               && BenchExport.Kind.allCases.map(\.fileExtension) == ["csv", "json", "md"],
               "JSON is the result itself")
+        // A result as schema 1 wrote it reads, with every field of schema 2 nil; and one of schema 2 reads back whole.
+        let old = try? BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-schema-1.json")))
+        check(old?.schema == 1 && old?.runs.count == 2 && old?.setup.models == nil && old?.runs[0].verdict.groups == nil
+              && old?.runs.allSatisfy({ $0.model == nil && $0.testUse == nil && $0.regression == nil && $0.elided == nil && $0.loops == nil
+                  && $0.scope == nil && $0.solvedAt == nil }) == true
+              && old.map { value in value.runs.map(value.model(of:)) } == ["Qwen3-Coder-30B", "Qwen3-Coder-30B"]
+              && old?.runs[1].verdict.problem == "3 of 12 tests passed." && old?.skipped.first?.reason == "Needs Node.js",
+              "A result of schema 1 reads, and its runs' model is the result's")
+        var matrix = result
+        matrix.setup.models = [.init(id: "Qwen3-Coder-30B", window: 131072, sizeBytes: 17_200_000_000), .init(id: "Qwen3-8B", window: 40960)]
+        matrix.runs[0].model = "Qwen3-8B"
+        matrix.runs[0].verdict.groups = [.init(name: "target", tests: 4, total: 4), .init(name: "keep", tests: 0, total: 0)]
+        matrix.runs[0].testUse = BenchTestUse(runs: 3, endedGreen: true)
+        matrix.runs[0].regression = 0
+        matrix.runs[0].elided = 2
+        matrix.runs[0].loops = 1
+        matrix.runs[0].scope = BenchScope(hit: ["a.py"], missed: ["b.py"], outside: ["c.py"], tests: ["tests/test_a.py"])
+        matrix.runs[0].solvedAt = 41.5
+        let written = BenchExport.text(matrix, as: .json)
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(written.utf8))) == matrix && matrix.model(of: matrix.runs[0]) == "Qwen3-8B"
+              && matrix.model(of: matrix.runs[1]) == "Qwen3-Coder-30B" && written.contains("\"testUse\"") && written.contains("\"solvedAt\" : 41.5"),
+              "A result of schema 2 with its models, and a run with every new figure, reads back the same")
 
         let advice = BenchAdvisor.advise(result, installed: ["claude": "2.1.347", "pi": "1.10.0"])
         let texts = advice.map(\.text)

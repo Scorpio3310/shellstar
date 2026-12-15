@@ -35,14 +35,24 @@ struct BenchMac: Equatable, Sendable, Codable {
 
 /// The engine and the model a benchmark ran on.
 struct BenchSetup: Equatable, Sendable, Codable {
+    /// One model of a benchmark that ran on several.
+    struct Model: Equatable, Sendable, Codable {
+        var id: String
+        var window: Int?
+        var sizeBytes: Int?
+    }
+
     var engine: String
     var version: String?
+    /// The model, or the first of `models`.
     var model: String
     var window: Int?
     var sizeBytes: Int?
     var unloadedOthers: Bool
     /// The figures this engine does not give, so that the window says so rather than showing nothing.
     var missing: [String] = []
+    /// Every model it ran on, in order, where it ran on more than one. Nil in a result of schema 1, which ran on `model`.
+    var models: [Model]?
 }
 
 /// One harness as it ran: its version, the words it was given, and its warm-up.
@@ -79,7 +89,9 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
         var keeping = BenchSandbox.Keeping.week
     }
 
-    var schema = 1
+    /// 2 since runs say their model and the hidden tests their groups. A result of schema 1 reads as one of schema 2
+    /// whose new fields are all nil.
+    var schema = 2
     var id: String
     var started: Date
     var finished: Date?
@@ -107,6 +119,8 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
     var counted: [BenchRun] { runs.filter(\.outcome.counts) }
     func runs(of harness: String) -> [BenchRun] { counted.filter { $0.harness == harness } }
     func name(of harness: String) -> String { harnesses.first { $0.id == harness }?.name ?? Harness.named(harness).name }
+    /// The model a run ran on: its own, or in a result of schema 1 the result's.
+    func model(of run: BenchRun) -> String { run.model ?? setup.model }
     /// Every cell, as many as were planned.
     var planned: Int { suite.tasks.count * harnesses.count * settings.repeats }
     var done: Int { Set(runs.filter(\.outcome.counts).map(\.id)).count }

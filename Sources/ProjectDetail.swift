@@ -163,7 +163,7 @@ struct ProjectDetail: View {
         if let project = state.selected {
             Form {
                 Section {
-                    if state.choosesEngines { engineChoice }
+                    engineChoice
                     harnessChoice
                     if !state.harness.unavailable.isEmpty {
                         // The engine cannot set this harness up. Nothing here would change that: another is chosen.
@@ -295,7 +295,7 @@ struct ProjectDetail: View {
     private var engineChoice: some View {
         let own = state.engineChoices[state.path] != nil
         return Picker(selection: Binding(get: { state.projectEngine }, set: state.pickEngine)) {
-            ForEach(EngineKind.allCases, id: \.self) { Text($0.name).tag($0) }
+            ForEach(EngineKind.allCases, id: \.self) { Text(state.engineTitle($0)).tag($0) }
         } label: {
             Label("Engine", systemImage: "square.stack.3d.up")
         }

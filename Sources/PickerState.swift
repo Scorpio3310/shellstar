@@ -329,15 +329,19 @@ final class PickerState {
     var endpointQuestion: EndpointSettings? {
         didSet { if endpointQuestion == nil { pendingKey = "" } }
     }
-    /// Whether a project's details offer a choice of engine: once there is another engine than oMLX to choose, Ollama
-    /// on this Mac or a custom endpoint, or another is in use. With oMLX alone the window looks as it did before there
-    /// were others.
-    var choosesEngines: Bool { defaultEngine != .omlx || !engineChoices.isEmpty || endpoint != nil || ollamaThere }
     /// Whether Ollama was found, by its program or its answer. Once found, it stays for the window's life.
     private(set) var ollamaThere = false
     private var lookingForOllama: Task<Void, Never>?
-    /// Get Started offers the choice too while the engine does not answer, which is when another may be wanted.
-    var offersEngines: Bool { choosesEngines || ![.ready, .loading, .empty, .checking].contains(catalog.state) }
+    /// What the Engine menus call an engine. The Engine row is always there, the first of a project's and of Get
+    /// Started, so an engine that cannot run yet says why in its name: Ollama that was looked for and not found, and a
+    /// custom endpoint without an address. Choosing one is allowed, and the rows below then say what to do.
+    func engineTitle(_ kind: EngineKind) -> String {
+        switch kind {
+        case .ollama where !ollamaThere && lookingForOllama == nil: "Ollama (Not Installed)"
+        case .endpoint where endpoint == nil: "Custom Endpoint (No Address)"
+        default: kind.name
+        }
+    }
     /// What the engine lists, and whether it finds each. Nil until it has been asked, and when it cannot say.
     private(set) var listed: [Harness]?
     private var surveying = false

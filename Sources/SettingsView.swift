@@ -301,7 +301,7 @@ struct SettingsRow: View {
         case Store.engine:
             SettingLine(text: text) {
                 Picker(text.title, selection: Binding(get: { state.defaultEngine }, set: state.setDefaultEngine)) {
-                    ForEach(EngineKind.allCases, id: \.self) { Text($0.name).tag($0) }
+                    ForEach(EngineKind.allCases, id: \.self) { Text(state.engineTitle($0)).tag($0) }
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }

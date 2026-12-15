@@ -140,16 +140,17 @@ extension Tests {
         window.reload()
         window.select(window.projects.first { $0.path == two }!)
         await window.settled()
-        check(!window.choosesEngines && window.defaultEngine == .omlx && window.engine.kind == .omlx,
-              "With no engine chosen but oMLX, and no other there, a project's details have no Engine row")
+        check(window.defaultEngine == .omlx && window.engine.kind == .omlx && window.engineTitle(.omlx) == "oMLX"
+              && window.engineTitle(.ollama) == "Ollama (Not Installed)" && window.engineTitle(.endpoint) == "Custom Endpoint (No Address)",
+              "The Engine row is always there: with oMLX alone, Ollama not found and no endpoint, their names in it say so")
         ollamaThere.set(true)
         window.reload()
         await window.settled()
-        check(window.choosesEngines && window.defaultEngine == .omlx && window.engine.kind == .omlx,
-              "Once Ollama is there to choose, a project's details have the Engine row, still on oMLX")
+        check(window.engineTitle(.ollama) == "Ollama" && window.defaultEngine == .omlx && window.engine.kind == .omlx,
+              "Once Ollama is found, the Engine row names it plainly, and the project stays on oMLX")
         window.setDefaultEngine(.ollama)
         await window.settled()
-        check(store.engine == .ollama && window.choosesEngines && window.engine.kind == .ollama && window.projectEngine == .ollama,
+        check(store.engine == .ollama && window.engine.kind == .ollama && window.projectEngine == .ollama,
               "Settings › Engine sets the engine of new projects, and the shown project that has none of its own follows")
         window.pickEngine(.omlx)
         await window.settled()

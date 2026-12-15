@@ -124,7 +124,7 @@ struct GetStarted: View {
     var body: some View {
         Form {
             Section {
-                if state.offersEngines { engineChoice }
+                engineChoice
                 ForEach(state.requirements) { item in
                     // With a harness to choose from, the row is the choice of the one a project starts with.
                     if item.kind == .harness, item.met || item.remedy == .install && state.harnesses.contains(where: \.usable) {
@@ -142,8 +142,7 @@ struct GetStarted: View {
                 identity
             } footer: {
                 VStack(spacing: 8) {
-                    Text(state.choosesEngines ? "Each project keeps its own engine, harness and model. You can change them at any time."
-                         : "Each project keeps its own harness and model. You can change both at any time.")
+                    Text("Each project keeps its own engine, harness and model. You can change them at any time.")
                         .frame(maxWidth: .infinity, alignment: .center)
                     if compares {
                         HStack(spacing: 4) {
@@ -282,7 +281,7 @@ struct GetStarted: View {
     /// The engine new projects run on. The checks below are that engine's.
     private var engineChoice: some View {
         Picker(selection: Binding(get: { state.defaultEngine }, set: state.setDefaultEngine)) {
-            ForEach(EngineKind.allCases, id: \.self) { Text($0.name).tag($0) }
+            ForEach(EngineKind.allCases, id: \.self) { Text(state.engineTitle($0)).tag($0) }
         } label: {
             Label("Engine", systemImage: "square.stack.3d.up")
         }

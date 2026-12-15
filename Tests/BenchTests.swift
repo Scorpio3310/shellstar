@@ -1018,7 +1018,9 @@ extension Tests {
         let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: services)
         picker.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         await picker.survey()
-        let suites = BenchSuite.available(in: folder)
+        let shipped = BenchSuite.available(in: folder)
+        // These checks are about the suite of before, as a Mac without the Work suite has it; the tiers have their own checks.
+        let suites = shipped.filter { $0.id == "core" }
         let archive = BenchArchive(folder: root.appendingPathComponent("window-results"))
         // The window measures and deletes its own runner's run folders: these checks', never the Mac's.
         let runs = root.appendingPathComponent("window-runs")
@@ -1042,6 +1044,10 @@ extension Tests {
         check(model.summary.hasPrefix("Loads \(large). Unloads \(medium). Runs Claude Code and Pi on 6 tasks: 12 runs, one at a time")
               && model.summary.contains("no network beyond oMLX") && model.cautions.filter { $0.hasSuffix(" is left out: Needs Node.js.") }.count == 2,
               "The start sheet says what will be loaded and unloaded, what runs, and what is left out")
+        let withWork = BenchWindowModel(coordinator: coordinator, archive: archive, suites: shipped, state: picker)
+        check(withWork.suiteChoice == .quick && withWork.suite?.id == "work" && withWork.suite?.tasks.count == 4
+              && withWork.suite(.standard)?.tasks.count == 8 && withWork.suite(.core)?.title == "Classic",
+              "With the shipped suites the window starts on the Work suite's Quick tier, four tasks; Standard has eight, and Classic is the suite of before")
         model.suiteChoice = .quick
         model.repeats = 3
         check(model.plan?.suite.tasks.count == 3 && model.plan?.repeats == 3 && model.title(.quick) == "Quick (3 tasks)",

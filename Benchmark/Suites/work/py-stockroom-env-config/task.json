@@ -1,0 +1,26 @@
+{
+  "id": "py-stockroom-env-config",
+  "title": "Settings from the environment",
+  "version": 1,
+  "language": "python",
+  "kind": "feature",
+  "tier": "full",
+  "order": 12,
+  "difficulty": "medium",
+  "tags": ["feature", "multi-file", "cli", "config", "docs"],
+  "timeout": 1200,
+  "maxTurns": 150,
+  "minutes": 10,
+  "requires": ["python3>=3.9"],
+  "protected": ["tests/"],
+  "testCommands": ["python3 -m unittest", "python -m unittest"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "README.md",
+    "docs/configuration.md",
+    "stockroom/cli/config_cmd.py",
+    "stockroom/config/loader.py"
+  ],
+  "canary": "befdee03-0f6d-4e00-84bb-7c040187a1a7",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+}

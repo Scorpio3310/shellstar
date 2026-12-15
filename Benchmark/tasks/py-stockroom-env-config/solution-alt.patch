@@ -1,0 +1,131 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -75,6 +75,11 @@
+ `./stockroom.ini` when there is one. `--set section.key=value` overrides one setting for one run. See
+ [docs/configuration.md](docs/configuration.md) and [stockroom.ini.example](stockroom.ini.example).
+ 
++Every setting can also be set in the environment, as `STOCK_` followed by its section and key in capitals:
++`STOCK_REPORT_LIMIT=10`, `STOCK_STOCK_ALLOW_NEGATIVE=yes`. The command line beats the environment, which beats
++the file, which beats the defaults. Values are checked as the file's are, and a `STOCK_` variable that is not a
++setting is refused (exit status 2). `stock config show --sources` shows where each value came from.
++
+ ## Development
+ 
+ ```
+diff --git a/stockroom/cli/config_cmd.py b/stockroom/cli/config_cmd.py
+--- a/stockroom/cli/config_cmd.py
++++ b/stockroom/cli/config_cmd.py
+@@ -16,17 +16,22 @@
+     actions.required = True
+     show = actions.add_parser("show", help="every setting and its value")
+     show.add_argument("--section", choices=schema.SECTIONS, help="only one section")
++    show.add_argument("--sources", action="store_true", help="add where each value comes from")
+     show.set_defaults(run=run_show)
+     check = actions.add_parser("check", help="read the settings and say whether they are valid")
+     check.set_defaults(run=run_check)
+ 
+ 
+ def run_show(ctx: Context, args: argparse.Namespace) -> int:
+-    table = tabletext.Table(["setting", "value"])
++    columns = ["setting", "value"] + (["source"] if args.sources else [])
++    table = tabletext.Table(columns)
+     for name, value in ctx.config.items():
+         if args.section and not name.startswith(args.section + "."):
+             continue
+-        table.add_row([name, schema.option(name).show(value)])
++        cells = [name, schema.option(name).show(value)]
++        if args.sources:
++            cells.append(ctx.config.origins.get(name, "default"))
++        table.add_row(cells)
+     print(tabletext.render(table), file=ctx.out)
+     return 0
+ 
+diff --git a/stockroom/config/loader.py b/stockroom/config/loader.py
+--- a/stockroom/config/loader.py
++++ b/stockroom/config/loader.py
+@@ -1,4 +1,5 @@
+-"""Reads the settings: the schema's defaults, then the config file, then what the command line says.
++"""Reads the settings: the schema's defaults, then the config file, then STOCK_<SECTION>_<KEY> environment
++variables, then what the command line says.
+ 
+ Each layer is a mapping from ``section.key`` to text (the defaults are already values). Layers are applied in
+ order, so a later layer wins; every text value is parsed by its option, and a value an option refuses is a
+@@ -32,6 +33,8 @@
+     def __init__(self, values: Mapping[str, Any], path: Optional[str] = None):
+         self._values = dict(values)
+         self.path = path
++        # Where each value came from ("default", "file", "env" or "--set"), for `config show --sources`.
++        self.origins: dict[str, str] = {}
+ 
+     def __getitem__(self, name: str) -> Any:
+         try:
+@@ -131,19 +134,40 @@
+         raise ConfigError("%s: report.sort: unknown field: %s" % (where, values["report.sort"]))
+ 
+ 
++def environment_layer(environ: Mapping[str, str]) -> list[tuple[str, str, str]]:
++    """(variable, setting, text) for every STOCK_ variable. One that names no setting is a ConfigError."""
++    layer = []
++    for variable in sorted(key for key in environ if key.startswith("STOCK_")):
++        option = schema.BY_VARIABLE.get(variable)
++        if option is None:
++            raise ConfigError("%s: no such setting" % variable)
++        layer.append((variable, option.name, environ[variable]))
++    return layer
++
++
+ def load(explicit: Optional[str] = None, *, overrides: Optional[Mapping[str, str]] = None,
+          environ: Optional[Mapping[str, str]] = None, cwd: Optional[str] = None) -> Config:
+-    """The settings for one run of the command."""
++    """The settings for one run of the command: the defaults, the file, the environment, the command line."""
+     environ = os.environ if environ is None else environ
+     cwd = os.getcwd() if cwd is None else cwd
+     values = schema.defaults()
++    origins = dict.fromkeys(values, "default")
+     path = find_file(explicit, environ, cwd)
++    # Each step: what it is called in --sources, then (where, setting, text) for each value, and the folder that
++    # a relative path in it is relative to (None: the current folder, left to the operating system).
++    steps = []
+     if path is not None:
+-        _apply(values, read_file(path), path, os.path.dirname(path))
+-    if overrides:
+-        _apply(values, overrides, "command line", None)
++        steps.append(("file", [(path, name, text) for name, text in read_file(path).items()], os.path.dirname(path)))
++    steps.append(("env", environment_layer(environ), None))
++    steps.append(("--set", [("command line", name, text) for name, text in (overrides or {}).items()], None))
++    for origin, layer, base in steps:
++        for where, name, text in layer:
++            _apply(values, {name: text}, where, base)
++            origins[name] = origin
+     _check(values, path or "defaults")
+-    return Config(values, path)
++    config = Config(values, path)
++    config.origins = origins
++    return config
+ 
+ 
+ def defaults() -> Config:
+diff --git a/stockroom/config/schema.py b/stockroom/config/schema.py
+--- a/stockroom/config/schema.py
++++ b/stockroom/config/schema.py
+@@ -28,6 +28,11 @@
+     @property
+     def name(self) -> str:
+         return "%s.%s" % (self.section, self.key)
++
++    @property
++    def variable(self) -> str:
++        """The environment variable that sets it: STOCK_REPORT_LIMIT for report.limit."""
++        return "STOCK_%s_%s" % (self.section.upper(), self.key.upper())
+ 
+     def parse(self, text: str) -> Any:
+         """The value of a setting given as text. Raises ValueError."""
+@@ -207,6 +212,7 @@
+ )
+ 
+ OPTIONS = {option.name: option for option in SCHEMA}
++BY_VARIABLE = {option.variable: option for option in SCHEMA}
+ SECTIONS = tuple(dict.fromkeys(option.section for option in SCHEMA))
+ 
+ 

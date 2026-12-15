@@ -215,7 +215,7 @@ Claude Code is what a folder starts until you choose otherwise. **Harness**, abo
 
 ### Engines
 
-oMLX runs the models unless you choose otherwise. **Settings › Engine › Default Engine** chooses the engine of new projects, and **Engine**, above the harness in a project's details, the engine of that project alone. That row is there once an engine other than oMLX is in use. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The Terminal menu runs each folder on the same engine.
+oMLX runs the models unless you choose otherwise. **Settings › Engine › Default Engine** chooses the engine of new projects, and **Engine**, above the harness in a project's details, the engine of that project alone. That row is there once there is another engine to choose: Ollama installed or answering on this Mac, or a custom endpoint set. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The Terminal menu runs each folder on the same engine.
 
 - **oMLX** works as it always has: `omlx-cli` sets up the harness and starts it.
 - **Ollama**, at `127.0.0.1:11434`, or where `OLLAMA_HOST` says when that is this Mac. The window lists its chat models with the context window each gets, loads and unloads them, and shows the memory a loaded one takes. Ollama's own context window is 4K to 32K by the Mac's memory, and it cuts a longer prompt without a word, so **Start Ollama** runs `ollama serve` with `OLLAMA_CONTEXT_LENGTH` at 64K unless you set it. An Ollama you started yourself keeps its own window: the window says when that is too small for the harness, and a model below the harness's minimum cannot be chosen.

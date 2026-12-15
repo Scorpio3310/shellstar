@@ -112,7 +112,7 @@ enum SettingsCatalog {
 
     /// A line at the foot of a pane, for what is chosen elsewhere.
     static let hints: [SettingsPane: String] = [
-        .engine: "For one project: the Engine row in its details.",
+        .engine: "For one project: the Engine row in its details. It shows once Ollama is installed or a custom endpoint is set.",
         .chats: "To keep the Mac awake for one chat: File › Keep Mac Awake.",
         .harnesses: "For one project: its Harness row, and Project › Launch Options…",
     ]

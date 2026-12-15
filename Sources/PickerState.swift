@@ -101,6 +101,11 @@ struct Services: Sendable {
     var pressure: @Sendable () -> MemoryPressure = { LoadReader.pressure() }
     /// Whether the watch listens for macOS's word about memory. The checks hand in their own words instead.
     var listens = true
+    /// Whether Ollama is there to choose: its program on this Mac, or a server answering where it listens.
+    var ollama: @Sendable (any Engine) async -> Bool = { engine in
+        if engine.present() { return true }
+        return [.ready, .empty, .loading].contains(await engine.health())
+    }
 }
 
 /// A change to a model that this window asked for and has not seen the end of.
@@ -313,9 +318,13 @@ final class PickerState {
     var endpointQuestion: EndpointSettings? {
         didSet { if endpointQuestion == nil { pendingKey = "" } }
     }
-    /// Whether a project's details offer a choice of engine: once another engine than oMLX is in use. Someone who
-    /// has chosen no other engine sees the window as it was before there were others.
-    var choosesEngines: Bool { defaultEngine != .omlx || !engineChoices.isEmpty || endpoint != nil }
+    /// Whether a project's details offer a choice of engine: once there is another engine than oMLX to choose, Ollama
+    /// on this Mac or a custom endpoint, or another is in use. With oMLX alone the window looks as it did before there
+    /// were others.
+    var choosesEngines: Bool { defaultEngine != .omlx || !engineChoices.isEmpty || endpoint != nil || ollamaThere }
+    /// Whether Ollama was found, by its program or its answer. Once found, it stays for the window's life.
+    private(set) var ollamaThere = false
+    private var lookingForOllama: Task<Void, Never>?
     /// Get Started offers the choice too while the engine does not answer, which is when another may be wanted.
     var offersEngines: Bool { choosesEngines || ![.ready, .loading, .empty, .checking].contains(catalog.state) }
     /// What the engine lists, and whether it finds each. Nil until it has been asked, and when it cannot say.
@@ -1170,6 +1179,15 @@ final class PickerState {
         let endpoint = EndpointSettings.read(store)
         if endpoint != self.endpoint { self.endpoint = endpoint }
         endpointKeyed = endpoint.map { EndpointKeys.current.key(for: $0.account) != nil } ?? false
+        if !ollamaThere && lookingForOllama == nil {
+            let ollama = engines(.ollama, store), find = services.ollama
+            lookingForOllama = Task { [weak self] in
+                let there = await find(ollama)
+                guard let self else { return }
+                if there { ollamaThere = true }
+                lookingForOllama = nil
+            }
+        }
     }
 
     /// The engine the shown project runs on, chosen for it or that of new projects.
@@ -1908,7 +1926,7 @@ final class PickerState {
             await last.value
             if last == work { break }
         }
-        for task in Array(changes.values) + [inspecting, measuring].compactMap({ $0 }) { await task.value }
+        for task in Array(changes.values) + [inspecting, measuring, lookingForOllama].compactMap({ $0 }) { await task.value }
     }
 
     // MARK: Model memory

@@ -214,7 +214,9 @@ struct Tests {
         // No transcript and no settings file of Claude Code's is read unless a check hands in its own.
         turnEnd: { _, _, _ in .replied }, claudeSettings: { _ in [] },
         // The watch over running chats finds oMLX answering and the Mac's memory fine, and does not listen to macOS.
-        health: { _ in .ready }, pressure: { .normal }, listens: false)
+        health: { _ in .ready }, pressure: { .normal }, listens: false,
+        // Ollama is not there, so a project's details look as they do with oMLX alone, unless a check says otherwise.
+        ollama: { _ in false })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])

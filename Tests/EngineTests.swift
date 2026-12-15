@@ -133,12 +133,20 @@ extension Tests {
                     return Catalog(state: .ready, models: [local], tool: tool, engine: kind.name)
                 }, log: log)
         }
-        let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: inert, engines: engines)
+        let ollamaThere = Shared(false)
+        var lookout = inert
+        lookout.ollama = { engine in engine.kind == .ollama && ollamaThere.get() }
+        let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: lookout, engines: engines)
         window.reload()
         window.select(window.projects.first { $0.path == two }!)
         await window.settled()
         check(!window.choosesEngines && window.defaultEngine == .omlx && window.engine.kind == .omlx,
-              "With no engine chosen but oMLX, a project's details have no Engine row")
+              "With no engine chosen but oMLX, and no other there, a project's details have no Engine row")
+        ollamaThere.set(true)
+        window.reload()
+        await window.settled()
+        check(window.choosesEngines && window.defaultEngine == .omlx && window.engine.kind == .omlx,
+              "Once Ollama is there to choose, a project's details have the Engine row, still on oMLX")
         window.setDefaultEngine(.ollama)
         await window.settled()
         check(store.engine == .ollama && window.choosesEngines && window.engine.kind == .ollama && window.projectEngine == .ollama,

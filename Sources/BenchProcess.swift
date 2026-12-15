@@ -5,6 +5,11 @@ import Synchronization
 /// Starting and ending the benchmark's programs: a harness, a verifier, git, the sandbox's self-test. Each runs in
 /// a session of its own, so that it has no terminal to ask anything on and everything it starts can be found and
 /// ended with it. Only the descriptors named here are passed on: nothing the app has open reaches a harness.
+///
+/// Each also starts with a mark of its own, which whatever it starts inherits (see `ProcessMark`): an entry of its
+/// environment, `SHELLSTAR_BENCH_RUN`, and descriptor `markDescriptor`, open on a file that the app made for that
+/// program and removed at once. A process that forked twice and began a session of its own, as a daemon does, has
+/// left the program's tree, group and session, and is found by the mark alone.
 enum BenchProcess {
     /// How a program ended.
     struct Ending: Equatable, Sendable {
@@ -21,7 +26,12 @@ enum BenchProcess {
     struct Started: Sendable {
         let pid: pid_t
         let entry: ProcessEntry?
+        var mark: ProcessMark? = nil
     }
+    /// The variable of the mark. Its value is new for each program, so that no mark is another run's.
+    static let markVariable = "SHELLSTAR_BENCH_RUN"
+    /// The descriptor of the mark's file in the program. High, so that a script's own `exec 9>…` leaves it be.
+    static let markDescriptor: Int32 = 99
 
     enum Fault: LocalizedError {
         case spawn(String, Int32)
@@ -54,28 +64,92 @@ enum BenchProcess {
         posix_spawn_file_actions_adddup2(&actions, output, 1)
         posix_spawn_file_actions_adddup2(&actions, errors, 2)
         posix_spawn_file_actions_addchdir(&actions, directory)
+        // The mark's file: the app's own descriptor closes on exec, so that nothing else it starts inherits it, and
+        // the program gets its copy as `markDescriptor`.
+        var template = Array((fm.temporaryDirectory.path + "/Shellstar-Bench-XXXXXX").utf8CString)
+        let file = mkostemp(&template, O_CLOEXEC)
+        guard file >= 0 else { throw Fault.spawn(program, errno) }
+        unlink(template)
+        var info = stat()
+        guard fstat(file, &info) == 0 else { close(file); throw Fault.spawn(program, errno) }
+        posix_spawn_file_actions_adddup2(&actions, file, markDescriptor)
+        var environment = environment
+        environment[markVariable] = UUID().uuidString
+        let mark = ProcessMark(entry: markVariable + "=" + (environment[markVariable] ?? ""),
+                               file: .init(device: UInt32(bitPattern: info.st_dev), inode: info.st_ino))
         let arguments = command.map { strdup($0) } + [nil]
         let values = ChatEnvironment.list(environment).map { strdup($0) } + [nil]
         defer { (arguments + values).forEach { free($0) } }
         var pid: pid_t = 0
         let code = posix_spawn(&pid, program, &actions, &attributes, arguments, values)
-        guard code == 0 else { throw Fault.spawn(program, code) }
+        guard code == 0 else { close(file); throw Fault.spawn(program, code) }
         running.withLock { _ = $0.insert(pid) }
-        return Started(pid: pid, entry: ProcessTree.entry(pid))
+        // Kept open until what carries the mark has ended: while it is, no other file has its inode.
+        self.marks.withLock { $0[mark] = file }
+        return Started(pid: pid, entry: ProcessTree.entry(pid), mark: mark)
     }
 
     /// The sessions the benchmark has started and not yet seen end.
     private static let running = Mutex<Set<pid_t>>([])
-    /// Ends every one at once, for an app that quits: a harness must not work on with nobody to watch it.
+    /// The marks of the programs whose processes may still run, from the start until what they left has been ended,
+    /// with the app's own descriptor of each mark's file.
+    private static let marks = Mutex<[ProcessMark: Int32]>([:])
+    /// Ends every one at once, for an app that quits: a harness must not work on with nobody to watch it. What
+    /// carries their marks is asked to end, and ended a moment later.
     static func endAll() {
         for pid in running.withLock({ $0 }) {
             kill(-pid, SIGKILL)
             kill(pid, SIGKILL)
         }
+        let marks = Set(self.marks.withLock { $0.keys })
+        var known = ProcessTree.carrying(marks, in: ProcessTree.table())
+        guard !known.isEmpty else { return }
+        signal(known, SIGTERM)
+        for _ in 0 ..< 10 {
+            usleep(30_000)
+            known = known.filter(ProcessTree.alive)
+            if known.isEmpty { return }
+        }
+        for _ in 0 ..< 3 {
+            known = ProcessTree.carrying(marks, in: ProcessTree.table())
+            if known.isEmpty { return }
+            signal(known, SIGKILL)
+            usleep(20_000)
+        }
+    }
+
+    /// Ends what carries a program's mark: asks it to end, and after `grace` ends it. A process that forks in the
+    /// meantime passes the mark on, so the look is taken again until none is left.
+    @concurrent static func end(marked mark: ProcessMark?, grace: Duration = .seconds(1)) async {
+        guard let mark else { return }
+        let marks: Set = [mark]
+        var known = ProcessTree.carrying(marks, in: ProcessTree.table())
+        guard !known.isEmpty else { return }
+        signal(known, SIGCONT)
+        signal(known, SIGTERM)
+        let clock = ContinuousClock(), began = clock.now
+        while clock.now - began < grace {
+            try? await Task.sleep(for: .milliseconds(40))
+            let fresh = ProcessTree.carrying(marks, in: ProcessTree.table()).filter { !known.contains($0) }
+            signal(fresh, SIGTERM)
+            known = (known + fresh).filter(ProcessTree.alive)
+            if known.isEmpty { return }
+        }
+        for _ in 0 ..< 5 {
+            known = ProcessTree.carrying(marks, in: ProcessTree.table())
+            if known.isEmpty { return }
+            signal(known, SIGKILL)
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+    /// The start time was read a moment ago, so the number still stands for the same process.
+    private static func signal(_ entries: [ProcessEntry], _ value: Int32) {
+        for entry in entries where ProcessTree.alive(entry) { kill(entry.pid, value) }
     }
 
     /// Waits for a program to end, at most `limit`, and ends it and everything it started when the time is up or
-    /// `stop` says so. Whatever it left behind is ended too: a dev server an agent started must not outlive its run.
+    /// `stop` says so. Whatever it left behind is ended too: a dev server an agent started must not outlive its run,
+    /// nor one that went off on its own, which carries the program's mark.
     @concurrent static func wait(_ started: Started, limit: Duration, stop: @escaping @Sendable () -> Bool = { false },
                                  tick: @escaping @Sendable () async -> Void = {}) async -> Ending {
         let clock = ContinuousClock(), began = clock.now
@@ -105,11 +179,15 @@ enum BenchProcess {
             }
             try? await Task.sleep(for: .milliseconds(50))
         }
+        // Collected, so its number may go to another process: a quit no longer ends its group.
         running.withLock { _ = $0.remove(started.pid) }
         if let entry = started.entry {
             let left = ProcessTree.left(by: entry, in: ProcessTree.table())
             if !left.isEmpty { await ProcessTree.end(.init(leftovers: left), grace: .seconds(1)) }
         }
+        await end(marked: started.mark)
+        // Only now: an app that quits meanwhile still ends what carries the mark.
+        if let mark = started.mark, let file = marks.withLock({ $0.removeValue(forKey: mark) }) { close(file) }
         return ending ?? Ending(status: -1)
     }
 

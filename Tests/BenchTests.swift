@@ -17,6 +17,7 @@ extension Tests {
         try benchParsers()
         benchOutcomes()
         try await benchSandbox(root)
+        try await benchProcesses(root)
         try await benchVerifier(root, suite: suite)
         try await benchRunner(root, suite: suite)
         benchStatistics()
@@ -251,6 +252,120 @@ extension Tests {
               "Run folders older than a week are removed, and Delete removes all but the run under way")
     }
 
+    // MARK: Ending a run's processes
+
+    /// A run's program and what it left behind are ended, also a process that forked twice and began a session of its
+    /// own, which only its mark in the environment ties to the run. Nothing else is: not another run's, not one
+    /// without the mark, not one that has the mark among its words or a longer one in its environment.
+    private static func benchProcesses(_ root: URL) async throws {
+        var bytes: [UInt8] = [2, 0, 0, 0] + Array("/bin/x".utf8) + [0, 0, 0] + Array("a".utf8) + [0] + Array("b c".utf8) + [0]
+        bytes += Array("K=1".utf8) + [0] + Array("L=2".utf8) + [0, 0] + Array("stray".utf8) + [0]
+        let parsed = ProcessTree.arguments(bytes)
+        let cut = ProcessTree.arguments(Array(bytes.prefix(bytes.count - 10)))
+        check(parsed.arguments == ["a", "b c"] && parsed.environment == ["K=1", "L=2"] && cut.environment == ["K=1"]
+              && ProcessTree.arguments([1, 0]).environment.isEmpty && ProcessTree.arguments([3, 0, 0, 0, 0x2F, 0]).environment.isEmpty,
+              "A process's words and environment are read as the kernel keeps them, and a cut or short record gives what it holds")
+
+        let folder = root.appendingPathComponent("processes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let null = open("/dev/null", O_WRONLY | O_CLOEXEC)
+        defer { close(null) }
+        let perl = #"/usr/bin/perl -MPOSIX -e 'exit 0 if fork; POSIX::setsid(); exit 0 if fork; open(my $f, ">", $ARGV[0]) or die; print $f $$; close $f; exec "/bin/sleep", $ARGV[1]' "$1" "$2""#
+        // Python's subprocess closes the descriptors it was given in what it starts, which keeps the environment.
+        let python = #"/usr/bin/python3 -c 'import subprocess, sys; p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(304)"], start_new_session=True); open(sys.argv[1], "w").write(str(p.pid))' "$3""#
+        /// A program that leaves sleepers behind as a daemon does, in sessions of their own under launchd, writes their
+        /// numbers to the files, and then sleeps itself. macOS shows no environment of perl's `/bin/sleep`, and the
+        /// descriptor is not passed to Python's.
+        func daemonizing(_ file: URL, _ seconds: Int, _ other: URL) -> [String] {
+            ["/bin/sh", "-c", perl + "; " + python + "; exec /bin/sleep 600", "sh", file.path, String(seconds), other.path]
+        }
+        /// Python through Xcode's `/usr/bin/python3` can take seconds to start on a busy Mac.
+        func pid(in file: URL) async -> pid_t? {
+            for _ in 0 ..< 1500 {
+                if let text = try? String(contentsOf: file, encoding: .utf8), let pid = pid_t(text) { return pid }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return nil
+        }
+        func running(_ pid: pid_t?) -> Bool { pid.flatMap(ProcessTree.entry).map { !$0.zombie } ?? false }
+        /// Waits until what started the sleepers has ended and launchd holds them, as it does once they are left behind.
+        func orphaned(_ pids: pid_t?...) async {
+            for _ in 0 ..< 1500 where !pids.allSatisfy({ $0.flatMap(ProcessTree.entry)?.parent == 1 }) {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        /// A sleeper outside the benchmark, with the environment and the words given. Python's environment is one
+        /// macOS shows.
+        func sleeper(_ environment: [String: String], words: [String] = []) throws -> Process {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = ["-c", "import time; time.sleep(300)"] + words
+            process.environment = environment
+            try process.run()
+            return process
+        }
+
+        let first = folder.appendingPathComponent("first.pid"), firstOther = folder.appendingPathComponent("first-python.pid")
+        let started = try BenchProcess.spawn(daemonizing(first, 301, firstOther), environment: ["PATH": "/usr/bin:/bin"], directory: folder.path,
+                                             output: null, errors: null)
+        let left = await pid(in: first), detached = await pid(in: firstOther)
+        await orphaned(left, detached)
+        let mark = started.mark
+        let entry = mark?.entry ?? ""
+        let table = ProcessTree.table()
+        let found = Set(mark.map { ProcessTree.carrying([$0], in: table).map(\.pid) } ?? [])
+        var missing: [String] = []
+        if !(entry.hasPrefix(BenchProcess.markVariable + "=") && entry.count > BenchProcess.markVariable.count + 30) { missing.append("the entry") }
+        if left == nil || detached == nil { missing.append("a sleeper's number") }
+        if ProcessTree.members(of: started.pid, in: table).contains(where: { $0.pid == left || $0.pid == detached }) { missing.append("their own session") }
+        if mark.map({ ProcessTree.identities(of: left ?? 0).contains($0.file) && !ProcessTree.identities(of: detached ?? 0).contains($0.file) }) != true {
+            missing.append("the file")
+        }
+        if !ProcessTree.environment(of: detached ?? 0).contains(entry) { missing.append("the environment") }
+        if !found.isSuperset(of: [started.pid, left ?? 0, detached ?? 0]) { missing.append("the search") }
+        check(missing.isEmpty,
+              "A run's program carries a mark of its own, and so do the sleepers it left in sessions of their own, which its tree does not have: "
+              + "one by the mark's file, the other by its environment" + (missing.isEmpty ? "" : " (not so: " + missing.joined(separator: ", ") + ")"))
+        let other = try sleeper(["PATH": "/usr/bin:/bin", BenchProcess.markVariable: UUID().uuidString])
+        let plain = try sleeper(["PATH": "/usr/bin:/bin"])
+        let longer = try sleeper(["PATH": "/usr/bin:/bin", BenchProcess.markVariable: String(entry.dropFirst(BenchProcess.markVariable.count + 1)) + "0"])
+        let worded = try sleeper(["PATH": "/usr/bin:/bin"], words: [entry])
+        let bystanders = [other, plain, longer, worded]
+        defer { for process in bystanders where process.isRunning { process.terminate() } }
+        try await Task.sleep(for: .milliseconds(300))
+        check(mark.map { ProcessTree.carrying([$0], in: ProcessTree.table()).allSatisfy { found.contains($0.pid) } } == true,
+              "Processes with another mark, a longer one, none, or the mark among their words do not carry it, nor what the app starts besides")
+        let timed = await BenchProcess.wait(started, limit: .seconds(1))
+        try await Task.sleep(for: .milliseconds(100))
+        let alive = bystanders.allSatisfy(\.isRunning)
+        check(timed.timedOut && !running(started.pid) && !running(left) && !running(detached) && alive,
+              "Past its time a run is ended with the sleepers it left in sessions of their own, and nothing that does not carry its mark"
+              + (running(left) || running(detached) ? ": a sleeper still runs" : "") + (alive ? "" : ": a bystander was ended"))
+
+        // One that ends by itself, its sleeper left behind.
+        let second = folder.appendingPathComponent("second.pid")
+        let quick = try BenchProcess.spawn(["/bin/sh", "-c", perl + "; sleep 0.3", "sh", second.path, "302"],
+                                           environment: ["PATH": "/usr/bin:/bin"], directory: folder.path, output: null, errors: null)
+        let behind = await pid(in: second)
+        let finished = await BenchProcess.wait(quick, limit: .seconds(30))
+        try await Task.sleep(for: .milliseconds(100))
+        check(finished.status == 0 && !finished.timedOut && behind != nil && !running(behind) && bystanders.allSatisfy(\.isRunning),
+              "A program that ends by itself is not let leave a sleeper behind in a session of its own")
+
+        // A quit ends them at once.
+        let third = folder.appendingPathComponent("third.pid"), thirdOther = folder.appendingPathComponent("third-python.pid")
+        let quitting = try BenchProcess.spawn(daemonizing(third, 303, thirdOther), environment: ["PATH": "/usr/bin:/bin"], directory: folder.path,
+                                              output: null, errors: null)
+        let orphan = await pid(in: third), loose = await pid(in: thirdOther)
+        await orphaned(orphan, loose)
+        BenchProcess.endAll()
+        try await Task.sleep(for: .milliseconds(100))
+        let gone = !running(quitting.pid) && !running(orphan) && !running(loose)
+        _ = await BenchProcess.wait(quitting, limit: .seconds(5))
+        check(orphan != nil && loose != nil && gone && bystanders.allSatisfy(\.isRunning),
+              "When the app quits, every run's program and what carries its mark end with it, and nothing else")
+    }
+
     // MARK: The hidden tests
 
     private static func benchVerifier(_ root: URL, suite: BenchSuite) async throws {
@@ -374,6 +489,7 @@ extension Tests {
             hang)
                 echo '{"type":"agent_start"}'
                 /bin/sleep \(marker) &
+                /usr/bin/perl -MPOSIX -e 'exit 0 if fork; POSIX::setsid(); exit 0 if fork; exec "/bin/sleep", $ARGV[0]' \(marker)1
                 /bin/sleep 600 ;;
             down)
                 echo "oMLX server is not running at http://127.0.0.1:1"
@@ -422,7 +538,7 @@ extension Tests {
         let left = await BenchProcess.output(["/usr/bin/pgrep", "-f", "sleep \(marker)"], environment: env) ?? ""
         check(timed.outcome == .timeout && timed.limit == "time" && timed.wall >= 2 && timed.wall < 10 && timed.verdict.tests == 7
               && ticks.withLock { $0 } > 0 && left.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              "A run that takes too long is ended with everything it started, and its work is still scored")
+              "A run that takes too long is ended with everything it started, also a sleeper in a session of its own, and its work is still scored")
 
         runner.environment["STUB_MODE"] = "down"
         hanging.repeat = 3

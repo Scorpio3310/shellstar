@@ -75,40 +75,51 @@ struct ModelStatus: View {
     let model: Model
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 5) {
             if state.loading(model) {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.mini)
                 // The estimate counts down, so the line is drawn again every second.
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(state.progress(model, at: context.date)).monospacedDigit()
                 }
             } else if state.unloading(model) {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.mini)
                 Text("Unloading…")
             } else {
-                let facts = state.facts(model)
-                HStack(spacing: 5) {
-                    Image(systemName: "circle.fill").font(.caption2).accessibilityHidden(true)
-                        .foregroundStyle(model.blocked || facts.first == "Too large" ? .orange
-                                         : model.loaded ? .green : Color.secondary)
-                    ViewThatFits(in: .horizontal) {
-                        ForEach((1 ... facts.count).reversed(), id: \.self) { count in
-                            Text(facts.prefix(count).joined(separator: " · ")).lineLimit(1)
-                        }
+                let facts = Self.facts(state, model)
+                Image(systemName: "circle.fill").font(.system(size: 7)).accessibilityHidden(true)
+                    .foregroundStyle(model.blocked || facts.first == "Too large" ? .orange
+                                     : model.loaded ? .green : Color.secondary)
+                // A narrow window leaves out the last facts first: the speed, then the memory.
+                ViewThatFits(in: .horizontal) {
+                    ForEach((1 ... facts.count).reversed(), id: \.self) { count in
+                        Text(facts.prefix(count).joined(separator: " · ")).lineLimit(1)
                     }
-                    .monospacedDigit()
                 }
-                .help(state.explanation(model))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(facts.joined(separator: ", "))
-                // The button is a little taller than the row's text. The row keeps the height of its neighbours.
-                if state.loadable {
-                    Button(model.loaded ? "Unload" : "Load") { state.toggleLoaded(model.id) }
-                        .controlSize(.small).padding(.vertical, -2).disabled(!state.canChange(model))
-                        .help(state.hint(model, load: "Load the model now, so that the first reply starts sooner (L)"))
-                }
+                .monospacedDigit()
             }
         }
+        .font(.subheadline).foregroundStyle(.secondary)
+        .help(Self.help(state, model))
+        // One line of text for VoiceOver, also inside the menu's label.
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityLabel(state.loading(model) || state.unloading(model) ? "Model status changing"
+                            : Self.facts(state, model).joined(separator: ", "))
+    }
+
+    /// Whether the model is loaded, the context window the harness gets, the memory and the speed.
+    static func facts(_ state: PickerState, _ model: Model) -> [String] {
+        var facts = state.facts(model)
+        let window = model.limit == nil ? "Context unknown" : "\(model.context) context"
+        facts.insert(model.note.isEmpty ? window : "\(model.note.capitalized) · \(window)", at: min(1, facts.count))
+        return facts
+    }
+
+    static func help(_ state: PickerState, _ model: Model) -> String {
+        let window = model.limit.map { "Context window of \($0.formatted()) tokens, managed by \(state.engine.name)" }
+            ?? "Context window managed by \(state.engine.name)"
+        return state.explanation(model) + " · " + window
     }
 }
 
@@ -184,39 +195,11 @@ struct ProjectDetail: View {
                                 .foregroundStyle(.orange)
                         }
                         .help("\(state.engine.name) does not find it. Install it, or choose another harness for this project.")
-                    } else if let upgrade = state.upgrade {
-                        LabeledContent {
-                            Button("Update…") { state.requestUpdate() }
-                                .help("Runs “\(upgrade.harness.update.joined(separator: " "))” in this window")
-                        } label: {
-                            Label("\(upgrade.harness.name) \(upgrade.newest) is available", systemImage: "arrow.down.circle")
-                        }
-                        .help("You have \(upgrade.installed). A harness that \(state.engine.name) starts does not update itself.")
                     }
                     if state.tool == Harness.standard {
                         ForEach(state.claudeOverrides) { ClaudeOverrideRow(state: state, item: $0) }
                     }
                     modelChoice
-                    LabeledContent {
-                        if let model = state.chosen {
-                            Text(model.note.isEmpty ? model.context : "\(model.note.capitalized) · \(model.context)")
-                                .monospacedDigit()
-                        } else {
-                            Text("Automatic")
-                        }
-                    } label: {
-                        Label("Context Window", systemImage: "rectangle.expand.vertical")
-                    }
-                    .help(state.chosen?.limit.map { "\($0.formatted()) tokens · Managed by \(state.engine.name)" } ?? "Managed by \(state.engine.name)")
-                    LabeledContent {
-                        if let model = state.chosen {
-                            ModelStatus(state: state, model: model)
-                        } else {
-                            Text(!ready ? "Waiting for \(state.engine.name)" : state.modelID.isEmpty ? "No model selected" : "Unavailable")
-                        }
-                    } label: {
-                        Label("Model Status", systemImage: "memorychip")
-                    }
                     launchOptions
                     TierIssue(text: state.catalog.issue)
                 } header: {
@@ -250,44 +233,52 @@ struct ProjectDetail: View {
     private static let defaultFolder = NSImage(contentsOfFile:
         "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericFolderIcon.icns")
 
+    /// The folder, its name, and on one line under the name its path and git branch: one row, so that the choices
+    /// below and the recent chats stay in view.
     private func projectIdentity(_ project: Project) -> some View {
-        VStack(spacing: 5) {
+        HStack(spacing: 12) {
             if available {
                 Button { state.reveal(project) } label: {
                     Image(nsImage: Self.defaultFolder ?? NSWorkspace.shared.icon(for: .folder))
                         .resizable().interpolation(.high).scaledToFit()
-                        .frame(width: 92, height: 92)
+                        .frame(width: 52, height: 52)
                 }.buttonStyle(.plain)
                     .help("Show in Finder (O)").accessibilityLabel("Show in Finder")
             } else {
                 Image(systemName: "externaldrive.badge.exclamationmark")
-                    .font(.largeTitle).foregroundStyle(.orange).frame(height: 78).accessibilityHidden(true)
+                    .font(.title).foregroundStyle(.orange).frame(width: 52, height: 52).accessibilityHidden(true)
             }
-            Text(project.name)
-                .font(.title.bold()).foregroundStyle(.primary)
-                .lineLimit(1).truncationMode(.middle).help(project.name)
-            Button { state.reveal(project) } label: {
-                HStack(spacing: 4) {
-                    Text(shortened(project.path)).lineLimit(1).truncationMode(.middle)
-                    Image(systemName: "arrow.up.right").font(.caption2).accessibilityHidden(true)
-                }.font(.body).foregroundStyle(.secondary)
-            }.disabled(!available).buttonStyle(.plain).help(project.path)
-                .accessibilityHint("Shows the folder in Finder")
-            if !available { Text("Folder unavailable").font(.callout).foregroundStyle(.orange) }
-            else if let repository = state.repository {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.branch").font(.caption).accessibilityHidden(true)
-                    Text(repository.summary).lineLimit(1).truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(project.name)
+                    .font(.title2.bold()).foregroundStyle(.primary)
+                    .lineLimit(1).truncationMode(.middle).help(project.name)
+                HStack(spacing: 6) {
+                    Button { state.reveal(project) } label: {
+                        HStack(spacing: 4) {
+                            Text(shortened(project.path)).lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "arrow.up.right").font(.caption2).accessibilityHidden(true)
+                        }
+                    }.disabled(!available).buttonStyle(.plain).help(project.path)
+                        .accessibilityHint("Shows the folder in Finder")
+                    if !available {
+                        Text("Folder unavailable").foregroundStyle(.orange).fixedSize()
+                    } else if let repository = state.repository {
+                        Text("·").accessibilityHidden(true)
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.branch").font(.caption).accessibilityHidden(true)
+                            Text(repository.summary).lineLimit(1).truncationMode(.middle)
+                        }
+                        .layoutPriority(1)
+                        .help(repository.detached ? "Detached HEAD at \(repository.branch)" : "Git branch \(repository.branch)")
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel((repository.detached ? "Detached HEAD at " : "Git branch ") + repository.summary)
+                    }
                 }
                 .font(.callout).foregroundStyle(.secondary)
-                .help(repository.detached ? "Detached HEAD at \(repository.branch)" : "Git branch \(repository.branch)")
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel((repository.detached ? "Detached HEAD at " : "Git branch ") + repository.summary)
             }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        // The git line takes half of its height from the space under the header, so the rows move little.
-        .padding(.top, 6).padding(.bottom, available && state.repository != nil ? 10 : 20)
+        .padding(.top, 2).padding(.bottom, 12)
         .textCase(nil)
     }
 
@@ -302,6 +293,23 @@ struct ProjectDetail: View {
         .pickerStyle(.menu)
         .help(own ? "This project runs on \(state.projectEngine.name), whatever new projects run on"
               : "This project runs on the engine of new projects, chosen in Settings › Engine. Choose one for it alone.")
+    }
+
+    /// A row's name with a second, quieter line under it, as the welcome screen's rows have.
+    private func titled<Detail: View>(_ title: String, _ symbol: String, @ViewBuilder detail: () -> Detail) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                detail()
+            }
+        } icon: {
+            Image(systemName: symbol)
+        }
+    }
+
+    /// A newer version of the project's harness, when it is installed and can run here.
+    private var upgrade: Upgrade? {
+        state.harness.unavailable.isEmpty && state.harness.installed ? state.upgrade : nil
     }
 
     /// What runs in the chat. Those oMLX did not find are listed after the others, and choosing one
@@ -333,7 +341,19 @@ struct ProjectDetail: View {
                 }
             }
         } label: {
-            Label("Harness", systemImage: "terminal")
+            // A newer version is said under the name, with Update… beside it.
+            titled("Harness", "terminal") {
+                if let upgrade {
+                    HStack(spacing: 8) {
+                        Text("\(upgrade.harness.name) \(upgrade.newest) is available").lineLimit(1)
+                            .help("You have \(upgrade.installed). A harness that \(state.engine.name) starts does not update itself.")
+                        Button("Update…") { state.requestUpdate() }
+                            .controlSize(.mini)
+                            .help("Runs “\(upgrade.harness.update.joined(separator: " "))” in this window")
+                    }
+                    .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
         }
         .pickerStyle(.menu)
         .lineLimit(1).truncationMode(.middle)
@@ -373,7 +393,23 @@ struct ProjectDetail: View {
             Divider()
             Button("Browse Models…") { state.show(.models) }
         } label: {
-            Label("Model", systemImage: "cpu")
+            // What the model is doing is said under the name: loaded or not, its context window, memory and speed, with
+            // Load or Unload beside it, which gives way to a spinner while the model comes in or goes out.
+            titled("Model", "cpu") {
+                if let model = state.chosen {
+                    HStack(spacing: 8) {
+                        ModelStatus(state: state, model: model)
+                        if state.loadable, !state.loading(model), !state.unloading(model) {
+                            Button(model.loaded ? "Unload" : "Load") { state.toggleLoaded(model.id) }
+                                .controlSize(.mini).disabled(!state.canChange(model))
+                                .help(state.hint(model, load: "Load the model now, so that the first reply starts sooner (L)"))
+                        }
+                    }
+                } else if !ready || !state.modelID.isEmpty {
+                    Text(!ready ? "Waiting for \(state.engine.name)" : "Unavailable")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
         }
         .pickerStyle(.menu)
         .lineLimit(1).truncationMode(.middle)

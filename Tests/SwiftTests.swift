@@ -554,6 +554,7 @@ struct Tests {
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
+            try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
 
             // A first start: no project yet. Once with all a chat needs, and once with none of it.
             let kept = (state.projects, state.path, state.catalog)
@@ -652,7 +653,7 @@ struct Tests {
         // Tests/hooks.sh runs the hooks' checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "hooks" { try await hooks(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
-        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         let store = Store(temp)
         // The checks below are about the hand-off to Terminal. A chat opens in the window unless
         // this setting says Terminal. `terminal(_:)` at the end has the checks for chats in the window.
@@ -1386,6 +1387,7 @@ struct Tests {
         try await terminal(temp)
         try await settingsWindow(temp)
         try await benchmark(temp)
+        try await benchMatrix(temp)
         try await browser(temp)
         try await hooks(temp)
     }

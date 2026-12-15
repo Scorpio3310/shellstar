@@ -72,11 +72,14 @@ protocol Engine: Sendable {
     func port() -> Int?
     /// What the app's own recipes tell a harness of it. Nil for an engine whose own launcher sets every harness up.
     var target: Recipe.Target? { get }
+    /// Whether it runs on this Mac. Only a custom endpoint can be on another computer.
+    var local: Bool { get }
 }
 
 extension Engine {
     func has(_ capability: EngineCapabilities) -> Bool { capabilities.contains(capability) }
     var target: Recipe.Target? { nil }
+    var local: Bool { true }
 }
 
 /// oMLX, through its own HTTP API and its own `omlx-cli`.

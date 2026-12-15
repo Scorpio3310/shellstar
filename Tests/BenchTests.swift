@@ -723,6 +723,16 @@ extension Tests {
         await picker.settled()
         check(model.plan?.keeping == .never && store.benchmarkKeeping == .never,
               "Run folders can be left out: the choice is the app's, kept for the next benchmark too")
+        var away = inertEngine
+        away.local = false
+        let elsewhere = BenchCoordinator(runner: BenchRunner(engine: away), archive: archive)
+        if let plan = model.plan { elsewhere.start(plan) }
+        check(model.plan != nil && elsewhere.phase == .failed(BenchCoordinator.remote("oMLX")) && elsewhere.result == nil
+              && !BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://192.168.1.20:8080", confirmed: "192.168.1.20"),
+                                                  key: "", helper: "/nowhere", live: EndpointLive())).local
+              && BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080"), key: "", helper: "/nowhere",
+                                                 live: EndpointLive())).local,
+              "An engine on another computer is not benchmarked, and the reason is said: the sandbox reaches only this Mac")
 
         // History: a result is shown, exported, run again and deleted.
         let sample = benchShippedSample(suites[0], model: large)
@@ -805,6 +815,32 @@ extension Tests {
         check(measured >= 8192 && !fm.fileExists(atPath: runs.appendingPathComponent("2026-12-15T08-00-00Z-0a1b").path)
               && fm.fileExists(atPath: runs.appendingPathComponent("2026-12-15T09-00-00Z-0c2d").path),
               "Delete Run Folders measures again after, and spares the run under way")
+
+        // Without the item in the menu bar, the app goes with its window: every way out asks about a run under way.
+        let aloneStore = Store(root.appendingPathComponent("alone"))
+        try aloneStore.setMenuBar(false)
+        let alone = PickerState(store: aloneStore, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: services)
+        let lone = AppDelegate(forceWindow: true, state: alone)
+        var made: [NSWindow] = []
+        lone.front = { window, _ in made.append(window) }
+        lone.confirm = { _ in true }
+        var asked = 0, agree = false
+        lone.confirmBenchmark = { asked += 1; return agree }
+        lone.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        guard let app = NSApp as? TestApp, let main = made.first else { fatalError("FAILED: The app delegate makes a window") }
+        check(lone.windowShouldClose(main) && lone.applicationShouldTerminate(app) == .terminateNow && asked == 0,
+              "With no benchmark under way, closing the window and quitting ask nothing about it")
+        lone.benchmark().coordinator.pretend(sample, phase: .running, current: nil, live: BenchLive())
+        let quits = app.quits
+        check(!lone.windowShouldClose(main) && lone.applicationShouldTerminate(app) == .terminateCancel && asked == 2,
+              "With one under way, closing the window asks, as quitting does, and Cancel keeps both")
+        alone.quit()
+        try await Task.sleep(for: .milliseconds(300))
+        check(asked == 3 && app.quits == quits, "So does Escape, which would end the app with its window")
+        agree = true
+        check(lone.windowShouldClose(main) && asked == 4, "Agreed, the window may close")
+        lone.benchmark().coordinator.pretend(sample, phase: .idle, current: nil, live: BenchLive())
+        main.contentViewController = nil
     }
 
     /// The window at the size it opens at: setting up, a run under way, a result, and one run's detail.

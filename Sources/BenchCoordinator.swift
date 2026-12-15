@@ -131,9 +131,18 @@ final class BenchCoordinator {
     }
     #endif
 
+    /// Why an engine on another computer is not benchmarked: its sandbox lets a run reach this Mac alone, and the
+    /// engine's port here may be another program's.
+    static func remote(_ engine: String) -> String {
+        "\(engine) is on another computer. The benchmark runs harnesses only against an engine on this Mac."
+    }
     /// Starts a new benchmark. Nothing happens while one runs.
     func start(_ plan: BenchPlan) {
         guard !phase.busy else { return }
+        guard runner.engine.local else {
+            phase = .failed(BenchCoordinator.remote(runner.engine.name))
+            return
+        }
         guard !chatsBusy() else {
             phase = .failed("A chat is working. When it is done, start the benchmark again: both would share \(runner.engine.name).")
             return
@@ -150,6 +159,10 @@ final class BenchCoordinator {
     /// Goes on with a result that was paused, stopped, or left behind when the app quit.
     func resume(_ earlier: BenchResult, plan: BenchPlan) {
         guard !phase.busy else { return }
+        guard runner.engine.local else {
+            phase = .failed(BenchCoordinator.remote(runner.engine.name))
+            return
+        }
         guard !chatsBusy() else {
             phase = .failed("A chat is working. When it is done, resume the benchmark: both would share \(runner.engine.name).")
             return

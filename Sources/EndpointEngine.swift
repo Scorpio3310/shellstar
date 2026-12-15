@@ -160,6 +160,7 @@ struct EndpointEngine: Engine {
     }
     var source: URL { URL(string: "https://github.com/ggml-org/llama.cpp")! }
     var runner: [String] { [helper, "--run", kind.rawValue] }
+    var local: Bool { settings.loopback }
     var identity: String {
         [kind.rawValue, settings.url, settings.confirmed, settings.preset.rawValue, settings.wires.joined(separator: ","),
          key.isEmpty ? "" : "key"].joined(separator: " ")

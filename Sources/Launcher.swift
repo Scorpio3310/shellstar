@@ -344,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func sendToTerminal(_ args: [String]) {
         Task {
             // A reopen may have asked for the window while Terminal was being opened. Then the app stays.
-            do { try await TerminalApp.open(args); if window == nil { leave() } }
+            do { try await TerminalApp.open(args); if window == nil, benchmarkAgreed() { leave() } }
             catch { state.notice = error.localizedDescription; present(force: true) }
         }
     }
@@ -515,6 +515,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     /// Whether a benchmark is under way, which a quit has to end.
     private var benchmarking: Bool { benchmarkModel?.coordinator.phase.busy == true }
+    /// Whether the app may end a benchmark under way: there is none, or the person agrees. Every way out asks it:
+    /// Quit, closing the window, Escape and a launch into Terminal, when the app goes with them.
+    private func benchmarkAgreed() -> Bool { !benchmarking || confirmBenchmark() }
     /// App menu › Check for Updates…: the window comes at once and says what GitHub answers.
     @objc func checkForUpdates(_ sender: Any?) {
         showUpdate(quietly: false)
@@ -578,7 +581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Escape and a launch that went to Terminal leave the launcher. With the item in the menu bar
     /// only the window goes, and the chats in it run on.
     private func dismiss() {
-        if lingers { window?.close() } else { leave() }
+        if lingers { window?.close() } else if benchmarkAgreed() { leave() }
     }
     /// How the app ends itself: after a launch, on Escape, when its window closes or another copy has one.
     /// The windows go at once. Chats in the window end with it, and a pin or a model that is still being
@@ -618,8 +621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // event, but not the one `leave` asks for from a task: the reply would wait behind that very task.
         // `leave` has asked nothing and waited for everything by then.
         if waited { return .terminateNow }
-        guard agreed() else { return .terminateCancel }
-        guard !benchmarking || confirmBenchmark() else { return .terminateCancel }
+        guard agreed(), benchmarkAgreed() else { return .terminateCancel }
         state.freeze()
         guard state.busy || !state.terminals.chats.isEmpty || state.terminals.busy else { return .terminateNow }
         Task {
@@ -630,7 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     /// Closing the window ends the app, so it asks what quitting asks. A yes goes on to `windowWillClose`.
     /// With the item in the menu bar nothing ends, and there is nothing to ask.
-    func windowShouldClose(_ sender: NSWindow) -> Bool { sender !== window || lingers || agreed() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { sender !== window || lingers || agreed() && benchmarkAgreed() }
     /// The app is its window. Settings or About left open alone would keep it running with nothing to launch from.
     /// With the item in the menu bar the app stays, the chats run on, and the window comes back from there.
     func windowWillClose(_ notification: Notification) {

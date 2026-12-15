@@ -18,7 +18,7 @@ struct BenchUsage: Equatable, Sendable, Codable {
     var isEmpty: Bool { requests == 0 && prompt == 0 && completion == 0 }
 }
 
-/// What the benchmark needs of the engine that serves the model, and nothing more: how a harness is started on a
+/// What the benchmark needs of the engine on this Mac that serves the model, and nothing more: how a harness is started on a
 /// model, loading and unloading, whether it is busy, the model's memory, and the engine's own count of tokens.
 /// `make` fills it in from the app's `Engine`: a harness starts through the engine's command with `omlx-cli`'s
 /// interface, as a chat does. Only oMLX keeps a count of tokens and says what its models take; another engine says
@@ -45,6 +45,9 @@ struct BenchEngine: Sendable {
     var usage: @Sendable (_ since: Date) -> BenchUsage?
     /// Its version, for the result. Nil when it does not say.
     var version: @Sendable () async -> String?
+    /// Whether it runs on this Mac. The sandbox lets a run reach this Mac's port alone, so one on another computer
+    /// cannot be measured.
+    var local = true
 
     /// The app's engine of the moment. oMLX's own figures come from its usage history and its admin routes.
     static func make(_ engine: any Engine, settings: @escaping @Sendable () -> LocalSettings? = { try? LocalSettings.load() },
@@ -67,7 +70,8 @@ struct BenchEngine: Sendable {
             busy: { await engine.activity() },
             memory: { nil },
             usage: { _ in nil },
-            version: { nil })
+            version: { nil },
+            local: engine.local)
     }
 
     /// oMLX: its command-line tool starts harnesses as chats do, and its usage history is the count of tokens.

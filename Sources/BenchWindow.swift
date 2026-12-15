@@ -136,6 +136,7 @@ final class BenchWindowModel {
     /// Why Start is not there to press, in a sentence. Empty when it is.
     var blocker: String {
         if coordinator.phase.busy { return "A benchmark is running." }
+        if state?.engine.local == false { return BenchCoordinator.remote(engine) }
         if suites.isEmpty { return "The benchmark's tasks are missing from the app." }
         if models.isEmpty { return "\(engine) lists no model. Start \(engine), or download a model in it." }
         if harnesses.isEmpty { return "Choose at least one harness that can run." }

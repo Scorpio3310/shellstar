@@ -1,7 +1,7 @@
 import AppKit
 import SwiftTerm
 
-/// What a notification about a waiting chat says, or about oMLX and memory while chats run (see `ChatWatch`).
+/// What a notification about a waiting chat says, or about an engine and memory while chats run (see `ChatWatch`).
 struct ChatNotice: Equatable, Sendable {
     let id: OpenChat.ID
     /// The notification's title: the project's name, or what happened when the notice is the watch's.
@@ -9,7 +9,7 @@ struct ChatNotice: Equatable, Sendable {
     let call: ChatCall
     /// Whether it arrives with a sound. A bell does not, and neither does a second word from a chat that waits already.
     let sound: Bool
-    /// What it offers besides bringing the window: only the watch's notice that oMLX stopped has anything.
+    /// What it offers besides bringing the window: only the watch's notice that an engine stopped has anything.
     var action: NoticeAction? = nil
     /// The line under the title, when the program's own words fill the body.
     var subtitle: String { call.text.isEmpty ? "" : call.headline }
@@ -17,10 +17,20 @@ struct ChatNotice: Equatable, Sendable {
 }
 
 /// A button on a notification, by its name for macOS.
-enum NoticeAction: String, Sendable {
-    /// Starts oMLX, as Start oMLX in the window does.
-    case startServer = "start-omlx"
-    var title: String { "Start oMLX" }
+enum NoticeAction: String, CaseIterable, Sendable {
+    /// Starts oMLX, or Ollama, as Start in the window does.
+    case startOMLX = "start-omlx"
+    case startOllama = "start-ollama"
+    /// The button that starts an engine of this kind. Nil for one the app cannot start.
+    static func start(_ engine: EngineKind) -> NoticeAction? {
+        switch engine {
+        case .omlx: .startOMLX
+        case .ollama: .startOllama
+        case .endpoint: nil
+        }
+    }
+    var engine: EngineKind { self == .startOllama ? .ollama : .omlx }
+    var title: String { "Start \(engine.name)" }
 }
 
 /// What open chats do outside the window. It is handed in, so that the checks neither beep, nor
@@ -94,8 +104,9 @@ final class OpenChats {
     /// Opens a chat and shows it. Its process starts when the window has placed the terminal, or after
     /// a moment when the window never does.
     @discardableResult
-    func open(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, session: String? = nil) -> OpenChat {
-        let chat = OpenChat(launch, mode: mode, model: model, tool: tool, session: session, font: font, theme: theme)
+    func open(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, session: String? = nil,
+              engine: (any Engine)? = nil) -> OpenChat {
+        let chat = OpenChat(launch, mode: mode, model: model, tool: tool, session: session, engine: engine, font: font, theme: theme)
         add(chat)
         show(chat, focus: true)
         startSoon(chat)
@@ -127,9 +138,9 @@ final class OpenChats {
     }
     /// Runs an ended chat again in the same row and the same place in the window.
     func restart(_ chat: OpenChat, _ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard,
-                 session: String? = nil) {
+                 session: String? = nil, engine: (any Engine)? = nil) {
         settle(chat)
-        end(chat.restart(launch, mode: mode, model: model, tool: tool, session: session, font: font, theme: theme))
+        end(chat.restart(launch, mode: mode, model: model, tool: tool, session: session, engine: engine, font: font, theme: theme))
         if notifies { effects.prepare() }
         show(chat, focus: true)
         startSoon(chat)

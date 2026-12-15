@@ -164,11 +164,7 @@ final class PickerState {
     /// The engine of each kind, as the settings folder describes it. The checks hand in engines of their own.
     private let engines: @Sendable (EngineKind, Store) -> any Engine
     /// The engine the selected project's chats run on, and whose models the window shows.
-    private(set) var engine: any Engine {
-        didSet { current.engine = engine }
-    }
-    /// The same, for what asks away from the main actor.
-    @ObservationIgnored private let current: EngineHolder
+    private(set) var engine: any Engine
     /// The chats that run in this window.
     let terminals = OpenChats()
     /// The chats' browsers. See `BrowserHub`.
@@ -193,11 +189,9 @@ final class PickerState {
         self.setup = setup
         updates = SoftwareUpdate(store: store)
         load = LoadMonitor(sample: services.sample)
-        let current = EngineHolder(first)
-        self.current = current
-        // The watch asks whichever engine the selected project is on when it asks.
-        watch = ChatWatch(ask: { [health = services.health] in await health(current.engine) }, level: services.pressure,
-                          listens: services.listens)
+        // The watch asks each engine that a running chat is on, whichever project is selected.
+        watch = ChatWatch(ask: { [health = services.health] in await health($0) }, level: services.pressure, listens: services.listens)
+        watch.engines = { [weak self] in self?.watchedEngines ?? [] }
         watch.tell = { [weak self] in await self?.tell($0) ?? false }
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
@@ -387,7 +381,7 @@ final class PickerState {
     private(set) var unloadOthersRequest: UnloadOthers?
     /// The chat that the model sheet's launch takes the place of: Resume with Another Model under a chat that stopped.
     private var requestedReplacing: OpenChat.ID?
-    /// Keeps an eye on oMLX and on memory while chats run. See `ChatWatch`.
+    /// Keeps an eye on the chats' engines and on memory while chats run. See `ChatWatch`.
     let watch: ChatWatch
     /// When each load in progress began or was first seen, for the estimate of what is left.
     private var loadStarts: [String: Date] = [:]
@@ -535,42 +529,56 @@ final class PickerState {
         guard statusBar, attended, onScreen, statusItems.contains(where: \.load), let chat = terminals.shown else { return false }
         return !chat.over && chat.mode != .update
     }
-    /// Starts and stops the watch over running chats as `watchWanted` changes.
+    /// Starts and stops the watch over running chats as `watchWanted` changes, and tells it which engines they are on.
     func watchChats() {
-        let wanted = withObservationTracking { watchWanted } onChange: { [weak self] in
+        let (wanted, engines) = withObservationTracking { (watchWanted, Set(watchedEngines.map(\.identity))) } onChange: { [weak self] in
             Task { @MainActor in self?.watchChats() }
         }
         watch.run(wanted)
+        watch.follow(engines)
     }
-    /// A chat that runs a conversation needs oMLX and memory. An update run needs neither.
+    /// A chat that runs a conversation needs its engine and memory. An update run needs neither.
     var watchWanted: Bool { terminals.chats.contains { !$0.over && $0.mode != .update } }
+    /// The engines that running chats are on, one each, in the order of the chats. Each chat's is the one it started on.
+    var watchedEngines: [any Engine] {
+        var seen: Set<String> = []
+        return watched.compactMap(\.engine).filter { seen.insert($0.identity).inserted }
+    }
     /// What the watch over running chats has to say, as a notification beside those about chats. Nothing while the
     /// person looks at the window in the app in front, where the toolbar and the status bar say it already, and
     /// nothing with notifications switched off.
     private func tell(_ trouble: ChatWatch.Trouble) async -> Bool {
         guard terminals.notifies, !terminals.effects.active() else { return false }
         switch trouble {
-        case .server:
-            // Starting it is offered as the window offers it: when nothing answers, and oMLX's own tool is there.
-            // The notification's button says "Start oMLX", so it is offered for oMLX alone.
-            let start = engine.kind == .omlx && watch.found == .offline && !absent && !starting && services.present(engine)
-            terminals.effects.notify(ChatNotice(id: trouble.id, project: "\(engine.name) stopped responding", call: ChatCall(headline: serverWords(), stopped: true),
-                                                sound: true, action: start ? .startServer : nil))
+        case .server(let id):
+            guard let asked = watchedEngines.first(where: { $0.identity == id }) else { return false }
+            // Starting it is offered as the window offers it: when nothing answers, for an engine the app can start whose
+            // own program is there.
+            let start = startable(asked) && watch.found[id] == .offline ? NoticeAction.start(asked.kind) : nil
+            terminals.effects.notify(ChatNotice(id: trouble.id, project: "\(asked.name) stopped responding",
+                                                call: ChatCall(headline: serverWords(id), stopped: true), sound: true, action: start))
         case .memory:
-            // The models in memory are named as oMLX lists them now. The list of a window that was closed is old.
-            if (watch.heard.map { Date().timeIntervalSince($0.at) >= ChatWatch.every }) ?? true { await refresh() }
+            // The models in memory are named as the engine lists them now. The list of a window that was closed is old.
+            if (watch.heard[engine.identity].map { Date().timeIntervalSince($0.at) >= ChatWatch.every }) ?? true { await refresh() }
             guard watch.running, terminals.notifies else { return false }
             terminals.effects.notify(ChatNotice(id: trouble.id, project: "Memory is critical", call: ChatCall(headline: memoryWords(), stopped: true),
                                                 sound: true))
         }
         return true
     }
-    /// The chats that need oMLX, as the watch sees them.
+    /// The chats that need an engine, as the watch sees them.
     private var watched: [OpenChat] { terminals.chats.filter { !$0.over && $0.mode != .update } }
-    func serverWords() -> String {
-        let chats = watched
+    /// What the notice that an engine stopped says: which of the chats on that engine, by its identity, get no reply.
+    func serverWords(_ engine: String) -> String {
+        let chats = watched.filter { $0.engine?.identity == engine }
         return chats.count == 1 ? "The chat in \(chats[0].name) gets no reply until it answers again."
             : "\(chats.count) chats get no reply until it answers again."
+    }
+    /// Whether the app can start this engine now: one it knows how to start, whose program is there and that it is not
+    /// starting already.
+    private func startable(_ target: any Engine) -> Bool {
+        guard target.has(.start), services.present(target), !startingElsewhere.contains(target.identity) else { return false }
+        return target.identity != engine.identity || !absent && !starting
     }
     func memoryWords() -> String {
         let chats = watched
@@ -843,10 +851,10 @@ final class PickerState {
         if result.state == .timeout && [.ready, .loading].contains(catalog.state) {
             misses += 1
             // Until the window calls it not responding, the watch over running chats takes it as an answer.
-            watch.heard = (Date(), unresponsive ? .timeout : catalog.state)
+            watch.hear(unresponsive ? .timeout : catalog.state, from: engine.identity)
             return
         }
-        watch.heard = (Date(), result.state)
+        watch.hear(result.state, from: engine.identity)
         misses = 0
         if result.state == .ready {
             starting = false
@@ -1082,6 +1090,8 @@ final class PickerState {
         guard next.identity != engine.identity else { return }
         engine = next
         catalog = Catalog(state: .checking, engine: next.name)
+        // What the window counted against the engine before says nothing of this one.
+        misses = 0
         saved = store.savedModels(next.kind) ?? [:]
         fallback = next.kind == .omlx ? store.config["MODEL"] ?? "" : ""
         listed = nil
@@ -1741,6 +1751,8 @@ final class PickerState {
         guard chat.map({ harness.names(session: $0) }) ?? true else { notice = LauncherError.invalid.rawValue; return }
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil
+        // The project's engine as it is now, which the launch script reads too. The selection may move while this waits.
+        let runs = engine
         launching = true
         enqueue { [self] in
             defer { launching = false }
@@ -1754,7 +1766,8 @@ final class PickerState {
             if path == project.path, scan != nil, claudeOverrides != found { claudeOverrides = found }
             do {
                 if chatPlace == .window {
-                    let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, replacing: replacing)
+                    let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
+                                           replacing: replacing)
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
                     try await handoff(args)
@@ -1791,17 +1804,31 @@ final class PickerState {
             }
         }
     }
-    func startServer() {
-        guard !starting else { return }
-        starting = true
-        let process = Process(), name = engine.name
+    /// Start in the window: the engine of the selected project.
+    func startServer() { startServer(engine) }
+    /// Start on the notice that an engine stopped responding: the engine of that kind that chats run on.
+    func startServer(_ kind: EngineKind) {
+        startServer(watchedEngines.first { $0.kind == kind } ?? (engine.kind == kind ? engine : engines(kind, store)))
+    }
+    /// Engines other than the window's that are being started from a notice. The window's own says Starting….
+    @ObservationIgnored private var startingElsewhere: Set<String> = []
+    private func startServer(_ target: any Engine) {
+        guard target.has(.start) else { return }
+        let own = target.identity == engine.identity, id = target.identity
+        if own {
+            guard !starting else { return }
+            starting = true
+        } else {
+            guard startingElsewhere.insert(id).inserted else { return }
+        }
+        let process = Process(), name = target.name
         // oMLX's own tool starts it as it always has. The app's helper finds another engine's program on
         // the PATH, which is the account's shell's, so that shell runs it, as it runs the harnesses.
-        let command = engine.kind == .omlx ? engine.runner + ["start"]
-            : [setup.shell.path] + setup.shell.arguments(engine.runner + ["start"])
+        let command = target.kind == .omlx ? target.runner + ["start"]
+            : [setup.shell.path] + setup.shell.arguments(target.runner + ["start"])
         process.executableURL = URL(fileURLWithPath: command[0])
         process.arguments = Array(command.dropFirst())
-        if engine.kind != .omlx {
+        if target.kind != .omlx {
             var values = ChatEnvironment.make(setup.environment, version: setup.release)
             values["SHELLSTAR_EMBEDDED"] = nil
             process.environment = values
@@ -1813,13 +1840,17 @@ final class PickerState {
             let failed = task.terminationStatus != 0
             Task { @MainActor in
                 guard let self else { return }
+                // Another engine is not the window's to tell about: the watch's next round says whether it answers.
+                guard own else { self.startingElsewhere.remove(id); return }
                 self.starting = false
                 await self.refresh()
                 if failed && self.catalog.state == .offline { self.notice = "Start \(name) in Applications, then retry." }
             }
         }
         do { try process.run() }
-        catch { starting = false; notice = "Open \(name) in Applications." }
+        catch {
+            if own { starting = false; notice = "Open \(name) in Applications." } else { startingElsewhere.remove(id) }
+        }
     }
 
     // MARK: Saving and launching
@@ -1994,15 +2025,16 @@ final class PickerState {
     /// Starts a chat in the window, in the place of `replacing` when that chat is still open and has ended, or has
     /// stopped and is to go on with another model. A program that still runs there is ended first.
     @discardableResult
-    private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, replacing: OpenChat?) throws -> OpenChat {
+    private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
+                      replacing: OpenChat?) throws -> OpenChat {
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil, terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
-            terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session)
+            terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             return replacing
         } else {
-            return terminals.open(launch, mode: mode, model: model, tool: tool, session: session)
+            return terminals.open(launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
         }
     }
     /// Shows an open chat in the detail area. Its project becomes the selected one, as far as it is still listed.

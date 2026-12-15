@@ -6489,41 +6489,45 @@ extension Tests {
         let looking = Shared(false)
         window.terminals.effects = ChatEffects(active: { looking.get() }, bounce: {}, badge: { _ in }, bell: { _ in },
                                                notify: { notices.append($0) }, withdraw: { withdrawn.append($0) })
-        let watch = window.watch, offline = ChatWatch.Trouble.server.id, memory = ChatWatch.Trouble.memory.id
+        let omlx = window.engine, engine = omlx.identity
+        let watch = window.watch, offline = ChatWatch.Trouble.server(engine).id, memory = ChatWatch.Trouble.memory.id
 
         // MARK: While chats run, and only then
 
         window.watchChats()
         check(!watch.running && !window.watchWanted, "With no chat open nothing is watched")
-        let ended = OpenChat.still(folder: site.path, model: large, phase: .ended(0))
+        let ended = OpenChat.still(folder: site.path, model: large, phase: .ended(0), engine: omlx)
         let updating = OpenChat.still(folder: site.path, model: "", mode: .update, phase: .running)
         window.terminals.add(ended)
         window.terminals.add(updating)
         try await Task.sleep(for: .milliseconds(50))
         check(!watch.running && !window.watchWanted, "Nor while the only chats have ended or run a harness's update, which need no model")
-        let chat = OpenChat.still(folder: site.path, model: large, phase: .running)
+        let chat = OpenChat.still(folder: site.path, model: large, phase: .running, engine: omlx)
         window.terminals.add(chat)
         check(await until { watch.running } && asked.get() == 0 && notices.isEmpty, "A chat that runs starts the watch, which asks nothing at once")
+        check(window.watchedEngines.map(\.identity) == [engine] && ChatWatch.Trouble.server(engine).id == offline
+              && ChatWatch.Trouble.server("ollama http://127.0.0.1:11434").id != offline && offline != memory,
+              "It watches the engine the chat started on, under a notification of that engine's own")
 
         // MARK: oMLX that stops answering
 
         await watch.round()
-        check(asked.get() == 1 && watch.requests == 1 && watch.misses == 0 && watch.found == .ready && notices.isEmpty,
+        check(asked.get() == 1 && watch.requests == 1 && watch.misses[engine] == 0 && watch.found[engine] == .ready && notices.isEmpty,
               "A round asks oMLX once whether it answers")
         health.set(.offline)
         await watch.round()
-        check(asked.get() == 2 && watch.misses == 1 && notices.isEmpty, "One round without an answer tells nobody: a server can be busy for a moment")
+        check(asked.get() == 2 && watch.misses[engine] == 1 && notices.isEmpty, "One round without an answer tells nobody: a server can be busy for a moment")
         await watch.round()
         check(notices.count == 1 && notices[0].id == offline && notices[0].project == "oMLX stopped responding"
               && notices[0].body == "The chat in site gets no reply until it answers again." && notices[0].subtitle.isEmpty
-              && notices[0].sound && notices[0].action == .startServer && notices[0].action?.title == "Start oMLX",
+              && notices[0].sound && notices[0].action == .startOMLX && notices[0].action?.title == "Start oMLX",
               "The second in a row tells the person, with a sound, and offers to start oMLX, whose tool is there")
         await watch.round()
         await watch.round()
-        check(notices.count == 1 && watch.misses == 4, "Once told, more rounds without an answer say nothing new")
+        check(notices.count == 1 && watch.misses[engine] == 4, "Once told, more rounds without an answer say nothing new")
         health.set(.ready)
         await watch.round()
-        check(notices.count == 1 && withdrawn == [offline] && watch.misses == 0, "Once oMLX answers again its notification goes, and nothing is said about that")
+        check(notices.count == 1 && withdrawn == [offline] && watch.misses[engine] == 0, "Once oMLX answers again its notification goes, and nothing is said about that")
         health.set(.timeout)
         await watch.round()
         await watch.round()
@@ -6537,10 +6541,10 @@ extension Tests {
         let before = asked.get()
         window.apply(result)
         await watch.round()
-        check(asked.get() == before && watch.found == .ready, "While the window has an answer of the round, the watch takes it and asks nothing")
+        check(asked.get() == before && watch.found[engine] == .ready, "While the window has an answer of the round, the watch takes it and asks nothing")
         window.apply(Catalog(state: .timeout))
         await watch.round()
-        check(asked.get() == before && watch.misses == 0 && window.catalog.state == .ready,
+        check(asked.get() == before && watch.misses[engine] == 0 && window.catalog.state == .ready,
               "A timeout that the window takes for a busy server is an answer for the watch too")
         window.apply(Catalog(state: .offline))
         await watch.round()
@@ -6553,15 +6557,15 @@ extension Tests {
 
         // Nobody to tell: the person looks at the window, or has switched notifications off. The window's answers are
         // left out of it: as if it asked nothing meanwhile.
-        watch.heard = nil
+        watch.heard = [:]
         health.set(.offline)
         looking.set(true)
         await watch.round()
         await watch.round()
-        check(notices.count == 3 && watch.misses == 2 && watch.told.isEmpty, "Nothing is notified while the person looks at the window, which says so itself")
+        check(notices.count == 3 && watch.misses[engine] == 2 && watch.told.isEmpty, "Nothing is notified while the person looks at the window, which says so itself")
         looking.set(false)
         await watch.round()
-        check(notices.count == 4 && watch.told == [.server], "Once they look away the next round tells them")
+        check(notices.count == 4 && watch.told == [.server(engine)], "Once they look away the next round tells them")
         health.set(.ready)
         await watch.round()
         window.setNotifications(false)
@@ -6580,7 +6584,7 @@ extension Tests {
         await watch.felt(.warning)
         check(notices.count == 4 && watch.pressure == .warning, "High memory pressure is the Mac's own business: macOS still makes room")
         // As if the window had been closed a while: its list of models is old.
-        watch.heard = nil
+        watch.heard = [:]
         await watch.felt(.critical)
         check(notices.count == 5 && notices[4].id == memory && notices[4].project == "Memory is critical"
               && notices[4].body == "\(large) is loaded for your chat in site. Unloading \(medium) frees memory." && fetched.get() == stillAsked + 1,
@@ -6596,31 +6600,79 @@ extension Tests {
         looking.set(false)
         await watch.round()
         check(notices.count == 6 && notices[5].id == memory, "If it lasts, the next round tells them once they look away")
-        let other = OpenChat.still(folder: root.path, model: medium, tool: "codex", phase: .running)
+        let other = OpenChat.still(folder: root.path, model: medium, tool: "codex", phase: .running, engine: omlx)
         window.terminals.add(other)
         check(window.memoryWords() == "\(large) and \(medium) are loaded for your 2 chats. No other model is loaded: quitting apps you do not need frees memory."
-              && window.serverWords() == "2 chats get no reply until it answers again.",
+              && window.serverWords(engine) == "2 chats get no reply until it answers again.",
               "With two chats on the two loaded models, there is nothing to unload: what else frees memory is said")
+
 
         // MARK: When the last chat goes
 
         window.terminals.close(other)
         window.terminals.close(chat)
-        check(await until { !watch.running } && withdrawn.last == memory && watch.told.isEmpty && watch.misses == 0,
+        check(await until { !watch.running } && withdrawn.last == memory && watch.told.isEmpty && watch.misses.isEmpty,
               "With no chat running the watch stops, and what it said goes with it")
         let quiet = asked.get()
         await watch.round()
         await watch.felt(.critical)
         check(asked.get() == quiet && notices.count == 6, "A watch that has stopped asks and tells nothing")
         level.set(.critical)
-        let again = OpenChat.still(folder: site.path, model: large, phase: .running)
+        let again = OpenChat.still(folder: site.path, model: large, phase: .running, engine: omlx)
         window.terminals.add(again)
         check(await until { notices.count == 7 } && notices[6].id == memory, "A Mac that is short of memory already when a chat starts is told at once")
         window.terminals.close(again)
         level.set(.normal)
         check(await until { !watch.running }, "And the watch stops again")
+
+        // MARK: Chats on other engines
+
+        // Each engine is watched for its own chats, whichever project the window shows. An engine the app can start
+        // offers it; a custom endpoint, which it cannot, does not.
+        let answers = Shared([String: Catalog.State]())
+        services.health = { engine in asked.update { $0 += 1 }; return answers.get()[engine.identity] ?? health.get() }
+        let split = PickerState(store: Store(root.appendingPathComponent("split")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in server.fetch() }, services: services)
+        split.terminals.effects = window.terminals.effects
+        split.watchChats()
+        let ollama = FakeEngine(kind: .ollama, capabilities: [.details, .loadUnload, .start], answer: { _ in result })
+        let endpoint = FakeEngine(kind: .endpoint, capabilities: [.details], answer: { _ in result })
+        let onOMLX = OpenChat.still(folder: site.path, model: large, phase: .running, engine: split.engine)
+        let onOllama = [OpenChat.still(folder: root.path, model: "qwen3:8b", tool: "codex", phase: .running, engine: ollama),
+                        OpenChat.still(folder: other.folder, model: "qwen3:8b", tool: "pi", phase: .running, engine: ollama)]
+        let onEndpoint = OpenChat.still(folder: site.path, model: "remote", tool: "opencode", phase: .running, engine: endpoint)
+        for chat in [onOMLX, onEndpoint] + onOllama { split.terminals.add(chat) }
+        let splitWatch = split.watch
+        check(await until { splitWatch.running } && split.watchedEngines.map(\.identity) == [engine, endpoint.identity, ollama.identity],
+              "Every engine that a running chat is on is watched, once")
+        health.set(.ready)
+        answers.set([ollama.identity: .offline, endpoint.identity: .offline])
+        let seen = notices.count, asking = asked.get()
+        await splitWatch.round()
+        await splitWatch.round()
+        let told = notices[seen...]
+        check(asked.get() == asking + 6 && told.count == 2 && splitWatch.misses[engine] == 0 && splitWatch.found[engine] == .ready
+              && !told.contains { $0.id == ChatWatch.Trouble.server(engine).id },
+              "Each engine is asked in each round, and the one that answers says nothing")
+        let ollamaWord = told.first { $0.id == ChatWatch.Trouble.server(ollama.identity).id }
+        let endpointWord = told.first { $0.id == ChatWatch.Trouble.server(endpoint.identity).id }
+        check(ollamaWord?.project == "Ollama stopped responding" && ollamaWord?.body == "2 chats get no reply until it answers again."
+              && ollamaWord?.action == .startOllama && ollamaWord?.action?.title == "Start Ollama" && ollamaWord?.action?.engine == .ollama,
+              "An engine that stopped is told with its own name and its own chats, and Start where the app can start it")
+        check(endpointWord?.project == "\(EngineKind.endpoint.name) stopped responding" && endpointWord?.body == "The chat in site gets no reply until it answers again."
+              && endpointWord?.action == nil, "An engine that the app cannot start offers no Start")
+        split.terminals.close(onEndpoint)
+        check(await until { !splitWatch.told.contains(.server(endpoint.identity)) } && splitWatch.misses[endpoint.identity] == nil
+              && withdrawn.last == ChatWatch.Trouble.server(endpoint.identity).id,
+              "When the last chat on an engine ends, what was said of it is taken back and its count goes")
+        for chat in onOllama { split.terminals.close(chat) }
+        split.terminals.close(onOMLX)
+        check(await until { !splitWatch.running } && splitWatch.told.isEmpty, "And with no chat left the watch stops")
+        check(NoticeAction.start(.omlx) == .startOMLX && NoticeAction.start(.ollama) == .startOllama && NoticeAction.start(.endpoint) == nil
+              && NoticeAction.allCases.allSatisfy { NoticeAction.start($0.engine) == $0 },
+              "A notification can start oMLX or Ollama, the engines the app knows how to start")
         // macOS's own word about memory, listened for while a watch runs and let go of after. No event is sent.
-        let listening = ChatWatch(ask: { .ready }, level: { .normal }, listens: true)
+        let listening = ChatWatch(ask: { _ in .ready }, level: { .normal }, listens: true)
         listening.run(true)
         check(listening.running, "A watch that listens to macOS starts")
         listening.run(false)

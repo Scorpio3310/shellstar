@@ -262,8 +262,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             state.terminals.effects.notify = { notifier.post($0) }
             state.terminals.effects.withdraw = { notifier.withdraw($0) }
             notifier.open = { [weak self] in self?.reveal($0) }
-            // Start oMLX on the notice that it stopped responding. The window stays where it is.
-            notifier.act = { [weak state] action in if action == .startServer { state?.startServer() } }
+            // Start oMLX or Ollama on the notice that it stopped responding. The window stays where it is.
+            notifier.act = { [weak state] action in state?.startServer(action.engine) }
             notifier.openUpdate = { [weak self] in self?.updateNotificationClicked() }
         }
         let updates = state.updates

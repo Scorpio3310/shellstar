@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 /// Which program serves the models. oMLX is the one a person who never chose gets.
 enum EngineKind: String, CaseIterable, Sendable {
@@ -103,16 +102,6 @@ struct OMLXEngine: Engine {
     func speeds() -> [String: Speed] { Usage.speeds() }
     func recent() -> [String: Speed] { Usage.recent() }
     func port() -> Int? { (try? LocalSettings.load())?.port }
-}
-
-/// The engine of the moment, for what reads it away from the main actor.
-final class EngineHolder: Sendable {
-    private let value: Mutex<any Engine>
-    init(_ engine: any Engine) { value = Mutex(engine) }
-    var engine: any Engine {
-        get { value.withLock { $0 } }
-        set { value.withLock { $0 = newValue } }
-    }
 }
 
 enum Engines {

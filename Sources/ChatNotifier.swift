@@ -26,10 +26,9 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
         super.init()
         center.delegate = self
         // A notification's buttons are a category's, registered with macOS before the first one is posted.
-        let start = NoticeAction.startServer
-        center.setNotificationCategories([UNNotificationCategory(
-            identifier: start.rawValue, actions: [UNNotificationAction(identifier: start.rawValue, title: start.title, options: [])],
-            intentIdentifiers: [], options: [])])
+        center.setNotificationCategories(Set(NoticeAction.allCases.map { action in UNNotificationCategory(
+            identifier: action.rawValue, actions: [UNNotificationAction(identifier: action.rawValue, title: action.title, options: [])],
+            intentIdentifiers: [], options: []) }))
     }
 
     /// macOS asks the person once, the first time, and remembers the answer. The badge is asked for

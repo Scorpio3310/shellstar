@@ -21,6 +21,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private(set) var tool: String
     var harness: Harness { Harness.named(tool) }
     private(set) var mode: ChatMode
+    /// The engine its conversation runs on, as it was when the chat started. The watch asks it whether it answers
+    /// (see `ChatWatch`). Nil for a harness's update, which needs none, and for a row from the last run until it goes on.
+    private(set) var engine: (any Engine)?
     private(set) var phase = Phase.starting
     /// What the program called its terminal (OSC 0 and 2), cleaned up. Empty until it does.
     private(set) var title = ""
@@ -89,26 +92,28 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The addresses this chat's terminal has shown already, so that each is offered once.
     @ObservationIgnored let servers = DevServerWatch()
 
-    private init(folder: String, launch: ChatLaunch?, mode: ChatMode, model: String, tool: String, font: NSFont, theme: TerminalTheme) {
+    private init(folder: String, launch: ChatLaunch?, mode: ChatMode, model: String, tool: String, engine: (any Engine)?, font: NSFont,
+                 theme: TerminalTheme) {
         self.folder = folder
         name = Project(path: folder).name
         self.model = model
         self.tool = tool
         self.mode = mode
+        self.engine = engine
         self.launch = launch
         view = OpenChat.makeView(font: font)
         adopt(view, theme: theme)
     }
     convenience init(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, session: String? = nil,
-                     font: NSFont, theme: TerminalTheme) {
-        self.init(folder: launch.directory, launch: launch, mode: mode, model: model, tool: tool, font: font, theme: theme)
+                     engine: (any Engine)? = nil, font: NSFont, theme: TerminalTheme) {
+        self.init(folder: launch.directory, launch: launch, mode: mode, model: model, tool: tool, engine: engine, font: font, theme: theme)
         self.session = session
     }
     /// A chat from the last time the app ran: a row and an empty terminal, with no program behind
     /// them. It stays that way until someone asks for it to go on.
     static func kept(_ item: KeptChat, font: NSFont, theme: TerminalTheme) -> OpenChat {
         let chat = OpenChat(folder: item.folder, launch: nil, mode: item.session == nil ? .continue : .resume, model: item.model,
-                            tool: item.harness, font: font, theme: theme)
+                            tool: item.harness, engine: nil, font: font, theme: theme)
         chat.phase = .ended(nil)
         chat.dormant = true
         chat.session = item.session
@@ -131,8 +136,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, tool: String = Harness.standard, mode: ChatMode = .new, phase: Phase, title: String = "",
-                      attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil) -> OpenChat {
-        let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, tool: tool, font: TerminalFont.font(TerminalFont.standard), theme: .light)
+                      attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil,
+                      engine: (any Engine)? = nil) -> OpenChat {
+        let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, tool: tool, engine: engine,
+                            font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
         chat.title = TerminalText.plain(title)
         chat.attention = attention
@@ -270,7 +277,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Starts the chat again in the same place, with a new terminal. Returns what the run before
     /// left behind, for the caller to end.
     func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, session: String? = nil,
-                 font: NSFont, theme: TerminalTheme) -> Retired {
+                 engine: (any Engine)? = nil, font: NSFont, theme: TerminalTheme) -> Retired {
         let old = discard()
         // Another run, and perhaps another conversation: what the last one was is known only when the launch names it.
         self.session = session
@@ -279,6 +286,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         self.mode = mode
         self.model = model
         self.tool = tool
+        self.engine = engine
         title = ""
         failure = ""
         attention = false

@@ -1,6 +1,6 @@
 # Audit: sh-pipeline
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked the split (spaces, headers and order fail untouched; the six keep tests pass before and after), each test against the instruction, and that both hashed summaries follow from the stated format; no change.
 
 Kept from Classic as it is: the same instruction, repository and solution. Only the hidden tests are split
 into groups and share their helpers in `pipeline_case.py`. The script has three faults: it splits file

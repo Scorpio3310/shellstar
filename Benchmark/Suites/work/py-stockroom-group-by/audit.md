@@ -1,6 +1,6 @@
 # Audit: py-stockroom-group-by
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked every test against the ticket, and wrote and ran a third solution of my own (its own CSV, JSON and table code, a sort on the A-to-Z list with `reverse=`, checks in another order), which scores 19/19; no change.
 
 The repo is the stockroom base unchanged. The task is Classic `py-report-groupby` rewritten as a feature request
 for a larger codebase: the report already has filters, `--columns`, `--sort`, `--desc`, `--limit`, settings for

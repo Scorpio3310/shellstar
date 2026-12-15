@@ -18,7 +18,7 @@ async function invoicesOverTime(t: TestApp, count: number) {
 test("lists invoices newest first, 20 to a page", async () => {
   const t = makeApp();
   const { made } = await invoicesOverTime(t, 25);
-  const reply = await get(t, "/v1/invoices?page=1");
+  const reply = await get(t, "/v1/invoices");
   assert.equal(reply.status, 200);
   assert.equal(reply.body.page, 1);
   assert.equal(reply.body.per_page, 20);
@@ -53,7 +53,7 @@ test("filters by status and customer", async () => {
   const other = await issueInvoice(t, two.id, [line("1", "10")]);
   assert.deepEqual(ids(await get(t, "/v1/invoices?status=open")).sort(), [open.id, other.id].sort());
   assert.deepEqual(ids(await get(t, `/v1/invoices?status=open&customer=${one.id}`)), [open.id]);
-  assert.equal((await get(t, `/v1/invoices?customer=${two.id}&page=1`)).body.total, 1);
+  assert.equal((await get(t, `/v1/invoices?customer=${two.id}`)).body.total, 1);
 });
 
 test("refuses pages it cannot give", async () => {

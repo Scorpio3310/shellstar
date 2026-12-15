@@ -2,7 +2,7 @@ import { ApiError, invalidParameter } from "../http/errors.ts";
 import { readJson } from "../http/body.ts";
 import { cursorPage, decodeCursor, pageBody, parseLimit, parsePage } from "../http/pagination.ts";
 import { optionalChoice, optionalParam } from "../http/query.ts";
-import { json, noContent, text } from "../http/response.ts";
+import { json, noContent, text, withHeader } from "../http/response.ts";
 import type { Router } from "../http/router.ts";
 import type { Request } from "../http/types.ts";
 import { INVOICE_STATUSES } from "../invoices/invoice.ts";
@@ -39,7 +39,7 @@ export function invoiceRoutes(router: Router, services: Services): void {
     if (request.query.has("page") || request.query.has("per_page")) {
       const page = parsePage(request.query);
       const result = invoices.list({ status, customerId }, page);
-      return json(200, pageBody(result.items.map(serialize), page, result.total));
+      return withHeader(json(200, pageBody(result.items.map(serialize), page, result.total)), "deprecation", "true");
     }
     const limit = parseLimit(request.query);
     const cursor = optionalParam(request.query, "cursor");

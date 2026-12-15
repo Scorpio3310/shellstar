@@ -1,6 +1,6 @@
 # Audit: py-rename-wide
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked the split (`test_using_the_package_does_not_warn` rightly keep, as nothing warned before), each test against the instruction, and that the AST checks accept the usual aliases (a warning wrapper function, a `functools.wraps` helper, `from .pricing import calc_total, compute_total` in `__init__.py`); no change.
 
 Kept from Classic as it is: the same instruction, repository and solution. Only the hidden tests are split
 into groups. The task is directed on purpose: it names the function, its module and the package, so it

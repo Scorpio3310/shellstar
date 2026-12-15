@@ -1,6 +1,6 @@
 # Audit: py-stockroom-red-ci
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked every expected table against the vendored 3.0 renderer and the CHANGELOG's migration notes (no hidden name is 30 to 32 characters long, where 2.4's and 3.0's clipping would differ), that no table holds booleans (3.0 would print them as yes/no) and every `"plain"` style is in a listed file, and that `bin list` is the one call site no visible test reaches; no change.
 
 The repo is the stockroom base with stockroom's tabletext calls put back in their 2.4 form (`repo.patch`): the
 vendored library is 3.0, so every table and CSV fails when it is printed (`TypeError` for `fmt=` and `add_row(*values)`,

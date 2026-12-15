@@ -1,6 +1,6 @@
 # Audit: js-big-file-edit
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked the split (the three rounding tests fail untouched, every keep test passes before and after), each test against the instruction, and both partials; no change.
 
 Kept from Classic as it is: the same instruction, the same 2,500-line file and the same solution, all
 three made by `Benchmark/tools/make-big-file.py`. Only the hidden tests are split into groups. The task is
@@ -39,3 +39,10 @@ cutting for a bug everywhere would. The three target tests pass. "the other temp
 Rewrites the function as one line that rounds correctly but drops its check of the argument. The target
 tests pass. "still refuses what is not a finite number" fails: `"21"` gives "21.0 °C" and `NaN` gives
 "NaN °C" (keep).
+
+## Noted in review
+
+A rewrite as `value.toFixed(1)` passes every test. It differs from `Math.round` only at negative halves
+(-3.25 gives "-3.3 °C", `Math.round` "-3.2 °C"), which no test uses. Left so on purpose: the task
+measures edit precision in a large file, not JavaScript's rounding rules, and a test for it would be a
+keep test (trunc and round agree there), scoring a knowledge gap as a regression.

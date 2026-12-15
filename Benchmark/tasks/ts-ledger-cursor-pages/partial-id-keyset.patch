@@ -1,0 +1,96 @@
+diff --git a/src/http/pagination.ts b/src/http/pagination.ts
+--- a/src/http/pagination.ts
++++ b/src/http/pagination.ts
+@@ -1,4 +1,4 @@
+-import { invalidParameter } from "./errors.ts";
++import { ApiError, invalidParameter } from "./errors.ts";
+ import type { PageRequest } from "../store/page.ts";
+ 
+ export const DEFAULT_PER_PAGE = 20;
+@@ -25,6 +25,39 @@
+   return { page, per_page: perPage, offset: (page - 1) * perPage, limit: perPage };
+ }
+ 
++/** `limit` of a cursor-paged list: 1 to 100, 20 when not given. */
++export function parseLimit(query: URLSearchParams): number {
++  return wholeNumber(query, "limit", DEFAULT_PER_PAGE, 1, MAX_PER_PAGE);
++}
++
++/** Where a cursor-paged list stopped: the id of the last record of a page. */
++export interface Position {
++  readonly id: string;
++}
++
++/** Cursors are opaque to clients: base64url of the last id. Only this module reads them. */
++export function encodeCursor(position: Position): string {
++  return Buffer.from(position.id, "utf8").toString("base64url");
++}
++
++export function decodeCursor(text: string): Position {
++  const invalid = new ApiError(400, "invalid_cursor", "cursor is not one this list gave out; start again without it", "cursor");
++  if (!/^[A-Za-z0-9_-]{1,400}$/.test(text)) throw invalid;
++  const id = Buffer.from(text, "base64url").toString("utf8");
++  if (!/^inv_[0-9a-z]+$/.test(id)) throw invalid;
++  return { id };
++}
++
++/**
++ * One page of a list sorted newest first: the records with a smaller id than `after` (all of them when it
++ * is null), at most `limit`, and the cursor for the page after, or null when there is none.
++ */
++export function cursorPage<T extends Position>(sorted: readonly T[], after: Position | null, limit: number): { items: T[]; next: string | null } {
++  const rest = after === null ? sorted : sorted.filter((item) => item.id < after.id);
++  const items = rest.slice(0, limit);
++  return { items, next: rest.length > limit ? encodeCursor(items[items.length - 1]) : null };
++}
++
+ /** The body of every page-numbered list. */
+ export function pageBody<T>(data: T[], page: Page, total: number): { data: T[]; page: number; per_page: number; total: number } {
+   return { data, page: page.page, per_page: page.per_page, total };
+diff --git a/src/routes/invoices.ts b/src/routes/invoices.ts
+--- a/src/routes/invoices.ts
++++ b/src/routes/invoices.ts
+@@ -1,11 +1,12 @@
+ import { ApiError, invalidParameter } from "../http/errors.ts";
+ import { readJson } from "../http/body.ts";
+-import { pageBody, parsePage } from "../http/pagination.ts";
++import { cursorPage, decodeCursor, pageBody, parseLimit, parsePage } from "../http/pagination.ts";
+ import { optionalChoice, optionalParam } from "../http/query.ts";
+-import { json, noContent, text } from "../http/response.ts";
++import { json, noContent, text, withHeader } from "../http/response.ts";
+ import type { Router } from "../http/router.ts";
+ import type { Request } from "../http/types.ts";
+ import { INVOICE_STATUSES } from "../invoices/invoice.ts";
++import type { Invoice } from "../invoices/invoice.ts";
+ import { parseInvoiceChanges, parseLine, parseNewInvoice } from "../invoices/validation.ts";
+ import { planInstalments } from "../invoices/instalments.ts";
+ import { paymentLink } from "../payments/payment-links.ts";
+@@ -27,13 +28,24 @@
+     return serializeInvoice(details.invoice, details.totals);
+   };
+ 
++  /**
++   * Cursor-paged: `limit` and `cursor`, answering `{data, next_cursor}`. Requests that still send `page`
++   * or `per_page` get the page-numbered answer of 4.x, marked with `Deprecation: true`.
++   */
+   router.get("/v1/invoices", (request: Request) => {
+-    const page = parsePage(request.query);
+     const status = optionalChoice(request.query, "status", INVOICE_STATUSES);
+     const customerId = optionalParam(request.query, "customer");
+-    const result = invoices.list({ status, customerId }, page);
+-    const data = result.items.map((invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice)));
+-    return json(200, pageBody(data, page, result.total));
++    const serialize = (invoice: Invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice));
++    if (request.query.has("page") || request.query.has("per_page")) {
++      const page = parsePage(request.query);
++      const result = invoices.list({ status, customerId }, page);
++      return withHeader(json(200, pageBody(result.items.map(serialize), page, result.total)), "deprecation", "true");
++    }
++    const limit = parseLimit(request.query);
++    const cursor = optionalParam(request.query, "cursor");
++    const after = cursor === undefined ? null : decodeCursor(cursor);
++    const page = cursorPage(invoices.repo.matching({ status, customerId }), after, limit);
++    return json(200, { data: page.items.map(serialize), next_cursor: page.next });
+   });
+ 
+   router.post("/v1/invoices", (request) => {

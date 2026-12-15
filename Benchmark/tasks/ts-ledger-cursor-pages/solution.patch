@@ -174,3 +174,47 @@ diff --git a/src/routes/invoices.ts b/src/routes/invoices.ts
    });
  
    router.post("/v1/invoices", (request) => {
+diff --git a/test/api/invoices-list.test.ts b/test/api/invoices-list.test.ts
+--- a/test/api/invoices-list.test.ts
++++ b/test/api/invoices-list.test.ts
+@@ -15,16 +15,30 @@
+   return { customer, made };
+ }
+ 
+-test("lists invoices newest first, 20 to a page", async () => {
++test("lists invoices newest first, 20 at a time, with the cursor of the next page", async () => {
+   const t = makeApp();
+   const { made } = await invoicesOverTime(t, 25);
+   const reply = await get(t, "/v1/invoices");
++  assert.equal(reply.status, 200);
++  assert.equal(reply.body.data.length, 20);
++  assert.equal(reply.body.data[0].id, made[24].id);
++  assert.equal(reply.headers["deprecation"], undefined);
++  const next = await get(t, `/v1/invoices?cursor=${encodeURIComponent(reply.body.next_cursor)}`);
++  assert.deepEqual(ids(next), made.slice(0, 5).map((invoice) => invoice.id).reverse());
++  assert.equal(next.body.next_cursor, null);
++});
++
++test("page numbers still work, marked as deprecated", async () => {
++  const t = makeApp();
++  const { made } = await invoicesOverTime(t, 25);
++  const reply = await get(t, "/v1/invoices?page=1");
+   assert.equal(reply.status, 200);
+   assert.equal(reply.body.page, 1);
+   assert.equal(reply.body.per_page, 20);
+   assert.equal(reply.body.total, 25);
+   assert.equal(reply.body.data.length, 20);
+   assert.equal(reply.body.data[0].id, made[24].id);
++  assert.equal(reply.headers["deprecation"], "true");
+ });
+ 
+ test("pages through with page and per_page", async () => {
+@@ -53,7 +67,7 @@
+   const other = await issueInvoice(t, two.id, [line("1", "10")]);
+   assert.deepEqual(ids(await get(t, "/v1/invoices?status=open")).sort(), [open.id, other.id].sort());
+   assert.deepEqual(ids(await get(t, `/v1/invoices?status=open&customer=${one.id}`)), [open.id]);
+-  assert.equal((await get(t, `/v1/invoices?customer=${two.id}`)).body.total, 1);
++  assert.deepEqual(ids(await get(t, `/v1/invoices?customer=${two.id}`)), [other.id]);
+ });
+ 
+ test("refuses pages it cannot give", async () => {

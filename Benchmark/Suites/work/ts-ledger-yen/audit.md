@@ -1,6 +1,6 @@
 # Audit: ts-ledger-yen
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-15. Checked every test against the ticket's sentences, that the expected display strings come from `Intl` rather than from the solution, that the money code is the only place with a two-decimal assumption (links, payments, CSV and renderers all go through it), and that rounding the total instead of each line, or rounding only on display, fails; no change.
 
 The repo stage makes the money code assume two decimals for every currency: the currency table has no
 exponent, amounts are converted with a fixed `MINOR_DIGITS = 2`, and the formatter forces two fraction

@@ -150,6 +150,8 @@ struct BenchSuite: Identifiable, Equatable, Sendable {
     var tiers: [BenchTask.Tier] = []
     /// Whether this is the suite the window offers first.
     var `default` = false
+    /// Whether its tasks are still being checked against real models: the window says so, and its results are a first look.
+    var preview = false
 
     enum Fault: LocalizedError, Equatable {
         case unreadable(String)
@@ -169,6 +171,7 @@ struct BenchSuite: Identifiable, Equatable, Sendable {
         let tasks: [String]
         let tiers: [BenchTask.Tier]?
         let `default`: Bool?
+        let preview: Bool?
     }
 
     /// Reads a suite and every task in it. A task whose files are not all there, or whose words are not what
@@ -212,7 +215,7 @@ struct BenchSuite: Identifiable, Equatable, Sendable {
             tasks.append(task)
         }
         return BenchSuite(id: file.id, version: file.version, title: file.title ?? file.id, tasks: tasks, folder: folder,
-                          tiers: tiers, default: file.default ?? false)
+                          tiers: tiers, default: file.default ?? false, preview: file.preview ?? false)
     }
 
     /// The tasks of a tier and of every tier below it, in their `order`: Standard is Quick's tasks and Standard's

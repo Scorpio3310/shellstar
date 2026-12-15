@@ -4,6 +4,7 @@
   "title": "Work",
   "licence": "MIT",
   "default": true,
+  "preview": true,
   "tiers": ["quick", "standard", "full"],
   "tasks": [
     "ts-ledger-yen",

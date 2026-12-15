@@ -1364,6 +1364,9 @@ extension Tests {
         check(withWork.suiteChoice == .quick && withWork.suite?.id == "work" && withWork.suite?.tasks.count == 4
               && withWork.suite(.standard)?.tasks.count == 8 && withWork.suite(.core)?.title == "Classic",
               "With the shipped suites the window starts on the Work suite's Quick tier, four tasks; Standard has eight, and Classic is the suite of before")
+        check(withWork.preview.hasPrefix("Preview: the Work suite is new") && withWork.detail(.quick).hasSuffix(" · Preview")
+              && !withWork.detail(.core).contains("Preview") && model.preview.isEmpty,
+              "The Work suite's tiers say Preview until its tasks are checked against real models; Classic does not")
         model.suiteChoice = .quick
         model.repeats = 3
         check(model.plan?.suite.tasks.count == 3 && model.plan?.repeats == 3 && model.title(.quick) == "Quick (3 tasks)",

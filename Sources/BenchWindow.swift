@@ -173,7 +173,14 @@ final class BenchWindowModel {
         if let plan = plan(for: choice) {
             text += " · about " + BenchWindowModel.rounded(plan.estimate(history: history, skipping: skipped(plan.suite), speeds: speeds))
         }
+        if choice.tier != nil, work?.preview == true { text += " · Preview" }
         return text
+    }
+    /// What the window says of a suite whose tasks are still being checked against real models.
+    var preview: String {
+        guard suiteChoice.tier != nil, let work, work.preview else { return "" }
+        return "Preview: the \(work.title) suite is new, and how hard its tasks are is still being checked against real models. "
+            + "Read its results as a first look. Classic is the suite of before."
     }
     /// What the engine measured of each model's speed, for the estimates.
     var speeds: [String: Speed] { state?.speeds ?? [:] }
@@ -690,6 +697,10 @@ struct BenchSetupView: View {
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
                 .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Classic is the suite of before, for comparing with its results.")
+                if !model.preview.isEmpty {
+                    Label(model.preview, systemImage: "flask")
+                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if !model.weak.isEmpty {
                     Label(model.weak, systemImage: "info.circle")
                         .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

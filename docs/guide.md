@@ -300,7 +300,7 @@ A chat in the window can have a browser beside its terminal (⌥⌘B). The chat'
 - how its tool calls went;
 - what the result means, in a few plain sentences.
 
-Claude Code, OpenCode and Pi take part. Codex and the other harnesses are not in the benchmark yet, and the window names them under its list of harnesses. The window is also **Open…** in **Settings › Harnesses**.
+Claude Code, Codex, OpenCode, Pi, Qwen Code, Oh My Pi, Goose and Mistral Vibe take part, those of them that are installed. Copilot CLI, Hermes and OpenClaw are not in the benchmark, and the window names them under its list of harnesses. The window is also **Open…** in **Settings › Harnesses**.
 
 [How the benchmark works](#how-the-benchmark-works), below, says in plain words what a result can tell you, and what it can't.
 
@@ -323,7 +323,7 @@ When a result names a best harness, as Likely or Clear, **Use *harness* for *pro
   - **Full** has fourteen: Standard's and six more, for a night. Its Go and Rust tasks need Go 1.22 or later and Rust's `cargo`.
   - **Classic** is the eight tasks of before, for comparing with older results. It stays for one release.
 
-  A task this Mac lacks a program for is left out, and the window says so before the start. Quick, Standard and Full are tiers of the Work suite. Its tasks are mostly tickets, a symptom and what was expected without a file's name, in repositories too large to read whole: four codebases of our own, in TypeScript, Python, Go and Rust, and four tasks from Classic. [The tasks](how-it-works.md#the-tasks) lists them.
+  A task this Mac lacks a program for, or has it only in an older version than the task needs, is left out, and the window says so before the start: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". Quick, Standard and Full are tiers of the Work suite. Its tasks are mostly tickets, a symptom and what was expected without a file's name, in repositories too large to read whole: four codebases of our own, in TypeScript, Python, Go and Rust, and four tasks from Classic. [The tasks](how-it-works.md#the-tasks) lists them.
 - **Models.**
   - Choose the model.
   - Add others under **Compare With** to run the same harnesses and tasks on each.
@@ -446,7 +446,7 @@ Results from different Macs compare only roughly. Speed depends on the chip, on 
 
 #### What does a model need?
 
-- **Enough context.** Context is how much text a model can hold at once: the harness's prompt, the files read and the work so far. Claude Code needs a context of at least 48K tokens; a token is about three-quarters of a word. OpenCode and Pi set no minimum. The window greys out a harness that needs more than a chosen model has, and says why.
+- **Enough context.** Context is how much text a model can hold at once: the harness's prompt, the files read and the work so far. Claude Code needs a context of at least 48K tokens; a token is about three-quarters of a word. The other harnesses set no minimum. The window greys out a harness that needs more than a chosen model has, and says why.
 - **Tool calls that come through the engine.** A tool call is the model's request to read a file, edit it or run a command, which the harness carries out. The engine has to turn the model's output into calls the harness understands. When that goes wrong, it shows in **Tool Errors**. A failed run with three or more of them is put down to "tool errors" in the tooltip of **Solved**, unless a crash, the time limit or a broken test explains it first.
 
 #### What do the figures mean?
@@ -482,6 +482,7 @@ A reviewer who did not write the tasks then checked each test against its ticket
 
 #### How much can I trust it?
 
+- The Work suite is marked **Preview** in the window: its tasks are new, and how hard they are is still being checked against real models. Until that is done, read its results as a first look.
 - **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: run once, every gap in success is a tie.
 - For a real decision, run **Standard** with 3 repeats overnight. That gives 24 pairs of runs for each two harnesses, enough to call a gap.
 - On a finished result, **Repeat the Close Calls** runs twice more only the tasks where the harnesses disagreed or a run solved part, in a fraction of the time of full repeats.

@@ -202,7 +202,7 @@ struct SettingsFooter: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if !text.isEmpty { Text(text) }
-            if let hint { Text(hint).foregroundStyle(.tertiary) }
+            if let hint { Text(hint) }
         }
         .font(.subheadline).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)

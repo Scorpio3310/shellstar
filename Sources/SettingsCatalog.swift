@@ -96,7 +96,7 @@ enum SettingsCatalog {
         SettingsSection(pane: .terminal, title: "Text", footer: "The colours follow Appearance, in General."),
         SettingsSection(pane: .harnesses, title: "New Projects", footer: "The Terminal menu uses the same choice."),
         SettingsSection(pane: .harnesses, title: "Updates",
-                        footer: "The request names the package and nothing else. Nothing is installed until you choose Update."),
+                        footer: "Nothing is installed until you choose Update."),
         SettingsSection(pane: .harnesses, title: "Harness Benchmark"),
         SettingsSection(pane: .harnesses, title: "Context Window",
                         note: "oMLX manages context automatically. Claude Code uses the smallest limit across the selected models. An estimate can change after loading."),
@@ -114,7 +114,7 @@ enum SettingsCatalog {
     static let hints: [SettingsPane: String] = [
         .engine: "For one project: the Engine row in its details.",
         .chats: "To keep the Mac awake for one chat: File › Keep Mac Awake.",
-        .harnesses: "For one project: the Harness row in its details, and Project › Launch Options…",
+        .harnesses: "For one project: its Harness row, and Project › Launch Options…",
     ]
 
     /// Every row, in the order of its pane.

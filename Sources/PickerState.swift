@@ -784,8 +784,11 @@ final class PickerState {
         guard terminals.chats.contains(where: { $0.id == id }), chat.process == leader else { return }
         let changed = chatFacts[id] != found
         if changed { chatFacts[id] = found }
-        // The row says so as well when the context is almost full. See `StatusItem.almostFull`.
-        let crowded = StatusItem.crowded(launched: chat.model, facts: found, catalog: catalog, usage: chat.usage)
+        // The row says so as well when the context is almost full. See `StatusItem.almostFull`. The model's window is
+        // kept with the chat, for its hooks' counts while it is not shown; the window's list is of the chat's engine.
+        if (chat.engine ?? engine).identity == engine.identity,
+           let window = StatusItem.model(launched: chat.model, facts: found, catalog: catalog)?.limit { chat.limit = window }
+        let crowded = StatusItem.crowded(tokens: StatusItem.tokens(facts: found, usage: chat.usage), limit: chat.limit)
         if chat.crowded != crowded { chat.crowded = crowded }
         // A reply just ended, so oMLX has new numbers. Otherwise they are read now and then.
         observed += 1
@@ -1774,6 +1777,7 @@ final class PickerState {
                 if chatPlace == .window {
                     let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
                                            replacing: replacing)
+                    started.limit = model.limit
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
                     try await handoff(args)

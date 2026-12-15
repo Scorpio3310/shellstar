@@ -4751,7 +4751,7 @@ extension Tests {
         check(await until { taken() == "AMKPF" && screen(mess).contains("INSIDE-THE-SCREEN") } && !screen(mess).contains("BEFORE-THE-SCREEN"),
               "This program takes the other screen as well, and all the rest")
         if let pid = number(untidy, "pid"), pid > 1 { kill(pid, SIGKILL) }
-        check(await until { mess.over } && mess.phase == .ended(nil) && mess.outcome == "Chat ended by a signal", "It is killed, and the chat says so")
+        check(await until { mess.over } && mess.phase == .ended(nil) && mess.outcome == "Claude Code stopped (ended by a signal)", "It is killed, and the chat says so")
         check(taken().isEmpty && screen(mess).contains("BEFORE-THE-SCREEN") && screen(mess).contains("\n150") && !screen(mess).contains("INSIDE-THE-SCREEN"),
               "The terminal is put back for reading: the first screen with all that was printed, and a mouse that selects text")
         picker.requestClose(mess)

@@ -491,7 +491,7 @@ Each notification goes out once for as long as its trouble lasts, with a sound, 
 
 ### Context almost full
 
-When the newest reply's tokens are 85% of the model's context window or more, the context figure in the status bar turns orange with a warning sign, its help says "which is almost full", and the chat's row says **Context almost full** while the program runs and is not at work or waiting for you. The context window is the one the bar already shows; a model whose window is not known is never called full. Nothing is notified.
+When the newest reply's tokens are 85% of the model's context window or more, the context figure in the status bar turns orange with a warning sign, its help says "which is almost full", and the chat's row says **Context almost full** while the program runs and is not at work or waiting for you. The context window is the one the bar already shows, which the chat keeps from its start and from the last time the bar read it; a model whose window is not known is never called full. The tokens are the bar's, and also what the harness's hooks or Claude Code's status line report after each request, so a chat that is not shown gets the cue, and loses it after a compact, without the bar. Nothing is notified.
 
 ## Engines
 

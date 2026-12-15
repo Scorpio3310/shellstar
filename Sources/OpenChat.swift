@@ -34,8 +34,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Why its program's last turn stopped, while the program still runs and has not gone on since. Unlike the mark,
     /// this stays when the chat is looked at: the bar over its terminal offers what can help.
     private(set) var trouble: ChatCall?
-    /// The conversation takes most of its model's context window, as the line under the chat last read it.
+    /// The conversation takes most of its model's context window, as the line under the chat or the harness's hooks
+    /// last said it.
     var crowded = false
+    /// The context window of the model the chat runs on, where the engine says: as it was when the chat started, and
+    /// as the line under the chat last found it. The hooks' counts are held against it.
+    @ObservationIgnored var limit: Int?
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
     /// with the chat when the chat ends, for the next run in the same row.
     var keepsAwake = false
@@ -295,6 +299,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         call = nil
         trouble = nil
         crowded = false
+        limit = nil
         activity = nil
         usage = nil
         turnReason = nil
@@ -437,6 +442,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard running else { return }
         let counted = (usage ?? HookUsage()).adding(report)
         if counted.known && counted != usage { usage = counted }
+        // A chat that is not shown says that its context is almost full as well, and stops saying it after a compact.
+        if report.context != nil, limit != nil {
+            let full = StatusItem.crowded(tokens: counted.context, limit: limit)
+            if crowded != full { crowded = full }
+        }
         guard HookWiring.reportsState(tool), let state = report.state else { return }
         if let started {
             guard started >= hookStarted else { return }

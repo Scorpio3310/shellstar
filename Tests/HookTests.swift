@@ -451,6 +451,20 @@ extension Tests {
         ended.hookReported(HookReport(state: .working, context: 5))
         check(ended.activity == nil && ended.usage == nil, "A chat that has ended takes no reports")
 
+        // A chat that is not shown learns from its hooks how full its context is, against its model's window.
+        let background = OpenChat.still(folder: project.path, model: "m", tool: "codex", phase: .running)
+        background.limit = 10_000
+        background.hookReported(HookReport(context: 9_000, input: 9_000, output: 10))
+        check(background.crowded && background.subtitle == OpenChat.crowdedLine,
+              "A conversation that takes 85% of the window or more says so in the row, also while nobody looks at the chat")
+        background.hookReported(HookReport(input: 50, output: 10))
+        check(background.crowded, "A report without the context changes nothing")
+        background.hookReported(HookReport(context: 2_000, input: 2_000, output: 10))
+        check(!background.crowded && background.subtitle != OpenChat.crowdedLine, "After a compact the row says so no more")
+        let unknown = OpenChat.still(folder: project.path, model: "m", tool: "codex", phase: .running)
+        unknown.hookReported(HookReport(context: 9_000_000))
+        check(!unknown.crowded, "A model whose window is not known is never called full")
+
         // The status bar: the hooks' context, and what the chat read and wrote.
         let catalog = try Catalog.parse(list, tool: "codex", settings: LocalSettings(), defaultID: large)
         let line = StatusItem.line(launched: large, facts: ChatFacts(model: "", effort: "", tokens: 500), catalog: catalog,

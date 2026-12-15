@@ -94,6 +94,16 @@ struct BenchTask: Identifiable, Equatable, Sendable, Codable {
     }
     /// Six hexadecimal digits.
     static func nonce() -> String { String(format: "%06x", UInt32.random(in: 0 ... 0xFFFFFF)) }
+
+    /// The command that runs the visible tests as a person would, for the oracle: the longest command in backticks
+    /// in the instruction that `testCommands` match, such as `sh report.sh && python3 check.py`, else the first of
+    /// them. Nil where the task names none.
+    func check() -> String? {
+        guard let patterns = testCommands, let first = patterns.first else { return nil }
+        let spans = ((try? instruction()) ?? "").components(separatedBy: "`").enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
+        let commands = spans.filter { !$0.contains("\n") && BenchParser.runsTests($0, patterns: patterns) }
+        return commands.reduce(nil as String?) { best, next in next.count > (best?.count ?? 0) ? next : best } ?? first
+    }
 }
 
 /// A program a task needs, and the oldest version of it that will do: `node>=22.18` is Node.js 22.18 or later,
@@ -248,27 +258,66 @@ struct BenchSuite: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The programs tasks need, as a chat's shell finds them. A task whose program is missing is left out of a run,
-/// with the reason.
+/// The programs tasks need, as a chat's shell finds them, and their versions. A task whose program is missing, or
+/// older than it needs, is left out of a run, with the reason.
 struct BenchToolchains: Equatable, Sendable {
     /// Each program and where it is, nil where it is missing.
     var found: [String: String?] = [:]
+    /// Each program's version as it says it, [24, 11, 1] for Node.js 24.11.1. A program that was not asked, or did
+    /// not say, has none, and any version of it will do.
+    var versions: [String: [Int]] = [:]
 
     func has(_ program: String) -> Bool { (found[program] ?? nil) != nil }
-    /// What a task needs that is not here, by the program's name. Empty when it can run. Versions are not asked yet.
+    /// What a task needs that is not here, by the program's name. Empty when it can run, versions aside.
     func missing(for task: BenchTask) -> [String] { task.requirements.map(\.program).filter { !has($0) } }
-    /// Why a task cannot run here, in a few words. Nil when it can.
-    func reason(for task: BenchTask) -> String? {
-        let missing = missing(for: task)
-        guard !missing.isEmpty else { return nil }
-        return "Needs " + missing.map(Self.title).joined(separator: " and ")
+    /// What a task needs that is here in an older version than it needs, by the program's name.
+    func old(for task: BenchTask) -> [String] {
+        task.requirements.filter { requirement in
+            guard has(requirement.program), let minimum = requirement.minimum, let version = versions[requirement.program] else { return false }
+            return !Self.atLeast(version, minimum)
+        }.map(\.program)
     }
-    static func title(_ program: String) -> String {
-        switch program {
-        case "python3": "Python 3"
+    /// Why a task cannot run here, in a few words: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". Nil when it can.
+    func reason(for task: BenchTask) -> String? {
+        let missing = Set(missing(for: task)), old = Set(old(for: task))
+        let needs = task.requirements.filter { missing.contains($0.program) || old.contains($0.program) }.map { requirement in
+            Self.title(requirement.program, version: requirement.version)
+                + (old.contains(requirement.program) ? " (this Mac has " + (versions[requirement.program] ?? []).map(String.init).joined(separator: ".") + ")" : "")
+        }
+        return needs.isEmpty ? nil : "Needs " + needs.joined(separator: " and ")
+    }
+    /// A program as a person knows it, with the oldest version that will do: "Python 3.9 or later", "Node.js".
+    static func title(_ program: String, version: String? = nil) -> String {
+        let name = switch program {
+        case "python3": version == nil ? "Python 3" : "Python"
         case "node": "Node.js"
+        case "go": "Go"
+        case "cargo": "Rust"
+        case "swiftc": "Swift"
         default: program
         }
+        return name + (version.map { " \($0) or later" } ?? "")
+    }
+    /// Whether a version is the oldest that will do or later: 22.18.0 is 22.18 or later, 22.9 is not.
+    static func atLeast(_ version: [Int], _ minimum: [Int]) -> Bool {
+        for index in 0 ..< max(version.count, minimum.count) {
+            let have = index < version.count ? version[index] : 0, need = index < minimum.count ? minimum[index] : 0
+            if have != need { return have > need }
+        }
+        return true
+    }
+    /// The programs whose version is asked, and how each says it.
+    static let versioned = ["node", "python3", "go", "cargo", "swiftc"]
+    /// A version in a line a program printed: "v24.11.1", "Python 3.9.6", "go version go1.23.4 darwin/arm64",
+    /// "cargo 1.83.0 (5ffbef321 2024-10-29)", "swift-driver version: 1.115 Apple Swift version 6.0.3 (…)". Nil
+    /// where there is none.
+    static func version(_ line: String) -> [Int]? {
+        var text = Substring(line)
+        // swiftc names its driver's version first.
+        if let swift = line.range(of: "Swift version ") { text = line[swift.upperBound...] }
+        guard let start = text.firstIndex(where: \.isNumber) else { return nil }
+        let numbers = text[start...].prefix { $0.isNumber || $0 == "." }.split(separator: ".").prefix(4).compactMap { Int($0) }
+        return numbers.count >= 2 ? numbers : nil
     }
 
     /// What `command -v` printed for each program, one line each in the order asked, "-" for one that is missing.
@@ -280,20 +329,41 @@ struct BenchToolchains: Equatable, Sendable {
         var result = BenchToolchains()
         for (program, line) in zip(programs, Array(lines) + Array(repeating: "-", count: max(0, programs.count - lines.count))) {
             var path: String? = line.hasPrefix("/") ? line : nil
-            if program == "python3", path == "/usr/bin/python3", !developerTools { path = nil }
+            // The system's python3, swiftc and git without the developer tools are stand-ins.
+            if ["python3", "swiftc", "git"].contains(program), path == "/usr/bin/" + program, !developerTools { path = nil }
             result.found[program] = path
         }
         return result
     }
+    /// What each program said of its version, one line each in the order asked, "-" for one that said none.
+    mutating func read(versions text: String, programs: [String]) {
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.suffix(programs.count)
+        guard lines.count == programs.count else { return }
+        for (program, line) in zip(programs, lines) { versions[program] = Self.version(line) }
+    }
 
-    /// Asks the account's login shell, as a chat's harness would find them.
+    /// Asks the account's login shell, as a chat's harness would find them, and each one found its version. The
+    /// shell finds them by its own PATH and settings, as for a harness; `go` says its version as `go version`.
     @concurrent static func look(shell: ChatShell = .account, environment: [String: String] = env,
-                                 programs: [String] = ["python3", "node", "sh", "git"]) async -> BenchToolchains {
+                                 programs: [String] = ["python3", "node", "sh", "git", "go", "cargo", "swiftc"]) async -> BenchToolchains {
         let script = "for p in \"$@\"; do command -v \"$p\" 2>/dev/null || echo -; done"
         let command = [shell.path] + shell.arguments(["/bin/sh", "-c", script, "sh"] + programs)
         let text = await BenchProcess.output(command, environment: environment, patience: .seconds(15)) ?? ""
         // `xcode-select -p` answers without a dialog, unlike the stand-ins it decides about.
         let tools = await BenchProcess.output(["/usr/bin/xcode-select", "-p"], environment: environment) != nil
-        return parse(text, programs: programs, developerTools: tools)
+        var result = parse(text, programs: programs, developerTools: tools)
+        let asked = versioned.filter { result.found[$0].flatMap { $0 } != nil }
+        guard !asked.isEmpty else { return result }
+        let paths = asked.compactMap { result.found[$0] ?? nil }
+        let ask = """
+            for p in "$@"; do
+              case "${p##*/}" in go) v=$("$p" version 2>&1 </dev/null);; *) v=$("$p" --version 2>&1 </dev/null);; esac
+              v=$(printf '%s\\n' "$v" | grep -m 1 '[0-9]\\.[0-9]'); echo "${v:--}"
+            done
+            """
+        let said = await BenchProcess.output([shell.path] + shell.arguments(["/bin/sh", "-c", ask, "sh"] + paths), environment: environment,
+                                             patience: .seconds(30)) ?? ""
+        result.read(versions: said, programs: asked)
+        return result
     }
 }

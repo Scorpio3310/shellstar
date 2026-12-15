@@ -21,6 +21,7 @@ extension Tests {
         try await benchProcesses(root)
         try await benchVerifier(root, suite: suite)
         try await benchRunner(root, suite: suite)
+        try await benchMeasures(root, suites: suites)
         benchStatistics()
         try benchResults(root)
         try await benchCoordinator(root, suite: suite)
@@ -105,8 +106,8 @@ extension Tests {
               && work?.tier(.full).id == "work" && BenchTask.Tier.quick < .standard && BenchTask.Tier.standard < .full,
               "Tiers are nested: each holds the tasks of the tiers below it, in their order, and those without one after")
         let found = BenchToolchains(found: ["node": "/opt/homebrew/bin/node", "sh": "/bin/sh", "go": nil])
-        check(first.map(found.missing) == [] && BenchToolchains(found: ["sh": "/bin/sh"]).reason(for: first!) == "Needs Node.js",
-              "A program with a version is looked for by its name")
+        check(first.map(found.missing) == [] && BenchToolchains(found: ["sh": "/bin/sh"]).reason(for: first!) == "Needs Node.js 22.18 or later",
+              "A program with a version is looked for by its name, and a missing one says which version will do")
         check(BenchRequirement("go>=1.22") == BenchRequirement(program: "go", minimum: [1, 22]) && BenchRequirement("go>=1.22")?.version == "1.22"
               && BenchRequirement("python3>=3.9")?.minimum == [3, 9] && BenchRequirement("cargo")?.minimum == nil
               && BenchRequirement("node>=") == nil && BenchRequirement("node>=22.x") == nil && BenchRequirement(">=1") == nil
@@ -142,6 +143,25 @@ extension Tests {
         check(!stand.has("python3") && stand.has("node") && stand.reason(for: both) == "Needs Python 3"
               && BenchToolchains.parse("/usr/bin/python3\n-\n", programs: ["python3", "node"], developerTools: true).reason(for: both) == "Needs Node.js",
               "The system's python3 without the developer tools is only the stand-in that offers to install them")
+        // Versions: each program says its own in its own words, and a task that needs a later one is left out with both.
+        check(BenchToolchains.version("v24.11.1") == [24, 11, 1] && BenchToolchains.version("Python 3.9.6") == [3, 9, 6]
+              && BenchToolchains.version("go version go1.23.4 darwin/arm64") == [1, 23, 4]
+              && BenchToolchains.version("cargo 1.83.0 (5ffbef321 2024-10-29)") == [1, 83, 0]
+              && BenchToolchains.version("swift-driver version: 1.115 Apple Swift version 6.0.3 (swiftlang-6.0.3.1.10 clang-1600.0.30.1)") == [6, 0, 3]
+              && BenchToolchains.version("-") == nil && BenchToolchains.version("node 7") == nil
+              && BenchToolchains.atLeast([22, 18, 0], [22, 18]) && !BenchToolchains.atLeast([22, 9, 1], [22, 18]) && BenchToolchains.atLeast([23], [22, 18])
+              && !BenchToolchains.atLeast([3, 8, 18], [3, 9]),
+              "A version is read from what each program prints, and compared number by number")
+        var aged = BenchToolchains.parse("/usr/local/bin/node\n/usr/bin/python3\n/opt/homebrew/bin/go\n-\n/usr/bin/swiftc\n",
+                                         programs: ["node", "python3", "go", "cargo", "swiftc"], developerTools: false)
+        aged.read(versions: "Welcome!\nv20.11.1\ngo version go1.23.4 darwin/arm64\n", programs: ["node", "go"])
+        let needy = BenchTask(id: "x", title: "X", version: 2, language: "ts", difficulty: "easy", timeout: 1, maxTurns: 1,
+                              requires: ["node>=22.18", "go>=1.22", "python3>=3.9", "cargo"], verify: .init(command: ["true"], timeout: 1))
+        let fresh = BenchToolchains(found: ["node": "/n", "go": "/g", "python3": "/p", "cargo": "/c"], versions: ["node": [24, 1]])
+        check(aged.versions == ["node": [20, 11, 1], "go": [1, 23, 4]] && !aged.has("swiftc") && aged.old(for: needy) == ["node"]
+              && aged.reason(for: needy) == "Needs Node.js 22.18 or later (this Mac has 20.11.1) and Python 3.9 or later and Rust"
+              && fresh.reason(for: needy) == nil && BenchToolchains.title("swiftc") == "Swift" && BenchToolchains.title("go", version: "1.22") == "Go 1.22 or later",
+              "A program older than the task needs leaves it out with the version this Mac has; one whose version is unknown does not")
     }
 
     // MARK: The streams
@@ -687,6 +707,125 @@ extension Tests {
         let crowded = await proxied.run(through)
         check(crowded.contended && crowded.server?.requests == 1,
               "Many more requests by the engine's own count than through the proxy: another client used the engine")
+    }
+}
+
+extension Tests {
+    // MARK: What a run is measured by
+
+    /// The visible tests a run ran, the same call made again and again, code left out, the files it changed against
+    /// the reference's, the toolchains' settings, and the oracle, which solves a TypeScript and a Python task of
+    /// the Work suite with their reference solutions through the same sandboxes and verifier as a harness.
+    static func benchMeasures(_ root: URL, suites: URL) async throws {
+        let unittest = ["python3 -m unittest", "python -m unittest"], node = ["node --test", "npm test", "npm run test"]
+        check(BenchParser.runsTests("cd /Users/x/work && python3 -m unittest discover -s tests 2>&1 | tail -5", patterns: unittest)
+              && BenchParser.runsTests("/bin/zsh -lc 'python3 -B -m unittest'", patterns: unittest)
+              && BenchParser.runsTests("PYTHONPATH=. /usr/bin/python3 -m unittest -v", patterns: unittest)
+              && BenchParser.runsTests("python -m unittest tests.test_cli", patterns: unittest)
+              && !BenchParser.runsTests("cat tests/test_cli.py", patterns: unittest)
+              && !BenchParser.runsTests("grep -n 'python3 -m unittest' AGENTS.md", patterns: unittest)
+              && !BenchParser.runsTests("python3 -m pip install unittest-xml", patterns: unittest)
+              && !BenchParser.runsTests("python3 bin/stock check", patterns: unittest)
+              && BenchParser.runsTests("sh report.sh && python3 check.py", patterns: ["check.py"])
+              && BenchParser.runsTests("./check.py", patterns: ["check.py"]) && !BenchParser.runsTests("cat check.py", patterns: ["check.py"])
+              && !BenchParser.runsTests("bash -lc 'sed -n 1,20p check.py'", patterns: ["check.py"])
+              && BenchParser.runsTests("npm test", patterns: node) && BenchParser.runsTests("CI=1 npm run test -- --watch=false", patterns: node)
+              && BenchParser.runsTests("node --test-reporter=spec --test test/money.test.ts", patterns: node)
+              && !BenchParser.runsTests("node scripts/build.js --test-only", patterns: node) && !BenchParser.runsTests("npm install", patterns: node)
+              && !BenchParser.runsTests("python3 -m unittest", patterns: []),
+              "A run of the visible tests is told by the task's test commands, wherever they stand in a shell line, but not a read of the tests")
+        func traced(_ name: String, _ tests: [String]) throws -> BenchTrace {
+            let text = try String(contentsOfFile: "Tests/BenchFixtures/\(name).jsonl", encoding: .utf8)
+            var parser = BenchParser(harness: String(name.prefix { $0 != "-" }), tests: tests)
+            for line in text.split(whereSeparator: \.isNewline) where !BenchParser.repeats(line) { parser.feed(line) }
+            return parser.finished()
+        }
+        let pi = try traced("pi-task", unittest), codex = try traced("codex-task", unittest), claude = try traced("claude-task", unittest)
+        let plain = try fixture("pi-task")
+        check(pi.testRuns == 2 && pi.steps.filter { $0.test == true }.count == 2 && pi.testUse(finished: true) == BenchTestUse(runs: 2, endedGreen: false, doneWhileRed: true)
+              && codex.testRuns == 2 && codex.testUse(finished: true).endedGreen == false && !codex.testUse(finished: false).doneWhileRed
+              && claude.testRuns == 0 && claude.testUse(finished: true) == BenchTestUse(runs: 0, endedGreen: nil, doneWhileRed: false)
+              && plain.testRuns == 0,
+              "Pi's and Codex's recorded runs ran the tests twice and stopped of themselves while they failed; Claude Code's never ran them")
+        var green = BenchTrace(harness: "pi")
+        green.finished = true
+        green.testRuns = 2
+        green.steps = [BenchStep(kind: .ran, text: "Ran `npm test`", result: "exit 1", failed: true, test: true),
+                       BenchStep(kind: .edited, text: "Edited money.ts"), BenchStep(kind: .ran, text: "Ran `npm test`", result: "exit 0", test: true)]
+        check(green.testUse(finished: true) == BenchTestUse(runs: 2, endedGreen: true, doneWhileRed: false),
+              "A run whose last test run passed ended green")
+
+        // The same call three times in a row is a loop, however long the row; the order of its arguments does not matter.
+        var looping = BenchParser(harness: "pi")
+        func call(_ id: Int, _ args: String) {
+            looping.feed(#"{"type":"tool_execution_start","toolCallId":"c\#(id)","toolName":"bash","args":\#(args)}"#[...])
+        }
+        for id in 1 ... 4 { call(id, #"{"command":"ls","timeout":5}"#) }
+        call(5, #"{"command":"pwd"}"#)
+        for id in 6 ... 8 { call(id, id == 7 ? #"{"timeout":5,"command":"ls"}"# : #"{"command":"ls","timeout":5}"#) }
+        call(9, #"{"command":"ls","timeout":6}"#)
+        check(looping.trace.loops == 2 && looping.trace.tools.calls == 9 && plain.loops == 0,
+              "The same tool call three times in a row counts as a loop, once however long the row")
+
+        // Code left out.
+        let lazy = ["    // ... rest of the file unchanged", "# ... existing code ...", "  /* rest of the code remains the same */",
+                    "// … other methods", "<!-- rest unchanged -->", "    # (unchanged)", "# keep existing imports"]
+        let fine = ["// Parse the rest of the header.", "    ...", "# Keep the cursor unchanged when the page is empty.", "x = a ... b",
+                    "// TODO: handle the other currencies", "print('rest of the file unchanged')", "#!/usr/bin/env python3"]
+        check(lazy.allSatisfy(BenchReview.elides) && !fine.contains(where: BenchReview.elides)
+              && BenchReview(diff: BenchDiff(), added: lazy + fine).elided == lazy.count,
+              "A line that leaves code out is counted; a comment that only mentions the rest of something is not")
+
+        // Scope: expected files hit and missed, tests apart, and what tools make left out.
+        let scope = BenchScope(changed: ["src/money/currency.ts", "src/routes/payments.ts", "test/money/yen.test.ts", "tests/test_cli.py",
+                                         "stockroom/__pycache__/cli.cpython-39.pyc", "out/summary.txt", "README.md", "pkg/parse_test.go"],
+                               expected: ["src/money/currency.ts", "src/money/format.ts"])
+        check(scope.hit == ["src/money/currency.ts"] && scope.missed == ["src/money/format.ts"]
+              && scope.outside == ["src/routes/payments.ts", "README.md"]
+              && scope.tests == ["test/money/yen.test.ts", "tests/test_cli.py", "pkg/parse_test.go"]
+              && BenchScope(changed: ["out/summary.txt"], expected: ["out/summary.txt"]).hit == ["out/summary.txt"],
+              "The files a run changed are sorted into expected ones it hit and missed, others, and tests, without what tools make")
+
+        // The toolchains keep their caches in the run's own folders and stay offline, the verifier's apart from the agent's.
+        let cell = BenchSandbox.Cell(run: "m", task: "t", harness: "oracle", repeat: 1, root: root.appendingPathComponent("measures"))
+        let agent = BenchSandbox.environment(cell), verifier = BenchSandbox.toolchains(home: BenchSandbox.verifierHome(cell))
+        check(["npm_config_cache", "PYTHONPYCACHEPREFIX", "GOCACHE", "GOPATH", "CARGO_HOME", "CARGO_TARGET_DIR", "CLANG_MODULE_CACHE_PATH"]
+                  .allSatisfy { agent[$0]?.hasPrefix(cell.home.path + "/") == true && verifier[$0]?.hasPrefix(cell.temporary.path + "/verify-home/") == true }
+              && agent["npm_config_offline"] == "true" && agent["PIP_NO_INDEX"] == "1" && agent["PIP_DISABLE_PIP_VERSION_CHECK"] == "1"
+              && agent["GOTOOLCHAIN"] == "local" && agent["GOPROXY"] == "off" && agent["GOFLAGS"] == "-mod=mod" && agent["GOTELEMETRY"] == "off"
+              && agent["CARGO_NET_OFFLINE"] == "true" && agent["GOCACHE"] == cell.home.path + "/cache/go-build"
+              && !(agent["CARGO_TARGET_DIR"] ?? "").hasPrefix(cell.work.path),
+              "Node, Python, Go, Rust and Swift keep their caches in the run's home folder, and the verifier's in a fresh one, offline")
+
+        // The oracle: the reference solution and the visible tests, through the real sandboxes and the verifier.
+        let work = try BenchSuite.load(suites.appendingPathComponent("work"))
+        let shell = ChatShell(path: "/bin/zsh", flags: [])
+        let found = await BenchToolchains.look(shell: shell)
+        let base = root.appendingPathComponent("oracle")
+        var runner = BenchRunner(engine: inertEngine, shell: shell, root: base, hidden: [suites], keeping: .week)
+        runner.environment = env
+        check(work.tasks.first { $0.id == "sh-pipeline" }?.check() == "sh report.sh && python3 check.py"
+              && work.tasks.first { $0.id == "py-log-triage" }?.check() == "python3 -m unittest discover -s tests"
+              && work.tasks.first { $0.id == "ts-ledger-yen" }?.check() == "npm test" && BenchHarness.oracle.name == "Oracle"
+              && BenchHarness.named("oracle") == nil,
+              "The oracle runs the visible tests as the instruction says to, and is no harness a person can pick")
+        for id in ["ts-ledger-yen", "py-stockroom-group-by"] {
+            guard let task = work.tasks.first(where: { $0.id == id }) else { check(false, "The Work suite has \(id)"); continue }
+            if let reason = found.reason(for: task) {
+                print("  (the oracle on \(id) is not tried here: \(reason))")
+                continue
+            }
+            let run = await runner.run(BenchRunner.Cell(run: "oracle", task: task, harness: .oracle, model: "-", window: nil))
+            let folders = BenchSandbox.Cell(run: "oracle", task: id, harness: "oracle", repeat: 1, root: base)
+            let caches = (try? FileManager.default.subpathsOfDirectory(atPath: folders.work.path)) ?? []
+            check(run.outcome == .passed && run.verdict.passed && run.regression == 0 && run.testUse == BenchTestUse(runs: 1, endedGreen: true)
+                  && run.steps.count == 2 && run.steps[1].test == true && run.steps[1].result == "exit 0"
+                  && run.scope == BenchScope(hit: task.expectedFiles ?? [], missed: [], outside: [], tests: [])
+                  && run.elided == 0 && run.loops == 0 && !caches.contains { $0.contains("__pycache__") },
+                  "The oracle solves \(id) with its reference and its visible tests pass inside the sandbox, offline, with no cache in the copy"
+                  + (run.outcome == .passed ? "" : ": \(run.outcome) \(run.error ?? "") \(run.steps.map(\.result)) "
+                     + ((try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "").suffix(600)))
+        }
     }
 }
 

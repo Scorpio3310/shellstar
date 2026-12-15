@@ -9,7 +9,7 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
     /// Whether it takes a limit of turns. The others are bounded by time alone.
     var takesTurns = false
 
-    var name: String { Harness.named(id).name }
+    var name: String { self == .oracle ? "Oracle" : Harness.named(id).name }
 
     /// The words after `--`: the instruction as one argument, never pasted into a shell's string.
     /// `model` is the model as the harness names it in its own words, such as `omlx/M`.
@@ -53,6 +53,14 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
         BenchHarness(id: "pi"),
     ]
     static func named(_ id: String) -> BenchHarness? { supported.first { $0.id == id } }
+    /// Not a harness: the checks' stand-in that solves each task with its reference solution and runs its visible
+    /// tests, through the same sandboxes, toolchain settings and verifier as a harness. See `BenchRunner.oracle`.
+    static let oracle = BenchHarness(id: "oracle")
+    /// One line of the oracle's stream.
+    static func oracleEvent(_ event: [String: Any]) -> String {
+        (try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys, .withoutEscapingSlashes]))
+            .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
     /// Why a harness that chats can use is not in the benchmark, in a few words.
     static func reason(_ id: String) -> String {
         switch id {
@@ -264,6 +272,40 @@ struct BenchScope: Equatable, Sendable, Codable {
     var outside: [String] = []
     /// Test files it added or changed: a good habit, counted apart.
     var tests: [String] = []
+
+    init(hit: [String] = [], missed: [String] = [], outside: [String] = [], tests: [String] = []) {
+        self.hit = hit
+        self.missed = missed
+        self.outside = outside
+        self.tests = tests
+    }
+    /// The files a run changed, sorted against those the reference changes. What tools make as they run, such as
+    /// `__pycache__`, `node_modules` or a report the task's script writes to `out/`, is no change of the run's own.
+    init(changed: [String], expected: [String]) {
+        let changed = changed.filter { expected.contains($0) || !Self.made($0) }
+        hit = expected.filter(changed.contains)
+        missed = expected.filter { !changed.contains($0) }
+        for path in changed where !expected.contains(path) {
+            if Self.test(path) { tests.append(path) } else { outside.append(path) }
+        }
+    }
+    /// Folders that tools fill as they build and run.
+    static let generated: Set<String> = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", "target",
+                                         "dist", "build", "out", ".venv", "venv", ".cache", "coverage", ".nyc_output", ".build"]
+    static func made(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        return parts.dropLast().contains { generated.contains(String($0)) } || parts.last == ".DS_Store"
+            || path.hasSuffix(".pyc")
+    }
+    /// Whether a path is a test: in a test folder, or named as tests are in Python, JavaScript, Go, Rust and Swift.
+    static func test(_ path: String) -> Bool {
+        let parts = path.split(separator: "/").map(String.init)
+        guard let name = parts.last?.lowercased() else { return false }
+        if parts.dropLast().contains(where: { ["test", "tests", "__tests__", "spec", "specs", "testdata"].contains($0.lowercased()) }) { return true }
+        return (name.hasPrefix("test_") && name.hasSuffix(".py")) || name.hasSuffix("_test.py") || name.hasSuffix("_test.go")
+            || name.contains(".test.") || name.contains(".spec.") || name.hasSuffix("tests.swift") || name.hasSuffix("test.swift")
+            || name.hasSuffix("_test.rs")
+    }
 }
 
 /// The figures of a run that is under way, for the window's live view.
@@ -284,8 +326,8 @@ final class BenchStream: Sendable {
     private let log: FileHandle?
     private let began: ContinuousClock.Instant
 
-    init(harness: String, reading descriptor: Int32, log: URL) {
-        state = Mutex((BenchParser(harness: harness), Data()))
+    init(harness: String, tests: [String] = [], reading descriptor: Int32, log: URL) {
+        state = Mutex((BenchParser(harness: harness, tests: tests), Data()))
         self.descriptor = descriptor
         fm.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
         self.log = FileHandle(forWritingAtPath: log.path)
@@ -427,8 +469,9 @@ struct BenchRunner: Sendable {
     /// Starts a harness in its cell's copy, inside the sandbox, and watches it until it ends or its time is up.
     /// The proxy's count is the run's own requests; without the proxy the engine's is taken before and, once it holds
     /// still, after. A problem before the start is thrown.
+    /// `tests` are the task's `testCommands`, which mark a run of the visible tests in its steps.
     @concurrent func execute(harness: BenchHarness, model: String, window: Int?, folders: BenchSandbox.Cell, prompt: String,
-                             turns: Int, limit: Duration, stop: @escaping @Sendable () -> Bool,
+                             turns: Int, limit: Duration, tests: [String] = [], stop: @escaping @Sendable () -> Bool,
                              live: @escaping @Sendable (BenchLive) -> Void) async throws -> Execution {
         guard let launch = engine.launch(harness.id, model) else { throw Problem("\(engine.name) can't start \(harness.name).") }
         let outside = engine.outside(harness.id)
@@ -441,13 +484,7 @@ struct BenchRunner: Sendable {
         engine.prepare(harness.id)
         let words = harness.arguments(prompt: prompt, model: engine.reference(harness.id, model), turns: turns)
         let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + launch + words)
-        var values = environment.filter { key, _ in
-            !ChatEnvironment.foreign.contains(key) && !ChatEnvironment.foreignPrefixes.contains(where: key.hasPrefix)
-        }
-        values["TERM"] = "dumb"
-        values["NO_COLOR"] = "1"
-        if (values["LANG"] ?? "").isEmpty && (values["LC_ALL"] ?? "").isEmpty { values["LANG"] = "en_US.UTF-8" }
-        values.merge(BenchSandbox.environment(folders)) { $1 }
+        var values = agentEnvironment(folders)
         values.merge(outside.environment) { $1 }
         values.merge(harness.environment(window: window)) { $1 }
 
@@ -467,7 +504,7 @@ struct BenchRunner: Sendable {
         }
         close(ends[1])
         close(errors)
-        let stream = BenchStream(harness: harness.id, reading: ends[0], log: folders.events)
+        let stream = BenchStream(harness: harness.id, tests: tests, reading: ends[0], log: folders.events)
         let peaks = BenchPeaks()
         let clock = ContinuousClock(), began = clock.now
         // The model's memory is asked of the engine over HTTP, every two seconds, beside the run.
@@ -504,6 +541,54 @@ struct BenchRunner: Sendable {
             result.served = (after - counted).requests
         }
         return result
+    }
+
+    /// What everything a run starts is given: the account's environment without what belongs to another app or
+    /// terminal, no colours, and the run's own folders and toolchain settings.
+    func agentEnvironment(_ folders: BenchSandbox.Cell) -> [String: String] {
+        var values = environment.filter { key, _ in
+            !ChatEnvironment.foreign.contains(key) && !ChatEnvironment.foreignPrefixes.contains(where: key.hasPrefix)
+        }
+        values["TERM"] = "dumb"
+        values["NO_COLOR"] = "1"
+        if (values["LANG"] ?? "").isEmpty && (values["LC_ALL"] ?? "").isEmpty { values["LANG"] = "en_US.UTF-8" }
+        values.merge(BenchSandbox.environment(folders)) { $1 }
+        return values
+    }
+
+    /// The oracle's run: no harness and no model. The task's reference solution is laid over the copy, outside the
+    /// sandbox, which keeps the suites out of a run's reach; then the visible tests run in the copy inside the
+    /// agent's sandbox, offline, with the run's own toolchain settings, as a harness would run them. Its steps are a
+    /// harness's: the edit, and the test run with its exit status.
+    @concurrent func oracle(task: BenchTask, folders: BenchSandbox.Cell, limit: Duration) async throws -> Execution {
+        try BenchSandbox.makeFolders(folders)
+        try BenchSandbox.agentProfile(cell: folders, port: nil, hidden: hidden, root: root).write(to: folders.profile, atomically: true, encoding: .utf8)
+        let files = try BenchSandbox.overlay(task.solution, on: folders.work, root: root)
+        var parser = BenchParser(harness: BenchHarness.oracle.id, tests: task.testCommands ?? [])
+        var events: [String] = []
+        let clock = ContinuousClock(), began = clock.now
+        func say(_ event: [String: Any]) {
+            let line = BenchHarness.oracleEvent(event)
+            events.append(line)
+            parser.feed(line[...], at: BenchRunner.seconds(clock.now - began))
+        }
+        say(["type": "edit", "files": files])
+        var ending = BenchProcess.Ending(status: 0), errors = ""
+        if let check = task.check() {
+            say(["type": "run", "command": check])
+            let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path, "/bin/sh", "-c", check])
+            guard let result = await BenchProcess.run(command, environment: agentEnvironment(folders), directory: folders.work.path,
+                                                      patience: limit) else { throw Problem("Can't run the visible tests.") }
+            ending = result.ending
+            errors = result.output + (result.errors.isEmpty ? "" : "\n--- stderr ---\n" + result.errors)
+            say(["type": "exit", "status": Int(ending.status)])
+        }
+        say(["type": "end"])
+        try? Data((events.joined(separator: "\n") + "\n").utf8).write(to: folders.events)
+        try? Data(errors.utf8).write(to: folders.errors)
+        // What the tests printed is the record of the run, not a complaint: it is not handed on as errors.
+        return Execution(ending: ending, trace: parser.finished(), wall: Self.seconds(clock.now - began), memory: BenchMemory(),
+                         server: nil, errors: "")
     }
 
     /// The proxy's records of a run, a line of JSON each. No header, key or body is in them.
@@ -549,8 +634,9 @@ struct BenchRunner: Sendable {
             let prompt = BenchTask.prompt(try cell.task.instruction(), nonce: cell.nonce)
             try await BenchSandbox.prepare(folders, task: cell.task, root: root, git: git)
             let limit = Duration.seconds(Double(cell.task.timeout) * max(cell.patience, 0.001))
-            execution = try await execute(harness: cell.harness, model: cell.model, window: cell.window, folders: folders, prompt: prompt,
-                                          turns: cell.task.maxTurns, limit: limit, stop: stop, live: live)
+            execution = cell.harness == .oracle ? try await oracle(task: cell.task, folders: folders, limit: limit)
+                : try await execute(harness: cell.harness, model: cell.model, window: cell.window, folders: folders, prompt: prompt,
+                                    turns: cell.task.maxTurns, limit: limit, tests: cell.task.testCommands ?? [], stop: stop, live: live)
         } catch {
             record.error = error.localizedDescription
             return record
@@ -569,7 +655,15 @@ struct BenchRunner: Sendable {
         values["TMPDIR"] = folders.temporary.path + "/"
         let verdict = await BenchVerifier.verify(cell.task, cell: folders, shell: shell, environment: values)
         record.verdict = verdict
-        record.diff = await BenchSandbox.diff(folders, git: git)
+        // What worked before and was broken: the hidden `keep` group's tests that failed. A run that broke the build
+        // has every test failed, `verdict.tests == 0`.
+        if (cell.task.verify.groups ?? []).contains("keep"), let keep = verdict.group("keep") { record.regression = keep.total - keep.tests }
+        if let review = await BenchSandbox.review(folders, git: git) {
+            record.diff = review.diff
+            record.elided = review.elided
+            if let expected = cell.task.expectedFiles { record.scope = BenchScope(changed: review.paths, expected: expected) }
+        }
+        record.loops = trace.loops
         record.reported = trace.reported
         record.firstReply = trace.firstReply
         // What the harness does not say of its prompts, the replies through the proxy do.
@@ -586,6 +680,10 @@ struct BenchRunner: Sendable {
         let (outcome, problem) = BenchRunner.outcome(trace: trace, ending: ending, verdict: verdict, errors: execution.errors)
         record.outcome = outcome
         record.error = problem
+        if let tests = cell.task.testCommands, !tests.isEmpty {
+            // It ended of itself when it was neither stopped nor out of time or turns.
+            record.testUse = trace.testUse(finished: !ending.timedOut && record.limit == nil)
+        }
         if engine.proxy != nil {
             // The proxy forwards the run's requests alone: the engine's own count says whether another client's came.
             if let served = execution.served, let server = record.server {
@@ -734,6 +832,12 @@ enum BenchVerifier {
         }
         var values = environment
         values["TMPDIR"] = cell.temporary.path + "/"
+        // The toolchains' caches start empty, where the profile lets the tests write: nothing a run left in its
+        // own is what the tests build or run.
+        let home = BenchSandbox.verifierHome(cell)
+        try? fm.removeItem(at: home)
+        try? fm.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        values.merge(BenchSandbox.toolchains(home: home)) { $1 }
         guard let result = await BenchProcess.run([shell.path] + shell.arguments(command), environment: values,
                                                   directory: cell.verify.path, patience: .seconds(task.verify.timeout)) else {
             verdict.problem = "Can't run the tests."

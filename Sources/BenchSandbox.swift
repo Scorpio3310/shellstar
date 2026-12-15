@@ -80,6 +80,28 @@ enum BenchSandbox {
         }
     }
 
+    /// Lays a folder's files over a copy, each at its own path, as the suite's self-check lays a solution over the
+    /// repository: what is there is replaced, the rest stays. The paths laid, relative and sorted. Only a cell's
+    /// copy is written to.
+    static func overlay(_ folder: URL, on copy: URL, root: URL = BenchSandbox.root) throws -> [String] {
+        guard inside(copy, root: root) else { throw Fault.outside(copy.path) }
+        var laid: [String] = []
+        let base = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        guard let items = fm.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]) else { throw Fault.copy("Can't read the solution.") }
+        for case let url as URL in items where (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+            let path = String(url.resolvingSymlinksInPath().standardizedFileURL.path.dropFirst(base.count + 1))
+            guard BenchSuite.relative(path), url.lastPathComponent != ".DS_Store" else { continue }
+            let target = copy.appendingPathComponent(path)
+            do {
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.removeItem(at: target)
+                try fm.copyItem(at: url, to: target)
+            } catch { throw Fault.copy(error.localizedDescription) }
+            laid.append(path)
+        }
+        return laid.sorted()
+    }
+
     /// git without the person's own settings, hooks, templates or attributes, and with a fixed author and date: the
     /// first commit is the same in every run. The attributes are read from the empty tree, so that none in the copy
     /// name a filter: what a run wrote is counted as it is.
@@ -104,17 +126,30 @@ enum BenchSandbox {
 
     /// What a run changed against the task as given: files, lines added and lines removed. Nil without git.
     @concurrent static func diff(_ cell: Cell, git: String? = Git.tool()) async -> BenchDiff? {
+        await review(cell, git: git)?.diff
+    }
+    /// What a run changed against the task as given: the count, the paths it changed and the lines it added. Nil
+    /// without git.
+    @concurrent static func review(_ cell: Cell, git: String? = Git.tool()) async -> BenchReview? {
         guard let git, fm.fileExists(atPath: cell.repository.appendingPathComponent("HEAD").path) else { return nil }
         let environment = gitEnvironment()
         // A file git cannot take, such as a repository the run started in a folder and never committed to, is left
         // out of the count rather than spoiling it.
+        let plain = ["--cached", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-renames", "--no-color"]
         guard let added = await BenchProcess.run(self.git(git, cell, ["add", "-A", "--ignore-errors"]), environment: environment,
                                                  directory: cell.folder.path),
               !added.ending.timedOut,
-              let text = await BenchProcess.output(self.git(git, cell, ["diff", "--cached", "--numstat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "HEAD"]),
+              let text = await BenchProcess.output(self.git(git, cell, ["diff"] + plain + ["--numstat", "HEAD"]),
                                                    environment: environment, directory: cell.folder.path)
         else { return nil }
-        return BenchDiff.parse(text)
+        var review = BenchReview(diff: BenchDiff.parse(text), paths: BenchDiff.paths(text))
+        // The lines it added, for code it left out. Binary files say only that they differ.
+        if let patch = await BenchProcess.output(self.git(git, cell, ["diff"] + plain + ["-U0", "HEAD"]), environment: environment,
+                                                 directory: cell.folder.path) {
+            review.added = patch.split(separator: "\n", omittingEmptySubsequences: false).lazy
+                .filter { $0.hasPrefix("+") && !$0.hasPrefix("+++ ") }.prefix(BenchReview.lines).map { String($0.dropFirst()) }
+        }
+        return review
     }
 
     // MARK: The sandbox
@@ -146,9 +181,26 @@ enum BenchSandbox {
         let home = cell.home.path, temporary = cell.temporary.path
         return ["CLAUDE_CONFIG_DIR": home + "/claude", "CODEX_HOME": home + "/codex", "XDG_CONFIG_HOME": home + "/config",
                 "XDG_DATA_HOME": home + "/data", "XDG_STATE_HOME": home + "/state", "XDG_CACHE_HOME": home + "/cache",
-                "npm_config_cache": home + "/npm", "PI_CODING_AGENT_DIR": home + "/pi",
+                "PI_CODING_AGENT_DIR": home + "/pi",
                 "TMPDIR": temporary + "/", "CLAUDE_CODE_TMPDIR": temporary, "TMPPREFIX": temporary + "/zsh"]
+            .merging(toolchains(home: cell.home)) { $1 }
     }
+    /// Where the toolchains keep their caches and build output, and that they stay offline: the sandbox lets a run
+    /// write nowhere else, and reach nothing. The agent's are in its own home folder; the verifier's in a folder of
+    /// its own, made afresh, so that nothing a run left in a cache is what the hidden tests run. Build output is
+    /// kept out of the copy, so that the diff and the scope count only what the run wrote. Python's bytecode goes
+    /// there too: a repository without a .gitignore would count every `__pycache__` as a change.
+    static func toolchains(home: URL) -> [String: String] {
+        let home = home.path
+        return ["npm_config_cache": home + "/npm", "npm_config_offline": "true",
+                "PIP_NO_INDEX": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PYTHONPYCACHEPREFIX": home + "/cache/python",
+                "GOCACHE": home + "/cache/go-build", "GOPATH": home + "/go", "GOTOOLCHAIN": "local", "GOPROXY": "off",
+                "GOFLAGS": "-mod=mod", "GOTELEMETRY": "off",
+                "CARGO_HOME": home + "/cargo", "CARGO_NET_OFFLINE": "true", "CARGO_TARGET_DIR": home + "/target",
+                "CLANG_MODULE_CACHE_PATH": home + "/cache/clang"]
+    }
+    /// The verifier's home for the toolchains: in the cell's temporary folder, which its profile lets it write.
+    static func verifierHome(_ cell: Cell) -> URL { cell.temporary.appendingPathComponent("verify-home") }
     /// Makes the run's temporary folder and its own home folders.
     static func makeFolders(_ cell: Cell) throws {
         for folder in [cell.temporary] + homeFolders.map(cell.home.appendingPathComponent) {
@@ -374,5 +426,43 @@ struct BenchDiff: Equatable, Sendable, Codable {
             diff.removed += Int(parts[1]) ?? 0
         }
         return diff
+    }
+    /// The paths `git diff --numstat` names, in its order. A path git had to quote is left as it wrote it.
+    static func paths(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 2)
+            return parts.count == 3 ? String(parts[2]) : nil
+        }
+    }
+}
+
+/// What a run changed, read from its copy after it ended.
+struct BenchReview: Equatable, Sendable {
+    var diff: BenchDiff
+    /// The files it changed, added or removed, relative to the repository.
+    var paths: [String] = []
+    /// The lines it added, without their "+". At most `lines` of them.
+    var added: [String] = []
+
+    static let lines = 50_000
+
+    /// How many of the added lines leave code out, as a model that rewrites a file in part writes in its place:
+    /// "// ... rest of the file unchanged", "# ... existing code ...". A comment that only mentions the rest of
+    /// something does not count: it needs words that say code was left out, or an ellipsis beside such a word.
+    var elided: Int { added.count(where: Self.elides) }
+
+    static func elides(_ line: String) -> Bool {
+        let text = line.trimmingCharacters(in: .whitespaces)
+        guard let marker = ["<!--", "{/*", "//", "/*", "#", "--", ";", "*"].first(where: text.hasPrefix) else { return false }
+        let words = text.dropFirst(marker.count).lowercased()
+        let phrases = ["existing code", "for brevity", "code omitted", "omitted for", "remains unchanged", "remain unchanged", "rest unchanged",
+                       "stays unchanged", "unchanged code", "(unchanged)", "unchanged from", "same as before", "previous code",
+                       "remains the same", "remain the same", "rest of the code", "rest of the file", "rest of file", "rest of the function",
+                       "rest of the class", "rest of the method", "rest of the implementation", "rest of the module", "rest of the tests",
+                       "keep existing", "keep the rest", "other methods", "other functions"]
+        if phrases.contains(where: words.contains) { return true }
+        let ellipsis = words.contains("...") || words.contains("…")
+        let hints = ["rest", "existing", "unchanged", "same", "omitted", "previous", "remaining", "other", "original", "as before", "etc"]
+        return ellipsis && hints.contains(where: words.contains)
     }
 }

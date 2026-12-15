@@ -42,6 +42,8 @@ struct BenchStep: Equatable, Sendable, Codable {
     var failed = false
     /// Seconds since the run started, when the step was seen.
     var at: Double? = nil
+    /// Whether it ran the task's visible tests, as its `testCommands` say. Nil for any other step.
+    var test: Bool? = nil
 }
 
 /// What a harness's own stream says about a run, in one form for every harness. Lenient: a line that is not JSON,
@@ -74,9 +76,22 @@ struct BenchTrace: Equatable, Sendable, Codable {
     /// Seconds from the start to the first event that carried usage: the first reply.
     var firstReply: Double?
     var steps: [BenchStep] = []
+    /// Times it ran the visible tests, of every step, kept or not.
+    var testRuns = 0
+    /// Times it made the same tool call, with the same arguments, three times in a row. A longer row counts once.
+    var loops = 0
 
     /// Steps kept in a result. The window shows the newest.
     static let kept = 400
+
+    /// How the run used the visible tests. `finished` says whether it ended of itself, neither stopped nor out of
+    /// time or turns.
+    func testUse(finished: Bool) -> BenchTestUse {
+        var use = BenchTestUse(runs: testRuns)
+        if let last = steps.last(where: { $0.test == true }), !last.result.isEmpty { use.endedGreen = !last.failed }
+        use.doneWhileRed = use.endedGreen == false && finished && self.finished && !failed
+        return use
+    }
 
     /// Whether the error says the engine ran out of memory: oMLX's memory guard answers 507, or says so.
     var memory: Bool {
@@ -97,10 +112,16 @@ struct BenchParser: Sendable {
     /// Claude Code sends one event for each part of a reply, all with the reply's id.
     private var replies = Set<String>()
     private var opencodeError = false
+    /// The task's `testCommands`.
+    private let tests: [String]
+    /// The last tool call, and how many times in a row it came.
+    private var lastCall: String?
+    private var row = 0
 
-    init(harness: String) {
+    init(harness: String, tests: [String] = []) {
         kind = harness
         trace = BenchTrace(harness: harness)
+        self.tests = tests
     }
 
     /// Events that only repeat what is coming, many times over: Pi sends the whole reply so far with every token.
@@ -126,6 +147,7 @@ struct BenchParser: Sendable {
         case "opencode": opencode(type, object, at: seconds)
         case "pi": pi(type, object, at: seconds)
         case "codex": codex(type, object, at: seconds)
+        case "oracle": oracle(type, object, at: seconds)
         default: break
         }
     }
@@ -162,10 +184,74 @@ struct BenchParser: Sendable {
         guard let value else { return }
         trace.reported[keyPath: path] = (trace.reported[keyPath: path] ?? 0) + value
     }
-    private mutating func step(_ kind: BenchStep.Kind, _ text: String, at seconds: Double, id: String?, name: String) {
+    /// A tool call. `input` is what it was asked, for telling a call that repeats; `command` is a shell command's
+    /// whole text, for telling a run of the visible tests.
+    private mutating func step(_ kind: BenchStep.Kind, _ text: String, at seconds: Double, id: String?, name: String,
+                               input: Any? = nil, command: String? = nil) {
         trace.tools.calls += 1
-        trace.steps.append(BenchStep(kind: kind, text: Self.line(text), at: seconds))
+        var step = BenchStep(kind: kind, text: Self.line(text), at: seconds)
+        if let command, Self.runsTests(command, patterns: tests) {
+            step.test = true
+            trace.testRuns += 1
+        }
+        trace.steps.append(step)
         if let id { pending[id] = (name, trace.steps.count - 1) }
+        let call = name + " " + Self.signature(input ?? text)
+        if call == lastCall {
+            row += 1
+            if row == 3 { trace.loops += 1 }
+        } else {
+            lastCall = call
+            row = 1
+        }
+    }
+    /// The same call's arguments give the same words, whatever the order of their keys.
+    static func signature(_ input: Any) -> String {
+        if let text = input as? String { return text }
+        guard JSONSerialization.isValidJSONObject(input),
+              let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys, .fragmentsAllowed]) else {
+            return String(describing: input)
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+    /// A shell command's whole text, from a tool's arguments.
+    static func command(_ input: [String: Any]) -> String? {
+        (input["command"] as? String) ?? (input["cmd"] as? String) ?? (input["command"] as? [String])?.joined(separator: " ")
+    }
+
+    /// Whether a shell command runs the visible tests: one of its simple commands holds a pattern's words in their
+    /// order, `python3 -B -m unittest discover` for `python3 -m unittest`, and does not only read or show a file,
+    /// as `cat check.py` does. A program may be named by its path, `./check.py`, and wrapped in a shell, as Codex's
+    /// `/bin/zsh -lc 'npm test'` is.
+    static func runsTests(_ command: String, patterns: [String]) -> Bool {
+        let wanted = patterns.map { $0.split(whereSeparator: \.isWhitespace).map(String.init) }.filter { !$0.isEmpty }
+        guard !wanted.isEmpty else { return false }
+        let readers: Set = ["cat", "head", "tail", "less", "more", "sed", "awk", "grep", "egrep", "fgrep", "rg", "wc", "ls", "file", "stat",
+                            "nl", "od", "xxd", "echo", "printf", "find", "diff", "git", "vi", "vim", "nano", "open", "which", "type",
+                            "command", "man", "touch", "rm", "cp", "mv", "chmod", "mkdir", "apply_patch"]
+        let shells: Set = ["sh", "bash", "zsh", "dash"]
+        for part in command.components(separatedBy: CharacterSet(charactersIn: ";|&\n()")) {
+            var words = part.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`")) }
+                .filter { !$0.isEmpty }
+            // `CI=1 npm test`, `bash -lc 'npm test'`: what runs is the program after.
+            while let first = words.first {
+                if first.contains("="), !first.hasPrefix("-") { words.removeFirst(); continue }
+                if shells.contains((first as NSString).lastPathComponent), words.count > 1, words[1].hasPrefix("-"), words[1].contains("c") {
+                    words.removeFirst(2); continue
+                }
+                break
+            }
+            guard let first = words.first, !readers.contains((first as NSString).lastPathComponent) else { continue }
+            for pattern in wanted {
+                // The pattern's words in their order, the first one where the program is named.
+                for start in words.indices where words[start] == pattern[0] || words[start].hasSuffix("/" + pattern[0]) {
+                    var rest = pattern.dropFirst()[...]
+                    for word in words[(start + 1)...] where word == rest.first { rest = rest.dropFirst() }
+                    if rest.isEmpty { return true }
+                }
+            }
+        }
+        return false
     }
     /// A tool's result. `exit` is a command's exit status where it is known.
     private mutating func result(of id: String?, name fallback: String = "", error: String?, exit: Int? = nil) {
@@ -280,9 +366,9 @@ struct BenchParser: Sendable {
                 call(prompt: prompt, at: seconds)
             }
             for case let block as [String: Any] in (message["content"] as? [Any]) ?? [] where block["type"] as? String == "tool_use" {
-                let name = block["name"] as? String ?? "tool"
-                let (kind, text) = Self.describe(name, block["input"] as? [String: Any] ?? [:])
-                step(kind, text, at: seconds, id: block["id"] as? String, name: name)
+                let name = block["name"] as? String ?? "tool", input = block["input"] as? [String: Any] ?? [:]
+                let (kind, text) = Self.describe(name, input)
+                step(kind, text, at: seconds, id: block["id"] as? String, name: name, input: input, command: kind == .ran ? Self.command(input) : nil)
             }
         case "user":
             guard let message = object["message"] as? [String: Any] else { return }
@@ -335,9 +421,9 @@ struct BenchParser: Sendable {
             trace.stop = part["reason"] as? String
         case "tool_use":
             let name = part["tool"] as? String ?? "tool", state = part["state"] as? [String: Any] ?? [:]
-            let id = part["callID"] as? String
-            let (kind, text) = Self.describe(name, state["input"] as? [String: Any] ?? [:])
-            step(kind, text, at: seconds, id: id, name: name)
+            let id = part["callID"] as? String, input = state["input"] as? [String: Any] ?? [:]
+            let (kind, text) = Self.describe(name, input)
+            step(kind, text, at: seconds, id: id, name: name, input: input, command: kind == .ran ? Self.command(input) : nil)
             let metadata = state["metadata"] as? [String: Any]
             let exit = Self.int(metadata?["exit"]) ?? Self.int(metadata?["exitCode"])
             let failed = state["status"] as? String == "error"
@@ -380,9 +466,10 @@ struct BenchParser: Sendable {
                 if let code = Int(said.prefix { $0.isNumber }), (100 ... 599).contains(code) { trace.errorStatus = code }
             }
         case "tool_execution_start":
-            let name = object["toolName"] as? String ?? "tool"
-            let (kind, text) = Self.describe(name, object["args"] as? [String: Any] ?? [:])
-            step(kind, text, at: seconds, id: object["toolCallId"] as? String, name: name)
+            let name = object["toolName"] as? String ?? "tool", input = object["args"] as? [String: Any] ?? [:]
+            let (kind, text) = Self.describe(name, input)
+            step(kind, text, at: seconds, id: object["toolCallId"] as? String, name: name, input: input,
+                 command: kind == .ran ? Self.command(input) : nil)
         case "tool_execution_end":
             let failed = object["isError"] as? Bool == true
             let said = Self.text((object["result"] as? [String: Any])?["content"]) ?? ""
@@ -410,28 +497,14 @@ struct BenchParser: Sendable {
         case "turn.started":
             trace.turns = (trace.turns ?? 0) + 1
         case "item.started":
-            guard let id = item["id"] as? String else { return }
-            switch item["type"] as? String {
-            case "command_execution":
-                step(.ran, "Ran `" + Self.line(item["command"] as? String ?? "", 80) + "`", at: seconds, id: id, name: "command_execution")
-            case "file_change":
-                step(.edited, "Edited files", at: seconds, id: id, name: "file_change")
-            case "mcp_tool_call":
-                step(.tool, "Used " + (item["tool"] as? String ?? "a tool"), at: seconds, id: id, name: "mcp_tool_call")
-            default: break
-            }
+            guard let id = item["id"] as? String, ["command_execution", "file_change", "mcp_tool_call"].contains(item["type"] as? String ?? "") else { return }
+            codexStep(item, id: id, at: seconds)
         case "item.completed":
             let id = item["id"] as? String
             let kind = item["type"] as? String ?? ""
             guard ["command_execution", "file_change", "mcp_tool_call"].contains(kind) else { return }
             // An item that only shows up completed was not counted as it started.
-            if let id, pending[id] == nil {
-                switch kind {
-                case "command_execution": step(.ran, "Ran `" + Self.line(item["command"] as? String ?? "", 80) + "`", at: seconds, id: id, name: kind)
-                case "file_change": step(.edited, "Edited files", at: seconds, id: id, name: kind)
-                default: step(.tool, "Used " + (item["tool"] as? String ?? "a tool"), at: seconds, id: id, name: kind)
-                }
-            }
+            if let id, pending[id] == nil { codexStep(item, id: id, at: seconds) }
             let exit = kind == "command_execution" ? Self.int(item["exit_code"]) : nil
             // A command that ran and exited with an error is "failed" too: its exit status says the rest.
             let failed = item["status"] as? String == "failed" && exit == nil
@@ -455,6 +528,40 @@ struct BenchParser: Sendable {
         case "error":
             trace.retries += 1
         default: break
+        }
+    }
+    // MARK: The oracle
+
+    /// The oracle's own events: it applied the solution, ran the visible tests, saw them exit, and ended.
+    private mutating func oracle(_ type: String, _ object: [String: Any], at seconds: Double) {
+        switch type {
+        case "edit":
+            let files = object["files"] as? [String] ?? []
+            step(.edited, "Applied the reference solution: " + (files.count == 1 ? files[0] : "\(files.count) files"), at: seconds, id: nil, name: "edit",
+                 input: files)
+        case "run":
+            let command = object["command"] as? String ?? ""
+            step(.ran, "Ran `" + Self.line(command, 80) + "`", at: seconds, id: "check", name: "bash", input: command, command: command)
+        case "exit":
+            result(of: "check", error: nil, exit: Self.int(object["status"]) ?? 0)
+        case "end":
+            trace.finished = true
+            trace.stop = "done"
+        default: break
+        }
+    }
+
+    private mutating func codexStep(_ item: [String: Any], id: String, at seconds: Double) {
+        let kind = item["type"] as? String ?? ""
+        switch kind {
+        case "command_execution":
+            let command = item["command"] as? String ?? ""
+            step(.ran, "Ran `" + Self.line(command, 80) + "`", at: seconds, id: id, name: kind, input: command, command: command)
+        case "file_change":
+            step(.edited, "Edited files", at: seconds, id: id, name: kind, input: item["changes"] ?? "")
+        default:
+            step(.tool, "Used " + (item["tool"] as? String ?? "a tool"), at: seconds, id: id, name: kind,
+                 input: [item["tool"] ?? "", item["arguments"] ?? ""])
         }
     }
 }

@@ -18,6 +18,9 @@
 #
 #   ./Tests/suite.sh            every suite in Benchmark/Suites
 #   ./Tests/suite.sh work       one suite
+#   ONLY="id ..." ./Tests/suite.sh work
+#                               only these tasks of the suite, listed in suite.json or not yet (while one is
+#                               written); the checks of suite.json itself are skipped
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD/Benchmark/Suites
@@ -151,20 +154,33 @@ verify() {  # TASK_DIR DEST → status, score, groups, seconds
 # One group's "passed/total" from the GROUP lines, empty when it is not there.
 group() { printf '%s\n' "$groups" | sed -n "s/^GROUP $1: \([0-9]*\/[0-9]*\)$/\1/p"; }
 
-# The names of a task's hidden tests: Python's test methods, and the titles of node's tests.
+# The hidden test files: Python's test_hidden_*.py and node's *.test.* beside test.sh, and Go's *_test.go and
+# Rust's *.rs in target/ and keep/.
+hidden_files() {  # TESTS_DIR
+  local file
+  for file in "$1"/test_hidden_*.py "$1"/*.test.* "$1"/target/*_test.go "$1"/keep/*_test.go "$1"/target/*.rs "$1"/keep/*.rs; do
+    [[ -f "$file" ]] && printf '%s\n' "$file"
+  done
+  return 0
+}
+
+# The names of a task's hidden tests: Python's test methods, the titles of node's tests, Go's top-level Test
+# functions and Rust's #[test] functions.
 test_names() {  # TESTS_DIR
-  /usr/bin/python3 - "$1" <<'PY'
+  hidden_files "$1" | /usr/bin/python3 -c '
 import os, re, sys
-for name in sorted(os.listdir(sys.argv[1])):
-    path = os.path.join(sys.argv[1], name)
-    if not os.path.isfile(path):
-        continue
-    text = open(path, encoding="utf-8").read() if re.search(r"\.(py|[cm]?[jt]s)$", name) else ""
-    if re.match(r"test_hidden_.*\.py$", name):
+for path in sys.stdin.read().splitlines():
+    name = os.path.basename(path)
+    text = open(path, encoding="utf-8").read()
+    if name.endswith(".py"):
         print("\n".join(re.findall(r"^\s*def (test_\w+)\(", text, re.M)))
-    elif re.match(r".*\.test\.[cm]?[jt]s$", name):
-        print("\n".join(m.group(2) for m in re.finditer(r"""\b(?:test|it)\(\s*(['"`])(.*?)\1""", text)))
-PY
+    elif name.endswith("_test.go"):
+        print("\n".join(re.findall(r"^func (Test\w*)\(\w+ \*testing\.T\)", text, re.M)))
+    elif name.endswith(".rs"):
+        print("\n".join(re.findall(r"^\s*#\[test\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?fn (\w+)", text, re.M)))
+    else:
+        print("\n".join(m.group(2) for m in re.finditer(r"""\b(?:test|it)\(\s*([\x27"`])(.*?)\1""", text)))
+'
 }
 
 suites=("$@")
@@ -181,6 +197,9 @@ for suite in "${suites[@]}"; do
   [[ -f "$dir/suite.json" ]] || fail "$suite: suite.json is missing"
   [[ "$(field "$dir/suite.json" id)" == "\"$suite\"" ]] || fail "$suite: the suite's id is its folder's name"
   # The suite's own words, and its tasks in order: tiers nest, so each tier's tasks come before the next tier's.
+  if [[ -n "${ONLY:-}" ]]; then
+    skip "$suite: suite.json and its order, since ONLY names the tasks: $ONLY"
+  else
   /usr/bin/python3 - "$dir" <<'PY' || fail "$suite: suite.json"
 import json, os, sys
 folder = sys.argv[1]
@@ -201,7 +220,9 @@ if tiers is not None:
     assert [x[1] for x in seen] == list(range(1, len(tasks) + 1)), "orders are 1, 2, 3 ... as the tasks are listed"
     assert seen == sorted(seen), "a smaller tier's tasks come first: %s" % [x[2] for x in seen]
 PY
+  fi
   tasks=$(items "$dir/suite.json" tasks)
+  [[ -z "${ONLY:-}" ]] || tasks=$ONLY
   # The tasks this suite makes from a base and patches: what is in the suite must be what the patches make now.
   made=$(/usr/bin/python3 -c '
 import json, os, sys
@@ -209,7 +230,8 @@ tasks = os.path.join(sys.argv[1], "Benchmark", "tasks")
 for name in sorted(os.listdir(tasks)) if os.path.isdir(tasks) else []:
     path = os.path.join(tasks, name, "make.json")
     if os.path.isfile(path) and json.load(open(path)).get("suite", "work") == sys.argv[2]:
-        print(name)' "$PWD" "$suite")
+        if not sys.argv[3] or name in sys.argv[3].split():
+            print(name)' "$PWD" "$suite" "${ONLY:-}")
   if [[ -n "$made" ]]; then
     /usr/bin/python3 "$tools/make-task.py" check $made > "$work/made.txt" 2>&1 || { cat "$work/made.txt" >&2; fail "$suite: a task is not what its base and patches make"; }
     pass "$suite: $(printf '%s\n' "$made" | grep -c .) tasks are what Benchmark/tools/make-task.py makes from their bases and patches"
@@ -260,8 +282,11 @@ PY
     for runner in score.py; do
       [[ ! -e "$task/tests/$runner" ]] || cmp -s "$task/tests/$runner" "$tools/$runner" || fail "$id: tests/$runner is not Benchmark/tools/$runner"
     done
-    cmp -s "$task/tests/test.sh" "$tools/test-python.sh" || cmp -s "$task/tests/test.sh" "$tools/test-node.sh" \
-      || fail "$id: tests/test.sh is neither of the runners in Benchmark/tools"
+    runner=""
+    for candidate in test-python.sh test-node.sh test-go.sh test-cargo.sh; do
+      if cmp -s "$task/tests/test.sh" "$tools/$candidate"; then runner=$candidate; fi
+    done
+    [[ -n "$runner" ]] || fail "$id: tests/test.sh is none of the runners in Benchmark/tools"
     grouped=0
     [[ -n "$(field "$task/task.json" verify | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("groups") or "")')" ]] && grouped=1
     if (( grouped )); then
@@ -278,10 +303,10 @@ if "directed" not in t["tags"]:
     assert not named, "a ticket that names the files to change (%s) is a directed task: tag it so, or reword it" % ", ".join(named)
 PY
       # The canary is in every hidden test file and nowhere the agent looks.
-      for file in "$task"/tests/test_hidden_*.py "$task"/tests/*.test.*; do
-        [[ -e "$file" ]] || continue
-        grep -qF "$canary" "$file" || fail "$id: $(basename "$file") does not carry the canary"
-      done
+      [[ -n "$(hidden_files "$task/tests")" ]] || fail "$id: no hidden test files"
+      while IFS= read -r file; do
+        grep -qF "$canary" "$file" || fail "$id: ${file#"$task/"} does not carry the canary"
+      done < <(hidden_files "$task/tests")
       if grep -rqF "$canary" "$task/repo"; then fail "$id: the canary is in repo/"; fi
       # A second solution, and one or two half fixes.
       [[ -d "$task/solution-alt" ]] || fail "$id: solution-alt/ is missing"
@@ -372,6 +397,7 @@ PY
     id=$1 script=$2
     shift 2
     [[ -d "$dir/$id" ]] || continue
+    [[ -z "${ONLY:-}" || " $ONLY " == *" $id "* ]] || continue
     if [[ "$script" == make-big-file.py ]] && [[ -n "$(missing "$dir/$id/task.json")" ]]; then
       skip "$suite/$id: $script needs node"
       continue

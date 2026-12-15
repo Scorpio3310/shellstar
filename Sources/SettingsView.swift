@@ -62,7 +62,8 @@ struct SettingsView: View {
         } detail: {
             Group {
                 if query.isEmpty {
-                    SettingsPaneView(state: state, pane: navigation.pane)
+                    // A pane of its own for each, so that the next one starts at its top, not where the last was scrolled.
+                    SettingsPaneView(state: state, pane: navigation.pane).id(navigation.pane)
                 } else {
                     SettingsResults(state: state, query: query)
                 }

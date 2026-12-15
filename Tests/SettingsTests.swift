@@ -40,12 +40,14 @@ extension Tests {
               && ResetControl.message.contains(SettingsCatalog.resetPanes) && ResetControl.message.contains("allowed sites and open chats stay"),
               "Reset to Defaults names the panes it puts back and what stays")
 
-        // The search: title, line, pane and keywords, every word of it.
+        // The search: title, line, section, pane and keywords, every word of it.
         func found(_ query: String) -> [String] { SettingsCatalog.search(query).flatMap(\.rows).map(\.id) }
         check(found("dock").contains("menu-bar") && found("Dock").contains("menu-bar"), "“dock” finds Show in Menu Bar")
         check(found("JavaScript") == ["browser-scripts"] && found("scripts").contains("browser-scripts")
               && found("browser scripts") == ["browser-scripts"], "“JavaScript” and “scripts” find Allow Scripts in Pages")
         check(found("npm") == ["harness-updates"], "“npm” finds Check for Harness Updates")
+        check(found("endpoint") == [EndpointSettings.file, "endpoint-key"] && found("custom endpoint key") == ["endpoint-key"],
+              "A section's title finds its rows: “endpoint” finds the Custom Endpoint's Address and API Key")
         check(found("cpu") == ["status-item-cpu"] && found("CPU") == ["status-item-cpu"], "“cpu” finds the status bar's CPU")
         check(found("xyzzy").isEmpty && found("").isEmpty && found("  \n").isEmpty && found("dock xyzzy").isEmpty,
               "A word that is nowhere finds nothing, and neither does an empty search")

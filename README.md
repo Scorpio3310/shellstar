@@ -347,7 +347,7 @@ Under the folder path the window shows the current branch and the number of unco
 - **Browser for Agents**: the browser beside a chat, scripts in pages, browser tools without asking, dev servers beside the chat, and the sites you allowed.
 - **About**: the version, Software Update (the daily question to GitHub and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes. Your projects, their engines, models, harnesses and launch options, the custom endpoint, the sites you allowed and the open chats stay, and so does the choice about updates.
 
-**Search Settings** at the top of the sidebar (⌘F) finds a row by its name, by what it does or by a word such as *Dock* or *npm*, and shows it with its control.
+**Search Settings** at the top of the sidebar (⌘F) finds a row by its name, by what it does, by the section it is in or by a word such as *Dock* or *npm*, and shows it with its control.
 
 ## What stays on your Mac
 

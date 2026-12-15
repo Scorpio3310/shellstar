@@ -52,11 +52,11 @@ struct SettingText: Identifiable, Equatable, Sendable {
     /// Other words a person might search for it by.
     var keywords: [String] = []
 
-    /// Whether every word of a search is in the row's title, its line, its pane's name or its keywords.
+    /// Whether every word of a search is in the row's title, its line, its section's or pane's name, or its keywords.
     func matches(_ query: String) -> Bool {
         let words = query.split(whereSeparator: \.isWhitespace)
         guard !words.isEmpty else { return false }
-        let fields = [title, detail, pane.title] + keywords
+        let fields = [title, detail, section, pane.title] + keywords
         return words.allSatisfy { word in fields.contains { $0.localizedStandardContains(word) } }
     }
 }

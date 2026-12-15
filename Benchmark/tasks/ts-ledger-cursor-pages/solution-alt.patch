@@ -1,0 +1,176 @@
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -41,6 +41,7 @@
+ | --- | --- | --- |
+ | 400 | `invalid_parameter` | A field or query parameter is missing or wrong; `param` names it. Fields inside lists are named like `lines[2].unit_price`. |
+ | 400 | `invalid_json` | The body is not JSON. |
++| 400 | `invalid_cursor` | A `cursor` the API did not issue. |
+ | 400 | `invalid_idempotency_key` | The `Idempotency-Key` header is empty, too long or has spaces. |
+ | 401 | `unauthorized` | No valid API key. |
+ | 404 | `not_found` | No such record, or no such route. |
+@@ -119,7 +120,7 @@
+ 
+ | | |
+ | --- | --- |
+-| `GET /v1/invoices` | List, paged. `status` and `customer` filter. |
++| `GET /v1/invoices` | List, by cursor: see below. `status` and `customer` filter. |
+ | `POST /v1/invoices` | Create a draft. |
+ | `GET /v1/invoices/:id` | Read. |
+ | `PATCH /v1/invoices/:id` | Change a draft's `memo`, `po_number` or all its `lines`. |
+@@ -135,6 +136,23 @@
+ | `GET /v1/invoices/:id/render` | The invoice as the customer sees it: `format=text` (default) or `html`. |
+ | `GET /v1/invoices/:id/instalments` | Split what is due: `count` (1 to 24, default 3), `interval_days` (default 30). |
+ | `GET /v1/outbox/:id` | An email that was composed: `to`, `subject`, `text`, `html`. |
++
++### Listing
++
++`GET /v1/invoices` pages by cursor. `limit` is how many invoices to return, a whole number from 1 to 100
++(20 if left out; anything else is a `400 invalid_parameter` for `limit`). The answer is
++
++```json
++{ "data": [ … ], "next_cursor": "323032362d…" }
++```
++
++Pass `next_cursor` back as `cursor`, with the same filters, for the next page; it is `null` when there
++are no more invoices. Treat cursors as opaque tokens; a cursor the API did not issue is a
++`400 invalid_cursor`. Pages follow the list order (newest first, then larger id first) from where the
++last one ended, so invoices created or deleted between requests never cause repeats or gaps.
++
++`page` and `per_page` are deprecated for invoices. A request that uses either still gets a page-numbered
++answer, as described under "Lists and pages", plus a `Deprecation: true` header.
+ 
+ ### Creating
+ 
+diff --git a/src/routes/invoices.ts b/src/routes/invoices.ts
+--- a/src/routes/invoices.ts
++++ b/src/routes/invoices.ts
+@@ -2,6 +2,7 @@
+ import { readJson } from "../http/body.ts";
+ import { pageBody, parsePage } from "../http/pagination.ts";
+ import { optionalChoice, optionalParam } from "../http/query.ts";
++import type { InvoiceKey } from "../store/invoices-repo.ts";
+ import { json, noContent, text } from "../http/response.ts";
+ import type { Router } from "../http/router.ts";
+ import type { Request } from "../http/types.ts";
+@@ -19,6 +20,31 @@
+ import { ConflictError } from "../util/errors.ts";
+ import type { Services } from "../services.ts";
+ 
++const LIMIT_MESSAGE = "limit must be a whole number from 1 to 100";
++
++function readLimit(query: URLSearchParams): number {
++  const raw = query.get("limit");
++  if (raw === null) return 20;
++  const limit = /^[0-9]{1,3}$/.test(raw) ? Number(raw) : NaN;
++  if (!(limit >= 1 && limit <= 100)) throw invalidParameter("limit", LIMIT_MESSAGE);
++  return limit;
++}
++
++/** A cursor is the last invoice's creation time and id, hex-encoded so that clients treat it as a token. */
++function writeCursor(invoice: InvoiceKey): string {
++  return Buffer.from(`${invoice.created_at}|${invoice.id}`, "utf8").toString("hex");
++}
++
++function readCursor(text: string): InvoiceKey {
++  const refuse = () => new ApiError(400, "invalid_cursor", "That cursor was not made by this API", "cursor");
++  if (!/^(?:[0-9a-f]{2})+$/.test(text)) throw refuse();
++  const [createdAt, id, ...rest] = Buffer.from(text, "hex").toString("utf8").split("|");
++  if (rest.length > 0 || id === undefined || !/^inv_\w+$/.test(id) || Number.isNaN(Date.parse(createdAt)) || !createdAt.endsWith("Z")) {
++    throw refuse();
++  }
++  return { created_at: createdAt, id };
++}
++
+ export function invoiceRoutes(router: Router, services: Services): void {
+   const { invoices, deps } = services;
+ 
+@@ -28,12 +54,23 @@
+   };
+ 
+   router.get("/v1/invoices", (request: Request) => {
+-    const page = parsePage(request.query);
+     const status = optionalChoice(request.query, "status", INVOICE_STATUSES);
+     const customerId = optionalParam(request.query, "customer");
+-    const result = invoices.list({ status, customerId }, page);
+-    const data = result.items.map((invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice)));
+-    return json(200, pageBody(data, page, result.total));
++    const legacy = request.query.has("page") || request.query.has("per_page");
++    if (legacy) {
++      const page = parsePage(request.query);
++      const result = invoices.list({ status, customerId }, page);
++      const data = result.items.map((invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice)));
++      return json(200, pageBody(data, page, result.total), { Deprecation: "true" });
++    }
++    const limit = readLimit(request.query);
++    const cursor = request.query.get("cursor");
++    const after = cursor === null || cursor === "" ? null : readCursor(cursor);
++    const { items, more } = invoices.repo.after({ status, customerId }, after, limit);
++    return json(200, {
++      data: items.map((invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice))),
++      next_cursor: more ? writeCursor(items[items.length - 1]) : null,
++    });
+   });
+ 
+   router.post("/v1/invoices", (request) => {
+diff --git a/src/store/invoices-repo.ts b/src/store/invoices-repo.ts
+--- a/src/store/invoices-repo.ts
++++ b/src/store/invoices-repo.ts
+@@ -4,6 +4,12 @@
+ import type { PageRequest, PageResult } from "./page.ts";
+ import type { Store } from "./store.ts";
+ import type { Invoice, InvoiceStatus } from "../invoices/invoice.ts";
++
++/** Where a page of invoices ended. */
++export interface InvoiceKey {
++  created_at: string;
++  id: string;
++}
+ 
+ export interface InvoiceFilter {
+   status?: InvoiceStatus;
+@@ -53,6 +59,23 @@
+     return paginate(this.matching(filter), page);
+   }
+ 
++  /**
++   * Keyset paging: up to `limit` matching invoices that come after `after` in the list's order (newest
++   * first, then larger id first), and whether any are left after them. A key is a position, not a
++   * count, so invoices added or deleted meanwhile do not move it.
++   */
++  after(filter: InvoiceFilter, after: InvoiceKey | null, limit: number): { items: Invoice[]; more: boolean } {
++    const items: Invoice[] = [];
++    for (const invoice of this.matching(filter)) {
++      if (after !== null && !(invoice.created_at < after.created_at || (invoice.created_at === after.created_at && invoice.id < after.id))) {
++        continue;
++      }
++      if (items.length === limit) return { items, more: true };
++      items.push(invoice);
++    }
++    return { items, more: false };
++  }
++
+   /** Open invoices whose due date is before `asOf`, the longest overdue first. */
+   overdue(asOf: string): Invoice[] {
+     return this.#store.invoices
+diff --git a/test/api/invoices-list.test.ts b/test/api/invoices-list.test.ts
+--- a/test/api/invoices-list.test.ts
++++ b/test/api/invoices-list.test.ts
+@@ -18,7 +18,7 @@
+ test("lists invoices newest first, 20 to a page", async () => {
+   const t = makeApp();
+   const { made } = await invoicesOverTime(t, 25);
+-  const reply = await get(t, "/v1/invoices");
++  const reply = await get(t, "/v1/invoices?page=1");
+   assert.equal(reply.status, 200);
+   assert.equal(reply.body.page, 1);
+   assert.equal(reply.body.per_page, 20);
+@@ -53,7 +53,7 @@
+   const other = await issueInvoice(t, two.id, [line("1", "10")]);
+   assert.deepEqual(ids(await get(t, "/v1/invoices?status=open")).sort(), [open.id, other.id].sort());
+   assert.deepEqual(ids(await get(t, `/v1/invoices?status=open&customer=${one.id}`)), [open.id]);
+-  assert.equal((await get(t, `/v1/invoices?customer=${two.id}`)).body.total, 1);
++  assert.equal((await get(t, `/v1/invoices?customer=${two.id}&per_page=20`)).body.total, 1);
+ });
+ 
+ test("refuses pages it cannot give", async () => {

@@ -1,0 +1,31 @@
+{
+  "id": "py-stockroom-red-ci",
+  "title": "Green CI after a tabletext update",
+  "version": 1,
+  "language": "python",
+  "kind": "ops",
+  "tier": "quick",
+  "order": 2,
+  "difficulty": "medium",
+  "tags": ["ops", "dependency-upgrade", "multi-file", "cli"],
+  "timeout": 900,
+  "maxTurns": 150,
+  "minutes": 6,
+  "requires": ["python3>=3.9"],
+  "protected": ["tests/", "vendor/"],
+  "testCommands": ["python3 -m unittest", "python -m unittest"],
+  "expectedFiles": [
+    "stockroom/cli/config_cmd.py",
+    "stockroom/cli/items.py",
+    "stockroom/cli/locations.py",
+    "stockroom/exporting.py",
+    "stockroom/reports/fields.py",
+    "stockroom/reports/low_stock.py",
+    "stockroom/reports/movements.py",
+    "stockroom/reports/output.py",
+    "stockroom/reports/purchase_orders.py",
+    "stockroom/reports/valuation.py"
+  ],
+  "canary": "f62d8619-ec72-4350-947e-0ca13590ce47",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+}

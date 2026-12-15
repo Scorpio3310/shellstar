@@ -1,0 +1,5 @@
+hooli	1	250.00
+acme	3	155.00
+globex	3	150.00
+initech	2	100.00
+umbrella	1	100.00

@@ -1,0 +1,8 @@
+sku,name,category,unit,supplier,unit_cost,reorder_point,reorder_qty
+GLAND-M20,"Cable gland M20 ""IP68"", nylon",electrical,ea,VOLT,0.875,100,400
+FUSE-T2,"Fuse 2A, slow",electrical,ea,VOLT,0.19,50,500
+LAMP-LED9,LED lamp 9W E27 warm white,electrical,ea,VOLT,2.6,20,60
+PIPE-22,"Copper pipe 22 mm x 3 m, half-hard, EN 1057",plumbing,ea,PIPE,14.2,10,40
+ELBOW-22,Elbow 90 22 mm,plumbing,ea,PIPE,1.35,30,100
+TEE-15,Tee 15 mm,plumbing,ea,PIPE,0.3333,0,0
+SEAL-12,PTFE thread seal tape 12 mm x 12 m,plumbing,roll,PIPE,0.45,40,200

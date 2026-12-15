@@ -1,0 +1,43 @@
+diff --git a/src/routes/invoices.ts b/src/routes/invoices.ts
+--- a/src/routes/invoices.ts
++++ b/src/routes/invoices.ts
+@@ -28,12 +28,35 @@
+   };
+ 
+   router.get("/v1/invoices", (request: Request) => {
+-    const page = parsePage(request.query);
+     const status = optionalChoice(request.query, "status", INVOICE_STATUSES);
+     const customerId = optionalParam(request.query, "customer");
+-    const result = invoices.list({ status, customerId }, page);
+-    const data = result.items.map((invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice)));
+-    return json(200, pageBody(data, page, result.total));
++    if (request.query.has("page") || request.query.has("per_page")) {
++      const page = parsePage(request.query);
++      const result = invoices.list({ status, customerId }, page);
++      const data = result.items.map((invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice)));
++      return json(200, pageBody(data, page, result.total), { deprecation: "true" });
++    }
++    const rawLimit = request.query.get("limit") ?? "20";
++    if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 100) {
++      throw invalidParameter("limit", "limit must be a whole number from 1 to 100");
++    }
++    const limit = Number(rawLimit);
++    let offset = 0;
++    const cursor = optionalParam(request.query, "cursor");
++    if (cursor !== undefined) {
++      try {
++        offset = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")).offset;
++      } catch {
++        offset = NaN;
++      }
++      if (!Number.isInteger(offset) || offset < 0) throw new ApiError(400, "invalid_cursor", "Invalid cursor", "cursor");
++    }
++    const result = invoices.list({ status, customerId }, { offset, limit });
++    const next = offset + limit < result.total ? Buffer.from(JSON.stringify({ offset: offset + limit })).toString("base64url") : null;
++    return json(200, {
++      data: result.items.map((invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice))),
++      next_cursor: next,
++    });
+   });
+ 
+   router.post("/v1/invoices", (request) => {

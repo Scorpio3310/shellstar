@@ -1,0 +1,11 @@
+{
+  "name": "dashboard-formatters",
+  "version": "3.4.0",
+  "private": true,
+  "description": "Display formatters for the dashboard.",
+  "main": "lib/formatters.js",
+  "scripts": {
+    "test": "node --test test/formatters.test.js"
+  },
+  "license": "MIT"
+}

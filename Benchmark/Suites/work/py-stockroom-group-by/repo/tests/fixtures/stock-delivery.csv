@@ -1,0 +1,4 @@
+sku,location,qty,unit_cost,reference
+NUT-M8,MAIN/A-01,100,0.05,PO-88
+NUT-M8,EAST/R-02,50,,PO-88
+HELMET,MAIN/B-01,4,11.90,PO-89

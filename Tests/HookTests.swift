@@ -488,7 +488,9 @@ extension Tests {
         let me = UUID()
         let leaders = Shared<[(id: UUID, leader: pid_t)]>([(me, getpid())])
         var delivered: [(HookReport, UUID)] = []
-        let control = HookControl(socket: socket, leaders: { leaders.get() }, deliver: { report, id, _ in delivered.append((report, id)) })
+        let keyed = Shared<String?>("sk-endpoint-check")
+        let control = HookControl(socket: socket, leaders: { leaders.get() }, deliver: { report, id, _ in delivered.append((report, id)) },
+                                  keys: { id in id == me ? keyed.get() : nil })
         try control.start()
         defer { control.stop() }
         var info = stat()
@@ -542,6 +544,26 @@ extension Tests {
         // Unlike the browser's, the answers carry nothing: a report is taken or it is not.
         check(await send(line(HookReport(state: .waiting, kind: "permission", text: "approve Bash: ls"))) == "ok\n"
               && delivered.last?.0.text == "approve Bash: ls", "Reports keep coming on new connections")
+
+        // The app's own launcher asks for the endpoint's key, on a thread of its own as it would in a process of its own.
+        func ask() async -> String? {
+            await withCheckedContinuation { done in Thread { done.resume(returning: HookAsk.key(socket: socket)) }.start() }
+        }
+        check(await ask() == "sk-endpoint-check" && delivered.last?.0.text == "approve Bash: ls",
+              "A process in a chat on the custom endpoint is given the chat's key when it asks, and nothing is reported")
+        keyed.set(nil)
+        check(await ask() == nil, "A process in a chat on another engine is given no key")
+        keyed.set("sk-endpoint-check")
+        leaders.set([(UUID(), 1)])
+        check(await ask() == nil, "Nor is a process that is not in any chat in the window")
+        leaders.set([(me, getpid())])
+        let otherVersion = await send(Array(#"{"version":2,"ask":"key"}"#.utf8) + [10])
+        let otherQuestion = await send(Array(#"{"version":1,"ask":"keys"}"#.utf8) + [10])
+        check(otherVersion == "" && otherQuestion == "", "Another version or another question gets no answer")
+        let nobody: String? = await withCheckedContinuation { done in
+            Thread { done.resume(returning: HookAsk.key(socket: folder.appendingPathComponent("nobody.sock"))) }.start()
+        }
+        check(nobody == nil, "Where no app listens, there is no key")
 
         // A second copy finds the socket taken and leaves it alone.
         let second = HookControl(socket: socket, leaders: { [] }, deliver: { _, _, _ in })

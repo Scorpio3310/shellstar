@@ -192,8 +192,11 @@ struct EndpointEngine: Engine {
 
     static func make(store: Store) -> EndpointEngine {
         let settings = EndpointSettings.read(store) ?? EndpointSettings(url: "")
-        return EndpointEngine(settings: settings, key: EndpointKeys.current.key(for: settings.account) ?? "",
-                              helper: Engines.helper, live: EndpointLive())
+        return make(store: store, key: EndpointKeys.current.key(for: settings.account) ?? "")
+    }
+    /// With a key from elsewhere: `--run`'s, which the app gave it. See `HookAsk`.
+    static func make(store: Store, key: String) -> EndpointEngine {
+        EndpointEngine(settings: EndpointSettings.read(store) ?? EndpointSettings(url: ""), key: key, helper: Engines.helper, live: EndpointLive())
     }
 
     /// The same endpoint, looked at now when it has not been: the ways it answers decide which harnesses can start.

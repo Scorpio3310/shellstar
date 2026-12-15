@@ -85,6 +85,12 @@ struct BenchEngine: Sendable {
             usage: { _ in nil },
             version: { nil },
             local: engine.local,
+            // The endpoint's key, which the app's own launcher takes from the app in a chat, it takes from the run's
+            // environment here: a run is in no chat, and its sandbox keeps it from the app's socket.
+            outside: { _ in
+                guard let key = (engine as? EndpointEngine)?.key, !key.isEmpty else { return BenchOutside() }
+                return BenchOutside(environment: [Recipe.keyVariable: key])
+            },
             // The app's own launcher gives Pi its provider in a file of the app's, which a run cannot write.
             prepare: { tool in
                 guard tool == "pi" else { return }

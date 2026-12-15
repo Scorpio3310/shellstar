@@ -141,6 +141,18 @@ extension Tests {
             check(environment["COPILOT_PROVIDER_BASE_URL"] == nil && environment["COPILOT_MODEL"] == nil && environment["COPILOT_PROVIDERS_CONFIG"] != nil,
                   "Variables that would send a harness elsewhere are taken out")
         } else { check(false, "Variables that would send a harness elsewhere are taken out") }
+        // The endpoint's key: never from the Keychain, but from whoever started the helper, or from the app.
+        check(EngineRun.key(store: store, environment: ["SHELLSTAR_ENGINE_KEY": "sk-given"]) == "sk-given"
+              && EngineRun.key(store: store, environment: ["SHELLSTAR_ENGINE_KEY": Recipe.noKey]) == nil
+              && EngineRun.key(store: store, environment: [:]) == nil,
+              "The helper takes the endpoint's key from its environment or from the app, and without either it has none")
+        let refusing = FakeEngine(kind: .endpoint, answer: { _ in Catalog(state: .auth, engine: "Custom Endpoint") }, target: local)
+        let keyless = await EngineRun.step(["launch", "codex", "--model", "qwen3-0.6b"], engine: refusing, store: store, environment: values, keyless: true)
+        let keyed = await EngineRun.step(["launch", "codex", "--model", "qwen3-0.6b"], engine: refusing, store: store, environment: values)
+        if case .say(let text, 1) = keyless, case .say(let other, 1) = keyed {
+            check(text == "Check the Custom Endpoint API key. " + EngineRun.keylessNote && other == "Check the Custom Endpoint API key",
+                  "A refused key, when the app gave none, says that only chats in the window are given it")
+        } else { check(false, "A refused key, when the app gave none, says that only chats in the window are given it") }
         let listed = Harness.parse(EngineRun.list(engine) { EngineRun.find($0, in: values) })
         check(listed.filter(\.usable).map(\.id) == ["claude", "codex", "opencode", "pi", "copilot"]
               && listed.filter { !$0.unavailable.isEmpty }.count == 3,

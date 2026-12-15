@@ -769,6 +769,12 @@ extension Tests {
               && BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080"), key: "", helper: "/nowhere",
                                                  live: EndpointLive())).local,
               "An engine on another computer is not benchmarked, and the reason is said: the sandbox reaches only this Mac")
+        let keyed = BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080"), key: "sk-bench", helper: "/nowhere",
+                                                    live: EndpointLive()))
+        let unkeyed = BenchEngine.make(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080"), key: "", helper: "/nowhere",
+                                                      live: EndpointLive()))
+        check(keyed.outside("claude").environment == ["SHELLSTAR_ENGINE_KEY": "sk-bench"] && unkeyed.outside("claude") == BenchOutside(),
+              "A run on the custom endpoint gets its key from the app in the environment, since the app's socket is out of its reach")
 
         // History: a result is shown, exported, run again and deleted.
         let sample = benchShippedSample(suites[0], model: large)

@@ -1,13 +1,17 @@
 import CryptoKit
 import Foundation
 
-/// The app's end of the hooks' socket. A connection brings one report and gets "ok" back. It is taken from this
-/// user's processes only, and only from one that descends from a chat's shell in the window: the report is about
-/// that chat, whatever the report itself says. The rest is dropped without an answer.
+/// The app's end of the hooks' socket. A connection brings one report and gets "ok" back, or the question of the
+/// app's own launcher for the key of the engine its chat runs on, and gets the key back (see `HookAsk`). Either is
+/// taken from this user's processes only, and only from one that descends from a chat's shell in the window: the
+/// report, or the key, is that chat's, whatever the line itself says. The rest is dropped without an answer.
 @MainActor final class HookControl {
     let socket: URL
     private let leaders: @MainActor () -> [BrowserControl.Shell]
     private let deliver: @MainActor (HookReport, UUID, UInt64) -> Void
+    /// The key of the engine a chat runs on: the custom endpoint's, as it was when the chat started. Nil for a chat
+    /// on another engine.
+    private let keys: @MainActor (UUID) -> String?
 
     private var listener: Int32 = -1
     private var acceptor: DispatchSourceRead?
@@ -25,13 +29,15 @@ import Foundation
         self.socket = socket
         leaders = { chats().compactMap { chat in chat.process.map { BrowserControl.Shell(id: chat.id, pid: $0.pid, started: $0.started) } } }
         deliver = { report, id, started in chats().first { $0.id == id }?.hookReported(report, started: started) }
+        keys = { id in (chats().first { $0.id == id }?.engine as? EndpointEngine)?.key }
     }
     /// Chats as their ids and their shells' numbers. For the checks, which have processes to stand for chats.
     init(socket: URL, leaders: @escaping @MainActor () -> [(id: UUID, leader: pid_t)],
-         deliver: @escaping @MainActor (HookReport, UUID, UInt64) -> Void) {
+         deliver: @escaping @MainActor (HookReport, UUID, UInt64) -> Void, keys: @escaping @MainActor (UUID) -> String? = { _ in nil }) {
         self.socket = socket
         self.leaders = { leaders().map { BrowserControl.Shell(id: $0.id, pid: $0.leader, started: nil) } }
         self.deliver = deliver
+        self.keys = keys
     }
     isolated deinit { stop() }
 
@@ -187,19 +193,31 @@ import Foundation
         }
     }
 
-    /// Reads the line and the process table away from the main actor, and finds the chat on it.
-    @concurrent private nonisolated static func receive(_ line: [UInt8], from peer: HookPeer, control: HookControl?) async -> Bool {
-        guard let report = parse(line), let control else { return false }
+    /// Reads the line and the process table away from the main actor, and finds the chat on it. The answer, or nil
+    /// for none.
+    @concurrent private nonisolated static func receive(_ line: [UInt8], from peer: HookPeer, control: HookControl?) async -> [UInt8]? {
+        guard let control else { return nil }
+        let asked = HookAsk.parse(line)
+        let report = asked ? nil : parse(line)
+        guard asked || report != nil else { return nil }
         let table = ProcessTree.table()
         // Asked after the table was read: a process that started before the connection and runs now, ran then.
-        guard let pid = peer.pid, let started = begun(pid), started <= peer.accepted else { return false }
-        return await control.take(report, from: pid, started: started, table: table)
+        guard let pid = peer.pid, let started = begun(pid), started <= peer.accepted else { return nil }
+        if asked { return await control.key(for: pid, table: table) }
+        guard let report, await control.take(report, from: pid, started: started, table: table) else { return nil }
+        return Array("ok\n".utf8)
     }
     private func take(_ report: HookReport, from pid: pid_t, started: UInt64, table: [ProcessEntry]) -> Bool {
         guard pool != nil,
               let id = BrowserControl.chat(owning: pid, leaders: BrowserControl.living(leaders(), in: table), table: table) else { return false }
         deliver(report, id, started)
         return true
+    }
+    /// The key as a line, for a process in a chat on the custom endpoint.
+    private func key(for pid: pid_t, table: [ProcessEntry]) -> [UInt8]? {
+        guard pool != nil, let id = BrowserControl.chat(owning: pid, leaders: BrowserControl.living(leaders(), in: table), table: table),
+              let key = keys(id), let line = try? JSONEncoder().encode(HookAsk.Answer(key: key)) else { return nil }
+        return Array(line) + [10]
     }
     /// When a process started, in mach absolute time. For a hook that is when the harness started it, which puts
     /// reports in the order of the harness's events.
@@ -222,11 +240,11 @@ private struct HookPeer: Sendable {
 /// and closed. One that says nothing in time, or more than a line, is closed without an answer.
 private final class HookPool: @unchecked Sendable {
     let queue = DispatchQueue(label: "shellstar.hooks", qos: .userInitiated)
-    let receive: @Sendable ([UInt8], HookPeer) async -> Bool
+    let receive: @Sendable ([UInt8], HookPeer) async -> [UInt8]?
     private var open: [ObjectIdentifier: HookConnection] = [:]
     private var closed = false
 
-    init(receive: @escaping @Sendable ([UInt8], HookPeer) async -> Bool) { self.receive = receive }
+    init(receive: @escaping @Sendable ([UInt8], HookPeer) async -> [UInt8]?) { self.receive = receive }
 
     func adopt(_ descriptor: Int32, accepted: UInt64) {
         queue.async { self.take(descriptor, accepted: accepted) }
@@ -312,15 +330,63 @@ private final class HookConnection: @unchecked Sendable {
         suspended = true
         let line = Array(input[..<end]), peer = peer, receive = pool.receive
         Task { [weak self] in
-            let taken = await receive(line, peer)
+            let answer = await receive(line, peer)
             guard let self else { return }
             self.queue.async {
-                if taken, self.source != nil {
-                    let ok: [UInt8] = [0x6F, 0x6B, 0x0A]
-                    _ = ok.withUnsafeBufferPointer { Darwin.write(self.descriptor, $0.baseAddress, $0.count) }
+                if let answer, self.source != nil {
+                    _ = answer.withUnsafeBufferPointer { Darwin.write(self.descriptor, $0.baseAddress, $0.count) }
                 }
                 self.close()
             }
         }
+    }
+}
+
+/// The app's own launcher, `--run endpoint launch …` in a chat's shell, asks the app for the custom endpoint's key
+/// here rather than reading the Keychain itself: a launcher that anyone can start would hand the key to any program
+/// called by a harness's name. The app answers only a process in one of its chats on the endpoint.
+enum HookAsk {
+    /// The question, a line of its own.
+    static let line = #"{"version":1,"ask":"key"}"#
+    struct Question: Codable { var version: Int; var ask: String }
+    struct Answer: Codable { var key: String }
+
+    nonisolated static func parse(_ line: [UInt8]) -> Bool {
+        guard line.count <= 64, let question = try? JSONDecoder().decode(Question.self, from: Data(line)) else { return false }
+        return question.version == HookWire.version && question.ask == "key"
+    }
+
+    /// The key from the app that listens on `socket`. Nil when none answers, as when the app does not run or the asker
+    /// is not in one of its chats on the endpoint. Blocks for at most `within` seconds.
+    nonisolated static func key(socket: URL, within seconds: Int = 5) -> String? {
+        let bytes = Array(socket.path.utf8)
+        var address = sockaddr_un()
+        guard !bytes.isEmpty, bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return nil }
+        defer { Darwin.close(descriptor) }
+        _ = BrowserControl.noSignal(descriptor)
+        var wait = timeval(tv_sec: seconds, tv_usec: 0)
+        setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        let question = Array(line.utf8) + [10]
+        guard connected == 0, question.withUnsafeBufferPointer({ Darwin.write(descriptor, $0.baseAddress, $0.count) }) == question.count
+        else { return nil }
+        var input: [UInt8] = [], buffer = [UInt8](repeating: 0, count: 4096)
+        while input.count <= HookWire.lineLimit, !input.contains(10) {
+            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { break }
+            input += buffer[..<count]
+        }
+        guard let end = input.firstIndex(of: 10),
+              let answer = try? JSONDecoder().decode(Answer.self, from: Data(input[..<end])) else { return nil }
+        return answer.key
     }
 }

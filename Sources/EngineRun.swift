@@ -124,8 +124,17 @@ enum EngineRun {
         return nil
     }
 
-    /// What `--run <engine> …` comes to.
-    static func step(_ args: [String], engine given: any Engine, store: Store, environment: [String: String]) async -> Step {
+    /// The custom endpoint's key for `--run`: the one in `SHELLSTAR_ENGINE_KEY` when whoever started it gave one, as
+    /// a benchmark run does, or the one the app gives a process in a chat of its own. Nil when neither is there.
+    static func key(store: Store, environment: [String: String]) -> String? {
+        if let given = environment[Recipe.keyVariable], !given.isEmpty, given != Recipe.noKey { return given }
+        return HookAsk.key(socket: HookControl.socket(in: store))
+    }
+    /// Said after a refused key when the app gave none, as in Terminal or with the app closed.
+    static let keylessNote = "Shellstar gives the endpoint's key only to chats in its own window."
+
+    /// What `--run <engine> …` comes to. `keyless`: the endpoint's key could not be had.
+    static func step(_ args: [String], engine given: any Engine, store: Store, environment: [String: String], keyless: Bool = false) async -> Step {
         var engine = given
         if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
         switch args.first {
@@ -136,7 +145,7 @@ enum EngineRun {
         case "launch":
             guard let launch = Launch.parse(Array(args.dropFirst())) else { return .say("Usage: launch <harness> --model <id> [-- arguments]", 2) }
             var catalog = await engine.catalog(for: launch.tool)
-            guard catalog.state == .ready else { return .say(catalog.message, 1) }
+            guard catalog.state == .ready else { return .say(catalog.message + (keyless && catalog.state == .auth ? ". " + keylessNote : ""), 1) }
             // An unloaded model's window can be an estimate: Ollama's, when another started it, depends on what
             // that one was told. A harness told too small a window compacts without end, and one told too large
             // a window is cut off without a word. Loaded, the engine says the window it gave, so the model is

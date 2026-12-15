@@ -116,9 +116,12 @@ struct Launcher {
             // The helper standing in for omlx-cli for another engine: `start`, `launch list`, `launch …`. See `EngineRun`.
             case "--run" where args.count >= 3:
                 guard let kind = EngineKind(rawValue: args[1]), kind != .omlx else { throw LauncherError.invalid }
-                let engine = Engines.make(kind, store: store), rest = Array(args.dropFirst(2))
+                // Never the Keychain: the endpoint's key comes from the app, for a chat of its own. See `HookAsk`.
+                let key = kind == .endpoint ? EngineRun.key(store: store, environment: env) : nil
+                let engine = kind == .endpoint ? EndpointEngine.make(store: store, key: key ?? "") : Engines.make(kind, store: store)
+                let rest = Array(args.dropFirst(2))
                 Task.detached {
-                    EngineRun.perform(await EngineRun.step(rest, engine: engine, store: store, environment: env))
+                    EngineRun.perform(await EngineRun.step(rest, engine: engine, store: store, environment: env, keyless: kind == .endpoint && key == nil))
                 }
                 dispatchMain()
             // The model is one of the folder's engine.

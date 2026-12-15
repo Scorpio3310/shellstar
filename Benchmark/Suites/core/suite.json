@@ -1,7 +1,7 @@
 {
   "id": "core",
   "version": 1,
-  "title": "Core",
+  "title": "Classic",
   "licence": "MIT",
   "tasks": [
     "py-paginate",

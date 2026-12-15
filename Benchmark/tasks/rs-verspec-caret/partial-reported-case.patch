@@ -1,0 +1,46 @@
+diff --git a/src/desugar.rs b/src/desugar.rs
+--- a/src/desugar.rs
++++ b/src/desugar.rs
+@@ -51,12 +51,14 @@
+ 
+ /// A caret allows the updates that keep the major version:
+ ///
+-/// - `^1.2.3`, `^1.2` and `^1` go up to 2.0.0, and `^0.2.3`, `^0.2` and `^0` up to 1.0.0;
++/// - `^1.2.3`, `^1.2` and `^1` go up to 2.0.0, and `^0.2` and `^0` up to 1.0.0;
++/// - `^0.2.3` goes up to 0.3.0: below 1.0.0 the minor version is the one that breaks things;
+ /// - `^0.0.3` goes up to 0.0.4: a 0.0.z version promises nothing, so only that patch is allowed.
+ fn caret_ceiling(partial: &Partial) -> Version {
+     let major = partial.major.unwrap_or(0);
+     match (major, partial.minor, partial.patch) {
+         (0, Some(0), Some(patch)) => Version::new(0, 0, patch.saturating_add(1)),
++        (0, Some(minor), Some(_)) => Version::new(0, minor.saturating_add(1), 0),
+         (major, _, _) => Version::new(major.saturating_add(1), 0, 0),
+     }
+ }
+diff --git a/src/identifier.rs b/src/identifier.rs
+--- a/src/identifier.rs
++++ b/src/identifier.rs
+@@ -34,9 +34,7 @@
+     /// or hyphens compare by their ASCII text, and a number ranks below any identifier that is not one.
+     fn cmp(&self, other: &Self) -> Ordering {
+         match (self.is_numeric(), other.is_numeric()) {
+-            // Numbers are kept as written, of any size. A pre-release number has no leading zero, so its digits
+-            // are the only way to write it, and comparing the text compares the numbers.
+-            (true, true) => self.text.cmp(&other.text),
++            (true, true) => compare_numbers(&self.text, &other.text),
+             (true, false) => Ordering::Less,
+             (false, true) => Ordering::Greater,
+             (false, false) => self.text.cmp(&other.text),
+@@ -48,6 +46,12 @@
+     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+         Some(self.cmp(other))
+     }
++}
++
++/// Two numbers written in digits, of any size and without leading zeros: the one with more digits is larger, and
++/// two with as many digits compare digit by digit.
++fn compare_numbers(a: &str, b: &str) -> Ordering {
++    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+ }
+ 
+ impl fmt::Display for Identifier {

@@ -1,0 +1,134 @@
+diff --git a/src/money/format.ts b/src/money/format.ts
+--- a/src/money/format.ts
++++ b/src/money/format.ts
+@@ -1,5 +1,5 @@
+ import { normalize, parseDecimal, toPlainString } from "./decimal.ts";
+-import { toDecimalString } from "./money.ts";
++import { currencyExponent, toDecimalString } from "./money.ts";
+ import type { Money } from "./money.ts";
+ 
+ const formatters = new Map<string, Intl.NumberFormat>();
+@@ -8,19 +8,14 @@
+   const key = `${locale}|${currency}`;
+   let found = formatters.get(key);
+   if (!found) {
+-    // Always two decimals, so that amounts line up in the columns of an invoice.
+-    found = new Intl.NumberFormat(locale, {
+-      style: "currency",
+-      currency,
+-      minimumFractionDigits: 2,
+-      maximumFractionDigits: 2,
+-    });
++    // Intl's defaults are the currency's own decimals: "$12.50", "¥12,346", "KWD 12.346".
++    found = new Intl.NumberFormat(locale, { style: "currency", currency });
+     formatters.set(key, found);
+   }
+   return found;
+ }
+ 
+-/** An amount for people, in the customer's locale: "$1,234.50", "1.234,50 €". */
++/** An amount for people, in the customer's locale: "$1,234.50", "1.234,50 €", "¥12,346". */
+ export function formatMoney(amount: Money, locale: string): string {
+   return formatter(locale, amount.currency).format(Number(toDecimalString(amount)));
+ }
+@@ -39,16 +34,17 @@
+ }
+ 
+ /**
+- * A unit price, which may be finer than a cent ($0.125 per message): at least two decimals, and more when
+- * the price has them.
++ * A unit price, which may be finer than the currency's minor unit ($0.125 per message): at least the
++ * currency's decimals, and more when the price has them.
+  */
+ export function formatUnitPrice(text: string, currency: string, locale: string): string {
+   const scale = normalize(parseDecimal(text)).scale;
++  const exponent = currencyExponent(currency);
+   return new Intl.NumberFormat(locale, {
+     style: "currency",
+     currency,
+-    minimumFractionDigits: 2,
+-    maximumFractionDigits: Math.max(2, scale),
++    minimumFractionDigits: exponent,
++    maximumFractionDigits: Math.max(exponent, scale),
+   }).format(Number(text));
+ }
+ 
+diff --git a/src/money/money.ts b/src/money/money.ts
+--- a/src/money/money.ts
++++ b/src/money/money.ts
+@@ -3,17 +3,30 @@
+ import { currency as currencyInfo } from "./currency.ts";
+ 
+ /**
+- * An amount of one currency, held as a whole number of hundredths of the currency's unit: cents for USD,
+- * pence for GBP. Totals are computed on these integers; decimals only appear at the edges, when reading
+- * what a client sent and when showing an amount.
++ * An amount of one currency, held as a whole number of the currency's minor unit: cents for USD, yen for
++ * JPY (which has no smaller unit), fils for KWD (a thousandth of a dinar). Totals are computed on these
++ * integers; decimals only appear at the edges, when reading what a client sent and when showing an amount.
+  */
+ export interface Money {
+   readonly minor: number;
+   readonly currency: string;
+ }
+ 
+-/** Decimals of an amount: hundredths. */
+-const MINOR_DIGITS = 2;
++const exponents = new Map<string, number>();
++
++/**
++ * The currency's ISO 4217 exponent: how many decimals its amounts have. Node's ICU data carries the
++ * ISO table, so it is read from there rather than kept by hand.
++ */
++export function currencyExponent(currency: string): number {
++  let exponent = exponents.get(currency);
++  if (exponent === undefined) {
++    currencyInfo(currency);
++    exponent = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
++    exponents.set(currency, exponent);
++  }
++  return exponent;
++}
+ 
+ export class CurrencyMismatchError extends Error {
+   constructor(a: string, b: string) {
+@@ -39,10 +52,13 @@
+   return money(Number(units), currency);
+ }
+ 
+-/** A decimal amount in the major unit, rounded half-up to the minor unit: 1.005 USD is 101 cents. */
++/**
++ * A decimal amount in the major unit, rounded half-up to the minor unit: 1.005 USD is 101 cents, 0.5 JPY
++ * is 1 yen, 0.0005 KWD is 1 fils.
++ */
+ export function fromDecimal(value: Decimal | string, currency: string): Money {
+   const amount = typeof value === "string" ? dec.parseDecimal(value) : value;
+-  return fromUnits(dec.roundHalfUp(amount, MINOR_DIGITS), currency);
++  return fromUnits(dec.roundHalfUp(amount, currencyExponent(currency)), currency);
+ }
+ 
+ /**
+@@ -51,17 +67,18 @@
+  */
+ export function parseAmount(text: string, currency: string): Money {
+   const amount = dec.parseDecimal(text);
+-  if (dec.normalize(amount).scale > MINOR_DIGITS) {
+-    throw new RangeError(`${currency} amounts have at most ${MINOR_DIGITS} decimals: ${text}`);
++  const exponent = currencyExponent(currency);
++  if (dec.normalize(amount).scale > exponent) {
++    throw new RangeError(`${currency} amounts have at most ${exponent} decimals: ${text}`);
+   }
+-  return fromUnits(dec.rescale(dec.normalize(amount), MINOR_DIGITS).units, currency);
++  return fromUnits(dec.rescale(dec.normalize(amount), exponent).units, currency);
+ }
+ 
+ export function toDecimal(amount: Money): Decimal {
+-  return dec.decimal(BigInt(amount.minor), MINOR_DIGITS);
++  return dec.decimal(BigInt(amount.minor), currencyExponent(amount.currency));
+ }
+ 
+-/** The amount in the major unit, with two decimals: "12.50". */
++/** The amount in the major unit, with the currency's decimals: "12.50", "12346" (JPY), "12.346" (KWD). */
+ export function toDecimalString(amount: Money): string {
+   return dec.toPlainString(toDecimal(amount));
+ }

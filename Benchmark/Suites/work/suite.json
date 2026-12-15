@@ -1,0 +1,18 @@
+{
+  "id": "work",
+  "version": 1,
+  "title": "Work",
+  "licence": "MIT",
+  "default": true,
+  "tiers": ["quick", "standard", "full"],
+  "tasks": [
+    "ts-ledger-yen",
+    "py-stockroom-red-ci",
+    "py-log-triage",
+    "py-stockroom-group-by",
+    "js-big-file-edit",
+    "py-rename-wide",
+    "ts-ledger-cursor-pages",
+    "sh-pipeline"
+  ]
+}

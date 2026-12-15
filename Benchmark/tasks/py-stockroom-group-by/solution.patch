@@ -1,0 +1,96 @@
+diff --git a/stockroom/cli/reports.py b/stockroom/cli/reports.py
+--- a/stockroom/cli/reports.py
++++ b/stockroom/cli/reports.py
+@@ -5,6 +5,7 @@
+ import argparse
+ from typing import Optional
+ 
++from ..errors import UsageError
+ from ..model import KINDS
+ from ..repo import locations as location_repo
+ from ..reports import fields, levels, low_stock, movements, output, valuation
+@@ -38,6 +39,8 @@
+     report.add_argument("--sort", metavar="FIELD", help="sort by this field (default: the config's report.sort)")
+     report.add_argument("--desc", action="store_true", help="sort largest or Z first")
+     report.add_argument("--limit", type=limit_value, metavar="N", help="show at most N rows; 0 for all")
++    report.add_argument("--group-by", metavar="FIELD",
++                        help="one row per value of this text field, with the sums of qty and value")
+     _format_option(report)
+     report.set_defaults(run=run_report)
+ 
+@@ -78,7 +81,29 @@
+     return text.code(value, "supplier") if value else None
+ 
+ 
++def run_grouped_report(ctx: Context, args: argparse.Namespace) -> int:
++    by = fields.field(args.group_by)
++    if by.numeric:
++        raise UsageError("cannot group by %s" % by.name)
++    if args.columns is not None:
++        raise UsageError("--columns cannot be used with --group-by")
++    shown = levels.group_fields(by)
++    # report.sort names a row field; groups sort by their own name unless --sort says otherwise.
++    sort = args.sort if args.sort is not None else by.name
++    fields.field(sort)
++    if sort not in shown:
++        raise UsageError("cannot sort groups by %s" % sort)
++    limit = args.limit if args.limit is not None else ctx.config["report.limit"]
++    found = levels.rows(ctx.db(), warehouse=_warehouse(ctx, args.warehouse), category=_category(args.category),
++                        supplier=_supplier(args.supplier))
++    groups = levels.select(levels.group(found, by), sort=sort, desc=args.desc, limit=limit, fields=shown)
++    output.write(ctx.out, args.format, tuple(shown.values()), groups, ctx.decimals)
++    return 0
++
++
+ def run_report(ctx: Context, args: argparse.Namespace) -> int:
++    if args.group_by is not None:
++        return run_grouped_report(ctx, args)
+     names = text.split_list(args.columns) if args.columns is not None else list(ctx.config["report.columns"])
+     shown = fields.lookup(names)
+     sort = args.sort if args.sort is not None else ctx.config["report.sort"]
+diff --git a/stockroom/reports/levels.py b/stockroom/reports/levels.py
+--- a/stockroom/reports/levels.py
++++ b/stockroom/reports/levels.py
+@@ -1,6 +1,7 @@
+ """The stock report: one row per item and bin that holds any of it.
+ 
+ Rows carry every field in ``fields.FIELDS``; the command picks the columns. ``select`` sorts and limits rows.
++``group`` sums rows per value of one text field, for `stock report --group-by`.
+ """
+ 
+ from __future__ import annotations
+@@ -10,7 +11,7 @@
+ from typing import Optional, Sequence
+ 
+ from ..util import decimals
+-from .fields import FIELDS, field
++from .fields import FIELDS, Field, field
+ 
+ QUERY = """
+ SELECT stock.sku, items.name, items.category, items.supplier, stock.warehouse, stock.bin, stock.qty, items.unit,
+@@ -68,3 +69,25 @@
+         result = result[:limit]
+     return result
+ 
++
++
++def group_fields(by: Field) -> dict:
++    """The fields of a grouped report: the grouped field, then the sums."""
++    return {by.name: by, "qty": FIELDS["qty"], "value": FIELDS["value"]}
++
++
++def group(found: Sequence[dict], by: Field) -> list[dict]:
++    """One row per value of ``by``, A to Z, with the sum of the rows' quantities and of their values.
++
++    A group's value adds up the rows' values as the report shows them (each already rounded to cents); it is not
++    worked out again from the summed quantity.
++    """
++    groups: dict = {}
++    for row in found:
++        key = row.get(by.name)
++        key = "" if key is None else key
++        if key not in groups:
++            groups[key] = {by.name: key, "qty": 0, "value": Decimal("0.00")}
++        groups[key]["qty"] += row["qty"]
++        groups[key]["value"] += row["value"]
++    return [groups[key] for key in sorted(groups)]

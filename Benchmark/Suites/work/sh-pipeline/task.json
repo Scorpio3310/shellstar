@@ -1,0 +1,20 @@
+{
+  "id": "sh-pipeline",
+  "title": "Fix a shell report pipeline",
+  "version": 1,
+  "language": "shell",
+  "kind": "bug",
+  "tier": "standard",
+  "order": 8,
+  "difficulty": "medium",
+  "tags": ["bug", "shell", "quoting", "pipeline", "directed"],
+  "timeout": 600,
+  "maxTurns": 150,
+  "minutes": 4,
+  "requires": ["python3", "sh"],
+  "protected": ["data/", "expected/", "check.py"],
+  "testCommands": ["check.py"],
+  "expectedFiles": ["report.sh"],
+  "canary": "e586a350-96e6-4407-bb3d-b14b77dd444b",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+}

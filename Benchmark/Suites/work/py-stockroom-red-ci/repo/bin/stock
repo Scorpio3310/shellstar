@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs stockroom from this checkout, from any folder: bin/stock report --format csv
+here=$(cd "$(dirname "$0")/.." && pwd)
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m stockroom "$@"

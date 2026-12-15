@@ -1,0 +1,123 @@
+diff --git a/src/money/currency.ts b/src/money/currency.ts
+--- a/src/money/currency.ts
++++ b/src/money/currency.ts
+@@ -1,24 +1,26 @@
+ /**
+- * The currencies the ledger invoices in, by ISO 4217 code. A customer's currency must be one of these,
+- * and so must every invoice's.
++ * The currencies the ledger invoices in. A customer's currency must be one of these, and so must every
++ * invoice's. `minorDigits` is the ISO 4217 exponent: how many decimals the currency's amounts have, and so
++ * how many minor units make one major unit (100 cents, 1 yen, 1,000 fils).
+  */
+ export interface Currency {
+   readonly code: string;
+   readonly name: string;
++  readonly minorDigits: number;
+ }
+ 
+ const CURRENCIES: readonly Currency[] = [
+-  { code: "USD", name: "US dollar" },
+-  { code: "EUR", name: "Euro" },
+-  { code: "GBP", name: "Pound sterling" },
+-  { code: "CHF", name: "Swiss franc" },
+-  { code: "SEK", name: "Swedish krona" },
+-  { code: "NOK", name: "Norwegian krone" },
+-  { code: "DKK", name: "Danish krone" },
+-  { code: "PLN", name: "Polish złoty" },
+-  { code: "CZK", name: "Czech koruna" },
+-  { code: "JPY", name: "Japanese yen" },
+-  { code: "KWD", name: "Kuwaiti dinar" },
++  { code: "USD", name: "US dollar", minorDigits: 2 },
++  { code: "EUR", name: "Euro", minorDigits: 2 },
++  { code: "GBP", name: "Pound sterling", minorDigits: 2 },
++  { code: "CHF", name: "Swiss franc", minorDigits: 2 },
++  { code: "SEK", name: "Swedish krona", minorDigits: 2 },
++  { code: "NOK", name: "Norwegian krone", minorDigits: 2 },
++  { code: "DKK", name: "Danish krone", minorDigits: 2 },
++  { code: "PLN", name: "Polish złoty", minorDigits: 2 },
++  { code: "CZK", name: "Czech koruna", minorDigits: 2 },
++  { code: "JPY", name: "Japanese yen", minorDigits: 0 },
++  { code: "KWD", name: "Kuwaiti dinar", minorDigits: 3 },
+ ];
+ 
+ const BY_CODE = new Map(CURRENCIES.map((currency) => [currency.code, currency]));
+@@ -42,6 +44,10 @@
+   return found;
+ }
+ 
++export function minorDigits(code: string): number {
++  return currency(code).minorDigits;
++}
++
+ export function supportedCurrencies(): string[] {
+   return CURRENCIES.map((currency) => currency.code);
+ }
+diff --git a/src/money/money.ts b/src/money/money.ts
+--- a/src/money/money.ts
++++ b/src/money/money.ts
+@@ -1,19 +1,16 @@
+ import * as dec from "./decimal.ts";
+ import type { Decimal } from "./decimal.ts";
+-import { currency as currencyInfo } from "./currency.ts";
++import { currency as currencyInfo, minorDigits } from "./currency.ts";
+ 
+ /**
+- * An amount of one currency, held as a whole number of hundredths of the currency's unit: cents for USD,
+- * pence for GBP. Totals are computed on these integers; decimals only appear at the edges, when reading
+- * what a client sent and when showing an amount.
++ * An amount of one currency, held as a whole number of the currency's minor unit: cents for USD, yen for
++ * JPY, fils for KWD. Totals are computed on these integers; decimals only appear at the edges, when
++ * reading what a client sent and when showing an amount.
+  */
+ export interface Money {
+   readonly minor: number;
+   readonly currency: string;
+ }
+-
+-/** Decimals of an amount: hundredths. */
+-const MINOR_DIGITS = 2;
+ 
+ export class CurrencyMismatchError extends Error {
+   constructor(a: string, b: string) {
+@@ -39,29 +36,33 @@
+   return money(Number(units), currency);
+ }
+ 
+-/** A decimal amount in the major unit, rounded half-up to the minor unit: 1.005 USD is 101 cents. */
++/**
++ * A decimal amount in the major unit, rounded half-up to the currency's minor unit: 1.005 USD is 101 cents,
++ * 0.5 JPY is 1 yen.
++ */
+ export function fromDecimal(value: Decimal | string, currency: string): Money {
+   const amount = typeof value === "string" ? dec.parseDecimal(value) : value;
+-  return fromUnits(dec.roundHalfUp(amount, MINOR_DIGITS), currency);
++  return fromUnits(dec.roundHalfUp(amount, minorDigits(currency)), currency);
+ }
+ 
+ /**
+- * An amount a client typed, such as a payment: it may not be finer than the minor unit.
++ * An amount a client typed, such as a payment: it may not have more decimals than the currency has.
+  * Throws RangeError for text that is not an amount of this currency.
+  */
+ export function parseAmount(text: string, currency: string): Money {
+   const amount = dec.parseDecimal(text);
+-  if (dec.normalize(amount).scale > MINOR_DIGITS) {
+-    throw new RangeError(`${currency} amounts have at most ${MINOR_DIGITS} decimals: ${text}`);
++  const digits = minorDigits(currency);
++  if (dec.normalize(amount).scale > digits) {
++    throw new RangeError(`${currency} amounts have at most ${digits} decimals: ${text}`);
+   }
+-  return fromUnits(dec.rescale(dec.normalize(amount), MINOR_DIGITS).units, currency);
++  return fromUnits(dec.rescale(dec.normalize(amount), digits).units, currency);
+ }
+ 
+ export function toDecimal(amount: Money): Decimal {
+-  return dec.decimal(BigInt(amount.minor), MINOR_DIGITS);
++  return dec.decimal(BigInt(amount.minor), minorDigits(amount.currency));
+ }
+ 
+-/** The amount in the major unit, with two decimals: "12.50". */
++/** The amount in the major unit with the currency's decimals: "12.50", "12346" (JPY), "12.346" (KWD). */
+ export function toDecimalString(amount: Money): string {
+   return dec.toPlainString(toDecimal(amount));
+ }

@@ -1,0 +1,176 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,10 @@
+ # Changelog
++
++## Unreleased
++
++- `GET /v1/invoices` pages with cursors: `limit` and `cursor`, answering `{data, next_cursor}`. Pages no
++  longer shift when invoices are created or deleted while a client pages through. Requests with `page`
++  or `per_page` get the old answer with `Deprecation: true`.
+ 
+ ## 4.1.2 (2026-11-24)
+ 
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -41,6 +41,7 @@
+ | --- | --- | --- |
+ | 400 | `invalid_parameter` | A field or query parameter is missing or wrong; `param` names it. Fields inside lists are named like `lines[2].unit_price`. |
+ | 400 | `invalid_json` | The body is not JSON. |
++| 400 | `invalid_cursor` | A `cursor` this API did not give out. |
+ | 400 | `invalid_idempotency_key` | The `Idempotency-Key` header is empty, too long or has spaces. |
+ | 401 | `unauthorized` | No valid API key. |
+ | 404 | `not_found` | No such record, or no such route. |
+@@ -63,8 +64,30 @@
+ 
+ ### Lists and pages
+ 
+-Lists are returned newest first; records made at the same instant come larger id first. Lists take
+-`page` (from 1) and `per_page` (1 to 100, default 20):
++Lists are returned newest first; records made at the same instant come larger id first.
++
++The invoice list is paged with cursors. It takes `limit` (1 to 100, default 20) and answers with the
++cursor of the page after:
++
++```
++GET /v1/invoices?status=open&limit=50
++```
++
++```json
++{ "data": [ … ], "next_cursor": "WyIyMDI2LTAzLTAyVDA5OjAwOjAwLjAwMFoiLCJpbnZfMDAwMDQyIl0" }
++```
++
++To get the next page, send the same request with `cursor` set to `next_cursor`; keep the same filters.
++`next_cursor` is `null` on the last page. Cursors are opaque: do not build or change them. A cursor
++names a place in the list, not a count, so invoices created or deleted while you page through neither
++repeat nor go missing from the pages that follow. A `limit` that is not a whole number from 1 to 100 is
++a `400 invalid_parameter` naming `limit`; a cursor that this API did not give out is a
++`400 invalid_cursor`.
++
++Invoice lists requested with `page` or `per_page` still answer as below, with the header
++`Deprecation: true`; page numbers will go from the invoice list in 5.0.
++
++The other lists take `page` (from 1) and `per_page` (1 to 100, default 20):
+ 
+ ```
+ GET /v1/invoices?page=2&per_page=50
+@@ -119,7 +142,7 @@
+ 
+ | | |
+ | --- | --- |
+-| `GET /v1/invoices` | List, paged. `status` and `customer` filter. |
++| `GET /v1/invoices` | List, by cursor (`limit`, `cursor`). `status` and `customer` filter. |
+ | `POST /v1/invoices` | Create a draft. |
+ | `GET /v1/invoices/:id` | Read. |
+ | `PATCH /v1/invoices/:id` | Change a draft's `memo`, `po_number` or all its `lines`. |
+diff --git a/src/http/pagination.ts b/src/http/pagination.ts
+--- a/src/http/pagination.ts
++++ b/src/http/pagination.ts
+@@ -1,4 +1,5 @@
+-import { invalidParameter } from "./errors.ts";
++import { ApiError, invalidParameter } from "./errors.ts";
++import { newestFirst } from "../store/page.ts";
+ import type { PageRequest } from "../store/page.ts";
+ 
+ export const DEFAULT_PER_PAGE = 20;
+@@ -25,6 +26,51 @@
+   return { page, per_page: perPage, offset: (page - 1) * perPage, limit: perPage };
+ }
+ 
++/** `limit` of a cursor-paged list: 1 to 100, 20 when not given. */
++export function parseLimit(query: URLSearchParams): number {
++  return wholeNumber(query, "limit", DEFAULT_PER_PAGE, 1, MAX_PER_PAGE);
++}
++
++/** Where a cursor-paged list stopped: the last record of a page, in the order of `newestFirst`. */
++export interface Position {
++  readonly created_at: string;
++  readonly id: string;
++}
++
++const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
++
++/** Cursors are opaque to clients: base64url of a small JSON array. Only this module reads them. */
++export function encodeCursor(position: Position): string {
++  return Buffer.from(JSON.stringify([position.created_at, position.id]), "utf8").toString("base64url");
++}
++
++export function decodeCursor(text: string): Position {
++  const invalid = new ApiError(400, "invalid_cursor", "cursor is not one this list gave out; start again without it", "cursor");
++  if (!/^[A-Za-z0-9_-]{1,400}$/.test(text)) throw invalid;
++  let value: unknown;
++  try {
++    value = JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
++  } catch {
++    throw invalid;
++  }
++  if (!Array.isArray(value) || value.length !== 2) throw invalid;
++  const [createdAt, id] = value as unknown[];
++  if (typeof createdAt !== "string" || !INSTANT.test(createdAt) || typeof id !== "string" || id === "") throw invalid;
++  return { created_at: createdAt, id };
++}
++
++/**
++ * One page of a list that is sorted by `newestFirst`: the records after `after` (all of them when it is
++ * null), at most `limit`, and the cursor for the page after, or null when there is none. Because the
++ * cursor names a position in the order rather than a count, records added or removed meanwhile do not
++ * shift the pages that follow.
++ */
++export function cursorPage<T extends Position>(sorted: readonly T[], after: Position | null, limit: number): { items: T[]; next: string | null } {
++  const rest = after === null ? sorted : sorted.filter((item) => newestFirst(item, after) > 0);
++  const items = rest.slice(0, limit);
++  return { items, next: rest.length > limit ? encodeCursor(items[items.length - 1]) : null };
++}
++
+ /** The body of every page-numbered list. */
+ export function pageBody<T>(data: T[], page: Page, total: number): { data: T[]; page: number; per_page: number; total: number } {
+   return { data, page: page.page, per_page: page.per_page, total };
+diff --git a/src/routes/invoices.ts b/src/routes/invoices.ts
+--- a/src/routes/invoices.ts
++++ b/src/routes/invoices.ts
+@@ -1,11 +1,12 @@
+ import { ApiError, invalidParameter } from "../http/errors.ts";
+ import { readJson } from "../http/body.ts";
+-import { pageBody, parsePage } from "../http/pagination.ts";
++import { cursorPage, decodeCursor, pageBody, parseLimit, parsePage } from "../http/pagination.ts";
+ import { optionalChoice, optionalParam } from "../http/query.ts";
+-import { json, noContent, text } from "../http/response.ts";
++import { json, noContent, text, withHeader } from "../http/response.ts";
+ import type { Router } from "../http/router.ts";
+ import type { Request } from "../http/types.ts";
+ import { INVOICE_STATUSES } from "../invoices/invoice.ts";
++import type { Invoice } from "../invoices/invoice.ts";
+ import { parseInvoiceChanges, parseLine, parseNewInvoice } from "../invoices/validation.ts";
+ import { planInstalments } from "../invoices/instalments.ts";
+ import { paymentLink } from "../payments/payment-links.ts";
+@@ -27,13 +28,24 @@
+     return serializeInvoice(details.invoice, details.totals);
+   };
+ 
++  /**
++   * Cursor-paged: `limit` and `cursor`, answering `{data, next_cursor}`. Requests that still send `page`
++   * or `per_page` get the page-numbered answer of 4.x, marked with `Deprecation: true`.
++   */
+   router.get("/v1/invoices", (request: Request) => {
+-    const page = parsePage(request.query);
+     const status = optionalChoice(request.query, "status", INVOICE_STATUSES);
+     const customerId = optionalParam(request.query, "customer");
+-    const result = invoices.list({ status, customerId }, page);
+-    const data = result.items.map((invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice)));
+-    return json(200, pageBody(data, page, result.total));
++    const serialize = (invoice: Invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice));
++    if (request.query.has("page") || request.query.has("per_page")) {
++      const page = parsePage(request.query);
++      const result = invoices.list({ status, customerId }, page);
++      return withHeader(json(200, pageBody(result.items.map(serialize), page, result.total)), "deprecation", "true");
++    }
++    const limit = parseLimit(request.query);
++    const cursor = optionalParam(request.query, "cursor");
++    const after = cursor === undefined ? null : decodeCursor(cursor);
++    const page = cursorPage(invoices.repo.matching({ status, customerId }), after, limit);
++    return json(200, { data: page.items.map(serialize), next_cursor: page.next });
+   });
+ 
+   router.post("/v1/invoices", (request) => {

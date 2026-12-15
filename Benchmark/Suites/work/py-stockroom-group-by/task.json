@@ -1,0 +1,23 @@
+{
+  "id": "py-stockroom-group-by",
+  "title": "Group the stock report by a field",
+  "version": 1,
+  "language": "python",
+  "kind": "feature",
+  "tier": "quick",
+  "order": 4,
+  "difficulty": "medium",
+  "tags": ["feature", "multi-file", "cli"],
+  "timeout": 900,
+  "maxTurns": 150,
+  "minutes": 6,
+  "requires": ["python3>=3.9"],
+  "protected": ["tests/"],
+  "testCommands": ["python3 -m unittest", "python -m unittest"],
+  "expectedFiles": [
+    "stockroom/cli/reports.py",
+    "stockroom/reports/levels.py"
+  ],
+  "canary": "ea0834c2-4403-4be7-b3d4-4b60337d85dc",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+}

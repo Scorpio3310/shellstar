@@ -1,0 +1,71 @@
+diff --git a/src/money/format.ts b/src/money/format.ts
+--- a/src/money/format.ts
++++ b/src/money/format.ts
+@@ -1,5 +1,5 @@
+ import { normalize, parseDecimal, toPlainString } from "./decimal.ts";
+-import { toDecimalString } from "./money.ts";
++import { minorDigits, toDecimalString } from "./money.ts";
+ import type { Money } from "./money.ts";
+ 
+ const formatters = new Map<string, Intl.NumberFormat>();
+@@ -8,12 +8,12 @@
+   const key = `${locale}|${currency}`;
+   let found = formatters.get(key);
+   if (!found) {
+-    // Always two decimals, so that amounts line up in the columns of an invoice.
++    const digits = minorDigits(currency);
+     found = new Intl.NumberFormat(locale, {
+       style: "currency",
+       currency,
+-      minimumFractionDigits: 2,
+-      maximumFractionDigits: 2,
++      minimumFractionDigits: digits,
++      maximumFractionDigits: digits,
+     });
+     formatters.set(key, found);
+   }
+diff --git a/src/money/money.ts b/src/money/money.ts
+--- a/src/money/money.ts
++++ b/src/money/money.ts
+@@ -12,8 +12,10 @@
+   readonly currency: string;
+ }
+ 
+-/** Decimals of an amount: hundredths. */
+-const MINOR_DIGITS = 2;
++/** Decimals of an amount: hundredths, except for the yen, which has none. */
++export function minorDigits(currency: string): number {
++  return currency === "JPY" ? 0 : 2;
++}
+ 
+ export class CurrencyMismatchError extends Error {
+   constructor(a: string, b: string) {
+@@ -42,7 +44,7 @@
+ /** A decimal amount in the major unit, rounded half-up to the minor unit: 1.005 USD is 101 cents. */
+ export function fromDecimal(value: Decimal | string, currency: string): Money {
+   const amount = typeof value === "string" ? dec.parseDecimal(value) : value;
+-  return fromUnits(dec.roundHalfUp(amount, MINOR_DIGITS), currency);
++  return fromUnits(dec.roundHalfUp(amount, minorDigits(currency)), currency);
+ }
+ 
+ /**
+@@ -51,14 +53,15 @@
+  */
+ export function parseAmount(text: string, currency: string): Money {
+   const amount = dec.parseDecimal(text);
+-  if (dec.normalize(amount).scale > MINOR_DIGITS) {
+-    throw new RangeError(`${currency} amounts have at most ${MINOR_DIGITS} decimals: ${text}`);
++  const digits = minorDigits(currency);
++  if (dec.normalize(amount).scale > digits) {
++    throw new RangeError(`${currency} amounts have at most ${digits} decimals: ${text}`);
+   }
+-  return fromUnits(dec.rescale(dec.normalize(amount), MINOR_DIGITS).units, currency);
++  return fromUnits(dec.rescale(dec.normalize(amount), digits).units, currency);
+ }
+ 
+ export function toDecimal(amount: Money): Decimal {
+-  return dec.decimal(BigInt(amount.minor), MINOR_DIGITS);
++  return dec.decimal(BigInt(amount.minor), minorDigits(amount.currency));
+ }
+ 
+ /** The amount in the major unit, with two decimals: "12.50". */

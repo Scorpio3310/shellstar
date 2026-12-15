@@ -73,9 +73,12 @@ enum HookWiring {
 
     /// Claude Code's `--settings` file: the app's status line, which shows the person's own (see `TheirStatusline`).
     /// oMLX gives Claude Code settings of its own only when nothing else does, so its one setting comes along.
-    /// Settings of the folder's own with `--settings` come later and take the place of these.
-    static func claude() -> Data? {
-        json(["statusLine": ["type": "command", "command": command + " statusline"], "useAutoModeDuringPlan": false])
+    /// Settings of the folder's own with `--settings` come later and take the place of these. `key`: the command of
+    /// `apiKeyHelper`, for a chat on an engine whose key Claude Code asks the app for (see `Recipe.asks`).
+    static func claude(key: String? = nil) -> Data? {
+        var settings: [String: Any] = ["statusLine": ["type": "command", "command": command + " statusline"], "useAutoModeDuringPlan": false]
+        if let key { settings["apiKeyHelper"] = key }
+        return json(settings)
     }
     /// Codex's `-c` overrides: one hook for each event. Codex keeps the hooks of the command line apart from those of
     /// its own files, so the person's own run as well.

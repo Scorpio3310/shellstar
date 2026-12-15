@@ -583,10 +583,12 @@ extension Tests {
         let socket = folder.appendingPathComponent(HookWire.socketName)
         let me = UUID()
         var delivered: [HookReport] = [], starts: [UInt64] = []
-        let control = HookControl(socket: socket, leaders: { [(me, getpid())] }, deliver: { report, _, started in
+        let leaders = Shared<[(id: UUID, leader: pid_t)]>([(me, getpid())])
+        let keyed = Shared<String?>(nil)
+        let control = HookControl(socket: socket, leaders: { leaders.get() }, deliver: { report, _, started in
             delivered.append(report)
             starts.append(started)
-        })
+        }, keys: { id in id == me ? keyed.get() : nil })
         try control.start()
         defer { control.stop() }
 
@@ -660,5 +662,18 @@ extension Tests {
         check(late.1 == 0 && !late.0.contains("late") && Date().timeIntervalSince(begun) < 20, "A status line that hangs is ended")
         try fm.removeItem(at: account)
         check(await hook(["--version"], "") == ("shellstar-hook \(HookWire.version)\n", 0), "The helper says its version")
+
+        // Claude Code's apiKeyHelper and Pi's provider: the endpoint's key, from the app, only in one of its chats.
+        let reports = delivered.count
+        check(await hook(["key"], "") == ("", 1), "In a chat on another engine the helper gets no key, prints nothing and fails")
+        keyed.set("sk-helper-check")
+        check(await hook(["key"], "") == ("sk-helper-check\n", 0) && delivered.count == reports,
+              "In a chat on the custom endpoint the helper prints the key the app gives it, and reports nothing")
+        leaders.set([(UUID(), 1)])
+        check(await hook(["key"], "") == ("", 1), "A process outside the app's chats gets no key from the helper")
+        leaders.set([(me, getpid())])
+        let gone = await hook(["key"], "", environment: [HookWire.socketVariable: folder.appendingPathComponent("gone.sock").path])
+        let more = await hook(["key", "more"], "")
+        check(gone == ("", 1) && more == ("", 0), "Without the app there is no key, and the helper takes no other words after it")
     }
 }

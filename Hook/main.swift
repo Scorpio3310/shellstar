@@ -2,11 +2,13 @@ import Foundation
 
 // `shellstar-hook`, what a chat's harness runs from the hooks the app gave it for that chat. It reads the harness's
 // payload from standard input, keeps the little the app shows (see HookEvents) and hands that to the app's hook
-// socket. It prints nothing a harness would act on and always ends well: a hook that failed would get in the way
-// of the person's work, and the app missing one report is no harm.
+// socket. A hook prints nothing a harness would act on and always ends well: a hook that failed would get in the way
+// of the person's work, and the app missing one report is no harm. `key` is no hook: it prints the key, or fails.
 //
 //     shellstar-hook <harness> <event>    one of a harness's hooks or events
 //     shellstar-hook statusline           Claude Code's status line: reports the tokens, then shows the person's own
+//     shellstar-hook key                  the custom endpoint's key, from the app, for Claude Code's apiKeyHelper
+//                                         and Pi's provider; it fails, and prints nothing, when the app gives none
 //     shellstar-hook --version
 
 // A reader that has gone answers EPIPE instead of a signal that ends the helper.
@@ -102,9 +104,18 @@ case "statusline":
     let object = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
     if let report = HookEvents.report(harness: "claude", event: "statusline", payload: input) { send(report) }
     theirs(input, payload: object)
+case "key" where arguments.count == 1:
+    // The app answers only a process in one of its own chats on the custom endpoint, and this is one when a harness
+    // runs it. The key goes to standard output, which only the harness that asked reads.
+    guard let path = environment[HookWire.socketVariable], path.hasPrefix("/"),
+          let key = HookAsk.key(socket: URL(fileURLWithPath: path)), !key.isEmpty else {
+        FileHandle.standardError.write(Data("Shellstar gives the endpoint's key only to chats in its own window.\n".utf8))
+        exit(1)
+    }
+    FileHandle.standardOutput.write(Data((key + "\n").utf8))
 case let harness? where arguments.count == 2:
     if let input = payload(), let report = HookEvents.report(harness: harness, event: arguments[1], payload: input) { send(report) }
 default:
-    FileHandle.standardError.write(Data("usage: shellstar-hook <harness> <event> | statusline\n".utf8))
+    FileHandle.standardError.write(Data("usage: shellstar-hook <harness> <event> | statusline | key\n".utf8))
 }
 exit(0)

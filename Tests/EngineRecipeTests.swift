@@ -198,5 +198,96 @@ extension Tests {
               && piHooks?.arguments.contains(hookFiles.appendingPathComponent(HookWiring.piFile).path) == true
               && copilotHooks?.arguments.contains("--plugin-dir") == true,
               "The app's hooks reach each harness through the engine's recipe, beside the browser and the engine's own settings")
+
+        // MARK: The endpoint's key: Claude Code and Pi in a chat in the window ask the app for it through the helper
+        let keyedTarget = Recipe.Target(base: "http://127.0.0.1:8080", name: "llama-server", key: "s3cret")
+        let keyedEngine = FakeEngine(kind: .endpoint, answer: { _ in catalog }, target: keyedTarget)
+        // As the app has them: the hooks' files in the settings folder's own folder.
+        let ownHooks = HookWiring.Setup(helper: hookSetup.helper, socket: hookSetup.socket, files: store.file("hooks").path)
+        func chat(_ tool: String, adding extra: [String] = [], environment base: [String: String] = values) async -> (arguments: [String], environment: [String: String])? {
+            var given = base
+            given.merge(HookWiring.environment(tool: tool, setup: ownHooks, base: base)) { $1 }
+            let words = (given.removeValue(forKey: HookWire.wordsVariable)?.split(separator: "\n").map(String.init) ?? []) + extra
+            let step = await EngineRun.step(["launch", tool, "--model", "qwen3-0.6b"] + (words.isEmpty ? [] : ["--"] + words),
+                                            engine: keyedEngine, store: store, environment: given)
+            guard case .become(_, let arguments, let environment) = step else { return nil }
+            return (arguments, environment)
+        }
+        func secret(_ launch: (arguments: [String], environment: [String: String])?) -> Bool {
+            launch.map { $0.environment.values.contains { $0.contains("s3cret") } || $0.arguments.contains { $0.contains("s3cret") } } ?? true
+        }
+        let endpointSettings = folder.appendingPathComponent(Recipe.claudeFile)
+        let keyedClaude = await chat("claude", environment: values.merging(["ANTHROPIC_AUTH_TOKEN": "theirs"]) { $1 })
+        let settingsText = (try? String(contentsOf: endpointSettings, encoding: .utf8)) ?? ""
+        let written = (try? JSONSerialization.jsonObject(with: Data(settingsText.utf8))) as? [String: Any]
+        let settingsMode = (try? FileManager.default.attributesOfItem(atPath: endpointSettings.path)[.posixPermissions] as? Int) ?? 0
+        check(keyedClaude?.arguments.last == "--settings=" + endpointSettings.path
+              && keyedClaude?.arguments.filter { $0.hasPrefix("--settings") }.count == 1
+              && keyedClaude?.environment["ANTHROPIC_AUTH_TOKEN"] == nil && keyedClaude?.environment["ANTHROPIC_API_KEY"] == ""
+              && !secret(keyedClaude) && !settingsText.contains("s3cret") && settingsMode == 0o600
+              && written?["apiKeyHelper"] as? String == #""$SHELLSTAR_HOOK_HELPER" key"#
+              && (written?["statusLine"] as? [String: Any])?["command"] as? String == #""$SHELLSTAR_HOOK_HELPER" statusline"#
+              && written?["useAutoModeDuringPlan"] as? Bool == false,
+              "In a chat in the window Claude Code gets the endpoint's key from apiKeyHelper, in the app's settings with its status line, "
+              + "and no variable or file carries the key, nor a token of the chat's own that would win")
+        let theirsLast = await chat("claude", adding: ["--settings", "{}"])
+        check(theirsLast?.environment["ANTHROPIC_AUTH_TOKEN"] == "s3cret" && theirsLast?.arguments.suffix(2) == ["--settings", "{}"]
+              && theirsLast?.arguments.contains("--settings=" + store.file("hooks").appendingPathComponent(HookWiring.claudeFile).path) == true,
+              "A folder that gives Claude Code settings of its own, which take the place of the app's, gets the key in the environment")
+        let benchmarked = try plan(["claude", "--model", "qwen3-0.6b"], keyedTarget,
+                                   environment: values.merging(HookWiring.environment(tool: "claude", setup: ownHooks, base: values)
+                                                               .merging([Recipe.keyVariable: "s3cret"]) { $1 }) { $1 })
+        check(benchmarked.environment["ANTHROPIC_AUTH_TOKEN"] == "s3cret" && !benchmarked.arguments.contains("--settings=" + endpointSettings.path),
+              "A run that was handed the key in its environment, as a benchmark run is, passes it on there")
+        let keyedPi = await chat("pi")
+        let piDescribed = (keyedPi?.environment[Recipe.piVariable]?.data(using: .utf8))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check(keyedPi != nil && keyedPi?.environment[Recipe.keyVariable] == nil && !secret(keyedPi)
+              && piDescribed?["apiKey"] as? String == "$SHELLSTAR_ENGINE_KEY" && keyedPi?.environment[HookWire.helperVariable] == hookSetup.helper,
+              "In a chat in the window Pi's provider asks the app for the key through the helper, and no variable carries it")
+        let keyedCodex = await chat("codex"), keyedOpencode = await chat("opencode")
+        check(keyedCodex?.environment[Recipe.keyVariable] == "s3cret"
+              && keyedOpencode?.environment[BrowserWiring.opencodeVariable]?.contains(#""apiKey":"s3cret""#) == true,
+              "Codex and OpenCode take a key only from their environment or configuration, and get it there")
+
+        // Pi's provider itself, run by Node.js when it is installed, with a helper that stands in for the app's.
+        if let node = EngineRun.find("node", in: ProcessInfo.processInfo.environment) {
+            let lab = root.appendingPathComponent("pi-provider")
+            try FileManager.default.createDirectory(at: lab, withIntermediateDirectories: true)
+            let module = lab.appendingPathComponent("pi-provider.mjs"), runner = lab.appendingPathComponent("run.mjs")
+            let giving = lab.appendingPathComponent("giving.sh"), refusing = lab.appendingPathComponent("refusing.sh")
+            try Data(Recipe.piExtension.utf8).write(to: module)
+            try Data("""
+                const extension_ = await import(process.argv[2]);
+                let registered = null;
+                extension_.default({ registerProvider: (name, provider) => { registered = { name, apiKey: provider.apiKey }; } });
+                process.stdout.write(JSON.stringify(registered));
+
+                """.utf8).write(to: runner)
+            try Data("#!/bin/sh\n[ \"$1\" = key ] && printf '%s\\n' '!a$b' || exit 2\n".utf8).write(to: giving)
+            try Data("#!/bin/sh\nexit 1\n".utf8).write(to: refusing)
+            for file in [giving, refusing] { try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path) }
+            func registered(_ extra: [String: String]) -> String {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: node)
+                process.arguments = [runner.path, module.path]
+                process.environment = ["PATH": "/usr/bin:/bin", "HOME": home.path,
+                                       Recipe.piVariable: #"{"apiKey":"$SHELLSTAR_ENGINE_KEY"}"#].merging(extra) { $1 }
+                let output = Pipe()
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                guard (try? process.run()) != nil else { return "" }
+                let printed = (try? output.fileHandleForReading.readToEnd()) ?? nil
+                process.waitUntilExit()
+                return String(decoding: printed ?? Data(), as: UTF8.self)
+            }
+            let asked = registered([HookWire.helperVariable: giving.path])
+            let given = registered([HookWire.helperVariable: giving.path, Recipe.keyVariable: "sk-given"])
+            let refused = registered([HookWire.helperVariable: refusing.path])
+            check(asked == #"{"name":"shellstar","apiKey":"$!a$$b"}"# && given == #"{"name":"shellstar","apiKey":"$SHELLSTAR_ENGINE_KEY"}"#
+                  && refused == given,
+                  "Pi's provider takes the key from the helper as Pi starts, written as Pi reads it back, and leaves a key it was given, "
+                  + "or one the app refused, to the variable")
+        }
     }
 }

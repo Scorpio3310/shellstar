@@ -3,7 +3,8 @@ import Foundation
 /// How the app itself sets a harness up for an engine that has no launcher of its own for it, or one that
 /// would change the person's own settings of that harness. Every recipe works through the harness's
 /// environment and arguments, and through files in the app's own folder: none writes a file of the
-/// harness's, and none holds the engine's key, which only the environment of the chat carries.
+/// harness's, and none holds the engine's key. In a chat in the window Claude Code and Pi ask the app for the
+/// key through its helper (see `asks`); the other harnesses, and a benchmark run, get it in their environment.
 enum Recipe {
     /// The ways of asking an engine for a reply that the harnesses use.
     struct Wires: OptionSet, Sendable, Hashable {
@@ -40,17 +41,47 @@ enum Recipe {
     static let keyVariable = "SHELLSTAR_ENGINE_KEY"
     /// What a harness that must send some key sends to an engine that asks for none.
     static let noKey = "shellstar"
-    /// Pi's extension, in the app's folder: it registers the provider that `piVariable` describes.
+    /// Pi's extension, in the app's folder: it registers the provider that `piVariable` describes. The key is in
+    /// `keyVariable` when the run was given it; in a chat in the window the extension asks the app for it through
+    /// the app's helper, once, as Pi starts. Pi reads `$` and a leading `!` in a key as its own signs, so a key
+    /// that has them is written as Pi reads it back.
     static let piFile = "pi-provider.js", piVariable = "SHELLSTAR_PI_PROVIDER"
-    static let piExtension = """
+    static let piExtension = #"""
         // Shellstar's provider for one Pi run: the engine the chat was started on, as SHELLSTAR_PI_PROVIDER describes it.
-        // Nothing is written to Pi's own settings.
+        // Nothing is written to Pi's own settings. In a chat in Shellstar's window the engine's key is in no variable:
+        // Shellstar's helper asks Shellstar for it as Pi starts, and Shellstar answers only its own chats.
+        import { execFileSync } from "node:child_process";
+
         export default function (pi) {
-          const provider = JSON.parse(process.env.\(piVariable) || "null");
-          if (provider) pi.registerProvider("\(provider)", provider);
+          const provider = JSON.parse(process.env.\#(piVariable) || "null");
+          if (!provider) return;
+          const helper = process.env.\#(HookWire.helperVariable);
+          if (!process.env.\#(keyVariable) && helper) {
+            try {
+              const key = execFileSync(helper, ["key"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+              if (key) provider.apiKey = key.replace(/\$/g, "$$$$").replace(/^!/, "$$!");
+            } catch {}
+          }
+          pi.registerProvider("\#(provider)", provider);
         }
 
-        """
+        """#
+
+    /// Claude Code's settings for a chat in the window on an engine with a key: the app's hooks' settings with
+    /// `apiKeyHelper`, which asks the app for the key through its helper. In the app's folder.
+    static let claudeFile = "claude-endpoint-settings.json"
+    /// What Claude Code's `apiKeyHelper` runs: the app's helper, by the variable that names it in a chat with hooks.
+    static let keyCommand = HookWiring.command + " key"
+
+    /// Whether the harness asks the app for the key itself, through the app's helper, rather than being given it in
+    /// its environment, where any program of the account can read it: in a chat in the window, which has the
+    /// helper and the hook socket, on an engine with a key. Not when the key was handed in the environment, as it is
+    /// to a benchmark run, which cannot reach the app.
+    static func asks(_ target: Target, environment: [String: String]) -> Bool {
+        guard !target.key.isEmpty else { return false }
+        if let given = environment[keyVariable], !given.isEmpty, given != noKey { return false }
+        return [HookWire.helperVariable, HookWire.socketVariable].allSatisfy { environment[$0]?.hasPrefix("/") == true }
+    }
 
     /// The harnesses a recipe can start, given what the engine answers, or why not. The reason goes in a line of
     /// `launch list` that ends in a bracket, so it has none of its own.
@@ -84,7 +115,7 @@ enum Recipe {
         let key = target.key.isEmpty ? noKey : target.key
         switch launch.tool {
         case "claude":
-            return claude(launch, target: target, context: context, environment: environment)
+            return try claude(launch, target: target, context: context, environment: environment, folder: folder)
         case "codex":
             // Codex's provider for this run only, by `-c`: its own config.toml stays as it is.
             var arguments = ["-c", "model_provider=" + toml(provider),
@@ -121,8 +152,12 @@ enum Recipe {
             let described: [String: Any] = ["name": target.name, "baseUrl": target.openAI, "api": "openai-completions",
                                             "apiKey": "$" + keyVariable, "models": [entry]]
             let data = try JSONSerialization.data(withJSONObject: described, options: [.sortedKeys, .withoutEscapingSlashes])
+            // In a chat in the window the extension asks the app for the key, which no variable then carries.
+            let asking = asks(target, environment: environment)
+            var values = [piVariable: String(decoding: data, as: UTF8.self)]
+            if !asking { values[keyVariable] = key }
             return EngineRun.Plan(program: "pi", arguments: ["-e", file.path, "--model", provider + "/" + model] + launch.words,
-                                  environment: [piVariable: String(decoding: data, as: UTF8.self), keyVariable: key])
+                                  environment: values, removed: asking ? [keyVariable] : [])
         case "copilot":
             // Copilot CLI reads its providers from the file the variable names, in place of its own providers.json.
             // The file is the app's, one for each engine's address, and lists every model with its window.
@@ -151,9 +186,13 @@ enum Recipe {
         }
     }
 
-    /// Claude Code through its environment alone, as oMLX sets it up, with every tier on the chosen model unless
-    /// the launch names others, and with a reply limit that the context window has room for.
-    static func claude(_ launch: EngineRun.Launch, target: Target, context: Int?, environment: [String: String]) -> EngineRun.Plan {
+    /// Claude Code through its environment, as oMLX sets it up, with every tier on the chosen model unless the launch
+    /// names others, and with a reply limit that the context window has room for. The key is the exception: in a chat
+    /// in the window it comes from `apiKeyHelper` in the settings the app gives Claude Code (see `asks`), unless the
+    /// folder gives settings of its own, which take the place of the app's; then it is in the environment, as for a
+    /// benchmark run. `folder` is the app's own, which holds the settings file.
+    static func claude(_ launch: EngineRun.Launch, target: Target, context: Int?, environment: [String: String],
+                       folder: URL? = nil) throws -> EngineRun.Plan {
         let model = launch.model
         var tiers: [String: String] = [:], crossSession = false
         var index = 0
@@ -167,14 +206,30 @@ enum Recipe {
             if word == "--cross-session" { crossSession = true }
             index += 1
         }
-        var values = ["ANTHROPIC_BASE_URL": target.base, "ANTHROPIC_AUTH_TOKEN": target.key.isEmpty ? noKey : target.key,
-                      "ANTHROPIC_API_KEY": "", "ANTHROPIC_MODEL": model,
+        var words = launch.words
+        // The app's hooks give their settings file as the last of the settings words, one word with "=". A folder's
+        // own come after it, and win.
+        var asking = false
+        if let folder, asks(target, environment: environment) {
+            let hooks = "--settings=" + folder.appendingPathComponent("hooks").appendingPathComponent(HookWiring.claudeFile).path
+            let last = words.lastIndex { $0 == "--settings" || $0.hasPrefix("--settings=") }
+            if last == nil || words[last!] == hooks {
+                guard let data = HookWiring.claude(key: keyCommand) else { throw CocoaError(.fileWriteUnknown) }
+                let file = folder.appendingPathComponent(claudeFile)
+                try write(data, to: file)
+                if let last { words[last] = "--settings=" + file.path } else { words.insert("--settings=" + file.path, at: 0) }
+                asking = true
+            }
+        }
+        var values = ["ANTHROPIC_BASE_URL": target.base, "ANTHROPIC_API_KEY": "", "ANTHROPIC_MODEL": model,
                       "ANTHROPIC_DEFAULT_OPUS_MODEL": tiers["opus"] ?? model, "ANTHROPIC_DEFAULT_SONNET_MODEL": tiers["sonnet"] ?? model,
                       "ANTHROPIC_DEFAULT_HAIKU_MODEL": tiers["haiku"] ?? model,
                       "CLAUDE_CODE_SUBAGENT_MODEL": tiers["haiku"] ?? tiers["sonnet"] ?? tiers["opus"] ?? model,
                       "CLAUDE_CODE_ATTRIBUTION_HEADER": "0", "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
                       // A local model may take minutes to load and to read a long prompt.
                       "API_TIMEOUT_MS": "3000000"]
+        // A token in the environment would win over the helper, the chat's own as well.
+        if !asking { values["ANTHROPIC_AUTH_TOKEN"] = target.key.isEmpty ? noKey : target.key }
         if crossSession {
             // Messages between sessions need the traffic the switch below turns off: only the rest goes.
             for name in ["DISABLE_AUTOUPDATER", "DISABLE_ERROR_REPORTING", "DISABLE_FEEDBACK_COMMAND",
@@ -190,7 +245,6 @@ enum Recipe {
                 values["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(EngineRun.output(context))
             }
         }
-        var words = launch.words
         // As oMLX starts it: a plan's classifier would wait longer for a local model than it may, and a language
         // server that joins mid-chat changes the tools at the head of the prompt, which is then read again.
         if !words.contains(where: { $0 == "--settings" || $0.hasPrefix("--settings=") }) {
@@ -201,7 +255,8 @@ enum Recipe {
         }
         // A cloud provider chosen in the chat's environment would win over the address.
         return EngineRun.Plan(program: "claude", arguments: words, environment: values,
-                              removed: ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"])
+                              removed: ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
+                                  + (asking ? ["ANTHROPIC_AUTH_TOKEN"] : []))
     }
 
     /// A TOML basic string. JSON's escapes are TOML's for these characters, but a slash stays as it is.

@@ -498,7 +498,8 @@ struct EndpointSheet: View {
                 SecureField("API Key", text: $key, prompt: Text(state.endpointKeyed ? "Saved in the Keychain" : "Optional"))
                     .onSubmit(save)
                 Text("A server that lists its models at /v1/models, such as llama-server, LM Studio, mlx-lm or vLLM. "
-                     + "The key is kept in the Keychain, for this address alone, and goes to chats in this window in their environment, where your other programs can read it.")
+                     + "The key is kept in the Keychain, for this address alone, and goes to chats in this window: Claude Code and Pi ask for it, "
+                     + "and other harnesses get it in their environment, where your other programs can read it.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .formStyle(.columns).padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 16)

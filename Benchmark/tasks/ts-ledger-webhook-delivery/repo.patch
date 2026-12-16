@@ -1,0 +1,607 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,14 @@
+ # Changelog
++
++## 4.2.2 (2026-12-10)
++
++- Webhooks: `ledger serve` sends the deliveries that are due itself, every `webhook_interval_seconds` (15 by
++  default), so cron is no longer needed for them.
++- Webhooks: endpoints are sent to in parallel, so a slow endpoint no longer holds up the others. Each
++  endpoint still gets one request at a time, oldest first.
++- Webhooks: a `429` or `503` answer with `Retry-After` is retried no sooner than it asks, up to 24 hours.
++- Webhooks: an endpoint that answers `410 Gone` is disabled, and its pending deliveries fail.
++- A `Sender` answers with the status and the headers (`SendResult`), not just the status.
+ 
+ ## 4.2.1 (2026-12-09)
+ 
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -38,8 +38,9 @@
+ node src/main.ts report deliver
+ ```
+ 
+-Run `recurring run`, `reminders --send`, `webhooks deliver` and `report deliver` from cron; each does only what is due
+-and can run as often as you like.
++Run `recurring run`, `reminders --send` and `report deliver` from cron; each does only what is due and can
++run as often as you like. `serve` sends webhook deliveries itself every `webhook_interval_seconds`; without
++`serve`, run `webhooks deliver` from cron instead.
+ 
+ ## Configuration
+ 
+@@ -53,6 +54,7 @@
+ | `default_locale` | `LEDGER_DEFAULT_LOCALE` | `en-US` | For customers created without one. |
+ | `default_payment_terms_days` | | 30 | |
+ | `rate_limit_per_minute` | `LEDGER_RATE_LIMIT` | 600 | Per API key; 0 for none. |
++| `webhook_interval_seconds` | `LEDGER_WEBHOOK_INTERVAL` | 15 | How often `serve` sends the webhook deliveries that are due; 0 for never. |
+ | `company.name`, `.email`, `.address`, `.tax_id` | `LEDGER_COMPANY_NAME` | | Printed on invoices and emails. |
+ | `payments.base_url` | `LEDGER_PAYMENT_BASE_URL` | | The payment provider's checkout. |
+ | `payments.secret` | `LEDGER_PAYMENT_SECRET` | | Signs payment links. Set it in production. |
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -327,12 +327,17 @@
+ | `GET /v1/webhook_deliveries/:id` | One delivery. |
+ | `POST /v1/webhook_deliveries/:id/redeliver` | Send again at the next run. |
+ 
+-Deliveries are sent by `ledger webhooks deliver` (run it every minute). Each is a `POST` of the event as
+-JSON with the headers `Ledger-Event-Type`, `Ledger-Delivery` and `Ledger-Signature: t=<unix time>,v1=<hex>`,
+-where `v1` is an HMAC-SHA256 of `<t>.<body>` with the endpoint's secret. Refuse deliveries whose `t` is
+-more than five minutes from your clock. Any 2xx answer is success; anything else is retried after 1 and
+-5 minutes, then 30 minutes, 2, 6, 12 and 24 hours, then given up.
++Deliveries are sent by `ledger serve` every `webhook_interval_seconds` (15 by default), or by
++`ledger webhooks deliver` from cron. Each is a `POST` of the event as JSON with the headers
++`Ledger-Event-Type`, `Ledger-Delivery` and `Ledger-Signature: t=<unix time>,v1=<hex>`, where `v1` is an
++HMAC-SHA256 of `<t>.<body>` with the endpoint's secret. Refuse deliveries whose `t` is more than five minutes
++from your clock. Endpoints are sent to in parallel; each gets one request at a time, oldest first.
++
++Any 2xx answer is success; anything else is retried after 1 and 5 minutes, then 30 minutes, 2, 6, 12 and 24
++hours, then given up. A `429` or `503` with `Retry-After` (seconds or an HTTP date) waits as long as it asks,
++up to 24 hours, but never less than the schedule. `410 Gone` disables the endpoint, and its pending
++deliveries fail.
+ 
+ ## Health
+ 
+-`GET /health` answers `{"status": "ok", "version": "4.2.1"}` without a key.
++`GET /health` answers `{"status": "ok", "version": "4.2.2"}` without a key.
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "ledger",
+-  "version": "4.2.1",
++  "version": "4.2.2",
+   "private": true,
+   "description": "Invoicing service: customers, invoices, payments, credit notes, reports and exports.",
+   "type": "module",
+diff --git a/src/cli/run.ts b/src/cli/run.ts
+--- a/src/cli/run.ts
++++ b/src/cli/run.ts
+@@ -93,7 +93,7 @@
+     const context = await openContext(io, { ...options, configFile: values.config ?? options.configFile });
+     switch (command) {
+       case "serve":
+-        return await serveCommand(context, { port: values.port });
++        return await serveCommand(context, { port: values.port }, options.send);
+       case "export":
+         return await exportCommand(context, { what: sub, from: values.from, to: values.to, out: values.out });
+       case "invoices":
+diff --git a/src/cli/serve.ts b/src/cli/serve.ts
+--- a/src/cli/serve.ts
++++ b/src/cli/serve.ts
+@@ -1,21 +1,45 @@
+ import { createApp } from "../app.ts";
+ import { listen } from "../http/server.ts";
++import { deliverDue, fetchSender } from "../webhooks/dispatcher.ts";
++import type { Sender } from "../webhooks/dispatcher.ts";
+ import { UsageError } from "./io.ts";
+ import type { CliContext } from "./context.ts";
+ 
+-/** `ledger serve [--port N]`: the HTTP API, until the process is stopped. */
+-export async function serveCommand(context: CliContext, options: { port?: string }): Promise<number> {
++/**
++ * `ledger serve [--port N]`: the HTTP API, until the process is stopped. Every `webhook_interval_seconds` it
++ * also sends the webhook deliveries that are due, as `ledger webhooks deliver` does; a run that is still
++ * waiting on slow endpoints when the next one starts keeps going alongside it.
++ */
++export async function serveCommand(context: CliContext, options: { port?: string }, send: Sender = fetchSender): Promise<number> {
+   const port = options.port === undefined ? context.config.port : Number(options.port);
+   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new UsageError("--port must be a port number");
+   if (context.config.apiKeys.length === 0) {
+     context.io.err("warning: no API keys are configured, so every /v1 request will be refused (LEDGER_API_KEYS)\n");
+   }
+   const { services } = context;
+-  const app = createApp(services.deps, { log: (line) => context.io.err(line + "\n") });
+-  const server = listen(app, port, (line) => context.io.err(line + "\n"));
++  const log = (line: string) => context.io.err(line + "\n");
++  const app = createApp(services.deps, { log });
++  const server = listen(app, port, log);
+   context.io.err(`ledger listening on http://localhost:${port}\n`);
++  const interval = context.config.webhookIntervalSeconds;
++  const timer =
++    interval > 0
++      ? setInterval(() => {
++          deliverDue(services.deps, send)
++            .then(async (report) => {
++              await context.store.save();
++              if (report.attempted > 0 || report.failed > 0) {
++                log(`webhooks: ${report.attempted} attempted, ${report.succeeded} succeeded, ${report.retrying} to retry, ${report.failed} failed`);
++              }
++            })
++            .catch((error: unknown) => log(`webhooks: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`));
++        }, interval * 1000)
++      : null;
+   await new Promise<void>((resolve) => {
+-    const stop = () => server.close(() => resolve());
++    const stop = () => {
++      if (timer !== null) clearInterval(timer);
++      server.close(() => resolve());
++    };
+     process.once("SIGINT", stop);
+     process.once("SIGTERM", stop);
+   });
+diff --git a/src/config.ts b/src/config.ts
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -19,6 +19,8 @@
+   company: CompanyDetails;
+   /** Requests each API key may make per minute; 0 for no limit. */
+   rateLimitPerMinute: number;
++  /** How often `serve` sends the webhook deliveries that are due, in seconds; 0 leaves it to cron. */
++  webhookIntervalSeconds: number;
+   payments: {
+     /** The payment provider's hosted checkout, without a trailing slash. */
+     baseUrl: string;
+@@ -36,6 +38,7 @@
+     defaultPaymentTermsDays: 30,
+     company: { name: "Ledger Demo Ltd", email: "billing@ledger.example", address: [], tax_id: null },
+     rateLimitPerMinute: 600,
++    webhookIntervalSeconds: 15,
+     payments: { baseUrl: "https://pay.ledger.example", secret: "development-only-secret" },
+   };
+ }
+@@ -79,7 +82,7 @@
+ function mergeFile(config: LedgerConfig, raw: unknown, path: string): void {
+   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new ConfigError(`${path} must hold a JSON object`);
+   const file = raw as Record<string, unknown>;
+-  const known = ["data_file", "api_keys", "port", "default_locale", "default_payment_terms_days", "company", "payments", "rate_limit_per_minute"];
++  const known = ["data_file", "api_keys", "port", "default_locale", "default_payment_terms_days", "company", "payments", "rate_limit_per_minute", "webhook_interval_seconds"];
+   for (const key of Object.keys(file)) {
+     if (!known.includes(key)) throw new ConfigError(`${path}: unknown setting "${key}"`);
+   }
+@@ -105,6 +108,9 @@
+       throw new ConfigError(`${path}: rate_limit_per_minute must be a whole number, 0 for no limit`);
+     }
+     config.rateLimitPerMinute = limit;
++  }
++  if (file.webhook_interval_seconds !== undefined) {
++    config.webhookIntervalSeconds = expectInterval(file.webhook_interval_seconds, `${path}: webhook_interval_seconds`);
+   }
+   if (file.company !== undefined) {
+     const company = file.company as Record<string, unknown>;
+@@ -138,6 +144,16 @@
+     if (!Number.isInteger(limit) || limit < 0) throw new ConfigError("LEDGER_RATE_LIMIT must be a whole number, 0 for no limit");
+     config.rateLimitPerMinute = limit;
+   }
++  if (env.LEDGER_WEBHOOK_INTERVAL) {
++    config.webhookIntervalSeconds = expectInterval(Number(env.LEDGER_WEBHOOK_INTERVAL), "LEDGER_WEBHOOK_INTERVAL");
++  }
++}
++
++function expectInterval(value: unknown, name: string): number {
++  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 3600) {
++    throw new ConfigError(`${name} must be a whole number of seconds from 0 to 3600, 0 for none`);
++  }
++  return value;
+ }
+ 
+ function expectString(value: unknown, name: string, path: string): string {
+diff --git a/src/routes/health.ts b/src/routes/health.ts
+--- a/src/routes/health.ts
++++ b/src/routes/health.ts
+@@ -1,7 +1,7 @@
+ import { json } from "../http/response.ts";
+ import type { Router } from "../http/router.ts";
+ 
+-export const VERSION = "4.2.1";
++export const VERSION = "4.2.2";
+ 
+ export function healthRoutes(router: Router): void {
+   router.get("/health", () => json(200, { status: "ok", version: VERSION }));
+diff --git a/src/webhooks/dispatcher.ts b/src/webhooks/dispatcher.ts
+--- a/src/webhooks/dispatcher.ts
++++ b/src/webhooks/dispatcher.ts
+@@ -1,7 +1,9 @@
+ import { toIsoInstant } from "../util/dates.ts";
+ import type { Deps } from "../deps.ts";
+ import type { LedgerEvent } from "../events/event.ts";
+-import { nextAttemptAfter } from "./retry.ts";
++import type { Store } from "../store/store.ts";
++import { retryAt } from "./retry.ts";
++import { endpointGone } from "./service.ts";
+ import { signatureHeader } from "./signing.ts";
+ import type { WebhookDelivery, WebhookEndpoint } from "./webhook.ts";
+ 
+@@ -11,8 +13,14 @@
+   body: string;
+ }
+ 
+-/** Sends one request and gives the status it was answered with. Throws if there was no answer. */
+-export type Sender = (request: OutgoingRequest) => Promise<number>;
++/** What an endpoint answered: the status, and the headers with their names in lower case, as fetch gives them. */
++export interface SendResult {
++  status: number;
++  headers: Record<string, string>;
++}
++
++/** Sends one request and gives the endpoint's answer. Throws if there was no answer. */
++export type Sender = (request: OutgoingRequest) => Promise<SendResult>;
+ 
+ export const TIMEOUT_MS = 10_000;
+ 
+@@ -26,7 +34,7 @@
+     signal: AbortSignal.timeout(TIMEOUT_MS),
+   });
+   await response.body?.cancel();
+-  return response.status;
++  return { status: response.status, headers: Object.fromEntries(response.headers) };
+ };
+ 
+ export function eventPayload(event: LedgerEvent): string {
+@@ -64,21 +72,61 @@
+ }
+ 
+ /**
+- * Sends every pending delivery that is due, one at a time and oldest first, and records how each went.
+- * `ledger webhooks deliver` runs it; so can a timer in `serve`. A delivery whose endpoint or event is
+- * gone fails without being sent.
++ * The deliveries that runs are sending right now, per store. Runs can overlap: `serve` starts one every
++ * `webhook_interval_seconds`, and a run that waits on slow endpoints can take longer than that. A run
++ * leaves alone what another run is sending.
++ */
++const sending = new WeakMap<Store, Set<string>>();
++
++function sendingIn(store: Store): Set<string> {
++  let ids = sending.get(store);
++  if (ids === undefined) {
++    ids = new Set();
++    sending.set(store, ids);
++  }
++  return ids;
++}
++
++/** The pending deliveries that are due, oldest first. */
++function dueDeliveries(store: Store, nowText: string): WebhookDelivery[] {
++  return store.webhookDeliveries
++    .all()
++    .filter((delivery) => delivery.status === "pending" && delivery.next_attempt_at !== null && delivery.next_attempt_at <= nowText)
++    .sort((a, b) => (a.next_attempt_at! < b.next_attempt_at! ? -1 : a.next_attempt_at! > b.next_attempt_at! ? 1 : a.id < b.id ? -1 : 1));
++}
++
++/**
++ * Sends every pending delivery that is due, and records how each went. Endpoints are sent to in parallel,
++ * so that a slow one holds up no other; each endpoint gets one request at a time, its deliveries oldest
++ * first. `ledger webhooks deliver` runs it, and so does a timer in `serve`. A delivery whose endpoint or
++ * event is gone fails without being sent.
+  */
+ export async function deliverDue(deps: Deps, send: Sender = fetchSender): Promise<DispatchReport> {
+   const report: DispatchReport = { attempted: 0, succeeded: 0, retrying: 0, failed: 0 };
+   const now = deps.clock.now();
+-  const nowText = toIsoInstant(now);
+-  const due = deps.store.webhookDeliveries
+-    .all()
+-    .filter((delivery) => delivery.status === "pending" && delivery.next_attempt_at !== null && delivery.next_attempt_at <= nowText)
+-    .sort((a, b) => (a.next_attempt_at! < b.next_attempt_at! ? -1 : a.next_attempt_at! > b.next_attempt_at! ? 1 : a.id < b.id ? -1 : 1));
++  const queues = new Map<string, WebhookDelivery[]>();
++  for (const delivery of dueDeliveries(deps.store, toIsoInstant(now))) {
++    const queue = queues.get(delivery.endpoint_id);
++    if (queue === undefined) queues.set(delivery.endpoint_id, [delivery]);
++    else queue.push(delivery);
++  }
++  await Promise.all([...queues].map(([endpointId, queue]) => deliverQueue(deps, endpointId, queue, send, now, report)));
++  return report;
++}
+ 
+-  for (const delivery of due) {
+-    const endpoint = deps.store.webhookEndpoints.get(delivery.endpoint_id);
++/** One endpoint's due deliveries, one at a time. */
++async function deliverQueue(
++  deps: Deps,
++  endpointId: string,
++  queue: readonly WebhookDelivery[],
++  send: Sender,
++  now: Date,
++  report: DispatchReport,
++): Promise<void> {
++  const endpoint = deps.store.webhookEndpoints.get(endpointId);
++  const inFlight = sendingIn(deps.store);
++  for (const delivery of queue) {
++    if (inFlight.has(delivery.id)) continue;
+     const event = deps.store.events.get(delivery.event_id);
+     if (!endpoint || !endpoint.active || !event) {
+       deps.store.webhookDeliveries.update({
+@@ -91,28 +139,50 @@
+       continue;
+     }
+     report.attempted += 1;
+-    const attempts = delivery.attempts + 1;
+-    let status: number | null = null;
++    inFlight.add(delivery.id);
++    let answer: SendResult | null = null;
+     let error: string | null = null;
+     try {
+-      status = await send(deliveryRequest(delivery, endpoint, event, now));
+-      if (status < 200 || status > 299) error = `answered ${status}`;
++      answer = await send(deliveryRequest(delivery, endpoint, event, now));
+     } catch (thrown) {
+       error = describe(thrown);
++    } finally {
++      inFlight.delete(delivery.id);
+     }
+-    const updated: WebhookDelivery = { ...delivery, attempts, last_attempt_at: nowText, last_status: status, last_error: error };
+-    if (error === null) {
+-      updated.status = "succeeded";
+-      updated.next_attempt_at = null;
+-      report.succeeded += 1;
+-    } else {
+-      const next = nextAttemptAfter(attempts, now);
+-      updated.status = next === null ? "failed" : "pending";
+-      updated.next_attempt_at = next === null ? null : toIsoInstant(next);
+-      if (next === null) report.failed += 1;
+-      else report.retrying += 1;
+-    }
+-    deps.store.webhookDeliveries.update(updated);
++    record(deps, delivery, answer, error, now, report);
+   }
+-  return report;
+ }
++
++/** Records one try: success, a retry on the schedule, or failure. */
++function record(
++  deps: Deps,
++  delivery: WebhookDelivery,
++  answer: SendResult | null,
++  error: string | null,
++  now: Date,
++  report: DispatchReport,
++): void {
++  const attempts = delivery.attempts + 1;
++  if (answer !== null && (answer.status < 200 || answer.status > 299)) error = `answered ${answer.status}`;
++  const updated: WebhookDelivery = {
++    ...delivery,
++    attempts,
++    last_attempt_at: toIsoInstant(now),
++    last_status: answer === null ? null : answer.status,
++    last_error: error,
++  };
++  if (error === null) {
++    updated.status = "succeeded";
++    updated.next_attempt_at = null;
++    report.succeeded += 1;
++  } else {
++    const next = retryAt(attempts, now, answer);
++    updated.status = next === null ? "failed" : "pending";
++    updated.next_attempt_at = next === null ? null : toIsoInstant(next);
++    if (next === null) report.failed += 1;
++    else report.retrying += 1;
++  }
++  deps.store.webhookDeliveries.update(updated);
++  // 410 Gone: the endpoint is not coming back. It is disabled, and what is still waiting for it fails.
++  if (updated.status === "failed" && updated.last_status === 410) endpointGone(deps, delivery.endpoint_id);
++}
+diff --git a/src/webhooks/retry.ts b/src/webhooks/retry.ts
+--- a/src/webhooks/retry.ts
++++ b/src/webhooks/retry.ts
+@@ -1,3 +1,5 @@
++import type { SendResult } from "./dispatcher.ts";
++
+ /**
+  * How long to wait before each retry of a delivery, in minutes. A delivery is tried once and then retried
+  * once for each entry, so for a little over two days in all; after the last retry it has failed.
+@@ -5,6 +7,9 @@
+ export const RETRY_MINUTES: readonly number[] = [1, 5, 30, 120, 360, 720, 1440];
+ 
+ export const MAX_ATTEMPTS = RETRY_MINUTES.length + 1;
++
++/** The longest an endpoint can make a delivery wait with `Retry-After`. */
++export const MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
+ 
+ /** When to try again after `attempts` failed tries, or null when there are no tries left. */
+ export function nextAttemptAfter(attempts: number, failedAt: Date): Date | null {
+@@ -14,6 +19,40 @@
+   return new Date(failedAt.getTime() + minutes * 60_000);
+ }
+ 
++/**
++ * How long a `Retry-After` value asks to wait from `now`, in milliseconds: delay-seconds ("120") or an
++ * HTTP date ("Wed, 21 Oct 2026 07:28:00 GMT"). Null when there is no value or it can't be read; a date
++ * in the past asks for no wait.
++ */
++export function retryAfterMs(value: string | undefined, now: Date): number | null {
++  if (value === undefined) return null;
++  const text = value.trim();
++  if (/^\d+$/.test(text)) return Number(text) * 1000;
++  if (!/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(text)) return null;
++  const at = Date.parse(text);
++  if (Number.isNaN(at)) return null;
++  return Math.max(0, at - now.getTime());
++}
++
++/** Answers that may say when to try again. */
++const MAY_ASK_TO_WAIT = new Set([429, 503]);
++
++/**
++ * When to try a delivery again after its `attempts`-th try failed with `answer` (null when there was no
++ * answer at all), or null when it has had every try the schedule allows. A 429 or 503 may ask for a longer
++ * wait with `Retry-After`; the delivery then waits as long as asked, up to a day, but never less than the
++ * schedule says.
++ */
++export function retryAt(attempts: number, failedAt: Date, answer: SendResult | null): Date | null {
++  if (attempts >= RETRY_MINUTES.length) return null;
++  const scheduled = nextAttemptAfter(attempts, failedAt)!;
++  if (answer === null || !MAY_ASK_TO_WAIT.has(answer.status)) return scheduled;
++  const asked = retryAfterMs(answer.headers["Retry-After"], failedAt);
++  if (asked === null) return scheduled;
++  const wait = Math.min(asked, MAX_RETRY_AFTER_MS);
++  return new Date(Math.max(scheduled.getTime(), failedAt.getTime() + wait));
++}
++
+ /** A short description of the schedule, for the documentation and `ledger webhooks --help`. */
+ export function describeSchedule(): string {
+   const parts = RETRY_MINUTES.map((minutes) => (minutes < 60 ? `${minutes}m` : `${minutes / 60}h`));
+diff --git a/src/webhooks/service.ts b/src/webhooks/service.ts
+--- a/src/webhooks/service.ts
++++ b/src/webhooks/service.ts
+@@ -101,6 +101,21 @@
+   return deliveries;
+ }
+ 
++/**
++ * An endpoint that answered 410 Gone: it is disabled, and every delivery still pending for it fails without
++ * being sent. It gets new events again once it is turned back on (`active: true`).
++ */
++export function endpointGone(deps: Pick<Deps, "store">, endpointId: string): void {
++  const endpoint = deps.store.webhookEndpoints.get(endpointId);
++  if (!endpoint) return;
++  deps.store.webhookEndpoints.update({ ...endpoint, active: false });
++  for (const delivery of deps.store.webhookDeliveries.all()) {
++    if (delivery.endpoint_id === endpointId && delivery.status === "pending") {
++      deps.store.webhookDeliveries.update({ ...delivery, status: "failed", next_attempt_at: null, last_error: "endpoint gone" });
++    }
++  }
++}
++
+ export interface DeliveryFilter {
+   endpointId?: string;
+   status?: DeliveryStatus;
+diff --git a/test/cli/cli.test.ts b/test/cli/cli.test.ts
+--- a/test/cli/cli.test.ts
++++ b/test/cli/cli.test.ts
+@@ -159,7 +159,7 @@
+     clock: clock(),
+     send: async (request) => {
+       bodies.push(request.body);
+-      return 200;
++      return { status: 200, headers: {} };
+     },
+   });
+   assert.equal(code, 0);
+diff --git a/test/http/app.test.ts b/test/http/app.test.ts
+--- a/test/http/app.test.ts
++++ b/test/http/app.test.ts
+@@ -10,7 +10,7 @@
+   const t = makeApp();
+   const response = await t.app.handle({ method: "GET", url: "/health" });
+   assert.equal(response.status, 200);
+-  assert.deepEqual(JSON.parse(response.body), { status: "ok", version: "4.2.1" });
++  assert.deepEqual(JSON.parse(response.body), { status: "ok", version: "4.2.2" });
+ });
+ 
+ test("everything under /v1 needs a valid key", async () => {
+diff --git a/test/webhooks/delivery.test.ts b/test/webhooks/delivery.test.ts
+--- a/test/webhooks/delivery.test.ts
++++ b/test/webhooks/delivery.test.ts
+@@ -12,7 +12,7 @@
+     sent.push(request);
+     const next = statuses.shift() ?? 204;
+     if (next instanceof Error) throw next;
+-    return next;
++    return { status: next, headers: {} };
+   };
+   return { sent, send };
+ }
+@@ -64,36 +64,52 @@
+   assert.deepEqual((await get(t, `/v1/webhook_endpoints/${invoicesOnly.id}/deliveries`)).body.data, []);
+ });
+ 
+-test("a failed delivery is retried on the schedule, then given up", async () => {
++test("a failed delivery is retried on the schedule", async () => {
+   const t = makeApp();
+   const hook = await endpoint(t);
+   await createCustomer(t);
+-  const { sent, send } = recorder([500, new Error("connect ECONNREFUSED"), 503, 503, 503, 503, 503, 503]);
++  const { sent, send } = recorder([500, new Error("connect ECONNREFUSED")]);
+   assert.deepEqual(await deliver(t, send), { attempted: 1, succeeded: 0, retrying: 1, failed: 0 });
++  let [delivery] = (await get(t, `/v1/webhook_endpoints/${hook.id}/deliveries`)).body.data;
++  assert.equal(delivery.last_status, 500);
++  assert.equal(delivery.last_error, "answered 500");
++  assert.equal(delivery.next_attempt_at, "2026-03-02T09:01:00.000Z");
+   assert.deepEqual(await deliver(t, send), { attempted: 0, succeeded: 0, retrying: 0, failed: 0 }, "not due yet");
+   t.clock.advance(60_000);
+   await deliver(t, send);
+-  let [delivery] = (await get(t, `/v1/webhook_endpoints/${hook.id}/deliveries`)).body.data;
++  [delivery] = (await get(t, `/v1/webhook_endpoints/${hook.id}/deliveries`)).body.data;
++  assert.equal(delivery.status, "pending");
+   assert.equal(delivery.attempts, 2);
+   assert.equal(delivery.last_status, null);
+   assert.equal(delivery.last_error, "connect ECONNREFUSED");
+   assert.equal(delivery.next_attempt_at, "2026-03-02T09:06:00.000Z");
+-  for (const minutes of [5, 30, 120, 360, 720, 1440]) {
+-    t.clock.advance(minutes * 60_000);
+-    await deliver(t, send);
+-  }
+-  [delivery] = (await get(t, `/v1/webhook_endpoints/${hook.id}/deliveries`)).body.data;
+-  assert.equal(delivery.status, "failed");
+-  assert.equal(delivery.attempts, 8);
+-  assert.equal(delivery.last_error, "answered 503");
+-  assert.equal(sent.length, 8);
++  assert.equal(sent.length, 2);
++});
++
++test("a slow endpoint does not hold up the others", async () => {
++  const t = makeApp();
++  await endpoint(t, { url: "https://slow.example/hook" });
++  await endpoint(t, { url: "https://fast.example/hook" });
++  await createCustomer(t);
++  const sent: string[] = [];
++  let answerSlow: (status: number) => void = () => {};
++  const send: Sender = (request) => {
++    sent.push(request.url);
++    if (request.url.startsWith("https://slow.")) return new Promise((resolve) => (answerSlow = (status) => resolve({ status, headers: {} })));
++    return Promise.resolve({ status: 204, headers: {} });
++  };
++  const run = deliver(t, send);
++  await new Promise((resolve) => setImmediate(resolve));
++  assert.deepEqual(sent, ["https://slow.example/hook", "https://fast.example/hook"]);
++  answerSlow(200);
++  assert.deepEqual(await run, { attempted: 2, succeeded: 2, retrying: 0, failed: 0 });
+ });
+ 
+ test("a delivery can be sent again by hand", async () => {
+   const t = makeApp();
+   const hook = await endpoint(t);
+   await createCustomer(t);
+-  await deliver(t, recorder([410]).send);
++  await deliver(t, recorder([500]).send);
+   const [first] = (await get(t, `/v1/webhook_endpoints/${hook.id}/deliveries?status=pending`)).body.data;
+   const again = await post(t, `/v1/webhook_deliveries/${first.id}/redeliver`);
+   assert.equal(again.body.attempts, 0);
+diff --git a/test/webhooks/retry.test.ts b/test/webhooks/retry.test.ts
+--- a/test/webhooks/retry.test.ts
++++ b/test/webhooks/retry.test.ts
+@@ -1,6 +1,6 @@
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+-import { MAX_ATTEMPTS, describeSchedule, nextAttemptAfter } from "../../src/webhooks/retry.ts";
++import { MAX_ATTEMPTS, describeSchedule, nextAttemptAfter, retryAfterMs } from "../../src/webhooks/retry.ts";
+ 
+ const failedAt = new Date("2026-03-02T09:00:00.000Z");
+ 
+@@ -21,3 +21,14 @@
+ test("describes itself", () => {
+   assert.equal(describeSchedule(), "retried after 1m, 5m, 30m, 2h, 6h, 12h, 24h");
+ });
++
++test("reads Retry-After as seconds or as an HTTP date", () => {
++  assert.equal(retryAfterMs("120", failedAt), 120_000);
++  assert.equal(retryAfterMs(" 0 ", failedAt), 0);
++  assert.equal(retryAfterMs("Mon, 02 Mar 2026 10:30:00 GMT", failedAt), 90 * 60_000);
++  assert.equal(retryAfterMs("Mon, 02 Mar 2026 08:00:00 GMT", failedAt), 0, "a date in the past asks for no wait");
++  assert.equal(retryAfterMs(undefined, failedAt), null);
++  assert.equal(retryAfterMs("soon", failedAt), null);
++  assert.equal(retryAfterMs("-5", failedAt), null);
++  assert.equal(retryAfterMs("1.5", failedAt), null);
++});

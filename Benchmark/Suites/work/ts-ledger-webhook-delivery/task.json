@@ -1,0 +1,24 @@
+{
+  "id": "ts-ledger-webhook-delivery",
+  "title": "Webhooks twice, lost, or never stopping",
+  "version": 1,
+  "language": "typescript",
+  "kind": "debug",
+  "tier": "standard",
+  "order": 92,
+  "difficulty": "hard",
+  "tags": ["debug", "webhooks", "concurrency", "retries", "multi-cause", "typescript", "node"],
+  "timeout": 1800,
+  "maxTurns": 150,
+  "minutes": 15,
+  "requires": ["node>=22.18"],
+  "protected": ["test/"],
+  "testCommands": ["node --test", "npm test", "npm run test"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "src/webhooks/dispatcher.ts",
+    "src/webhooks/retry.ts"
+  ],
+  "canary": "c7c6453f-1878-46e3-aff6-cd65b42ac35b",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+}

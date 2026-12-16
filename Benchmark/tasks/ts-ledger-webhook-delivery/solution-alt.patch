@@ -1,0 +1,164 @@
+diff --git a/src/webhooks/dispatcher.ts b/src/webhooks/dispatcher.ts
+--- a/src/webhooks/dispatcher.ts
++++ b/src/webhooks/dispatcher.ts
+@@ -72,27 +72,42 @@
+ }
+ 
+ /**
+- * The deliveries that runs are sending right now, per store. Runs can overlap: `serve` starts one every
+- * `webhook_interval_seconds`, and a run that waits on slow endpoints can take longer than that. A run
+- * leaves alone what another run is sending.
++ * Each endpoint's line, per store: the work of the runs that send to it, one after another. Runs can overlap
++ * (`serve` starts one every `webhook_interval_seconds`, and slow endpoints can make a run take longer than
++ * that), so a run joins the end of an endpoint's line rather than send to it beside another run. Every
++ * endpoint has a line of its own, so a run that waits for one endpoint still sends to the others at once.
+  */
+-const sending = new WeakMap<Store, Set<string>>();
+-
+-function sendingIn(store: Store): Set<string> {
+-  let ids = sending.get(store);
+-  if (ids === undefined) {
+-    ids = new Set();
+-    sending.set(store, ids);
+-  }
+-  return ids;
+-}
+-
+-/** The pending deliveries that are due, oldest first. */
+-function dueDeliveries(store: Store, nowText: string): WebhookDelivery[] {
++const lines = new WeakMap<Store, Map<string, Promise<void>>>();
++
++function lineOf(store: Store, endpointId: string): { after: Promise<void>; join(work: Promise<void>): void } {
++  let byEndpoint = lines.get(store);
++  if (byEndpoint === undefined) {
++    byEndpoint = new Map();
++    lines.set(store, byEndpoint);
++  }
++  const map = byEndpoint;
++  return {
++    after: map.get(endpointId) ?? Promise.resolve(),
++    join(work: Promise<void>) {
++      map.set(endpointId, work);
++      work.finally(() => {
++        if (map.get(endpointId) === work) map.delete(endpointId);
++      }).catch(() => {});
++    },
++  };
++}
++
++function byDue(a: WebhookDelivery, b: WebhookDelivery): number {
++  return a.next_attempt_at! < b.next_attempt_at! ? -1 : a.next_attempt_at! > b.next_attempt_at! ? 1 : a.id < b.id ? -1 : 1;
++}
++
++/** The pending deliveries that are due, oldest first; only those of one endpoint when it is given. */
++function dueDeliveries(store: Store, nowText: string, endpointId?: string): WebhookDelivery[] {
+   return store.webhookDeliveries
+     .all()
++    .filter((delivery) => endpointId === undefined || delivery.endpoint_id === endpointId)
+     .filter((delivery) => delivery.status === "pending" && delivery.next_attempt_at !== null && delivery.next_attempt_at <= nowText)
+-    .sort((a, b) => (a.next_attempt_at! < b.next_attempt_at! ? -1 : a.next_attempt_at! > b.next_attempt_at! ? 1 : a.id < b.id ? -1 : 1));
++    .sort(byDue);
+ }
+ 
+ /**
+@@ -104,29 +119,27 @@
+ export async function deliverDue(deps: Deps, send: Sender = fetchSender): Promise<DispatchReport> {
+   const report: DispatchReport = { attempted: 0, succeeded: 0, retrying: 0, failed: 0 };
+   const now = deps.clock.now();
+-  const queues = new Map<string, WebhookDelivery[]>();
+-  for (const delivery of dueDeliveries(deps.store, toIsoInstant(now))) {
+-    const queue = queues.get(delivery.endpoint_id);
+-    if (queue === undefined) queues.set(delivery.endpoint_id, [delivery]);
+-    else queue.push(delivery);
+-  }
+-  await Promise.all([...queues].map(([endpointId, queue]) => deliverQueue(deps, endpointId, queue, send, now, report)));
++  const endpointIds = new Set(dueDeliveries(deps.store, toIsoInstant(now)).map((delivery) => delivery.endpoint_id));
++  const work = [...endpointIds].map((endpointId) => {
++    const line = lineOf(deps.store, endpointId);
++    const mine = line.after.then(() => deliverToEndpoint(deps, endpointId, send, now, report));
++    line.join(mine);
++    return mine;
++  });
++  await Promise.all(work);
+   return report;
+ }
+ 
+-/** One endpoint's due deliveries, one at a time. */
+-async function deliverQueue(
+-  deps: Deps,
+-  endpointId: string,
+-  queue: readonly WebhookDelivery[],
+-  send: Sender,
+-  now: Date,
+-  report: DispatchReport,
+-): Promise<void> {
+-  const endpoint = deps.store.webhookEndpoints.get(endpointId);
+-  const inFlight = sendingIn(deps.store);
+-  for (const delivery of queue) {
+-    if (inFlight.has(delivery.id)) continue;
++/**
++ * Sends an endpoint's due deliveries one at a time, oldest first. The next one is looked up afresh each
++ * time, so that what an earlier run sent, or what failed while this run waited, is not sent again.
++ */
++async function deliverToEndpoint(deps: Deps, endpointId: string, send: Sender, now: Date, report: DispatchReport): Promise<void> {
++  const nowText = toIsoInstant(now);
++  for (;;) {
++    const [delivery] = dueDeliveries(deps.store, nowText, endpointId);
++    if (delivery === undefined) return;
++    const endpoint = deps.store.webhookEndpoints.get(endpointId);
+     const event = deps.store.events.get(delivery.event_id);
+     if (!endpoint || !endpoint.active || !event) {
+       deps.store.webhookDeliveries.update({
+@@ -139,18 +152,23 @@
+       continue;
+     }
+     report.attempted += 1;
+-    inFlight.add(delivery.id);
+     let answer: SendResult | null = null;
+     let error: string | null = null;
+     try {
+-      answer = await send(deliveryRequest(delivery, endpoint, event, now));
++      answer = lowerCaseNames(await send(deliveryRequest(delivery, endpoint, event, now)));
+     } catch (thrown) {
+       error = describe(thrown);
+-    } finally {
+-      inFlight.delete(delivery.id);
+     }
++    if (deps.store.webhookDeliveries.get(delivery.id) === undefined) continue;
+     record(deps, delivery, answer, error, now, report);
+   }
++}
++
++/** The answer with its header names in lower case, whoever sent it. */
++function lowerCaseNames(answer: SendResult): SendResult {
++  const headers: Record<string, string> = {};
++  for (const [name, value] of Object.entries(answer.headers ?? {})) headers[name.toLowerCase()] = value;
++  return { status: answer.status, headers };
+ }
+ 
+ /** Records one try: success, a retry on the schedule, or failure. */
+diff --git a/src/webhooks/retry.ts b/src/webhooks/retry.ts
+--- a/src/webhooks/retry.ts
++++ b/src/webhooks/retry.ts
+@@ -39,15 +39,18 @@
+ 
+ /**
+  * When to try a delivery again after its `attempts`-th try failed with `answer` (null when there was no
+- * answer at all), or null when it has had every try the schedule allows. A 429 or 503 may ask for a longer
++ * answer at all), or null when it has had every try the schedule allows, or the endpoint answered 410 Gone.
++ * Header names are in lower case, as the dispatcher passes them. A 429 or 503 may ask for a longer
+  * wait with `Retry-After`; the delivery then waits as long as asked, up to a day, but never less than the
+  * schedule says.
+  */
+ export function retryAt(attempts: number, failedAt: Date, answer: SendResult | null): Date | null {
+-  if (attempts >= RETRY_MINUTES.length) return null;
++  if (attempts >= MAX_ATTEMPTS) return null;
++  // 410 Gone is final: the endpoint is not coming back.
++  if (answer !== null && answer.status === 410) return null;
+   const scheduled = nextAttemptAfter(attempts, failedAt)!;
+   if (answer === null || !MAY_ASK_TO_WAIT.has(answer.status)) return scheduled;
+-  const asked = retryAfterMs(answer.headers["Retry-After"], failedAt);
++  const asked = retryAfterMs(answer.headers["retry-after"], failedAt);
+   if (asked === null) return scheduled;
+   const wait = Math.min(asked, MAX_RETRY_AFTER_MS);
+   return new Date(Math.max(scheduled.getTime(), failedAt.getTime() + wait));

@@ -116,6 +116,26 @@ extension Tests {
               "The key goes along with every request")
         check(stub.bodies.withLock { $0 }.allSatisfy { $0.contains(#""messages":[]"#) && $0.contains(#""model":"""#) },
               "Each way is asked with no model and no message, which starts no reply")
+
+        // MARK: The benchmark window looks at an endpoint that has not been looked at
+        // Its address alone, as a file written by hand has it, or one saved while the server did not answer.
+        let benchStore = Store(temp.appendingPathComponent("endpoint-bench"))
+        try benchStore.setEngine(.endpoint)
+        try Data(#"{"url":"http://127.0.0.1:\#(stub.port)"}"#.utf8).write(to: benchStore.file(EndpointSettings.file))
+        let benchPicker = PickerState(store: benchStore, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) },
+                                      services: inert)
+        let benchArchive = BenchArchive(folder: temp.appendingPathComponent("endpoint-bench-results"))
+        let benchCoordinator = BenchCoordinator(runner: BenchRunner(engine: inertEngine), archive: benchArchive)
+        benchCoordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh"]) }
+        let benchModel = BenchWindowModel(coordinator: benchCoordinator, archive: benchArchive, suites: [], state: benchPicker)
+        let unasked = benchModel.offers.first { $0.id == "claude" }?.reason ?? ""
+        await benchModel.look()
+        await benchPicker.settled()
+        let looked = benchModel.offers.first { $0.id == "claude" }?.reason ?? ""
+        check(unasked.hasSuffix("does not answer.") && !looked.contains("does not answer") && EndpointSettings.read(benchStore)?.preset == .llama
+              && EndpointSettings.read(benchStore)?.wires == ["messages", "chat"],
+              "The benchmark window looks at an endpoint known by its address alone, as a chat does, so its harnesses are not "
+              + "all refused before it was asked: \(unasked) → \(looked)")
         stub.asked.withLock { $0 = [] }
         stub.answers.withLock {
             $0["GET /props"] = nil

@@ -173,6 +173,24 @@ extension Tests {
         check(abs(classic.estimate(history: [earlier], speeds: ["A": BenchPlan.reference]) - (140 + 12 * 60 + 4 * 15 + 9)) < 1
               && classic.estimate(history: [earlier]) > classic.estimate(),
               "Earlier runs of the same task and its warm-ups take the place of the minutes, and their slower speed scales the rest")
+        var crashed = earlier
+        crashed.runs = crashed.runs.map { run in
+            var copy = run
+            if copy.harness == "pi" { copy.outcome = .crashed; copy.wall = 0.6 }
+            return copy
+        }
+        crashed.harnesses = crashed.harnesses.map { harness in
+            var copy = harness
+            if copy.id == "pi" { copy.coldStart = BenchColdStart(harness: "pi", seconds: 0.6, ok: false); copy.coldStarts = nil }
+            return copy
+        }
+        check(abs(classic.estimate(history: [crashed], speeds: ["A": BenchPlan.reference]) - (14 * 60 + 4 * 15 + 120)) < 1,
+              "Runs that crashed and a warm-up that failed are not what the next run takes: the minutes and the usual warm-up stand")
+        var hurried = classic
+        hurried.patience = 0.01
+        let ceiling = Double(hurried.suite.tasks.map(\.timeout).reduce(0, +)) * 0.01 + 4 * 15 + 9
+        check(abs(hurried.estimate(history: [earlier], speeds: ["A": Speed(generation: 7)]) - ceiling) < 1,
+              "No run is reckoned longer than its time limit, however slow the model: a Quick run of a slow model said 17 hours where 3 was the most it could take")
     }
 
     // MARK: The figures

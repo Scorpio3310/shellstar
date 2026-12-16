@@ -532,7 +532,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 - **Harnesses**: the harness a new project starts with, the daily question to the npm registry, and the Harness Benchmark with its last result.
 - **Status Bar**: whether the bar shows under a chat, and which of its nine facts.
 - **Browser for Agents**: the browser beside a chat, scripts in pages, browser tools without asking, dev servers beside the chat, and the sites you allowed.
-- **About**: the version, Software Update (the daily question to GitHub, the update channel and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults…**, which puts back every choice of the other panes, and the update channel to Stable. Your projects, their engines, models, harnesses and launch options, the custom endpoint, the sites you allowed and the open chats stay, and so does whether the app asks GitHub at all.
+- **About**: the version, Software Update (the daily question to GitHub, the update channel and **Check Now**), the settings folder with **Show in Finder**, and **Reset to Defaults**, whose **Reset…** puts back every choice of the other panes, and the update channel to Stable. Your projects, their engines, models, harnesses and launch options, the custom endpoint, the sites you allowed and the open chats stay, and so does whether the app asks GitHub at all.
 
 **Search Settings** at the top of the sidebar (⌘F) finds a row by its name, by what it does, by the section it is in or by a word such as *Dock* or *npm*, and shows it with its control.
 

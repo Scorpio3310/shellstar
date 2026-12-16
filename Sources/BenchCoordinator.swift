@@ -89,18 +89,23 @@ struct BenchPlan: Equatable, Sendable {
         var total = 0.0
         for (place, chosen) in lineup.enumerated() {
             let earlier = history.filter { $0.models.contains(chosen.id) }
+            // A crash says nothing of how long the next run takes: OpenCode's ended in a second, where it could not
+            // write `~/.opencode`, and would have made the next estimate far too short. Nor does a warm-up that failed.
             func past(_ task: String, _ harness: String) -> Double? {
                 BenchStats.median(earlier.flatMap { result in
-                    result.counted.filter { result.model(of: $0) == chosen.id && $0.task == task && $0.harness == harness }.map(\.wall)
+                    result.counted.filter { result.model(of: $0) == chosen.id && $0.task == task && $0.harness == harness && $0.outcome != .crashed }
+                        .map(\.wall)
                 })
             }
             let slow = Self.slowness(speeds[chosen.id] ?? Self.speed(of: chosen.id, in: history)) ?? 1
             for cell in all where cell.model == chosen.id {
                 let task = cell.task
-                total += (past(task.id, cell.harness.id) ?? task.minutes.map { $0 * 60 * slow } ?? Double(task.timeout) * patience / 3) + 15
+                // No run takes longer than its time limit: a slow model's minutes, scaled up to six times, often would.
+                let limit = Double(task.timeout) * patience
+                total += min(past(task.id, cell.harness.id) ?? task.minutes.map { $0 * 60 * slow } ?? limit / 3, limit) + 15
             }
             for harness in harnesses {
-                total += BenchStats.median(earlier.compactMap { $0.coldStart(of: harness.id, model: chosen.id)?.seconds }) ?? 120
+                total += BenchStats.median(earlier.compactMap { $0.coldStart(of: harness.id, model: chosen.id) }.filter(\.ok).compactMap(\.seconds)) ?? 120
             }
             // oMLX's own estimate of a load is about 2.5 s a gigabyte.
             if place > 0 { total += chosen.sizeBytes.map { Double($0) / 1_000_000_000 * 2.5 } ?? 60 }

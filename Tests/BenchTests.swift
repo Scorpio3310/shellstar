@@ -383,8 +383,10 @@ extension Tests {
         check(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "npm_config_cache",
                "PI_CODING_AGENT_DIR"].allSatisfy { environment[$0]?.hasPrefix(cell.home.path + "/") == true }
               && environment["TMPDIR"] == cell.temporary.path + "/" && environment["CLAUDE_CODE_TMPDIR"] == cell.temporary.path
-              && environment["TMPPREFIX"]?.hasPrefix(cell.temporary.path) == true && environment["HOME"] == nil,
-              "Each harness keeps its settings, sessions, caches and temporary files in the run's own folders, and HOME stays")
+              && environment["TMPPREFIX"]?.hasPrefix(cell.temporary.path) == true && environment["HOME"] == nil
+              && environment["OPENCODE_TEST_HOME"] == cell.home.path,
+              "Each harness keeps its settings, sessions, caches and temporary files in the run's own folders, and HOME stays; "
+              + "OpenCode looks for its ~/.opencode in the run's home, where it may write")
         let opencode = BenchEngine.omlxOutside("opencode")
         check(opencode.files == [home + "/.config/opencode/opencode.json"] && opencode.environment["OPENCODE_CONFIG"] == opencode.files.first
               && BenchEngine.omlxOutside("claude") == BenchOutside() && BenchEngine.omlxOutside("pi") == BenchOutside(),
@@ -423,6 +425,17 @@ extension Tests {
         await BenchSandbox.prune(everything: true, root: base, keep: ["new"])
         check(!pruned && kept && FileManager.default.fileExists(atPath: new.path) && !FileManager.default.fileExists(atPath: cell.folder.path),
               "Run folders older than a week are removed, and Delete removes all but the run under way")
+
+        // Mistral Vibe leaves its plugin packages read-only, and Go its module cache: Delete removes those as well.
+        let locked = base.appendingPathComponent("locked"), package = locked.appendingPathComponent("home/vibe/plugins/d0")
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: package.appendingPathComponent("plugin.json"))
+        for folder in [package, package.deletingLastPathComponent()] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        }
+        await BenchSandbox.prune(everything: true, root: base, keep: ["new"])
+        check(!FileManager.default.fileExists(atPath: locked.path) && FileManager.default.fileExists(atPath: new.path),
+              "Delete removes a run's folder whose harness made some of its folders read-only, and keeps the run under way")
     }
 
     // MARK: Ending a run's processes
@@ -685,6 +698,10 @@ extension Tests {
                 /bin/sleep \(marker) &
                 /usr/bin/perl -MPOSIX -e 'exit 0 if fork; POSIX::setsid(); exit 0 if fork; exec "/bin/sleep", $ARGV[0]' \(marker)1
                 /bin/sleep 600 ;;
+            warm)
+                cat "$STUB_FIXTURE"
+                [ -f .git ] && echo repo=1 || echo repo=0
+                exit 0 ;;
             down)
                 echo "oMLX server is not running at http://127.0.0.1:1"
                 echo "Start the server first: omlx start"
@@ -722,6 +739,15 @@ extension Tests {
         check(FileManager.default.fileExists(atPath: folders.work.path) && !FileManager.default.fileExists(atPath: folders.verify.path)
               && (Git.tool() == nil || solved.diff == BenchDiff(files: 1, added: solved.diff?.added ?? 0, removed: solved.diff?.removed ?? 0)),
               "A run's copy is kept for a week, the verifier's goes at once")
+
+        runner.environment["STUB_MODE"] = "warm"
+        let warm = await runner.warmUp(BenchHarness.named("pi")!, model: "m", window: 32768, run: "run1")
+        let warmFolders = BenchSandbox.Cell(run: "run1", task: "warm-up", harness: "pi", repeat: 1, root: base)
+        let warmLog = (try? String(contentsOf: warmFolders.events, encoding: .utf8)) ?? ""
+        check(warm.ok && (runner.git == nil || warmLog.contains("repo=1")) && !FileManager.default.fileExists(atPath: warmFolders.work.path)
+              && !FileManager.default.fileExists(atPath: warmFolders.repository.path),
+              "A warm-up runs in a repository of its own, as a task does, so OpenCode looks for `.opencode` no higher than its "
+              + "folder and never finds the person's `~/.opencode`; both go when it ends" + (warm.ok ? "" : ": \(warm.error ?? "")"))
 
         runner.environment["STUB_MODE"] = "hang"
         var hanging = cell
@@ -1146,6 +1172,13 @@ extension Tests {
               && even?.text == "With Qwen3-Coder-30B, Pi solved 8 of 8 in a median 1 min 44 s. OpenCode solved 8 as well, in a median \(BenchFormat.duration(600))."
               && even?.line == "Pi and OpenCode solved every task; Pi took a median 1 min 44 s, OpenCode \(BenchFormat.duration(600)).",
               "Harnesses that solved as many as the best are named beside it, with each one's time, not as too close to call")
+        // Level on tasks solved, but not on runs: a setup problem of Pi's is left out, and OpenCode failed one of its eight.
+        var uneven = level
+        if let pi = uneven.runs.firstIndex(where: { $0.harness == "pi" }) { uneven.runs[pi].outcome = .infra }
+        if let open = uneven.runs.firstIndex(where: { $0.harness == "opencode" }) { uneven.runs[open].outcome = .failed }
+        let most = BenchAdvisor.advise(uneven).first { $0.kind == .best }
+        check(most?.line?.hasPrefix("Pi and OpenCode solved the most") == true,
+              "Two level on tasks solved, one of which failed a run, solved the most, not every task")
         if var row = BenchSummary.make(level, model: nil).first {
             row.total = 4
             row.invalid = 0
@@ -1162,6 +1195,19 @@ extension Tests {
         } else {
             check(false, "Tool Errors counts what went wrong over the harness's runs, in words, not as figures per task")
         }
+        var coldFailed = level
+        if let index = coldFailed.harnesses.firstIndex(where: { $0.id == "opencode" }) {
+            coldFailed.harnesses[index].coldStart = BenchColdStart(harness: "opencode", seconds: 0.6, ok: false,
+                                                                   error: "Ended without a result. It said: Unknown: FileSystem.writeFile (~/.opencode/.gitignore)")
+            coldFailed.harnesses[index].coldStarts = nil
+        }
+        let coldRows = BenchSummary.make(coldFailed, model: nil).map(BenchRow.init)
+        let failedRow = coldRows.first { $0.id == "opencode" }, warmRow = coldRows.first { $0.id == "pi" }
+        check(failedRow.map { BenchRow.cold($0.summary) == "Failed" && $0.coldKey == .infinity } == true
+              && warmRow.map { BenchRow.cold($0.summary) != "Failed" && $0.coldKey.isFinite } == true
+              && BenchRow.best(coldRows)["cold"] != "opencode"
+              && BenchExport.markdown(coldFailed).contains("| failed |"),
+              "A warm-up that failed is no cold start: the table and the Markdown say Failed, and it is never marked the quickest")
         var previewed = level
         previewed.suite.preview = nil
         let before = previewed.suite.isPreview(installed: ["preview:" + previewed.suite.id: String(previewed.suite.version)])
@@ -1170,6 +1216,12 @@ extension Tests {
         check(before && !other && !level.suite.isPreview() && previewed.suite.isPreview()
               && BenchExport.markdown(previewed).contains(" (Preview), ") && !BenchExport.markdown(level).contains("Preview"),
               "A result of a Preview suite says so: as it recorded, else as the same version on this Mac is marked")
+        var unrecorded = level
+        unrecorded.suite.preview = nil
+        let marked = ["preview:" + unrecorded.suite.id: String(unrecorded.suite.version)]
+        check(BenchExport.markdown(unrecorded, installed: marked).contains(" (Preview), ")
+              && BenchExport.text(unrecorded, as: .markdown, installed: marked).contains(" (Preview), ") && !BenchExport.markdown(unrecorded).contains("Preview"),
+              "Its Markdown export says Preview as the window does, also for a result that did not record it")
         check(texts.contains("Claude Code sends a 12K-token prompt before any task: 27 s at this model's prefill of 450 tok/s. Pi sends 1.3K. On the tasks both solved, Claude Code took 3.0× as long.")
               && texts.contains("With this model, Claude Code made 16 malformed tool calls and 8 edits that did not apply in 8 runs. Pi made none: its tools suit this model better.")
               && texts.contains("Claude Code stopped at 80 turns in 1 of 8 runs. More turns may help.")

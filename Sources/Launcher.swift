@@ -544,6 +544,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Whether the app may end a benchmark under way: there is none, or the person agrees. Every way out asks it:
     /// Quit, closing the window, Escape and a launch into Terminal, when the app goes with them.
     private func benchmarkAgreed() -> Bool { !benchmarking || confirmBenchmark() }
+    /// App menu › About Shellstar: AppKit's own panel, with the version that runs as Settings and the update window say it,
+    /// 1.0.0 beta 1 rather than 1.0.0-beta.1.
+    @objc func showAbout(_ sender: Any?) {
+        NSApp.orderFrontStandardAboutPanel(options: AppVersion.aboutPanel(state.updates.running))
+    }
     /// App menu › Check for Updates…: the window comes at once and says what GitHub answers.
     @objc func checkForUpdates(_ sender: Any?) {
         showUpdate(quietly: false)

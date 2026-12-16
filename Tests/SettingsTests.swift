@@ -40,6 +40,9 @@ extension Tests {
               && ResetControl.message.contains(SettingsCatalog.resetPanes) && ResetControl.message.contains("allowed sites and open chats stay")
               && ResetControl.message.contains("and so does Update Channel"),
               "Reset to Defaults names the panes it puts back and what stays")
+        let key = SettingsCatalog.row("endpoint-key").help
+        check(!key.contains("OpenCode, Copilot CLI") && key.contains("Copilot CLI, which takes a key only from its own file, is not offered"),
+              "The API Key's help does not say Copilot CLI gets the key: the app does not offer Copilot CLI on an endpoint with one")
 
         // The search: title, line, section, pane and keywords, every word of it.
         func found(_ query: String) -> [String] { SettingsCatalog.search(query).flatMap(\.rows).map(\.id) }
@@ -79,6 +82,11 @@ extension Tests {
         }
         check(count > 20 && wrong.isEmpty, "Each of the \(count) mentions of Settings in the README, the docs and the app's own words names a pane, and the row"
               + (wrong.isEmpty ? "" : ": " + wrong.joined(separator: "; ")))
+        let reset = SettingsCatalog.row("reset").title
+        let dotted = try ["README.md", "docs/guide.md", "docs/how-it-works.md"].filter { try String(contentsOfFile: $0, encoding: .utf8).contains("**\(reset)…**") }
+        check(reset == "Reset to Defaults" && dotted.isEmpty,
+              "The docs name the row Reset to Defaults as the window does, without the dots of its button Reset…"
+              + (dotted.isEmpty ? "" : ": " + dotted.joined(separator: ", ")))
     }
 
     // MARK: The window

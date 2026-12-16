@@ -233,6 +233,9 @@ extension Tests {
               && AppVersion.words("1.0.0-rc.1") == "1.0.0 RC 1" && AppVersion.words("1.0.0") == "1.0.0" && AppVersion.words("dev") == "dev"
               && AppVersion("1.2.3")?.isPrerelease == false && AppVersion("1.2.3-rc.4")?.isPrerelease == true,
               "A prerelease reads as words where the app shows it: 1.0.0 beta 1, 1.0.0 RC 1")
+        check(AppVersion.aboutPanel("1.0.0-beta.1")[.applicationVersion] as? String == "1.0.0 beta 1"
+              && AppVersion.aboutPanel("1.0.1")[.applicationVersion] as? String == "1.0.1",
+              "About Shellstar says the version as Settings does: 1.0.0 beta 1, not 1.0.0-beta.1")
         check(HarnessVersion.newer("1.1", than: "1.0.9") && HarnessVersion.newer("1.0.0.1", than: "1.0") && !HarnessVersion.newer("1.0.1-rc", than: "1.0.0")
               && HarnessVersion.plain("2.1") && !HarnessVersion.plain("1.0.0-beta.1"),
               "A harness's version is still compared as before, apart from the app's own")
@@ -510,6 +513,13 @@ extension Tests {
         check(channels.get().last == .beta && updates.release?.version == "1.0.4-beta.1" && updates.line == "Version 1.0.4 beta 1 is available.",
               "Check Now asks with the channel chosen, at once, and Settings says a beta in words")
         updates.channel = .stable
+        check(updates.release == nil && updates.phase == .idle && updates.line?.hasPrefix("Last checked") == true,
+              "A beta that Beta found is taken back once Stable is chosen again, so that Settings offers Check Now and Install installs no beta")
+        updates.channel = .beta
+        answer.set(.found(release("1.0.5")))
+        await updates.check(manual: true)
+        updates.channel = .stable
+        check(updates.release?.version == "1.0.5", "A final version found on Beta stays offered on Stable")
 
         // The switch in Settings, through the window's state.
         let picker = PickerState(store: Store(root.appendingPathComponent("switch")), handoff: { _ in }, chats: { _ in [] },
@@ -1155,6 +1165,8 @@ extension Tests {
               && items[1].action == #selector(AppDelegate.checkForUpdates(_:)) && items[1].target == nil && items[1].keyEquivalent.isEmpty
               && items[2].isSeparatorItem && delegate.validateMenuItem(items[1]),
               "The app menu has Check for Updates… after About Shellstar, for the app delegate")
+        check(items[0].action == #selector(AppDelegate.showAbout(_:)) && items[0].target == nil && delegate.validateMenuItem(items[0]),
+              "About Shellstar is the app delegate's, so that its panel says the version in words")
 
         // Asked for in the menu: the window comes at once and says what GitHub answered.
         delegate.checkForUpdates(nil)

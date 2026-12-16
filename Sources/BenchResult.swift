@@ -614,11 +614,13 @@ enum BenchExport {
         var title: String { self == .csv ? "CSV" : self == .json ? "JSON" : "Markdown" }
     }
 
-    static func text(_ result: BenchResult, as kind: Kind) -> String {
+    /// `installed` as the window has it, so that a result that did not record whether its suite was a preview is
+    /// marked as the window marks it.
+    static func text(_ result: BenchResult, as kind: Kind, installed: [String: String] = [:]) -> String {
         switch kind {
         case .csv: csv(result)
         case .json: String(decoding: (try? BenchArchive.encoder.encode(result)) ?? Data(), as: UTF8.self)
-        case .markdown: markdown(result)
+        case .markdown: markdown(result, installed: installed)
         }
     }
 
@@ -680,7 +682,7 @@ enum BenchExport {
 
     /// The summary table, and the Mac, the models and the versions: ready for an issue or a post. A result of several
     /// models has the matrix first, then a table for each model.
-    static func markdown(_ result: BenchResult) -> String {
+    static func markdown(_ result: BenchResult, installed: [String: String] = [:]) -> String {
         let models = result.models
         var text = "# Harness Benchmark: \(BenchAdvisor.list(models))\n\n"
         text += "- Mac: \(result.mac.chip), \(result.mac.memoryGB) GB, macOS \(result.mac.macOS)"
@@ -694,7 +696,7 @@ enum BenchExport {
                 + ", model \(result.setup.model)" + (result.setup.window.map { ", \(Catalog.size($0)) context" } ?? "") + "\n"
         }
         text += "- Suite: \(result.suite.title) v\(result.suite.version)" + (result.suite.tier.map { ", \($0.title) tier" } ?? "")
-            + (result.suite.isPreview() ? " (Preview)" : "") + ", \(result.suite.tasks.count) tasks, "
+            + (result.suite.isPreview(installed: installed) ? " (Preview)" : "") + ", \(result.suite.tasks.count) tasks, "
             + "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats"), patience \(String(format: "%g", result.settings.patience))×\n"
         if let close = result.settings.closeCalls, !close.isEmpty {
             text += "- Close calls, run \(result.settings.repeats + BenchPlan.closeCallRepeats) times: " + close.joined(separator: ", ") + "\n"
@@ -722,7 +724,8 @@ enum BenchExport {
             text += "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
             for row in BenchSummary.make(result, model: model) {
                 let interval = row.interval.map { String(format: "%.0f–%.0f%%", $0.low * 100, $0.high * 100) } ?? "–"
-                let cold = row.coldStart.flatMap(\.seconds).map { BenchFormat.duration($0) + (row.coldStart?.promptTokens.map { ", \(BenchFormat.tokens($0)) tokens" } ?? "") } ?? "–"
+                let cold = row.coldStart?.ok == false ? "failed"
+                    : row.coldStart.flatMap(\.seconds).map { BenchFormat.duration($0) + (row.coldStart?.promptTokens.map { ", \(BenchFormat.tokens($0)) tokens" } ?? "") } ?? "–"
                 text += "| \(row.name) | \(row.passed)/\(row.total) | \(interval) | \(BenchFormat.duration(row.medianPassed)) | "
                     + "\(BenchFormat.duration(row.perSolved)) | \(BenchFormat.tokens(row.tokensPerSolved)) | \(BenchFormat.broke(row)) | \(BenchFormat.tested(row)) | "
                     + "\(row.invalid.map { String(format: "%.1f", $0) } ?? "–") | \(row.editFailed.map { String(format: "%.1f", $0) } ?? "–") | "
@@ -870,7 +873,9 @@ enum BenchAdvisor {
             text += " " + list(behind.map { "\($0.name) solved \($0.passed)" }) + "."
         }
         // The counts are in the grid and the table: the line says who, how quickly, and who is too close to call.
-        let every = first.passed == tasks
+        // Every task of each one named: a row level with the first on tasks solved may have more runs that count, one
+        // whose setup problem ran again, or a result that stopped before its runs were done.
+        let every = ([first] + level).allSatisfy { $0.passed == $0.total }
         var line: String
         if level.isEmpty {
             line = "\(first.name) solved \(every ? "every task" : "most")" + (median.isEmpty ? "" : "," + median)

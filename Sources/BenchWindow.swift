@@ -96,6 +96,8 @@ final class BenchWindowModel {
     /// Measures the run folders, and asks the account's shell once which programs the tasks can use.
     func look() async {
         state?.measureBenchmark(root: coordinator.runner.root)
+        // A custom endpoint not yet asked which ways it answers refuses every harness: look at it now, as a chat does.
+        state?.examineEndpointIfNeeded()
         guard toolchains == nil else { return }
         toolchains = await coordinator.toolchains()
     }
@@ -409,7 +411,7 @@ final class BenchWindowModel {
         case .json: .json
         case .markdown: UTType(filenameExtension: "md") ?? .plainText
         }
-        exporter(BenchExport.text(result, as: kind), "Harness Benchmark \(result.setup.model) \(result.id.prefix(10)).\(kind.fileExtension)", type)
+        exporter(BenchExport.text(result, as: kind, installed: installed), "Harness Benchmark \(result.setup.model) \(result.id.prefix(10)).\(kind.fileExtension)", type)
     }
     static func savePanel(_ text: String, _ name: String, _ type: UTType) {
         let panel = NSSavePanel()
@@ -1240,7 +1242,14 @@ struct BenchRow: Identifiable {
     /// The share of runs that ran the tests, less, so that more sorts first as the lowest of the others do.
     var testsKey: Double { summary.testKnown > 0 ? -Double(summary.tested * 1000 + summary.green) / Double(summary.testKnown) : .infinity }
     var toolsKey: Double { (summary.invalid ?? 0) + (summary.editFailed ?? 0) }
-    var coldKey: Double { summary.coldStart?.seconds ?? .infinity }
+    /// A warm-up that failed took no measure of a cold start: OpenCode's, ended in a second on a file it could not
+    /// write, would otherwise be the quickest.
+    var coldKey: Double { summary.coldStart.flatMap { $0.ok ? $0.seconds : nil } ?? .infinity }
+    /// The cold start in the table: "Failed" for a warm-up that failed, its time otherwise.
+    static func cold(_ summary: BenchSummary) -> String {
+        guard let cold = summary.coldStart else { return "–" }
+        return cold.ok ? BenchFormat.duration(cold.seconds) : "Failed"
+    }
     var memoryKey: Double { summary.harnessPeak.map(Double.init) ?? summary.modelPeak.map(Double.init) ?? .infinity }
 
     /// Malformed calls and edits that did not apply, over all its runs, in a few words: "None", "1 failed edit",
@@ -1352,8 +1361,9 @@ struct BenchSummaryTable: View {
             }
             .width(min: 64, ideal: 110)
             TableColumn("Cold Start", value: \.coldKey) { row in
-                cell(BenchFormat.duration(row.summary.coldStart?.seconds), "cold", row)
-                    .help(row.summary.firstPrompt.map { "The first prompt's time. The harness sent \(BenchFormat.tokens($0)) tokens before any task." }
+                cell(BenchRow.cold(row.summary), "cold", row)
+                    .help(row.summary.coldStart.flatMap { $0.ok ? nil : "The warm-up failed: " + ($0.error ?? "it ended without a result.") }
+                          ?? row.summary.firstPrompt.map { "The first prompt's time. The harness sent \(BenchFormat.tokens($0)) tokens before any task." }
                           ?? "The first prompt's time")
             }
             .width(min: 52, ideal: 62)

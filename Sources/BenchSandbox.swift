@@ -64,20 +64,26 @@ enum BenchSandbox {
     /// (`--separate-git-dir`), out of the run's reach: `work/.git` is only a file that names it.
     @concurrent static func prepare(_ cell: Cell, task: BenchTask, root: URL = BenchSandbox.root, git: String? = Git.tool()) async throws {
         guard inside(cell.folder, root: root) else { throw Fault.outside(cell.folder.path) }
-        try? fm.removeItem(at: cell.folder)
+        remove(cell.folder)
         do {
             try fm.createDirectory(at: cell.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try fm.copyItem(at: task.repository, to: cell.work)
             try fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
         } catch { throw Fault.copy(error.localizedDescription) }
         guard let git else { return }
-        let environment = gitEnvironment()
-        let initial = [git] + gitSettings + ["init", "-q", "--template=", "-b", "main", "--separate-git-dir=" + cell.repository.path, cell.work.path]
-        for command in [initial, self.git(git, cell, ["add", "-A"]),
+        try await repository(cell, git: git)
+        for command in [self.git(git, cell, ["add", "-A"]),
                         self.git(git, cell, ["commit", "-q", "--no-verify", "--no-gpg-sign", "-m", "The task as given"])] {
-            guard let result = await BenchProcess.run(command, environment: environment, directory: cell.folder.path),
-                  result.ending.status == 0 else { throw Fault.copy("git \(command.first { ["init", "add", "commit"].contains($0) } ?? "") failed.") }
+            guard let result = await BenchProcess.run(command, environment: gitEnvironment(), directory: cell.folder.path),
+                  result.ending.status == 0 else { throw Fault.copy("git \(command.first { ["add", "commit"].contains($0) } ?? "") failed.") }
         }
+    }
+    /// Makes a cell's copy a repository, kept beside it in the cell's own folder, with nothing committed yet. A
+    /// harness that looks up from its folder for settings stops at the copy's top, not at the person's home.
+    static func repository(_ cell: Cell, git: String) async throws {
+        let command = [git] + gitSettings + ["init", "-q", "--template=", "-b", "main", "--separate-git-dir=" + cell.repository.path, cell.work.path]
+        guard let result = await BenchProcess.run(command, environment: gitEnvironment(), directory: cell.folder.path),
+              result.ending.status == 0 else { throw Fault.copy("git init failed.") }
     }
 
     /// Lays a folder's files over a copy, each at its own path, as the suite's self-check lays a solution over the
@@ -183,6 +189,9 @@ enum BenchSandbox {
                 "XDG_DATA_HOME": home + "/data", "XDG_STATE_HOME": home + "/state", "XDG_CACHE_HOME": home + "/cache",
                 // Oh My Pi reads Pi's variable too. Goose keeps its files by the XDG variables.
                 "PI_CODING_AGENT_DIR": home + "/pi", "QWEN_HOME": home + "/qwen", "VIBE_HOME": home + "/vibe",
+                // OpenCode looks for `~/.opencode` under this home, and writes a .gitignore and installs its plugin
+                // package in it: OpenCode's own installer makes that folder, where a run may not write.
+                "OPENCODE_TEST_HOME": home,
                 "TMPDIR": temporary + "/", "CLAUDE_CODE_TMPDIR": temporary, "TMPPREFIX": temporary + "/zsh"]
             .merging(toolchains(home: cell.home)) { $1 }
     }
@@ -385,7 +394,23 @@ enum BenchSandbox {
             try? fm.removeItem(at: cell.verify)
             return
         }
-        for folder in [cell.work, cell.repository, cell.verify, cell.temporary] { try? fm.removeItem(at: folder) }
+        for folder in [cell.work, cell.repository, cell.verify, cell.temporary] { remove(folder) }
+    }
+    /// Removes a folder, also one with folders a harness or a toolchain made read-only, as Go's module cache and
+    /// Mistral Vibe's plugin packages are: those are made writable again first. Links are not followed.
+    static func remove(_ url: URL) {
+        if (try? fm.removeItem(at: url)) != nil || !fm.fileExists(atPath: url.path) { return }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        if let items = fm.enumerator(at: url, includingPropertiesForKeys: keys) {
+            for case let item as URL in items {
+                let values = try? item.resourceValues(forKeys: Set(keys))
+                if values?.isDirectory == true && values?.isSymbolicLink != true {
+                    try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: item.path)
+                }
+            }
+        }
+        try? fm.removeItem(at: url)
     }
     /// Removes runs older than seven days, and every run's folder at all when `everything`.
     @concurrent static func prune(olderThan age: TimeInterval = 7 * 86400, everything: Bool = false, root: URL = BenchSandbox.root,
@@ -394,7 +419,7 @@ enum BenchSandbox {
         for name in names where !keep.contains(name) {
             let url = root.appendingPathComponent(name)
             let modified = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? now
-            if everything || now.timeIntervalSince(modified) > age { try? fm.removeItem(at: url) }
+            if everything || now.timeIntervalSince(modified) > age { remove(url) }
         }
     }
     /// The space the run folders take, in bytes.

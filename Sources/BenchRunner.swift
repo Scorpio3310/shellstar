@@ -777,10 +777,14 @@ struct BenchRunner: Sendable {
         var cold = BenchColdStart(harness: harness.id)
         do {
             guard BenchSandbox.inside(folders.folder, root: root) else { throw BenchSandbox.Fault.outside(folders.folder.path) }
-            try? fm.removeItem(at: folders.folder)
+            BenchSandbox.remove(folders.folder)
             for folder in [folders.work, folders.temporary] {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             }
+            // A repository, as a task's copy is: OpenCode looks for `.opencode` folders from where it starts up to the
+            // repository's top, and outside a repository up to `/`. In a bare folder it finds the person's
+            // `~/.opencode`, which its installer makes, and stops on the .gitignore it may not write there.
+            if let git { try await BenchSandbox.repository(folders, git: git) }
             let execution = try await execute(harness: harness, model: model, window: window, folders: folders,
                                               prompt: BenchColdStart.prompt, turns: 3,
                                               limit: .seconds(BenchColdStart.timeout * max(patience, 0.001)), stop: stop, live: { _ in })
@@ -802,6 +806,7 @@ struct BenchRunner: Sendable {
             cold.setup = true
         }
         try? fm.removeItem(at: folders.work)
+        try? fm.removeItem(at: folders.repository)
         return cold
     }
 
@@ -907,7 +912,7 @@ enum BenchVerifier {
         // The toolchains' caches start empty, where the profile lets the tests write: nothing a run left in its
         // own is what the tests build or run.
         let home = BenchSandbox.verifierHome(cell)
-        try? fm.removeItem(at: home)
+        BenchSandbox.remove(home)
         try? fm.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         values.merge(BenchSandbox.toolchains(home: home)) { $1 }
         guard let result = await BenchProcess.run([shell.path] + shell.arguments(command), environment: values,

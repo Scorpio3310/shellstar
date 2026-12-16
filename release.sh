@@ -82,10 +82,10 @@ SHELLSTAR_SIGN_IDENTITY="$identity" SHELLSTAR_SIGN_TIMESTAMP=1 ./build-app.sh > 
 built="build/Shellstar-$version.app"
 
 # What notarization asks of a signature, checked here so that a refusal is not the first to say it.
-# Apple asks the same of the helper inside the app as of the app.
+# Apple asks the same of each helper inside the app as of the app: shellstar-browser and shellstar-hook.
 codesign --verify --deep --strict "$built" || die "the app's signature is not valid"
-for code in "$built" "$built/Contents/Helpers/shellstar-browser"; do
-    if [[ "$code" == "$built" ]]; then what="the app"; else what="the helper shellstar-browser"; fi
+for code in "$built" "$built/Contents/Helpers/shellstar-browser" "$built/Contents/Helpers/shellstar-hook"; do
+    if [[ "$code" == "$built" ]]; then what="the app"; else what="the helper ${code##*/}"; fi
     [[ -e "$code" ]] || die "$what is not in the build"
     signature=$(codesign -dvv "$code" 2>&1)
     grep -q '^Authority=Developer ID Application: ' <<<"$signature" || die "$what is not signed with a Developer ID"
@@ -151,6 +151,8 @@ fi
 section=$version
 if (( prerelease )) && ! grep -qxF "## $version" CHANGELOG.md; then section=${version%%-*}; fi
 awk -v heading="## $section" '$0 == heading { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > build/release/notes.md
+# A release page without notes says nothing of what changed, and the update window shows what is on it.
+grep -q '[^[:space:]]' build/release/notes.md || die "CHANGELOG.md has no section \"## $section\" with notes for the release page"
 
 echo
 echo "Disk image: $dmg ($(du -h "$dmg" | cut -f1 | tr -d ' '))"

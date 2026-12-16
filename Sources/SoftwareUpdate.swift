@@ -73,6 +73,8 @@ struct AppVersion: Comparable, Hashable, Sendable, CustomStringConvertible {
     /// A version as the window, Settings and a notification say it: "1.0.0 beta 1" for 1.0.0-beta.1. A final version,
     /// and anything that is no version, as it is written.
     static func words(_ text: String) -> String { AppVersion(text)?.words ?? text }
+    /// What About Shellstar shows as the version: the words, beside the build number that AppKit adds itself.
+    static func aboutPanel(_ text: String) -> [NSApplication.AboutPanelOptionKey: Any] { [.applicationVersion: words(text)] }
 }
 
 /// What `app-update.json` keeps. See `Store.appUpdate`.
@@ -374,8 +376,11 @@ final class SoftwareUpdate {
     var place = UpdatePlace.unknown
     /// Whether GitHub is asked once a day. `PickerState` saves it.
     var automatic = true
-    /// Which releases are offered, as chosen in Settings. `PickerState` saves it. A change counts from the next check.
-    var channel = UpdateChannel.stable
+    /// Which releases are offered, as chosen in Settings. `PickerState` saves it. A change counts from the next check,
+    /// but a release found before it that the new channel would not offer is taken back at once.
+    var channel = UpdateChannel.stable {
+        didSet { if channel != oldValue { withdrawOffer() } }
+    }
     /// On a first start, until the first project is opened: the daily look waits, so that the welcome screen, which
     /// shows the choice, comes before any question to GitHub. `PickerState` sets it.
     var held = false {
@@ -579,6 +584,15 @@ final class SoftwareUpdate {
         }
     }
 
+    /// A beta that Beta found, once Stable is chosen again on a final copy: Settings would still say it is available,
+    /// with Show Update… in place of Check Now, and Install would install it. One that is being downloaded or is
+    /// ready to install stays, as the person asked for it.
+    private func withdrawOffer() {
+        guard let release, progress == .none, let found = AppVersion(release.version),
+              !channel.effective(running: running).takes(found, flagged: release.prerelease) else { return }
+        phase = .idle
+        dismiss()
+    }
     /// Download: the release's page, for a copy that cannot replace itself.
     func download() {
         guard let release else { return }

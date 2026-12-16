@@ -1359,6 +1359,13 @@ final class PickerState {
         again.wires = []
         examine(again)
     }
+    /// The endpoint in use, looked at now if it has not been: its address alone, typed into its file by hand or saved
+    /// while the server did not answer. Until it is, the harnesses it would start are all refused, in the benchmark
+    /// window too, which starts no chat to look at it. A server that still does not answer is left as it is.
+    func examineEndpointIfNeeded() {
+        guard let current = engine as? EndpointEngine, current.settings.wires.isEmpty, current.settings.allowed, !examining else { return }
+        examine(current.settings)
+    }
     /// The endpoint's key, into the Keychain under the endpoint's address. Empty removes it.
     func setEndpointKey(_ key: String) {
         guard let endpoint else { return }

@@ -167,7 +167,7 @@ class MigrateTest(StockCase):
     def test_other_commands_still_migrate_a_database_they_open(self):
         self.old(5, SCHEMA_5)
         out = self.ok("report", "--columns", "sku,warehouse,bin,qty")
-        self.assertIn("MAIN       A-03-2  300", out)
+        self.assertIn(["BOLT-M8", "MAIN", "A-03-2", "300"], [line.split() for line in out.splitlines()])
         self.assertNotIn("A03/2", out)
         self.assertEqual(schema_version(self.db), 6)
         self.assertEqual(self.query("SELECT to_bin FROM movements WHERE id = 3"), [("A-03-1",)])

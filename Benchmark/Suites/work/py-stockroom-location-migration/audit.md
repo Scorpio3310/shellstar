@@ -1,6 +1,6 @@
 # Audit: py-stockroom-location-migration
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-16. Checked each test against the ticket and every expected code and order by hand, and ran the tests with the clock in 2027: the two transfer tests named `TR-2026-0001`, which the real clock makes `TR-2027-0001` from 1 January, so they now take the number `transfer new` prints; I also made the report check independent of column padding and added to the ticket that the existing commands' output is otherwise unchanged, which the keep tests' whole tables need.
 
 The repo is the stockroom base unchanged, at schema 5. A bin code is any 1 to 16 upper-cased letters, digits,
 `-` and `_`; `bins` has `warehouse`, `code` and `note`. Opening a database applies the steps it lacks, each in its
@@ -48,7 +48,7 @@ Instruction sentences quoted below:
 - M8: "Every other command, `stock init` included, still migrates the database it opens, as now, and in the same single transaction."
 - M9: "When the migration is refused, the command does nothing else: it exits with status 2 and prints one line on standard error, after `stock: `, that says the database cannot be migrated and to run `stock db migrate --dry-run` to see why. The database is left exactly as it was."
 - D1: "Describe the bin code rules, the walking order, `--aisle` and `stock db migrate` with `--dry-run` in the commands reference"
-- K: "Locations are printed as before, `WAREHOUSE/CODE`, with the code in standard form." and the rest of stockroom, which the ticket does not change.
+- K: "Locations are printed as before, `WAREHOUSE/CODE`, with the code in standard form. Apart from that and the walking order below, what the existing commands print stays as it is." and the rest of stockroom, which the ticket does not change.
 
 | Hidden test | Group | Requirement |
 | --- | --- | --- |

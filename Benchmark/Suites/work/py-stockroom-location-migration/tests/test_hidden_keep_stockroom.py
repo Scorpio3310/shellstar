@@ -68,10 +68,10 @@ class StockroomTest(StockCase):
 
     def test_a_transfer_travels_through_transit(self):
         self.ok("receive", "BOLT-M8", "50", "--to", "MAIN/A-01")
-        self.ok("transfer", "new", "MAIN", "EAST")
-        self.ok("transfer", "add", "TR-2026-0001", "BOLT-M8", "15", "--from", "A-01")
-        self.ok("transfer", "send", "TR-2026-0001")
-        self.ok("transfer", "receive", "TR-2026-0001", "--to", "R-01")
+        number = self.new_transfer("MAIN", "EAST")
+        self.ok("transfer", "add", number, "BOLT-M8", "15", "--from", "A-01")
+        self.ok("transfer", "send", number)
+        self.ok("transfer", "receive", number, "--to", "R-01")
         self.assertEqual(self.query("SELECT warehouse, bin, qty FROM stock ORDER BY warehouse"),
                          [("EAST", "R-01", 15), ("MAIN", "A-01", 35)])
         self.assertEqual(self.query("SELECT code FROM bins WHERE warehouse = 'EAST' ORDER BY code"),

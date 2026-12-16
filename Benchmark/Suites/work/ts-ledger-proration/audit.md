@@ -1,6 +1,6 @@
 # Audit: ts-ledger-proration
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-16. Recomputed every expected amount with exact fractions, checked each assertion against the ticket, and ran a variant of my own (the period start kept when a schedule runs, an extra schedule field, float rounding, `last_invoice` moved to the proration invoice), which scores 26/26; a period stepped back from `next_run_on` without the anchor day also passed everything, so the own-period test now covers a schedule on the 31st after its January run (31 January to 27 February).
 
 The repo is the ledger base unchanged. Recurring schedules keep their lines, an interval, an anchor day and
 `next_run_on`; nothing changes a schedule's lines today. The work is spread over the recurring service, the
@@ -17,7 +17,8 @@ a visible test.
 The traps: rounding each prorated line on its own instead of rounding the plan once and splitting it (the
 lines then miss the total by a cent or more); counting the days of the calendar month the change falls in,
 or 30-day months, instead of the schedule's own period (anchors on the 15th and the 31st, quarters, years);
-leaving the change day out of the days left; amounts with two decimals in yen and dinars; a downgrade that
+stepping back from `next_run_on` without the anchor day (31 January comes out as 28 January); leaving the
+change day out of the days left; amounts with two decimals in yen and dinars; a downgrade that
 makes a negative invoice, or that saves the new lines before the credit note is refused.
 
 Instruction sentences quoted below:
@@ -45,7 +46,7 @@ Instruction sentences quoted below:
 | Hidden test | Group | Requirement |
 | --- | --- | --- |
 | an upgrade in the middle of a month credits the old plan and charges the new one for the days left | target | P2, P3, P4, P7, P9, P11, P15 (31 days, 15 left: -145.16 and 241.94, total 96.78; exact descriptions, quantity `1`, unit price = amount; a draft; the invoice equals `GET /v1/invoices/:id`; the schedule equals `GET /v1/recurring/:id` with the new lines) |
-| the days are those of the schedule's own period, not of the calendar month | target | P3, P4, P7 (anchor 15: 15 Jan to 14 Feb, 31 days, 14 left; anchor 31 after two runs: 28 Feb to 30 Mar, 31 days, 16 left) |
+| the days are those of the schedule's own period, not of the calendar month | target | P3, P4, P7 (anchor 15: 15 Jan to 14 Feb, 31 days, 14 left; anchor 31 after one run: 31 Jan to 27 Feb, 28 days, 18 left; anchor 31 after two runs: 28 Feb to 30 Mar, 31 days, 16 left) |
 | February, a leap year's February, a quarter and a leap year each have their own number of days | target | P3, P4, P7 (28, 29, 90 and 366 days) |
 | the credit is rounded once and split over the plan's lines by largest remainder | target | P7, P8, P9 (200.00 × 19/28 = 135.71 split 67.86, 30.87, 36.98; line by line would give 30.88) |
 | the charge is split the same way, the earlier line first among equal remainders | target | P7, P8 (145.16 over three equal lines: 48.39, 48.39, 48.38; a zero line gets 0.00) |

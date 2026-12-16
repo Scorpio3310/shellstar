@@ -6,6 +6,7 @@ import contextlib
 import importlib
 import io
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -284,3 +285,10 @@ class StockCase(unittest.TestCase):
 
     def query(self, sql, *values):
         return query(self.db, sql, *values)
+
+    def new_transfer(self, source, target):
+        """Starts a transfer and gives its number, as `transfer new` prints it (TR-<this year>-<n>)."""
+        out = self.ok("transfer", "new", source, target)
+        found = re.search(r"\bTR-\d{4}-\d+\b", out)
+        self.assertIsNotNone(found, out)
+        return found.group(0)

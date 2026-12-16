@@ -42,7 +42,8 @@ Adding a bin that is already there under another spelling is refused as any exis
 a bin code is refused the way other bad values are: status 2, a message after `stock: ` on standard error, and
 nothing written. The `TRANSIT` bins that transfers make are bins with no place.
 
-Locations are printed as before, `WAREHOUSE/CODE`, with the code in standard form.
+Locations are printed as before, `WAREHOUSE/CODE`, with the code in standard form. Apart from that and the
+walking order below, what the existing commands print stays as it is.
 
 ### Walking order
 

@@ -27,5 +27,5 @@
     "test/api/recurring-plan-change.test.ts"
   ],
   "canary": "c5475da9-e404-483c-9199-94e270b00371",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

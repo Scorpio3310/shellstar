@@ -20,5 +20,5 @@
     "src/webhooks/retry.ts"
   ],
   "canary": "c7c6453f-1878-46e3-aff6-cd65b42ac35b",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

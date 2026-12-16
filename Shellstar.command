@@ -677,6 +677,18 @@ browser_opener() {
   unset SHELLSTAR_BROWSER_OPENER
 }
 
+# The folder with Hermes Agent's shellstar-browser command, in front of PATH. The person's shell files ran after the
+# app set PATH, and may have set one of their own. Hermes hands this PATH to the commands it runs for the chat.
+browser_path() {
+  if ((EMBEDDED)) && [[ ${SHELLSTAR_BROWSER_PATH:-} == /* && $SHELLSTAR_BROWSER_PATH != *[:[:cntrl:]]* ]]; then
+    case ":$PATH:" in
+      ":$SHELLSTAR_BROWSER_PATH:"*) ;;
+      *) export PATH="$SHELLSTAR_BROWSER_PATH${PATH:+:$PATH}" ;;
+    esac
+  fi
+  unset SHELLSTAR_BROWSER_PATH
+}
+
 # What the launcher knows of a harness: its name, what follows "--" when oMLX starts it to go on with
 # the newest conversation (TI_CONT) and to show its own list of earlier ones (TI_RES), and how it is
 # installed. Empty means it has none. One the launcher has not heard of can only begin a new chat.
@@ -1879,6 +1891,7 @@ main() {
   browser_words
   hook_words
   browser_opener
+  browser_path
   if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
 
   # From here on every way out, signals included, puts the terminal back as it was.

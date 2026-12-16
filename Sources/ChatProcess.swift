@@ -60,7 +60,8 @@ enum ChatEnvironment {
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED",
         // A chat gets the browser's values from this app's own browser, or none while it is off.
-        "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS",
+        "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
+        "SHELLSTAR_BROWSER_PATH",
         // And the hooks' from this app's own hook socket, or none.
         "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS",
     ]
@@ -133,7 +134,7 @@ struct ChatLaunch: Equatable, Sendable {
         let command = [script, "--native", mode.rawValue, path, model, tool] + (session.map { [$0] } ?? [])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         if let browser = setup.browser() {
-            values.merge(BrowserWiring.environment(tool: tool, setup: browser, base: values)) { $1 }
+            values.merge(BrowserWiring.environment(tool: tool, setup: browser, base: values, project: path)) { $1 }
         }
         // After the browser's: OpenCode's inline configuration then has both.
         if let hooks = setup.hooks() {

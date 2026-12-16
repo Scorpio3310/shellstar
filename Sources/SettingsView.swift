@@ -413,6 +413,17 @@ struct SettingsRow: View {
         case "browser-ask-take-over":
             toggle(Binding(get: { state.browsers.policy.askBeforeTakeOver },
                            set: { value in BrowserSettings.change(state) { $0.askBeforeTakeOver = value } }), enabled: on)
+        case "browser-hermes":
+            // The skill is in Hermes's folder, not in the app's settings: the switch shows what is there. It is added
+            // while the browser is on and Hermes is installed, and can be removed at any time. One of the person's own
+            // by the same name is left alone.
+            let theirs = state.browsers.hermesSkill == .theirs, ours = state.browsers.hermesSkill == .ours
+            SettingLine(text: text, enabled: !theirs && (ours || on && state.harness(HermesBrowser.tool).installed),
+                        detail: theirs ? Text(BrowserSettings.hermesTheirs) : nil) {
+                Toggle(text.title, isOn: Binding(get: { ours }, set: state.browsers.setHermesSkill))
+                    .labelsHidden()
+            }
+            .onAppear { state.browsers.readHermesSkill() }
         case "website-data":
             SettingLine(text: text, explainsControl: false) { WebsiteDataControl(state: state) }
         default:

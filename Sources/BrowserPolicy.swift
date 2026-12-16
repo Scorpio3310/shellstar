@@ -747,6 +747,14 @@ enum BrowserSettings {
 
     static let forgetHelp = "Agents ask again before they open a site you chose Always Allow for"
 
+    static let hermesTitle = "Browser Skill for Hermes Agent"
+    // Hermes takes no MCP server or skill for one chat, and runs its commands outside the chat. See HermesBrowser.
+    static let hermesHelp = "Hermes Agent learns of the browser only from a skill in its own folder. On, \(appName) puts its "
+        + "shellstar-browser skill in ~/.hermes/skills (or the active profile's), and Hermes chats started here use the browser "
+        + "with it. Off removes the skill again. Nothing else of Hermes Agent's changes, and Reset to Defaults leaves the skill as it is."
+    static let hermesDetail = "Adds a skill to Hermes Agent's folder, so its chats use the browser."
+    static let hermesTheirs = "Hermes Agent already has a skill of its own named shellstar-browser."
+
     /// "A, B and C", as the other help texts write a list.
     static func listed(_ names: [String]) -> String {
         guard let last = names.last else { return "" }

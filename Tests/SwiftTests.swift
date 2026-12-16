@@ -260,6 +260,9 @@ struct Tests {
         setenv("SHELLSTAR_UPDATE_FEED", "http://127.0.0.1:1/releases", 1)
         // The benchmark's run folders: a benchmark window of the checks measures and deletes its own, never this Mac's.
         setenv("SHELLSTAR_BENCH_DIR", temp.appendingPathComponent("bench-runs").path, 1)
+        // Hermes Agent's home, where Settings puts the browser's skill: a check that falls through to the real one finds
+        // an empty folder of its own, never this Mac's, which holds the person's skills and keys.
+        setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1)
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))

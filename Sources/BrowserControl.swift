@@ -27,23 +27,40 @@ import Foundation
         let id: UUID
         let pid: pid_t
         let started: Int64?
+        /// The pass its commands carry when they run outside its shell: a Hermes Agent chat's. Nil for every other.
+        var pass: String? = nil
+    }
+    /// Which chat a request is for.
+    enum Route: Equatable, Sendable {
+        case chat(UUID)
+        /// The pass names more than one chat, and none of them is taken.
+        case shared
+        case none
     }
 
     init(socket: URL, chats: @escaping @MainActor () -> [OpenChat],
          perform: @escaping @MainActor (BrowserRequest, OpenChat) async -> BrowserReply) {
         self.socket = socket
-        leaders = { chats().compactMap { chat in chat.process.map { Shell(id: chat.id, pid: $0.pid, started: $0.started) } } }
+        leaders = {
+            chats().compactMap { chat in
+                chat.process.map { Shell(id: chat.id, pid: $0.pid, started: $0.started, pass: HermesBrowser.pass(for: chat)) }
+            }
+        }
         serve = { request, id in
             guard let chat = chats().first(where: { $0.id == id }) else { return nil }
             return await perform(request, chat)
         }
     }
     /// Chats as their ids and their shells' numbers, and the hub as a function of the id. For the checks,
-    /// which have processes to stand for chats but no terminals.
+    /// which have processes to stand for chats but no terminals. `passes` gives a chat its pass, by its id.
     init(socket: URL, leaders: @escaping @MainActor () -> [(id: UUID, leader: pid_t)],
+         passes: @escaping @MainActor () -> [UUID: String] = { [:] },
          perform: @escaping @MainActor (BrowserRequest, UUID) async -> BrowserReply) {
         self.socket = socket
-        self.leaders = { leaders().map { Shell(id: $0.id, pid: $0.leader, started: nil) } }
+        self.leaders = {
+            let given = passes()
+            return leaders().map { Shell(id: $0.id, pid: $0.leader, started: nil, pass: given[$0.id]) }
+        }
         serve = { request, id in await perform(request, id) }
     }
     isolated deinit { stop() }
@@ -156,9 +173,24 @@ import Foundation
 
     /// The shells that still run as the table has them. One whose number now belongs to a later process is left out.
     nonisolated static func living(_ shells: [Shell], in table: [ProcessEntry]) -> [(id: UUID, leader: pid_t)] {
+        alive(shells, in: table).map { ($0.id, $0.pid) }
+    }
+    nonisolated static func alive(_ shells: [Shell], in table: [ProcessEntry]) -> [Shell] {
         shells.filter { shell in
             table.contains { $0.pid == shell.pid && !$0.zombie && (shell.started == nil || $0.started == shell.started) }
-        }.map { ($0.id, $0.pid) }
+        }
+    }
+    /// The chat a request is for. The process that sent it decides first: a process below a chat's shell is that chat's,
+    /// whatever pass it carries. Only a process outside every chat is taken at its pass, and then only when one living
+    /// chat was given that pass. Hermes Agent's commands run in its gateway, which launchd started, so they are outside
+    /// every chat; two Hermes chats in one project have the same pass, and the app cannot tell which one is asking.
+    nonisolated static func route(_ pid: pid_t?, pass: String?, shells: [Shell], table: [ProcessEntry]) -> Route {
+        let living = alive(shells, in: table)
+        if let pid, let id = chat(owning: pid, leaders: living.map { ($0.id, $0.pid) }, table: table) { return .chat(id) }
+        guard let pass, !pass.isEmpty else { return .none }
+        let given = Set(living.filter { $0.pid > 1 && $0.pass == pass }.map(\.id))
+        guard let id = given.first else { return .none }
+        return given.count == 1 ? .chat(id) : .shared
     }
     /// Whether the process with this number started before the connection came in. If it did and still runs,
     /// it is the one that connected, and not a later process that got the number of one that has gone.
@@ -197,7 +229,7 @@ import Foundation
             return reject(id, .badRequest, "There is no command \"\(shown(name))\". The commands: \(commands).")
         }
         return .success(BrowserRequest(version: body.version ?? BrowserWire.version, id: body.id ?? 0, command: command,
-                                       arguments: body.arguments ?? BrowserArguments(), client: body.client))
+                                       arguments: body.arguments ?? BrowserArguments(), client: body.client, pass: body.pass))
     }
     /// A reply as one line of the wire, newline included. One too long for the wire says so instead.
     nonisolated static func encode(_ reply: BrowserReply) -> [UInt8] {
@@ -224,6 +256,7 @@ import Foundation
         var command: String?
         var arguments: BrowserArguments?
         var client: String?
+        var pass: String?
     }
     private nonisolated static func describe(_ error: Error) -> String {
         let context: DecodingError.Context?
@@ -334,10 +367,13 @@ import Foundation
     }
     private func answer(_ request: BrowserRequest, from pid: pid_t?, table: [ProcessEntry]) async -> BrowserReply {
         guard pool != nil else { return .failure(request.id, .failed, Words.stopped) }
-        guard let pid, let id = Self.chat(owning: pid, leaders: Self.living(leaders(), in: table), table: table),
-              var reply = await serve(request, id) else {
-            return .failure(request.id, .notChat, Words.notChat)
+        let id: UUID
+        switch Self.route(pid, pass: request.pass, shells: leaders(), table: table) {
+        case .chat(let chat): id = chat
+        case .shared: return .failure(request.id, .notChat, Words.shared)
+        case .none: return .failure(request.id, .notChat, Words.notChat)
         }
+        guard var reply = await serve(request, id) else { return .failure(request.id, .notChat, Words.notChat) }
         // The helper pairs replies with requests by this number.
         reply.id = request.id
         return reply
@@ -379,6 +415,8 @@ enum BrowserControlError: LocalizedError, Equatable {
 
 private enum Words {
     static let notChat = "This process is not part of a chat in \(appName)'s window. The browser works only in chats started there."
+    static let shared = "Two Hermes Agent chats are open in this project in \(appName)'s window, and Hermes runs their commands "
+        + "outside both, so \(appName) cannot tell which chat's browser this is for. Ask the person to close the other chat."
     static let stopped = "\(appName)'s browser has stopped."
 }
 

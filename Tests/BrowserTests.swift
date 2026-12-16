@@ -16,6 +16,7 @@ extension Tests {
         try await browserControl(root)
         try await browserHelper(root)
         try await browserWiring(root)
+        try await browserHermes(root)
         try await browserPane(root)
         try await browserPick(root)
         try await browserViewport(root)

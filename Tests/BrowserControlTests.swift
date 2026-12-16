@@ -55,6 +55,29 @@ extension Tests {
         check(living.map(\.id) == [a, c] && living.allSatisfy { $0.leader == 600 },
               "Only shells that still run count: not one whose number a later process has, one that exited, or one not listed")
 
+        // A Hermes chat's commands run outside its shell, and carry its project's pass instead.
+        let h1 = UUID(), h2 = UUID()
+        let passing = [BrowserControl.Shell(id: a, pid: 100, started: nil), BrowserControl.Shell(id: h1, pid: 200, started: nil, pass: "p1"),
+                       BrowserControl.Shell(id: h2, pid: 400, started: nil, pass: "p2")]
+        func route(_ pid: pid_t?, _ pass: String?, _ shells: [BrowserControl.Shell] = passing) -> BrowserControl.Route {
+            BrowserControl.route(pid, pass: pass, shells: shells, table: table)
+        }
+        check(route(301, "p1") == .chat(h1) && route(301, "p2") == .chat(h2) && route(nil, "p1") == .chat(h1),
+              "A process outside every chat that carries a pass is the chat that was given it")
+        check(route(102, "p2") == .chat(a) && route(201, "p2") == .chat(h1),
+              "A process below a chat's shell is that chat's, whatever pass it carries")
+        check(route(301, "p3") == .none && route(301, nil) == .none && route(301, "") == .none && route(nil, nil) == .none,
+              "A pass no chat was given, or none, is no chat's")
+        check(route(301, "p1", passing + [BrowserControl.Shell(id: c, pid: 300, started: nil, pass: "p1")]) == .chat(c),
+              "The process's own chat comes before the pass")
+        check(route(301, "p1", passing + [BrowserControl.Shell(id: c, pid: 100, started: nil, pass: "p1")]) == .shared
+              && route(301, "p1", passing + [BrowserControl.Shell(id: h1, pid: 100, started: nil, pass: "p1")]) == .chat(h1),
+              "A pass two chats were given, as two Hermes chats in one project are, names neither of them")
+        check(route(301, "p1", passing + [BrowserControl.Shell(id: c, pid: 999, started: nil, pass: "p1")]) == .chat(h1)
+              && route(301, "p1", [BrowserControl.Shell(id: h1, pid: 999, started: nil, pass: "p1")]) == .none
+              && route(301, "p1", [BrowserControl.Shell(id: h1, pid: 1, started: nil, pass: "p1")]) == .none,
+              "A chat whose shell has gone, or that launchd stands for, is given nothing at its pass")
+
         var pair: [Int32] = [0, 0]
         check(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 && BrowserControl.peer(of: pair[0]) == getpid(),
               "The process at the other end of a socket pair is this one")
@@ -80,6 +103,9 @@ extension Tests {
               "A request as the helper encodes it comes back the same")
         check(parsed(#"{"id":3,"command":"status"}"#) == BrowserRequest(id: 3, command: .status),
               "A request without version, arguments or client gets their defaults")
+        check(parsed(#"{"id":4,"command":"status","pass":"abc"}"#) == BrowserRequest(id: 4, command: .status, pass: "abc")
+              && !String(decoding: try! JSONEncoder().encode(BrowserRequest(id: 1, command: .status)), as: UTF8.self).contains("pass"),
+              "A request's pass is read, and a request without one says nothing of it")
         check(parsed(#"{"command":"back","later":{"a":[1]},"arguments":{"ref":"e1","new":true}}"#)
                 == BrowserRequest(id: 0, command: .back, arguments: BrowserArguments(ref: "e1")),
               "Fields this version does not know are ignored")
@@ -146,6 +172,43 @@ extension Tests {
         check(await own.ask(controlLine(8, .status))?.error == .notChat,
               "A chat that has gone gets no more answers on a connection it opened")
         own.close()
+
+        // A Hermes chat's commands run outside its shell, in a process launchd started, with their project's pass.
+        func sleeper() throws -> Process {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            process.arguments = ["60"]
+            try process.run()
+            return process
+        }
+        let shellA = try sleeper(), shellB = try sleeper()
+        let hermes = UUID(), twin = UUID()
+        fakes.leaders = [(hermes, shellA.processIdentifier)]
+        fakes.passes = [hermes: "project-pass"]
+        guard let outside = ControlStream.connect(path.path) else { return check(false, "A client connects to the control") }
+        check(await outside.ask(controlLine(9, .status, pass: "project-pass"))?.text == "status for \(hermes)",
+              "A process outside every chat that carries a living chat's pass is that chat")
+        let another = await outside.ask(controlLine(10, .status, pass: "another")), passless = await outside.ask(controlLine(11, .status))
+        check(another?.error == .notChat && passless?.error == .notChat, "With another pass or none the same process is in no chat")
+        fakes.leaders = [(hermes, shellA.processIdentifier), (twin, shellB.processIdentifier)]
+        fakes.passes = [hermes: "project-pass", twin: "project-pass"]
+        let shared = await outside.ask(controlLine(12, .status, pass: "project-pass"))
+        check(shared?.error == .notChat && shared?.text.contains("Two Hermes Agent chats are open in this project") == true
+              && shared?.text.contains("close the other chat") == true,
+              "Two Hermes chats in one project: the command is told why neither of them is its chat")
+        fakes.leaders = [(me, getpid()), (hermes, shellA.processIdentifier)]
+        check(await outside.ask(controlLine(13, .status, pass: "project-pass"))?.text == "status for \(me)",
+              "A process in a chat is that chat's, whatever pass it carries")
+        fakes.leaders = [(hermes, shellA.processIdentifier)]
+        shellA.terminate(); shellB.terminate()
+        shellA.waitUntilExit(); shellB.waitUntilExit()
+        check(await outside.ask(controlLine(14, .status, pass: "project-pass"))?.error == .notChat,
+              "A chat whose shell has ended is given nothing at its pass")
+        check(!fakes.seen.contains { $0.id == 10 || $0.id == 11 || $0.id == 12 || $0.id == 14 },
+              "The hub hears of no request that is no chat's")
+        outside.close()
+        fakes.leaders = []
+        fakes.passes = [:]
 
         try await controlProcesses(path, fakes)
 
@@ -407,20 +470,22 @@ extension Tests {
 
 /// A request line as the helper sends it.
 private func controlLine(_ id: Int, _ command: BrowserCommand, _ arguments: BrowserArguments = BrowserArguments(),
-                         client: String? = "checks") -> String {
-    String(decoding: try! JSONEncoder().encode(BrowserRequest(id: id, command: command, arguments: arguments, client: client)), as: UTF8.self)
+                         client: String? = "checks", pass: String? = nil) -> String {
+    String(decoding: try! JSONEncoder().encode(BrowserRequest(id: id, command: command, arguments: arguments, client: client, pass: pass)),
+           as: UTF8.self)
 }
 
 /// The hub as the checks need it: it says which chat asked, waits when told to, and notes being cancelled.
 @MainActor private final class ControlFakes {
     var leaders: [(id: UUID, leader: pid_t)] = []
+    var passes: [UUID: String] = [:]
     var seen: [(id: Int, command: BrowserCommand, chat: UUID, client: String?)] = []
     var released = true
     var waiting = 0
     var cancelled = 0
 
     func control(_ socket: URL) -> BrowserControl {
-        BrowserControl(socket: socket, leaders: { [unowned self] in self.leaders }) { [unowned self] request, chat in
+        BrowserControl(socket: socket, leaders: { [unowned self] in self.leaders }, passes: { [unowned self] in self.passes }) { [unowned self] request, chat in
             self.seen.append((request.id, request.command, chat, request.client))
             switch request.command {
             case .wait:

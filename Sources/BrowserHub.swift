@@ -95,6 +95,14 @@ struct BrowserDoing: Sendable, Equatable {
     var clearQuestions: [UUID: BrowserClearQuestion] = [:]
     /// The chats whose pane opens Clear Website Data, asked for from the View menu.
     var clearAsked: Set<UUID> = []
+    /// Whether Hermes Agent has the app's browser skill in its own folder, which
+    /// Settings › Browser for Agents › Browser Skill for Hermes Agent adds and removes. Read again as the hub starts
+    /// and as that pane shows, since the person can change the folder too.
+    private(set) var hermesSkill = HermesBrowser.Skill.absent
+    /// Hermes's home. The checks hand in a folder of their own.
+    @ObservationIgnored var hermesHome: () -> String = {
+        HermesBrowser.home(environment: ProcessInfo.processInfo.environment, user: NSHomeDirectory())
+    }
     /// The port of the model server on this Mac that the harnesses talk to. Their own banners show its address
     /// (Claude Code's "API Base URL"), and it is no page to open beside the chat. Nil when it is not known.
     @ObservationIgnored var modelPort: () -> Int? = { nil }
@@ -174,6 +182,10 @@ struct BrowserDoing: Sendable, Equatable {
         self.chats = chats
         policy = BrowserPolicy.load(from: store)
         problem = nil
+        // A skill the app wrote is kept the same as the app's own, which may have changed with an update.
+        let hermes = hermesHome()
+        if let resources, HermesBrowser.state(home: hermes) == .ours { HermesBrowser.install(home: hermes, resources: resources) }
+        readHermesSkill()
         do {
             try Self.guarded(store.dir)
             try Self.guarded(Self.files(in: store))
@@ -349,6 +361,23 @@ struct BrowserDoing: Sendable, Equatable {
         record.personal += 1
         defer { record.personal = max(0, record.personal - 1) }
         try await step(record.tab)
+    }
+
+    /// Reads again whether Hermes has the app's skill.
+    func readHermesSkill() {
+        let found = HermesBrowser.state(home: hermesHome())
+        if found != hermesSkill { hermesSkill = found }
+    }
+    /// Adds the app's skill to Hermes's folder, or removes it: the person's choice in Settings. A skill of the same
+    /// name that the app did not write stays as it is.
+    func setHermesSkill(_ on: Bool) {
+        let home = hermesHome()
+        if on {
+            HermesBrowser.install(home: home, resources: resources ?? Bundle.main.resourcePath ?? "")
+        } else {
+            HermesBrowser.remove(home: home)
+        }
+        readHermesSkill()
     }
 
     /// Saves a changed policy (Settings) and tells new chats whether there is a browser.

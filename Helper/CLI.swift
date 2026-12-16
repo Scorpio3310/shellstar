@@ -187,12 +187,12 @@ enum CLI {
             standardOutput("\(HelperInfo.name) \(HelperInfo.version) (protocol \(BrowserWire.version))\n")
             return 0
         case .browser(let address, let socket):
-            let link = BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory))
+            let link = BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)
             return Opener.run(address, link: link, environment: environment)
         case .mcp(let socket):
-            MCPServer(link: BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory))).run()
+            MCPServer(link: BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)).run()
         case .request(let command, let arguments, let socket, let json):
-            let link = BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory))
+            let link = BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)
             let request = BrowserRequest(id: 1, command: command, arguments: arguments, client: HelperInfo.name)
             return finish(link.send(request), json: json)
         }

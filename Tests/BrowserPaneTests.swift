@@ -61,7 +61,8 @@ extension Tests {
 
         check(BrowserPane.emptyLine(Harness.named("codex")) == "Codex opens pages here with browser_open, or type an address above."
               && BrowserPane.emptyLine(Harness.named("pi")).contains("shellstar-browser open")
-              && BrowserPane.emptyLine(Harness.named("hermes")).hasPrefix("Hermes Agent cannot use the browser")
+              && BrowserPane.emptyLine(Harness.named("hermes"), hermesSkill: true).contains("shellstar-browser open")
+              && BrowserPane.emptyLine(Harness.named("hermes")).contains("Settings › Browser for Agents › Browser Skill for Hermes Agent")
               && BrowserPane.emptyLine(Harness.named("openclaw")).hasPrefix("OpenClaw cannot use the browser")
               && BrowserPane.emptyLine(Harness.named("qwen")).hasPrefix("Qwen Code cannot use the browser")
               && BrowserPane.emptyLine(Harness.named("omp")).hasPrefix("Oh My Pi cannot use the browser")

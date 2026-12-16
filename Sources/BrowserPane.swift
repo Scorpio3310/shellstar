@@ -263,7 +263,7 @@ struct BrowserPane: View {
                         BrowserPage(tab: tab, chat: chat, hub: hub, label: chat.harness.name, focus: pageFocus)
                     } else {
                         // A tab the person opened beside others waits for their address.
-                        BrowserEmpty(line: parts.strip ? "Type an address above." : Self.emptyLine(chat.harness))
+                        BrowserEmpty(line: parts.strip ? "Type an address above." : Self.emptyLine(chat.harness, hermesSkill: hub.hermesSkill == .ours))
                             .background(Color(nsColor: .textBackgroundColor))
                             .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
                             .overlay {
@@ -353,13 +353,16 @@ struct BrowserPane: View {
         }
     }
 
-    /// What the pane says before any page, in words for the harness at hand.
-    static func emptyLine(_ harness: Harness) -> String {
+    /// What the pane says before any page, in words for the harness at hand. `hermesSkill`: whether Hermes Agent has
+    /// the app's skill, without which it does not know of the browser.
+    static func emptyLine(_ harness: Harness, hermesSkill: Bool = false) -> String {
         switch harness.id {
         // These are not told of the browser in this version.
-        case "hermes", "openclaw", "qwen", "omp", "goose": "\(harness.name) cannot use the browser yet. You can still open pages here: type an address above."
-        // Pi has the command line, through its skill, and no MCP tools.
-        case "pi": "\(harness.name) opens pages here with shellstar-browser open, or type an address above."
+        case "openclaw", "qwen", "omp", "goose": "\(harness.name) cannot use the browser yet. You can still open pages here: type an address above."
+        case HermesBrowser.tool where !hermesSkill:
+            "\(harness.name) uses the browser once Settings › Browser for Agents › Browser Skill for Hermes Agent is on. You can still open pages here: type an address above."
+        // Pi and Hermes Agent have the command line, through their skill, and no MCP tools.
+        case "pi", HermesBrowser.tool: "\(harness.name) opens pages here with shellstar-browser open, or type an address above."
         default: "\(harness.name) opens pages here with \(BrowserCommand.open.toolName), or type an address above."
         }
     }

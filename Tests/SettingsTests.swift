@@ -117,7 +117,7 @@ extension Tests {
         defer { window.contentViewController = nil; window.close() }
         check(window.contentMinSize == LauncherLayout.settingsMinimum && window.styleMask.contains(.resizable)
               && LauncherLayout.settings.width >= 740 && LauncherLayout.settings.height <= 600,
-              "The Settings window is about 760 by 540 points, can be made larger, and no smaller than 640 by 420")
+              "The Settings window is about 760 by 580 points, can be made larger, and no smaller than 640 by 420")
         let line = NSLayoutManager().defaultLineHeight(for: NSFont.preferredFont(forTextStyle: .subheadline))
         for pane in SettingsPane.allCases {
             navigation.show(pane)

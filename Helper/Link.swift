@@ -75,13 +75,17 @@ enum LinkFailure: Error, Equatable, Sendable {
 struct BrowserLink: Sendable {
     /// The socket's absolute path.
     let socket: String
+    /// The pass every request carries, from `SHELLSTAR_BROWSER_PASS`. Hermes Agent's chats give their commands one:
+    /// those run outside the chat's shell, where the app cannot see which chat they belong to.
+    let pass: String?
     /// The longest a reply can take: an approval waits up to two minutes, and the page loads after it.
     static let patience: Double = 200
     /// The most bytes `sun_path` takes, its closing zero included.
     private static let capacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
 
-    init(socket: String) {
+    init(socket: String, environment: [String: String] = [:]) {
         self.socket = socket
+        pass = environment[BrowserWire.passVariable].flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// `--socket`, else `SHELLSTAR_BROWSER_SOCKET`, else `browser.sock` in Shellstar's settings folder.
@@ -108,6 +112,8 @@ struct BrowserLink: Sendable {
               cancelled: @Sendable () -> Bool = { false }) -> Result<BrowserReply, LinkFailure> {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
+        var request = request
+        if request.pass == nil { request.pass = pass }
         guard var line = try? encoder.encode(request) else { return .failure(.tooLong) }
         line.append(0x0A)
         guard line.count <= BrowserWire.lineLimit else { return .failure(.tooLong) }

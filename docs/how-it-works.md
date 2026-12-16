@@ -111,7 +111,9 @@ A connection may send several requests, and they are answered in order. A line l
 
 ### Which chat asks
 
-A request names no chat and carries no secret. The app asks the kernel who is at the other end of the socket: `getpeereid` for the user, which must be yours, and `LOCAL_PEERPID` for the process. From that process it walks up through the parents until it reaches the shell of a chat in the window. The harness, an MCP server the harness started and a command the harness ran are all below that shell, so all of them count as that chat. One chat therefore cannot drive another's browser. A process below no chat's shell is answered with `notChat`: a program in Terminal.app, one that launchd started, or one that left its chat and was taken over by launchd.
+A request names no chat. The app asks the kernel who is at the other end of the socket: `getpeereid` for the user, which must be yours, and `LOCAL_PEERPID` for the process. From that process it walks up through the parents until it reaches the shell of a chat in the window. The harness, an MCP server the harness started and a command the harness ran are all below that shell, so all of them count as that chat. One chat therefore cannot drive another's browser. A process below no chat's shell is answered with `notChat`: a program in Terminal.app, one that launchd started, or one that left its chat and was taken over by launchd.
+
+The one exception is Hermes Agent, whose commands run in a process that launchd started (see [Hermes Agent](#hermes-agent)). Its requests carry a `pass`, which names the project, and the app takes it only from a process below no chat's shell, and only when one living chat was given it. A process below a chat's shell is that chat's whatever pass it carries.
 
 ### What each harness is told
 
@@ -125,7 +127,8 @@ While the browser is on, a chat starts with two more variables: `SHELLSTAR_BROWS
 | Copilot CLI | `--additional-mcp-config @~/.config/shellstar/browser/copilot-mcp.json`, a file that names the server |
 | Mistral Vibe | `VIBE_MCP_SERVERS`, a list with `{"name":"shellstar_browser","transport":"stdio","command":"<helper>","args":["--mcp","--socket","<socket>"]}` added to the one the chat already had |
 | Pi | `--skill <Shellstar.app>/Contents/Resources/BrowserSkill`, a skill that teaches the `shellstar-browser` command through `$SHELLSTAR_BROWSER_HELPER`; only when the skill is in the app, since Pi does not start with a skill that is missing |
-| Hermes, OpenClaw, Qwen Code, Oh My Pi, Goose | The two variables alone (and `BROWSER`, as every chat) |
+| Hermes Agent | `PATH` with `~/.config/shellstar/browser/hermes/<project>` in front, a folder with a `shellstar-browser` script in it, and `SHELLSTAR_BROWSER_PATH` naming the folder for `Shellstar.command`. No words: the skill is in Hermes's own folder, which the person chose in Settings. See [Hermes Agent](#hermes-agent) |
+| OpenClaw, Qwen Code, Oh My Pi, Goose | The two variables alone (and `BROWSER`, as every chat) |
 
 The files are written with mode 0600, and only when what they should hold has changed. The reasons for some of the details:
 
@@ -143,6 +146,31 @@ omlx-cli launch claude --model <model> -- --resume <session> --mcp-config=~/.con
 
 A chat from the Terminal menu, or one handed to Terminal.app, gets none of this.
 
+### Hermes Agent
+
+Hermes Agent cannot be told of the browser the way the others are. Its source (1.0.4) gives three reasons:
+
+- It takes no MCP server for one run. It reads its servers from `mcp_servers` in its `config.yaml` alone (`_load_mcp_config` in `tools/mcp/transport.py`), and oMLX writes that file again each time it starts Hermes.
+- A skill it is asked to load at the start (`-s`) has to be in one of its own skills folders, and a path to one elsewhere is refused. A session whose only such skill is missing, or turned off in Hermes, is refused too (`render_launch_skills` in `gateway/session_policy.py`).
+- Its chat is a client. The agent and its tools run in a gateway of Hermes's own, one per profile, which macOS starts apart from the chat: launchd is its parent. A command Hermes runs is below no chat's shell, so the question of [which chat asks](#which-chat-asks) has no answer for it.
+
+So the person adds the skill once, and each chat gives Hermes's commands a way to the browser:
+
+- **Settings › Browser for Agents › Browser Skill for Hermes Agent** writes one skill, `skills/shellstar-browser/SKILL.md`, in Hermes's home: `HERMES_HOME`, else `~/.hermes`, or there the profile that `active_profile` names, as a plain `hermes` finds it. Turned off, it removes that file, and the folder when nothing else is in it. The skill's head says `author: Shellstar`. A skill of the same name without that line is the person's own: the switch cannot be used, and the file is never written over or removed. The skill is made from the app's own, with the command's name in place of `$SHELLSTAR_BROWSER_HELPER`, which Hermes's commands do not have, and a part on what is different in Hermes: the time to give its `terminal` tool, its own browser tools, and what to do in a chat that Shellstar did not start. As the browser starts, a skill the app wrote is made the same as the app's again. Reset to Defaults leaves it as it is.
+- Hermes lists the skill with its others and loads it when it needs a page. Its list shows 60 characters of each skill's description (`skills.index_desc_limit`), so the skill's is one sentence of that length, as Hermes's own skills' are: "Open and check web pages in the browser the person watches." A chat does not name the skill with `-s`: a skill the person turned off in Hermes would then keep the chat from starting.
+- What Hermes hands from the chat that starts a session to the session's commands is `PATH` (`agent/session_client_env.py`); the socket's variable is not among what it hands on. So a Hermes chat starts with a folder of the app's in front of `PATH`, one per project, and a script in it named `shellstar-browser`:
+
+  ```sh
+  #!/bin/sh
+  export SHELLSTAR_BROWSER_SOCKET='<socket>'
+  export SHELLSTAR_BROWSER_PASS='<pass>'
+  exec '<helper>' "$@"
+  ```
+
+  `Shellstar.command` puts the folder in front of `PATH` again after the person's shell files have run (`SHELLSTAR_BROWSER_PATH`). The folder is the project's, not the chat's, because Hermes keeps a session's `PATH` as it was when the session began: a chat that goes on with an earlier conversation still finds the script there, written again as it started.
+- The pass is an HMAC-SHA256 of the project's folder with a key the app makes each time it runs, so another program cannot know it in advance, and a script from an earlier run names no chat until a Hermes chat in its project starts again. The helper puts `SHELLSTAR_BROWSER_PASS` on every request. Two Hermes chats open in one project have the same pass, and the app cannot tell which one a command is for: it answers `notChat`, with words that say to close the other chat.
+- Hermes's own browser tools, such as `browser_exec`, still drive a browser of its own, which the person does not see. The skill tells it to use `shellstar-browser` for the pages the person should see.
+
 ### Tools without asking
 
 Claude Code in auto mode, Codex, Copilot CLI and Mistral Vibe ask the person before each call of a browser tool, so a sign-in can take a dozen approvals. With **Settings › Browser for Agents › Use Browser Tools Without Asking** on (it is off at first), a new chat also starts with the browser's tools allowed, in each harness's own words and for that launch only:
@@ -154,8 +182,8 @@ Claude Code in auto mode, Codex, Copilot CLI and Mistral Vibe ask the person bef
 | Copilot CLI | `--allow-tool=shellstar-browser`, one word: a server's name alone allows all of its tools, for that run |
 | Mistral Vibe | `VIBE_TOOLS__shellstar_browser_browser_<tool>__PERMISSION=always`, one variable for each of the browser's tools, which Vibe adds to the tool settings of its own files |
 | OpenCode | `"permission": {"shellstar-browser_browser_*": "allow"}` as the last rule of the `build`, `plan` and `general` agents in `OPENCODE_CONFIG_CONTENT`. OpenCode asks only when a `permission` setting of the person's says so, and its last matching rule wins; the person's own rules keep their order, and other agents are left as they are |
-| Pi | Nothing: Pi does not ask |
-| Hermes, OpenClaw, Qwen Code, Oh My Pi, Goose | Nothing: they have no browser tools |
+| Pi, Hermes Agent | Nothing: they use the `shellstar-browser` command, not tools |
+| OpenClaw, Qwen Code, Oh My Pi, Goose | Nothing: they have no browser tools |
 
 - Only the browser's tools are allowed. Everything else asks as the harness's own permission mode says, and the person's settings are left as they are.
 - The words go in `SHELLSTAR_BROWSER_WORDS` with the others, after the server's, and the variables are set beside the rest.
@@ -444,7 +472,7 @@ Whatever comes from the page (snapshots, found elements, text, console lines, re
 - Clear one port or one origin of a site: WebKit clears whole records, and Web Inspector is there for more.
 - Let the person and the agent work in two tabs at once: Take Over is for the whole browser.
 - Emulate a device. A page size is a viewport's width and height: no other user agent, no touch events.
-- Chats in Terminal.app and from the Terminal menu, and the harnesses Hermes, OpenClaw, Qwen Code, Oh My Pi and Goose.
+- Chats in Terminal.app and from the Terminal menu, and the harnesses OpenClaw, Qwen Code, Oh My Pi and Goose. Hermes Agent, only with its skill turned on, and not in two chats of one project at once.
 
 ### Checks and the bench
 

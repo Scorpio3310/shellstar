@@ -6,7 +6,10 @@ import Foundation
 // The helper is how a harness reaches the browser pane of the chat it runs in: as a stdio MCP server
 // (`shellstar-browser --mcp`) or as a plain command (`shellstar-browser click e3`). Either way it sends one
 // request per line of JSON over the app's Unix socket and reads one reply per line. The app works out
-// which chat is asking from the process that connected, never from what the request says.
+// which chat is asking from the process that connected, never from what the request says. The one exception is
+// a pass: Hermes Agent runs its commands in a process of its own that no chat's shell started, and its chats
+// hand those commands a pass that names the chat's project instead (see `HermesBrowser`). The app takes it only
+// from a process outside every chat, and only when one chat alone was given it.
 
 enum BrowserWire {
     /// Raised when a request or reply changes in a way an older helper or app would misread.
@@ -17,6 +20,8 @@ enum BrowserWire {
     static let helperVariable = "SHELLSTAR_BROWSER_HELPER"
     /// Words the launcher script adds after "--" for the harness, one per line.
     static let wordsVariable = "SHELLSTAR_BROWSER_WORDS"
+    /// The pass the helper puts on every request, for a chat whose commands run outside its shell.
+    static let passVariable = "SHELLSTAR_BROWSER_PASS"
     /// The socket file in the app's configuration folder.
     static let socketName = "browser.sock"
     /// No request or reply line is longer. A screenshot travels as a file path, not as bytes.
@@ -141,6 +146,8 @@ struct BrowserRequest: Codable, Sendable, Equatable {
     var arguments = BrowserArguments()
     /// Who asks, for the pane's step list and the agent's pointer: `Claude Code`, `Codex`, or `shellstar-browser`.
     var client: String?
+    /// `SHELLSTAR_BROWSER_PASS`, where the helper has one. An app that does not know the field ignores it.
+    var pass: String?
 }
 
 enum BrowserFailure: String, Codable, Sendable {

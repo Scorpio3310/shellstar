@@ -517,6 +517,8 @@ extension Tests {
         // Whatever the hub saves goes into this folder. The helper is named and never run: with one, the hub tells
         // new chats of the browser, and the checks can see what it tells them.
         let helper = "/Applications/Shellstar.app/Contents/Helpers/shellstar-browser"
+        // The Hermes switch looks in a home of these checks, which has no skill.
+        state.browsers.hermesHome = { root.appendingPathComponent("hermes-home").path }
         state.browsers.start(store: config, helper: helper, resources: "/Applications/Shellstar.app/Contents/Resources", chats: { [] })
         defer { state.browsers.stop() }
         check(BrowserWiring.active?.helper == helper && BrowserWiring.active?.unasked == false && BrowserWiring.active?.devServers == true,
@@ -560,10 +562,13 @@ extension Tests {
               && toggle("Let Agents Use a Browser")?.value == "1" && toggle("Allow Scripts in Pages")?.value == "0"
               && found.contains { $0.text == "Allowed Sites" } && found.contains { $0.text == "None" }
               && button("Forget Allowed Sites…")?.enabled == false, "Settings has a Browser for Agents pane: on, no scripts, no sites to forget")
+        let hermes = BrowserSettings.hermesTitle
         check(switches() == "0 true 1 true" && place("Let Agents Use a Browser") >= 0 && place("Let Agents Use a Browser") < place("Allow Scripts in Pages")
               && place("Allow Scripts in Pages") < place(unasked) && place(unasked) < place(devServers) && place(devServers) < place(asking)
-              && place(asking) < place("Allowed Sites") && toggle(asking)?.value == "1" && toggle(asking)?.enabled == true,
-              "Under Allow Scripts in Pages: Use Browser Tools Without Asking, off, Open Dev Servers Beside the Chat, on, and Ask Before Taking Over, on: \(switches())")
+              && place(asking) < place(hermes) && place(hermes) < place("Allowed Sites") && toggle(asking)?.value == "1" && toggle(asking)?.enabled == true
+              && toggle(hermes)?.value == "0" && toggle(hermes)?.enabled == true,
+              "Under Allow Scripts in Pages: Use Browser Tools Without Asking, off, Open Dev Servers Beside the Chat, on, Ask Before Taking Over, on, "
+              + "and Browser Skill for Hermes Agent, off: \(switches())")
         check(BrowserSettings.askBeforeTakeOverHelp.contains("click or type in a page the agent is using")
               && BrowserSettings.askBeforeTakeOverHelp.contains("Off, a click takes over at once."),
               "Ask Before Taking Over says when it asks, and what a click does without it")
@@ -610,6 +615,7 @@ extension Tests {
               "Turning the browser off goes through the hub, and scripts cannot be allowed while it is off")
         expected.enabled = false
         check(state.browsers.policy == expected && BrowserWiring.active == nil && switches() == "1 false 0 false" && toggle(asking)?.enabled == false
+              && toggle(hermes)?.enabled == false
               && toggle(unasked)?.press() == false && toggle(devServers)?.press() == false && toggle(asking)?.press() == false
               && state.browsers.policy == expected,
               "While the browser is off the switches under it show what was chosen and cannot be changed, and nothing is changed for them")

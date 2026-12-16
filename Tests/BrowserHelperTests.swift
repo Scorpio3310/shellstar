@@ -455,6 +455,23 @@ extension Tests {
         check(through.appendingPathComponent("app.sock").path.utf8.count > 104 && long.status == 0 && long.out == "did status\n",
               "A socket path longer than an address holds is still reached")
 
+        // MARK: Hermes Agent's command
+
+        let (passing, passed) = await ask(["status"], [BrowserWire.passVariable: "chat-pass"])
+        let (_, unpassed) = await ask(["status"], [BrowserWire.passVariable: ""])
+        check(passing.status == 0 && passed?.pass == "chat-pass" && unpassed != nil && unpassed?.pass == nil,
+              "The helper puts \(BrowserWire.passVariable) on its request, and no pass where it is empty")
+        // The script a Hermes chat's commands find on PATH, with what Hermes's gateway may have from elsewhere.
+        let script = short.appendingPathComponent("hermes-command")
+        try Data(HermesBrowser.script(helper: helper, socket: socket, pass: "from-script").utf8).write(to: script)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let counted = app.count
+        let scripted = await run(["click", "e3"], [BrowserWire.passVariable: "stale", BrowserWire.socketVariable: short.appendingPathComponent("none.sock").path],
+                                 program: script.path)
+        check(scripted.status == 0 && scripted.out == "did click\n" && app.count == counted + 1 && app.last?.pass == "from-script"
+              && app.last?.arguments.ref == "e3" && app.last?.client == "shellstar-browser",
+              "Hermes's command reaches the app's socket with the project's pass and its words, whatever the gateway had before")
+
         // MARK: Replies that are failures, and an app that is not there
 
         app.respond { .reply(.failure($0.id, .staleRef, "e9 is from an older page. Take a new snapshot.")) }

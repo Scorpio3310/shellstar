@@ -34,8 +34,8 @@ extension Tests {
         let deactivated = BrowserWiring.active
         BrowserWiring.activate(previous)
         check(activated == setup && deactivated == nil, "What new chats are started with is set and taken back")
-        for tool in ["hermes", "openclaw", "newcomer"] {
-            check(BrowserWiring.environment(tool: tool, setup: setup, base: [:]) == both,
+        for tool in ["openclaw", "newcomer"] {
+            check(BrowserWiring.environment(tool: tool, setup: setup, base: [:], project: odd.path) == both,
                   "\(tool) gets the socket and the helper, and nothing it would have to understand")
         }
         var broken = setup
@@ -46,7 +46,7 @@ extension Tests {
         marked.helper += "\u{7}"
         check([broken, unlined, marked].allSatisfy { bad in
                   ["claude", "codex", "copilot", "opencode", "vibe", "pi", "hermes"].allSatisfy {
-                      BrowserWiring.environment(tool: $0, setup: bad, base: [:]).isEmpty } },
+                      BrowserWiring.environment(tool: $0, setup: bad, base: [:], project: odd.path).isEmpty } },
               "A helper that is not an absolute path, or a path with a line break or control character in it, tells no harness anything")
 
         // MARK: Claude Code
@@ -315,7 +315,7 @@ extension Tests {
               && words(off("copilot")) == ["--additional-mcp-config", "@" + copilotFile],
               "Copilot CLI is allowed every tool of the browser's server, as one word after its MCP file")
         check(["pi", "hermes", "openclaw", "newcomer"].allSatisfy { on($0) == off($0) },
-              "Pi, which does not ask, and the harnesses that are not told of the browser get nothing more")
+              "Pi and Hermes Agent, which use a command rather than tools, and the harnesses that are not told of the browser get nothing more")
         var trustingUnwritable = unwritable
         trustingUnwritable.unasked = true
         check(BrowserWiring.environment(tool: "claude", setup: trustingUnwritable, base: [:]) == both

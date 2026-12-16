@@ -2,7 +2,8 @@ import Foundation
 import Synchronization
 
 /// How a chat's harness is told of the browser: the MCP server or instructions it is started with, in
-/// each harness's own words, without changing any of its configuration files.
+/// each harness's own words, without changing any of its configuration files. Hermes Agent is the exception,
+/// with a skill the person adds to its folder from Settings (see `HermesBrowser`).
 ///
 /// Every MCP server is started with the socket in its arguments. Codex passes none of its environment to
 /// one, and Copilot and Mistral Vibe are not known to pass all of it, so the environment alone would not
@@ -67,8 +68,9 @@ enum BrowserWiring {
     /// script, `SHELLSTAR_BROWSER_WORDS` for what follows "--", and the harness's own variables where it reads
     /// its MCP servers from one. A harness that cannot be told gets nothing. With `unasked` the harness is
     /// also told to use the browser's tools without asking, and with `devServers` the programs in the chat
-    /// get a `BROWSER` that opens pages on this Mac beside the chat.
-    static func environment(tool: String, setup: Setup, base: [String: String]) -> [String: String] {
+    /// get a `BROWSER` that opens pages on this Mac beside the chat. `project` is the chat's folder, which
+    /// Hermes Agent's commands are told through a script of their own.
+    static func environment(tool: String, setup: Setup, base: [String: String], project: String? = nil) -> [String: String] {
         // Each path ends up in a JSON or TOML string and in one line of the words, so none may break a line.
         guard plain(setup.helper), plain(setup.socket) else { return [:] }
         var result = [BrowserWire.socketVariable: setup.socket, BrowserWire.helperVariable: setup.helper]
@@ -89,6 +91,9 @@ enum BrowserWiring {
         case "pi":
             // Pi does not ask before a command.
             if let folder = skillFolder(setup) { words = ["--skill", folder] }
+        case HermesBrowser.tool:
+            // Its skill is in its own folder, where the person put it, so no word names it here.
+            result.merge(HermesBrowser.environment(setup, project: project, base: base)) { $1 }
         case "opencode":
             if let content = opencode(setup, existing: base[opencodeVariable]) { result[opencodeVariable] = content }
         case "vibe":
@@ -255,10 +260,10 @@ enum BrowserWiring {
     }
     private static func blank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
 
-    /// Writes a harness's configuration file, readable by this account alone, and gives its path. A file that
-    /// already says the same is left alone. Nil when it cannot be written: a harness told of a file that is not
-    /// there would not start at all.
-    static func save(_ data: Data?, as name: String, in files: String) -> String? {
+    /// Writes a harness's configuration file, readable by this account alone, and gives its path: mode 0600, or
+    /// 0700 for a script. A file that already says the same is left alone. Nil when it cannot be written: a harness
+    /// told of a file that is not there would not start at all.
+    static func save(_ data: Data?, as name: String, in files: String, mode: mode_t = 0o600) -> String? {
         guard let data, plain(files) else { return nil }
         if !folder(files) {
             try? fm.createDirectory(atPath: files, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -266,16 +271,16 @@ enum BrowserWiring {
         guard folder(files) else { return nil }
         let path = (files as NSString).appendingPathComponent(name)
         var info = stat()
-        if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o777 == 0o600, info.st_uid == getuid(),
+        if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o777 == mode, info.st_uid == getuid(),
            fm.contents(atPath: path) == data { return path }
         // A new file put in place whole: a harness starting in another chat never reads half of one, and a
         // link that was there is replaced, not followed.
         let temporary = (files as NSString).appendingPathComponent(".\(name).\(UUID().uuidString)")
-        let descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
         guard descriptor >= 0 else { return nil }
         let written = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
         // The mode asked of open is narrowed by the umask. This one is exact.
-        let sealed = fchmod(descriptor, 0o600) == 0
+        let sealed = fchmod(descriptor, mode) == 0
         guard close(descriptor) == 0, sealed, written == data.count, rename(temporary, path) == 0 else {
             unlink(temporary)
             return nil

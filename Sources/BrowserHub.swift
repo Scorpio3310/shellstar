@@ -86,6 +86,12 @@ struct BrowserDoing: Sendable, Equatable {
     /// The sites the agent or a page wants to open that the person has to allow first, per chat: at most one per
     /// tab, the oldest first.
     private(set) var questions: [UUID: [BrowserApproval]] = [:]
+    /// The scope chosen in each open question, by the question's id, until it is answered: Allow and Return allow with
+    /// it. A question with none chosen allows only this time.
+    var scopes: [UUID: BrowserApproval.Answer] = [:]
+    /// The chats whose person chose "Any site, until this chat closes": a web site the policy would ask about opens
+    /// without a question there. What the policy refuses stays refused. Kept in memory only, and gone with the chat.
+    private(set) var anySite: Set<UUID> = []
     /// What the pane says about tabs it could not open, per chat, such as at the most tabs. The pane clears it.
     var tabProblems: [UUID: String] = [:]
     /// Raised when the person opens a tab, so that the pane puts the keyboard into the address field.
@@ -297,6 +303,7 @@ struct BrowserDoing: Sendable, Equatable {
         for record in records { record.end() }
         groups[chat] = nil
         questions[chat] = nil
+        anySite.remove(chat)
         steps[chat] = nil
         doing[chat] = nil
         owners[chat] = nil
@@ -428,6 +435,7 @@ struct BrowserDoing: Sendable, Equatable {
 
     /// Saves a changed policy (Settings) and tells new chats whether there is a browser.
     func update(_ policy: BrowserPolicy) {
+        let before = self.policy
         self.policy = policy
         if let config {
             do { try policy.save(to: config) } catch { problem = "The browser's settings could not be saved: \(error.localizedDescription)" }
@@ -439,6 +447,13 @@ struct BrowserDoing: Sendable, Equatable {
             for chat in clearQuestions.keys { concludeClear(chat, false) }
             for chat in paused { unpause(chat) }
             expanded.removeAll()
+            // Switched on again, every chat asks again.
+            anySite.removeAll()
+        } else if policy.anySite && !before.anySite {
+            // Open Any Site Without Asking, turned on: the questions open now would not be asked any more.
+            for (chat, open) in questions {
+                for approval in open { if let record = groups[chat]?.record(approval.tab) { conclude(record, .once, .person) } }
+            }
         }
         wire()
     }
@@ -450,18 +465,47 @@ struct BrowserDoing: Sendable, Equatable {
         guard let tab = approvals[chat]?.tab else { return }
         decide(chat, tab, answer)
     }
+    /// Allow, with the scope chosen in the question, or Don't Allow: the dialog's buttons, Return and Escape.
+    func answerSite(_ chat: UUID, allowing: Bool) {
+        guard let approval = approvals[chat] else { return }
+        decide(chat, approval.tab, allowing ? scope(of: approval) : .deny)
+    }
+    /// The scope the question allows with: Only this time until the person chooses another.
+    func scope(of approval: BrowserApproval) -> BrowserApproval.Answer { scopes[approval.id] ?? .once }
+    /// Any site, until the chat closes: the chat's agent opens any web site without a question from now on, and the
+    /// chat's other open questions are answered so too. Its next reply says so, once.
+    func allowAnySite(_ chat: UUID) {
+        guard anySite.insert(chat).inserted else { return }
+        note(chat, "The person allowed any site for this chat: sites beyond this Mac open without asking until the chat closes. "
+             + "Addresses that are refused stay refused.")
+        for approval in questions[chat] ?? [] {
+            if let record = groups[chat]?.record(approval.tab) { conclude(record, .anySite, .person) }
+        }
+    }
+    /// Ask Again, in the site button's popover: sites beyond this Mac ask the person first again in this chat.
+    func stopAnySite(_ chat: UUID) {
+        guard anySite.remove(chat) != nil else { return }
+        note(chat, "The person stopped allowing any site for this chat: sites beyond this Mac ask them first again.")
+    }
     /// The person's answer to a tab's question.
     func decide(_ chat: UUID, _ tab: String, _ answer: BrowserApproval.Answer) {
         guard let record = groups[chat]?.record(tab) else { return }
         conclude(record, answer, .person)
+    }
+    /// The icon of a page's site, if one of the chat's tabs has shown that site and kept its icon.
+    func icon(_ chat: UUID, of page: URL) -> NSImage? {
+        records(chat).lazy.compactMap { $0.tab.knownIcon(of: page) }.first
     }
     /// The tab's open question, if it has one.
     func question(_ record: Record) -> BrowserApproval? {
         questions[record.chat]?.first { $0.tab == record.name }
     }
 
-    private func verdict(_ url: URL, _ project: String) -> BrowserVerdict {
-        judge?(url, project) ?? policy.verdict(for: url, project: project)
+    /// What may be opened in a chat: the policy's verdict, with what it asks about allowed where the person chose
+    /// any site for the chat. A refusal is never turned round.
+    func verdict(_ url: URL, _ project: String, in chat: UUID) -> BrowserVerdict {
+        let verdict = judge?(url, project) ?? policy.verdict(for: url, project: project)
+        return verdict == .ask && anySite.contains(chat) ? .allow : verdict
     }
     /// Asked by a tab before every main-frame navigation, the page's own ones too.
     func admit(_ url: URL, _ record: Record) async -> Bool {
@@ -470,7 +514,7 @@ struct BrowserDoing: Sendable, Equatable {
         if owner(of: record.chat) == .user || record.personal > 0 { return true }
         let site = Self.site(url)
         if Self.web(url), record.visit == site { return true }
-        switch verdict(url, project) {
+        switch verdict(url, project, in: record.chat) {
         case .allow:
             if Self.web(url) { record.visit = nil }
             return true
@@ -481,7 +525,7 @@ struct BrowserDoing: Sendable, Equatable {
             let (answer, reason) = await ask(record, url)
             switch answer {
             case .once: record.visit = site; return true
-            case .always: return true
+            case .always, .anySite: return true
             case .deny: refuse(record, url, reason); return false
             }
         }
@@ -492,7 +536,7 @@ struct BrowserDoing: Sendable, Equatable {
         let site = Self.site(url), chat = record.chat
         if let open = question(record), open.site != site { conclude(record, .deny, .superseded) }
         if question(record) == nil {
-            let approval = BrowserApproval(url: url, site: site, tab: record.name)
+            let approval = BrowserApproval(url: url, site: site, tab: record.name, deadline: Date.now.addingTimeInterval(Self.interval(patience)))
             questions[chat, default: []].append(approval)
             shown.insert(chat)
             let patience = patience
@@ -511,6 +555,7 @@ struct BrowserDoing: Sendable, Equatable {
         guard let index = questions[chat]?.firstIndex(where: { $0.tab == record.name }) else { return }
         let approval = questions[chat]!.remove(at: index)
         if questions[chat]?.isEmpty == true { questions[chat] = nil }
+        scopes[approval.id] = nil
         if answer == .always {
             var next = policy
             next.allow(approval.url, project: record.tab.project)
@@ -519,13 +564,15 @@ struct BrowserDoing: Sendable, Equatable {
         let waiters = record.waiters
         record.waiters = []
         for waiter in waiters { waiter.resume(returning: (answer, reason)) }
+        // After this tab's own answer, so that the others are answered after it.
+        if answer == .anySite { allowAnySite(chat) }
     }
     /// The agent's own `open`: a site that has to be asked about is asked about before the tab navigates,
     /// so that the person's time to answer does not count against the page's time to load.
     private func clear(_ url: URL, _ record: Record, _ say: Speech) async throws {
         let site = Self.site(url)
         if Self.web(url), record.visit == site { return }
-        switch verdict(url, record.tab.project) {
+        switch verdict(url, record.tab.project, in: record.chat) {
         case .allow: return
         case .deny:
             throw Stop(.blocked, refuse(record, url, .policy).words(say, own: true), logged: true)
@@ -533,7 +580,7 @@ struct BrowserDoing: Sendable, Equatable {
             let (answer, reason) = await ask(record, url)
             switch answer {
             // Always too: what the tab asks next is answered here, whatever the policy makes of the site meanwhile.
-            case .once, .always: record.visit = site
+            case .once, .always, .anySite: record.visit = site
             case .deny: throw Stop(.blocked, refuse(record, url, reason).words(say, own: true), logged: true)
             }
         }
@@ -802,6 +849,11 @@ struct BrowserDoing: Sendable, Equatable {
         let several = (group?.order.count ?? 0) >= 2
         for approval in questions[chat.id] ?? [] {
             lines.append("Waiting for the person to allow \(approval.site)" + (several ? " in \(approval.tab)." : "."))
+        }
+        if anySite.contains(chat.id) {
+            lines.append("The person allowed any site for this chat: sites beyond this Mac open without asking until the chat closes.")
+        } else if policy.anySite {
+            lines.append("The person's settings let sites beyond this Mac open without asking.")
         }
         return Outcome(lines.joined(separator: "\n"))
     }
@@ -2182,13 +2234,17 @@ extension BrowserHub {
     }
     /// `2 minutes`, `1 second`, `0.5 seconds`.
     nonisolated static func span(_ duration: Duration) -> String {
-        let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+        let seconds = interval(duration)
         if seconds >= 60 {
             let minutes = Int((seconds / 60).rounded())
             return minutes == 1 ? "1 minute" : "\(minutes) minutes"
         }
         let text = number(seconds)
         return text == "1" ? "1 second" : "\(text) seconds"
+    }
+    /// A duration in seconds.
+    nonisolated static func interval(_ duration: Duration) -> TimeInterval {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
     }
     nonisolated static func number(_ value: Double) -> String {
         value.rounded() == value && abs(value) < 1e9 ? String(Int(value)) : String(format: "%.1f", value)

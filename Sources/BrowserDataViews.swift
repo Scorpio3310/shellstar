@@ -6,11 +6,14 @@ import AppKit
 // and Settings › Browser for Agents › Website Data.
 
 /// The button at the start of the address field, where Safari has its page menu: what this project's browser keeps,
-/// and Clear Website Data… in a popover.
+/// and Clear Website Data… in a popover. While the chat's agent may open any site, the button is a globe in the
+/// agent's colour, and the popover says so first, with Ask Again.
 struct BrowserSiteButton: View {
     let hub: BrowserHub
     let chat: OpenChat
     let page: URL?
+    /// Opens Settings at Browser for Agents, from the popover.
+    var settings: (() -> Void)? = nil
     /// What a clear removed, for the banner under the toolbar.
     let done: (String) -> Void
     @State private var open = false
@@ -20,18 +23,36 @@ struct BrowserSiteButton: View {
         let site = BrowserClearPopover.Model.site(of: page)
         return "What this project's browser keeps for \(site ?? "this project"), and Clear Website Data…"
     }
+    /// The help while the agent may open any site: in this chat (`chat`) or in every chat.
+    static func anySiteHelp(_ harness: String, chat: Bool) -> String {
+        (chat ? "\(harness) may open any site until this chat closes" : "Agents may open any site, as Settings says")
+            + ". What this project's browser keeps, \(chat ? "Ask Again" : "the setting") and Clear Website Data… are here"
+    }
 
     var body: some View {
+        let chatWide = hub.anySite.contains(chat.id), settingWide = hub.policy.anySite
+        let anySite = chatWide || settingWide
         Button { open.toggle() } label: {
-            Label(Self.title, systemImage: "info.circle").labelStyle(.iconOnly)
+            Label(Self.title, systemImage: anySite ? "globe" : "info.circle").labelStyle(.iconOnly)
                 .frame(width: 28, height: 28).contentShape(Rectangle())
         }
-        .buttonStyle(BrowserChromeButtonStyle(small: true))
-        .help(Self.help(page))
+        .buttonStyle(BrowserChromeButtonStyle(on: anySite, small: true))
+        .tint(AgentTint.color)
+        .help(anySite ? Self.anySiteHelp(chat.harness.name, chat: chatWide) : Self.help(page))
+        .accessibilityValue(anySite ? BrowserAnySiteNotice.title : "")
         .popover(isPresented: $open, arrowEdge: .bottom) {
-            BrowserClearPopover(hub: hub, chat: chat, page: page) { words in
-                open = false
-                if let words { done(words) }
+            VStack(alignment: .leading, spacing: 0) {
+                if anySite {
+                    BrowserAnySiteNotice(harness: chat.harness.name, chat: chatWide, settings: settingWide,
+                                         stop: { hub.stopAnySite(chat.id) },
+                                         openSettings: settings.map { open in { self.open = false; open() } })
+                        .padding(14).frame(width: 300, alignment: .leading)
+                    Divider()
+                }
+                BrowserClearPopover(hub: hub, chat: chat, page: page) { words in
+                    open = false
+                    if let words { done(words) }
+                }
             }
             .background(BrowserPopoverEscape { open = false })
         }

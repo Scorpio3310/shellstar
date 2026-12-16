@@ -901,6 +901,12 @@ private struct Unchecked: @unchecked Sendable {
         if Self.origin(webView.url) == origin { showIcon(icons.last) }
     }
 
+    /// The icon the tab keeps for a page's origin, if it has shown that origin and the page gave one.
+    func knownIcon(of page: URL) -> NSImage? {
+        guard let origin = Self.origin(page) else { return nil }
+        return icons.last { $0.origin == origin }?.image
+    }
+
     private func showIcon(_ known: Icon?) {
         guard known?.key != shownIcon else { return }
         shownIcon = known?.key

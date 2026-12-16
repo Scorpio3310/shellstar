@@ -228,7 +228,7 @@ struct BrowserRoom: NSViewRepresentable {
 // MARK: The pane
 
 /// The browser beside a chat's terminal: its control strip, the toolbar with the address, the tabs, the page with
-/// the agent's pointer over it as a rounded card, any approval, and the agent's latest steps.
+/// the agent's pointer over it as a rounded card and any question over it, and the agent's latest steps.
 struct BrowserPane: View {
     let state: PickerState
     let chat: OpenChat
@@ -257,6 +257,7 @@ struct BrowserPane: View {
         var strip = false
         /// The page, or else the line about how pages are opened.
         var page: Bool
+        /// The question about a site, over the page (`BrowserSiteQuestion`).
         var approval: Bool
         /// The steps in the list, the newest last. None: no list.
         var steps: [BrowserStep]
@@ -282,7 +283,8 @@ struct BrowserPane: View {
             // and the rows under the page.
             VStack(spacing: 0) {
                 BrowserToolbar(state: state, chat: chat, page: page, focus: hub.addressFocus[chat.id] ?? 0,
-                               site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: page.url) { notice = $0 }),
+                               site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: page.url,
+                                                               settings: { state.openSettings(pane: .browser) }) { notice = $0 }),
                                go: { go($0, hub: hub) }, submit: { open($0, hub: hub) })
                     .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 8)
                 if parts.strip {
@@ -316,10 +318,17 @@ struct BrowserPane: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // While the agent is paused at the person's click, the question whether to take over shows over the page.
+                // While the agent is paused at the person's click, the question whether to take over shows over the page,
+                // and so does the question about a site the agent wants to open. The site's shows alone: it is answered first.
                 .overlay {
-                    BrowserTakeOverQuestion(hub: hub, chat: chat)
-                        .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
+                    ZStack {
+                        BrowserTakeOverQuestion(hub: hub, chat: chat)
+                            .opacity(parts.approval ? 0 : 1)
+                            .allowsHitTesting(!parts.approval)
+                            .accessibilityHidden(parts.approval)
+                        BrowserSiteQuestion(hub: hub, chat: chat)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
                 }
                 .background {
                     // The card's shadow: the page rounds and edges itself.
@@ -328,9 +337,6 @@ struct BrowserPane: View {
                         .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.09), radius: 2.5, y: 1)
                 }
                 .padding(.horizontal, BrowserPane.cardMargin).padding(.bottom, BrowserPane.cardMargin)
-                if parts.approval {
-                    BrowserApprovalBar(state: state, chat: chat)
-                }
                 if hub.clearQuestions[chat.id] != nil {
                     BrowserClearBar(state: state, chat: chat)
                 }

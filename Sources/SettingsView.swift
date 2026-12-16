@@ -395,7 +395,7 @@ struct SettingsRow: View {
     }
 
     @ViewBuilder private var browser: some View {
-        // Scripts, asking, dev servers and taking over mean nothing while the browser is off. They keep what was chosen.
+        // Scripts, asking, dev servers, taking over and any site mean nothing while the browser is off. They keep what was chosen.
         let on = state.browsers.policy.enabled
         switch text.id {
         case "browser":
@@ -413,6 +413,9 @@ struct SettingsRow: View {
         case "browser-ask-take-over":
             toggle(Binding(get: { state.browsers.policy.askBeforeTakeOver },
                            set: { value in BrowserSettings.change(state) { $0.askBeforeTakeOver = value } }), enabled: on)
+        case "browser-any-site":
+            toggle(Binding(get: { state.browsers.policy.anySite },
+                           set: { value in BrowserSettings.change(state) { $0.anySite = value } }), enabled: on)
         case "browser-hermes":
             // The skill is in Hermes's folder, not in the app's settings: the switch shows what is there. It is added
             // while the browser is on and Hermes is installed, and can be removed at any time. One of the person's own

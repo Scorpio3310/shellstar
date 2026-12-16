@@ -19,6 +19,12 @@ enum BrowserPress: Equatable, Sendable {
     static let takeOverKeys: Set<UInt16> = [36, 76]
     static let continueKey: UInt16 = 53
 
+    /// What a key answers to the question about a site: true for Allow (Return, the keypad's Enter), false for Don't
+    /// Allow (Escape), nil for any other key.
+    static func allows(_ code: UInt16) -> Bool? {
+        takeOverKeys.contains(code) ? true : code == continueKey ? false : nil
+    }
+
     /// Nil for what is not asked about. A key with ⌘ is the menus' before it is the page's, and Quit or Close Tab must
     /// not wait for a question: it goes on as it always did, and takes the browser over at once.
     init?(_ event: NSEvent) {
@@ -33,11 +39,17 @@ enum BrowserPress: Equatable, Sendable {
 extension BrowserHub {
     /// The person pressed a button or a key in one of the chat's pages. True keeps it from the page.
     ///
-    /// While the question shows, every press is kept from the page, and Return or Escape answers it. While the agent has
+    /// While a question shows, every press is kept from the page, and Return or Escape answers it. While the agent has
     /// the browser and Ask Before Taking Over is on, the press pauses the agent and asks. Otherwise the press goes on to
     /// the page and takes the browser over at once, as it always did.
     func holds(_ record: Record, _ press: BrowserPress) -> Bool {
         let chat = record.chat
+        // A question about a site shows over the page, over the other question too: the page gets nothing until it is
+        // answered, and Return or Escape answers it. A held key's repeats answer nothing.
+        if policy.enabled, shown.contains(chat), approvals[chat] != nil {
+            if case .key(let code, repeated: false) = press, let allowing = BrowserPress.allows(code) { answerSite(chat, allowing: allowing) }
+            return true
+        }
         if paused.contains(chat) {
             // A held key's repeats answer nothing: Return held down to pause must not take over as well.
             if case .key(let code, repeated: false) = press {

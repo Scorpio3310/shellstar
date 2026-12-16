@@ -83,11 +83,11 @@ extension Tests {
         let approval = BrowserApproval(url: URL(string: "https://example.com/")!, site: "example.com")
         let none = BrowserPane.parts(tab: nil, started: false, approval: nil, steps: [])
         check(none == BrowserPane.Parts(bar: false, page: false, approval: false, steps: []),
-              "Before the chat has a tab: no control strip, the line about how pages open, no approval and no steps")
+              "Before the chat has a tab: no control strip, the line about how pages open, no question about a site and no steps")
         let tab = hub.tab(for: chat)
         check(BrowserPane.parts(tab: tab, started: false, approval: approval, steps: []) == BrowserPane.Parts(bar: true, page: false, approval: true, steps: [])
               && BrowserPane.parts(tab: tab, started: true, approval: nil, steps: steps) == BrowserPane.Parts(bar: true, page: true, approval: false, steps: Array(steps.suffix(5))),
-              "With a tab: the control strip; the page once it has one; the approval while there is one; the latest five steps, the newest last")
+              "With a tab: the control strip; the page once it has one; the question over it while one waits; the latest five steps, the newest last")
         check(tab.webView.configuration.preferences.inactiveSchedulingPolicy == .throttle,
               "A page out of sight runs slower, but runs: a background tab's polling page stays current for the agent")
 
@@ -393,8 +393,8 @@ extension Tests {
     // MARK: Pictures
 
     /// The browser beside a chat, light and dark, with a page and the agent's pointer; the pane before any page;
-    /// the step list, open and folded; the tabs in each of their states; the banners; and the question over the
-    /// page after the person's click.
+    /// the step list, open and folded; the tabs in each of their states; the banners; the question over the page
+    /// after the person's click; and the question about a site over the page, as wide as in the window and narrow.
     static func renderBrowser(_ store: Store) throws {
         _ = NSApplication.shared
         @MainActor final class Shot { var image: NSImage?; var done = false }
@@ -539,8 +539,9 @@ extension Tests {
         }
 
         /// A part of the pane by itself, as wide as the pane in the window's picture.
-        func part<Content: View>(_ root: Content, _ name: String, _ appearance: NSAppearance?, then: ((NSView) -> Void)? = nil) throws {
-            let view = NSHostingView(rootView: root.frame(width: 503).environment(\.browserPaintsGlass, true))
+        func part<Content: View>(_ root: Content, _ name: String, _ appearance: NSAppearance?, width: CGFloat = 503,
+                                 then: ((NSView) -> Void)? = nil) throws {
+            let view = NSHostingView(rootView: root.frame(width: width).environment(\.browserPaintsGlass, true))
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: view.fittingSize), styleMask: .borderless,
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -581,6 +582,33 @@ extension Tests {
             .frame(height: 520)
             try part(question, name, appearance)
         }
+        /// The question about a site over the page, from the hub, as the agent's step leaves it: the page from WebKit's own
+        /// picture, as `asked` has it, in its card on the pane's surface, with the time left at 1:52. `width`: the pane's.
+        func siteAsked(_ name: String, _ appearance: NSAppearance?, address: String, width: CGFloat) throws {
+            let box = Shot()
+            tab.webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
+            wait { box.done }
+            guard let page = box.image else { fatalError("FAILED: No picture of the page") }
+            let asking = Task { _ = await tab.admit?(URL(string: address)!) }
+            wait { hub.approvals[chat.id] != nil }
+            defer {
+                hub.decide(chat.id, .deny)
+                wait { asking.isCancelled || hub.approvals[chat.id] == nil }
+            }
+            guard let deadline = hub.approvals[chat.id]?.deadline else { fatalError("FAILED: No question about " + address) }
+            let card = width - 2 * BrowserPane.cardMargin
+            let question = ZStack {
+                Image(nsImage: page).resizable().aspectRatio(contentMode: .fill).frame(width: card, height: 600, alignment: .top).clipped()
+                BrowserSiteQuestion(hub: hub, chat: chat, now: deadline.addingTimeInterval(-112))
+            }
+            .frame(width: card, height: 600)
+            .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
+            .padding(BrowserPane.cardMargin)
+            .background(BrowserSurface.colour)
+            try part(question, name, appearance, width: width)
+        }
+        // The site the dialog asks about first has its icon kept by a tab, as one the chat has shown; the second has none.
+        hub.records(chat.id).last?.tab.keepIcon(Self.pictureIcon(), of: URL(string: "https://beans.example/")!)
         // Every way a tab shows, a row for each moment: the agent at work in front; behind the person's tab; done
         // a while ago; and waiting while the person has the browser.
         let icon = BrowserTab.icon(from: Self.pictureIcon())
@@ -645,6 +673,8 @@ extension Tests {
             try part(BrowserSteps(steps: steps, expanded: .constant(true)), "Browser-Steps-" + suffix, appearance)
             try part(BrowserSteps(steps: steps, expanded: .constant(false)), "Browser-Steps-Folded-" + suffix, appearance)
             try asked("Browser-Ask-" + suffix, appearance)
+            try siteAsked("Browser-Site-" + suffix, appearance, address: "https://beans.example/checkout?cart=2", width: 503)
+            try siteAsked("Browser-Site-Narrow-" + suffix, appearance, address: "https://www.24ur.com/novice/slovenija", width: BrowserSplit.pane)
             try part(toolbar, "Browser-Toolbar-" + suffix, appearance)
             try part(toolbar, "Browser-Toolbar-Editing-" + suffix, appearance) { view in
                 if let field = all(view).compactMap({ $0 as? BrowserAddressField }).first { view.window?.makeFirstResponder(field) }

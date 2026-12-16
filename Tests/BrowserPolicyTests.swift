@@ -232,6 +232,21 @@ extension Tests {
         policy.allow(address("http://example.org:8080/")!, project: "/q")
         check(policy.allowedSites == ["b.example", "example.org:8080"] && BrowserSettings.summary(policy) == "2 sites"
               && BrowserSettings.summary(BrowserPolicy()) == "None", "Settings lists each allowed site once")
+
+        // Open Any Site Without Asking: what would ask opens, and what is refused stays refused.
+        let anyProject = "/Users/someone/Sites/shop"
+        var anySite = BrowserPolicy()
+        anySite.anySite = true
+        let opened: [(String, BrowserVerdict)] = [
+            ("https://example.org/", .allow), ("http://news.example:8080/a", .allow), ("http://93.184.216.34/", .allow),
+            ("https://[2001:db8::1]/", .allow), ("http://localhost:5173/", .allow), ("about:blank", .allow),
+            ("javascript:alert(1)", .deny), ("data:text/html,hi", .deny), ("blob:https://example.org/1", .deny), ("ftp://example.org/", .deny),
+            ("file:///etc/hosts", .deny), ("file://\(anyProject)/../other/x.html", .deny), ("http://1.2.3.4.5/", .deny),
+            ("http://example.com:65536/", .deny),
+        ]
+        check(misjudged(opened, anySite, project: anyProject).isEmpty && BrowserPolicy().verdict(for: address("https://example.org/")!, project: anyProject) == .ask,
+              "With Open Any Site Without Asking every web site opens, and other schemes, files outside the project and broken addresses stay refused"
+              + failures(misjudged(opened, anySite, project: anyProject)))
     }
 
     private static func policySaving(_ root: URL) throws {
@@ -241,8 +256,8 @@ extension Tests {
         func mode(_ url: URL) -> Int? { (try? files.attributesOfItem(atPath: url.path))?[.posixPermissions] as? Int }
         check(!files.fileExists(atPath: config.dir.path) && BrowserPolicy.load(from: config) == BrowserPolicy()
               && BrowserPolicy().enabled && !BrowserPolicy().scripts && !BrowserPolicy().unasked && BrowserPolicy().devServers
-              && BrowserPolicy().askBeforeTakeOver && BrowserPolicy().sites.isEmpty,
-              "Without a file the browser is on, scripts are off, tools ask first, dev servers open beside the chat, a click in the agent's page asks before it takes over, and no site is allowed")
+              && BrowserPolicy().askBeforeTakeOver && !BrowserPolicy().anySite && BrowserPolicy().sites.isEmpty,
+              "Without a file the browser is on, scripts are off, tools ask first, dev servers open beside the chat, a click in the agent's page asks before it takes over, and every site but this Mac's asks")
 
         var chosen = BrowserPolicy()
         chosen.enabled = false
@@ -274,6 +289,14 @@ extension Tests {
             }
         }
         check(wrong.isEmpty, "Use Browser Tools Without Asking and Open Dev Servers Beside the Chat are saved and read back, each on its own" + failures(wrong))
+        for any in [true, false] {
+            var policy = expected
+            policy.anySite = any
+            try policy.save(to: config)
+            let text = (try? String(contentsOf: target, encoding: .utf8)) ?? ""
+            check(BrowserPolicy.load(from: config) == policy && text.contains(#""anySite" : \#(any)"#),
+                  "Open Any Site Without Asking is saved and read back, \(any ? "on" : "off")")
+        }
         for asking in [false, true] {
             var policy = expected
             policy.askBeforeTakeOver = asking
@@ -304,7 +327,7 @@ extension Tests {
         before.enabled = false
         before.scripts = true
         before.sites = ["/a": ["example.com"]]
-        check(try reads(older) == before && !before.unasked && before.devServers && before.askBeforeTakeOver,
+        check(try reads(older) == before && !before.unasked && before.devServers && before.askBeforeTakeOver && !before.anySite,
               "A file of the older form keeps what it says, and the newer switches take their defaults")
         try BrowserPolicy.load(from: config).save(to: config)
         let rewritten = (try? String(contentsOf: target, encoding: .utf8)) ?? ""
@@ -317,6 +340,12 @@ extension Tests {
         quiet.devServers = false
         var direct = BrowserPolicy()
         direct.askBeforeTakeOver = false
+        var open = BrowserPolicy()
+        open.anySite = true
+        check(try reads(#"{"anySite": true}"#) == open && reads(#"{"anySite": null}"#) == BrowserPolicy()
+              && reads(#"{"anySite": "yes"}"#) == BrowserPolicy() && reads(#"{"anySite": 1}"#) == BrowserPolicy()
+              && !reads(#"{"enabled": true}"#).anySite,
+              "Open Any Site Without Asking is read on its own: a missing or empty field is off, and one that cannot be read for certain gives the defaults")
         check(try reads(#"{"unasked": true}"#) == allowing && reads(#"{"devServers": false}"#) == quiet
               && reads(#"{"askBeforeTakeOver": false}"#) == direct
               && reads(#"{"unasked": null, "devServers": null, "askBeforeTakeOver": null}"#) == BrowserPolicy()
@@ -491,27 +520,6 @@ extension Tests {
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }
 
-        // The question in the pane, at the narrowest the pane gets and at a comfortable width.
-        let answers = Shared<[BrowserApproval.Answer]>([])
-        let approval = BrowserApproval(url: address("http://example.com:8080/login?next=%2Fcart")!, site: "example.com:8080")
-        let question = BrowserApprovalQuestion(approval: approval, harness: "Codex") { answer in answers.set(answers.get() + [answer]) }
-        for width in [320.0, 520.0] {
-            answers.set([])
-            let height = NSHostingView(rootView: question.frame(width: width)).fittingSize.height
-            let window = offscreen(question, CGSize(width: width, height: height))
-            try await settle(window)
-            let found = elements(window), buttons = found.filter { $0.role == "AXButton" }
-            check(found.contains { $0.text == "Codex wants to open example.com:8080" } && found.contains { $0.text == approval.url.absoluteString }
-                  && buttons.map(\.text) == ["Don't Allow", "Allow Once", "Always Allow"] && buttons.allSatisfy { $0.enabled && $0.help.contains("example.com:8080") }
-                  && height > 40 && height < 160, "The question names the harness, the site and the address, with three buttons, \(Int(width)) points wide")
-            check(buttons.allSatisfy { $0.press() } && answers.get() == [.deny, .once, .always], "Each button gives its answer · \(Int(width)) points")
-            window.contentView = nil
-            window.close()
-        }
-        check(BrowserApprovalQuestion.choices(harness: "Codex", site: "a.test").map(\.answer) == [.deny, .once, .always]
-              && BrowserApprovalQuestion.choices(harness: "Codex", site: "a.test")[2].help.contains("in this project"),
-              "Always Allow says it is for this project")
-
         let config = Store(root.appendingPathComponent("settings"))
         let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         // Whatever the hub saves goes into this folder. The helper is named and never run: with one, the hub tells
@@ -524,10 +532,15 @@ extension Tests {
         check(BrowserWiring.active?.helper == helper && BrowserWiring.active?.unasked == false && BrowserWiring.active?.devServers == true,
               "New chats are told of the browser, with its tools asking first and dev servers opening beside the chat")
         let chat = OpenChat.still(folder: root.path, model: "m", tool: "codex", phase: .running)
-        check(NSHostingView(rootView: BrowserApprovalBar(state: state, chat: chat)).fittingSize.height == 0
-              && state.browsers.approvals[chat.id] == nil, "Without an approval the pane has no question")
+        let empty = offscreen(BrowserSiteQuestion(hub: state.browsers, chat: chat), CGSize(width: 320, height: 480))
+        try await settle(empty)
+        check(state.browsers.approvals[chat.id] == nil && !elements(empty).contains { $0.role == "AXButton" },
+              "Without a question nothing shows over the page")
+        empty.contentView = nil
+        empty.close()
 
         let unasked = BrowserSettings.unaskedTitle, devServers = BrowserSettings.devServersTitle, asking = BrowserSettings.askBeforeTakeOverTitle
+        let anySite = BrowserSettings.anySiteTitle
         let unaskedHelp = BrowserSettings.unaskedHelp
         check(unaskedHelp.contains("allowed in Claude Code, Codex, Copilot CLI and Mistral Vibe,") && unaskedHelp.contains("Chats already open keep asking.")
               && unaskedHelp.contains("Sites beyond this Mac still ask you in the pane"),
@@ -542,6 +555,7 @@ extension Tests {
               && SettingsCatalog.row("browser-dev-servers").help == BrowserSettings.devServersHelp
               && SettingsCatalog.row("browser-ask-take-over").title == asking
               && SettingsCatalog.row("browser-ask-take-over").help == BrowserSettings.askBeforeTakeOverHelp
+              && SettingsCatalog.row("browser-any-site").title == anySite && SettingsCatalog.row("browser-any-site").help == BrowserSettings.anySiteHelp
               && SettingsCatalog.sections(in: .browser).last?.footer == BrowserSettings.explanation,
               "The pane's rows take their titles, their longer texts and the footer from the words the checks and the agent share")
 
@@ -569,6 +583,12 @@ extension Tests {
               && toggle(hermes)?.value == "0" && toggle(hermes)?.enabled == true,
               "Under Allow Scripts in Pages: Use Browser Tools Without Asking, off, Open Dev Servers Beside the Chat, on, Ask Before Taking Over, on, "
               + "and Browser Skill for Hermes Agent, off: \(switches())")
+        check(place(hermes) < place(anySite) && place(anySite) < place("Allowed Sites") && toggle(anySite)?.value == "0" && toggle(anySite)?.enabled == true,
+              "Under Sites, before Allowed Sites: Open Any Site Without Asking, off")
+        check(BrowserSettings.anySiteHelp.contains("Pages can carry instructions aimed at the agent")
+              && BrowserSettings.anySiteHelp.contains("nothing stops it from going where a page points")
+              && BrowserSettings.anySiteHelp.contains("stay refused") && BrowserSettings.anySiteHelp.contains("in one chat only"),
+              "Open Any Site Without Asking states the risk plainly, what stays refused, and the way for one chat only")
         check(BrowserSettings.askBeforeTakeOverHelp.contains("click or type in a page the agent is using")
               && BrowserSettings.askBeforeTakeOverHelp.contains("Off, a click takes over at once."),
               "Ask Before Taking Over says when it asks, and what a click does without it")
@@ -615,7 +635,7 @@ extension Tests {
               "Turning the browser off goes through the hub, and scripts cannot be allowed while it is off")
         expected.enabled = false
         check(state.browsers.policy == expected && BrowserWiring.active == nil && switches() == "1 false 0 false" && toggle(asking)?.enabled == false
-              && toggle(hermes)?.enabled == false
+              && toggle(hermes)?.enabled == false && toggle(anySite)?.enabled == false
               && toggle(unasked)?.press() == false && toggle(devServers)?.press() == false && toggle(asking)?.press() == false
               && state.browsers.policy == expected,
               "While the browser is off the switches under it show what was chosen and cannot be changed, and nothing is changed for them")
@@ -645,6 +665,21 @@ extension Tests {
         expected.askBeforeTakeOver = true
         check(state.browsers.policy == expected && BrowserPolicy.load(from: config) == expected && toggle(asking)?.value == "1",
               "On again, it is saved so")
+        check(toggle(anySite)?.press() == true, "Open Any Site Without Asking can be turned on")
+        try await settle(window)
+        found = elements(window)
+        expected.anySite = true
+        check(state.browsers.policy == expected && BrowserPolicy.load(from: config) == expected && toggle(anySite)?.value == "1"
+              && state.browsers.verdict(URL(string: "https://example.com/")!, root.path, in: chat.id) == .allow
+              && state.browsers.verdict(URL(string: "file:///etc/hosts")!, root.path, in: chat.id) == .deny,
+              "Turned on, it goes through the hub, which saves it: a site opens without asking, and a file outside the project is still refused")
+        check(toggle(anySite)?.press() == true, "And off again")
+        try await settle(window)
+        found = elements(window)
+        expected.anySite = false
+        check(state.browsers.policy == expected && BrowserPolicy.load(from: config) == expected && toggle(anySite)?.value == "0"
+              && state.browsers.verdict(URL(string: "https://example.com/")!, root.path, in: chat.id) == .ask,
+              "Off again, sites ask first again")
         check(toggle("Allow Scripts in Pages")?.press() == true, "Scripts can be allowed")
         try await settle(window)
         found = elements(window)

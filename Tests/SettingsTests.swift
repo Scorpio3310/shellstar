@@ -52,6 +52,8 @@ extension Tests {
         check(found("npm") == ["harness-updates"], "“npm” finds Check for Harness Updates")
         check(found("take over").contains("browser-ask-take-over") && found("pause").contains("browser-ask-take-over"),
               "“take over” and “pause” find Ask Before Taking Over")
+        check(found("sites").contains("browser-any-site") && found("allow").contains("browser-any-site") && found("ask").contains("browser-any-site")
+              && found("any site").first == "browser-any-site", "“sites”, “allow”, “ask” and “any site” find Open Any Site Without Asking")
         check(found("endpoint") == [EndpointSettings.file, "endpoint-key"] && found("custom endpoint key") == ["endpoint-key"],
               "A section's title finds its rows: “endpoint” finds the Custom Endpoint's Address and API Key")
         check(found("cpu") == ["status-item-cpu"] && found("CPU") == ["status-item-cpu"], "“cpu” finds the status bar's CPU")
@@ -116,8 +118,8 @@ extension Tests {
         let window = LauncherWindow.make(root: SettingsView(state: picker), size: LauncherLayout.settings, minimum: LauncherLayout.settingsMinimum)
         defer { window.contentViewController = nil; window.close() }
         check(window.contentMinSize == LauncherLayout.settingsMinimum && window.styleMask.contains(.resizable)
-              && LauncherLayout.settings.width >= 740 && LauncherLayout.settings.height <= 600,
-              "The Settings window is about 760 by 580 points, can be made larger, and no smaller than 640 by 420")
+              && LauncherLayout.settings.width >= 740 && LauncherLayout.settings.height <= 640,
+              "The Settings window is about 760 by 630 points, can be made larger, and no smaller than 640 by 420")
         let line = NSLayoutManager().defaultLineHeight(for: NSFont.preferredFont(forTextStyle: .subheadline))
         for pane in SettingsPane.allCases {
             navigation.show(pane)
@@ -301,6 +303,7 @@ extension Tests {
         policy.unasked = true
         policy.devServers = false
         policy.askBeforeTakeOver = false
+        policy.anySite = true
         policy.sites = [project.path: ["example.com"]]
         picker.browsers.update(policy)
         picker.reload()
@@ -332,6 +335,7 @@ extension Tests {
         let browser = picker.browsers.policy
         check(browser.enabled == fresh.enabled && browser.scripts == fresh.scripts && browser.unasked == fresh.unasked
               && browser.devServers == fresh.devServers && browser.askBeforeTakeOver == fresh.askBeforeTakeOver && browser.askBeforeTakeOver
+              && browser.anySite == fresh.anySite && !browser.anySite
               && browser.sites == policy.sites && BrowserPolicy.load(from: store) == browser,
               "The browser's switches go back too, and the sites that were allowed stay")
         check(try store.projects() == kept.projects && store.savedModels() == kept.models && store.harnesses() == kept.harnesses

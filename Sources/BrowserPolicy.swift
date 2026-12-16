@@ -2,13 +2,17 @@ import SwiftUI
 
 /// A site the agent asked to open that is not allowed yet.
 struct BrowserApproval: Identifiable, Sendable, Equatable {
-    enum Answer: Sendable { case once, always, deny }
+    /// Allow with a scope, or Don't Allow. `once`: this time only. `always`: the site, in the project, from now on.
+    /// `anySite`: every site the policy would ask about, in this chat until it closes.
+    enum Answer: Sendable { case once, always, anySite, deny }
     let id = UUID()
     let url: URL
     /// `example.com` or `example.com:8080`.
     let site: String
     /// The tab that asks, such as `t2`.
     var tab = ""
+    /// When it counts as Don't Allow if nobody answers it first. Nil where nobody waits for it, as in the checks.
+    var deadline: Date? = nil
 }
 
 extension BrowserApproval {
@@ -41,6 +45,9 @@ struct BrowserPolicy: Sendable, Equatable {
     /// A click or key of the person's in a page the agent has pauses the agent and asks whether to take over, instead of
     /// taking the browser over at once. The press does not reach the page either way until they answer.
     var askBeforeTakeOver = true
+    /// Settings › Browser for Agents › Open Any Site Without Asking: a web site the policy would ask about opens without
+    /// a question, in every chat. What it refuses stays refused. Off unless the file says on.
+    var anySite = false
     /// Sites allowed per project folder, beyond the ones that are always allowed.
     var sites: [String: Set<String>] = [:]
 
@@ -60,14 +67,14 @@ struct BrowserPolicy: Sendable, Equatable {
         // A file outside the project is no site a person could allow for good, and the agent can read files anyway.
         case .file(let path): return Self.inside(path, project: project) ? .allow : .deny
         case .web(let host, let port):
-            if host.loopback { return .allow }
+            if host.loopback || anySite { return .allow }
             return sites[Self.key(project)]?.contains(Self.site(host, port)) == true ? .allow : .ask
         case .refused: return .deny
         }
     }
 
-    /// Always Allow: the URL's site opens without asking in this project from now on. Pages that are allowed
-    /// anyway, and URLs without a site, change nothing.
+    /// Always for the site in this project: the URL's site opens without asking in this project from now on. Pages
+    /// that are allowed anyway, and URLs without a site, change nothing.
     mutating func allow(_ url: URL, project: String) {
         guard case .web(let host, let port) = Address(url), !host.loopback else { return }
         sites[Self.key(project), default: []].insert(Self.site(host, port))
@@ -446,6 +453,7 @@ struct BrowserPolicy: Sendable, Equatable {
         var unasked: Bool?
         var devServers: Bool?
         var askBeforeTakeOver: Bool?
+        var anySite: Bool?
         var sites: [String: [String]]?
     }
 
@@ -463,6 +471,7 @@ struct BrowserPolicy: Sendable, Equatable {
         policy.unasked = saved.unasked ?? policy.unasked
         policy.devServers = saved.devServers ?? policy.devServers
         policy.askBeforeTakeOver = saved.askBeforeTakeOver ?? policy.askBeforeTakeOver
+        policy.anySite = saved.anySite ?? policy.anySite
         // An entry the app could not have written would never match, so it is dropped, not kept.
         for (project, sites) in saved.sites ?? [:] where project.hasPrefix("/") && printable(project) {
             let kept = Set(sites.filter(canonical))
@@ -491,7 +500,7 @@ struct BrowserPolicy: Sendable, Equatable {
             try fm.moveItem(at: target, to: copy)
         }
         let saved = Saved(enabled: enabled, scripts: scripts, unasked: unasked, devServers: devServers, askBeforeTakeOver: askBeforeTakeOver,
-                          sites: sites.filter { !$0.value.isEmpty }.mapValues { $0.sorted() })
+                          anySite: anySite, sites: sites.filter { !$0.value.isEmpty }.mapValues { $0.sorted() })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try Self.write(encoder.encode(saved) + Data("\n".utf8), to: target)
@@ -649,80 +658,6 @@ private extension UInt8 {
     var lowercased: UInt8 { (UInt8(ascii: "A") ... UInt8(ascii: "Z")).contains(self) ? self + 32 : self }
 }
 
-/// The question in the pane when the agent wants a site that is not allowed: Allow Once, Always Allow, Don't Allow.
-struct BrowserApprovalBar: View {
-    let state: PickerState
-    let chat: OpenChat
-    /// The checks' and the pictures' hub, in place of the window's.
-    @Environment(\.browserHub) private var standIn
-    var body: some View {
-        let hub = standIn ?? state.browsers
-        if let approval = hub.approvals[chat.id] {
-            // With two tabs or more, the question says which one asks.
-            let tab = hub.records(chat.id).count > 1 ? approval.tab : nil
-            BrowserApprovalQuestion(approval: approval, harness: chat.harness.name, tab: tab) { hub.decide(chat.id, approval.tab, $0) }
-        }
-    }
-}
-
-/// The question itself, apart from the hub, so that it can be drawn and answered with any approval.
-struct BrowserApprovalQuestion: View {
-    let approval: BrowserApproval
-    let harness: String
-    /// The tab that asks, named while the chat has two tabs or more.
-    var tab: String? = nil
-    let answer: (BrowserApproval.Answer) -> Void
-
-    struct Choice: Identifiable {
-        let title: String
-        let answer: BrowserApproval.Answer
-        /// What the button says when the pointer rests on it.
-        let help: String
-        var id: String { title }
-    }
-
-    /// The buttons in their order.
-    static func choices(harness: String, site: String) -> [Choice] {
-        [Choice(title: "Don't Allow", answer: .deny, help: "\(harness) does not open \(site), and is told that you said no"),
-         Choice(title: "Allow Once", answer: .once, help: "\(harness) opens \(site) this time, and asks again next time"),
-         Choice(title: "Always Allow", answer: .always, help: "\(harness) opens \(site) now, and from now on in this project without asking")]
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "globe").foregroundStyle(.tint).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(tab.map { "In \($0), " } ?? "")\(harness) wants to open \(Text(approval.site).bold())")
-                        .fixedSize(horizontal: false, vertical: true)
-                    // The whole address, so that the person sees the page as well as the site.
-                    Text(approval.url.absoluteString)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
-                        .help(approval.url.absoluteString)
-                }
-            }
-            // Three buttons side by side need about 300 points. A narrower pane makes them smaller, then stacks them.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { Spacer(minLength: 0); buttons }
-                HStack(spacing: 6) { Spacer(minLength: 0); buttons }.controlSize(.small)
-                VStack(alignment: .trailing, spacing: 6) { buttons }.controlSize(.small).frame(maxWidth: .infinity, alignment: .trailing)
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-    }
-
-    // No button answers Return: the keyboard belongs to the terminal beside the pane, and a person must not
-    // allow a site by pressing a key meant for the chat.
-    @ViewBuilder private var buttons: some View {
-        ForEach(Self.choices(harness: harness, site: approval.site)) { choice in
-            Button(choice.title) { answer(choice.answer) }.help(choice.help)
-        }
-    }
-}
-
 /// The words of Settings › Browser for Agents that the checks and the agent's own texts share, and what
 /// Forget Allowed Sites… does. Every change of the pane goes through the hub, which saves it and tells new chats.
 enum BrowserSettings {
@@ -745,7 +680,14 @@ enum BrowserSettings {
     static let askBeforeTakeOverHelp = "When you click or type in a page the agent is using, ask first whether to take over. "
         + "Off, a click takes over at once."
 
-    static let forgetHelp = "Agents ask again before they open a site you chose Always Allow for"
+    static let anySiteTitle = "Open Any Site Without Asking"
+    // The risk in plain words: the question before each site is what stands between a page's words and the agent's steps.
+    static let anySiteHelp = "Agents open sites beyond this Mac without asking you first, in every chat. Pages can carry instructions "
+        + "aimed at the agent, and with this on nothing stops it from going where a page points, with what it has read. Files "
+        + "outside the project and addresses that are not web pages stay refused. To allow any site in one chat only, choose "
+        + "“Any site, until this chat closes” when it asks."
+
+    static let forgetHelp = "Agents ask again before they open a site you allowed always"
 
     static let hermesTitle = "Browser Skill for Hermes Agent"
     // Hermes takes no MCP server or skill for one chat, and runs its commands outside the chat. See HermesBrowser.

@@ -344,6 +344,13 @@ enum TerminalKeys {
         [36, 76].contains(keyCode) && !enhanced && !composing
             && modifiers.intersection([.shift, .control, .option, .command]) == .shift
     }
+    /// Return, or Enter on the keypad, alone: the key that sends what the person wrote to the program. With Shift,
+    /// Option or Control it makes a new line in the harnesses' prompts instead, and while an input method composes
+    /// it is the input method's. The key is what counts, not the bytes: a program with the kitty keyboard protocol
+    /// gets `ESC [13u` for it, and the bytes that do reach a program also come from pastes and the terminal's replies.
+    static func submits(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, composing: Bool) -> Bool {
+        [36, 76].contains(keyCode) && !composing && modifiers.intersection([.shift, .control, .option, .command]).isEmpty
+    }
 }
 
 /// What a program leaves switched on when it is killed, and what switches it off again. The text in

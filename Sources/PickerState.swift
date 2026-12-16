@@ -207,6 +207,8 @@ final class PickerState {
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
+        // Writing to the agent in the chat gives it back the browser it waits for.
+        terminals.submitted = { [browsers] chat in browsers.wrote(in: chat.id) }
         terminals.turnEnd = services.turnEnd
         // A turn that ended in the project on show may have changed its files and saved its conversation.
         terminals.turned = { [weak self] chat in

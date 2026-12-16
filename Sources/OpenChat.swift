@@ -97,6 +97,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var bell: (LocalProcessTerminalView) -> Void = { $0.playDefaultBell() }
     /// A page on this Mac that the chat's program printed, or that the person clicked in the terminal.
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
+    /// The person pressed Return in the chat's terminal, which sends what they wrote to the program. Only the key
+    /// counts: SwiftTerm hands what is typed and pasted to the program directly, past `TerminalGate`, which sees only
+    /// the terminal's own replies and mouse reports.
+    @ObservationIgnored var submitted: (OpenChat) -> Void = { _ in }
     /// The addresses this chat's terminal has shown already, so that each is offered once.
     @ObservationIgnored let servers = DevServerWatch()
 
@@ -396,11 +400,17 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     /// The person put the bar over the terminal away.
     func dismissTrouble() { trouble = nil }
-    /// Shift+Return for a program that has not asked the terminal to report the Shift key.
+    /// Shift+Return for a program that has not asked the terminal to report the Shift key. Return itself stays the
+    /// program's, and `submitted` hears of it first.
     func intercept(_ event: NSEvent) -> Bool {
-        guard running, TerminalKeys.lineFeed(keyCode: event.keyCode, modifiers: event.modifierFlags,
-                                             enhanced: !view.keyboardEnhancementFlags.isEmpty,
-                                             composing: view.hasMarkedText()) else { return false }
+        guard running else { return false }
+        let composing = view.hasMarkedText()
+        if TerminalKeys.submits(keyCode: event.keyCode, modifiers: event.modifierFlags, composing: composing) {
+            submitted(self)
+            return false
+        }
+        guard TerminalKeys.lineFeed(keyCode: event.keyCode, modifiers: event.modifierFlags,
+                                    enhanced: !view.keyboardEnhancementFlags.isEmpty, composing: composing) else { return false }
         view.send([0x0A])
         return true
     }

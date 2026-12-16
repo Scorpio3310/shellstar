@@ -67,6 +67,11 @@ struct BrowserDoing: Sendable, Equatable {
         }
     }
     private(set) var owners: [UUID: BrowserOwner] = [:]
+    /// The chats whose strip says, for a few seconds, that the person's words in the chat handed the browser back.
+    private(set) var wroteBack: Set<UUID> = []
+    /// How long it says so.
+    @ObservationIgnored var notice: Duration = .seconds(6)
+    @ObservationIgnored private var noticeEnds: [UUID: Task<Void, Never>] = [:]
     /// The chats whose agent is paused while the person answers whether to take over: they clicked or typed in
     /// the page while the agent had the browser. The agent's changing commands wait; reading goes on.
     var paused: Set<UUID> = []
@@ -296,6 +301,7 @@ struct BrowserDoing: Sendable, Equatable {
         doing[chat] = nil
         owners[chat] = nil
         handedBack[chat] = nil
+        endNotice(chat)
         unpause(chat)
         shown.remove(chat)
         expanded.remove(chat)
@@ -320,6 +326,9 @@ struct BrowserDoing: Sendable, Equatable {
     func takeOver(_ chat: UUID) {
         guard owner(of: chat) == .agent else { return }
         owners[chat] = .user
+        // Taken again after the person wrote in the chat: the agent does not have it back after all.
+        endNotice(chat)
+        if let lines = notes[chat]?.filter({ $0 != Self.wroteLine }) { notes[chat] = lines.isEmpty ? nil : lines }
         // The agent's pointer goes at once: the page is the person's to look at.
         for record in records(chat) { record.page.hide() }
         // What the agent was changing stops: its keys must not mix with the person's. Reading goes on.
@@ -331,7 +340,32 @@ struct BrowserDoing: Sendable, Equatable {
     func handBack(_ chat: UUID) {
         owners[chat] = nil
         handedBack[chat] = .now
+        endNotice(chat)
         follow(chat)
+    }
+    /// The person pressed Return in the chat's terminal while the browser was theirs: they wrote to the agent, which
+    /// waits for the browser, so it gets it back as with Hand Back. The strip says why for a few seconds, with Take
+    /// Over to keep the browser, and the agent reads so at the end of its next reply. A pane that is hidden shows
+    /// nothing new. While the person is only being asked whether to take over, nothing changes: the agent has the
+    /// browser still, and what it was doing waits for their answer over the page, not for words in the chat.
+    func wrote(in chat: UUID) {
+        guard owner(of: chat) == .user else { return }
+        handBack(chat)
+        note(chat, Self.wroteLine)
+        guard shown.contains(chat) else { return }
+        wroteBack.insert(chat)
+        noticeEnds[chat] = Task { @MainActor [weak self, length = notice] in
+            try? await Task.sleep(for: length)
+            guard !Task.isCancelled else { return }
+            self?.endNotice(chat)
+        }
+    }
+    /// What the agent reads after the person wrote in the chat and so handed the browser back.
+    static let wroteLine = "Meanwhile the person handed the browser back to you by writing in the chat. The page may have changed while they had it."
+    /// The strip says no more that the person's words in the chat handed the browser back.
+    private func endNotice(_ chat: UUID) {
+        noticeEnds.removeValue(forKey: chat)?.cancel()
+        wroteBack.remove(chat)
     }
     /// When the person last handed each chat's browser back.
     @ObservationIgnored private var handedBack: [UUID: Date] = [:]
@@ -759,7 +793,7 @@ struct BrowserDoing: Sendable, Equatable {
             lines.append("No page is open yet. Open one with \(say.tool(.open)), for example the project's dev server.")
         }
         lines.append(owner(of: chat.id) == .user
-                     ? "The person has the browser now: wait until they hand it back, or ask them in the chat."
+                     ? "The person has the browser now: wait until they hand it back, or ask them in the chat. When they write to you there, the browser is yours again."
                      : paused.contains(chat.id)
                      ? "The person clicked in the page and is being asked whether to take over. Your actions wait for their answer; reading works."
                      : "You have the browser. The person can watch, and take it over.")
@@ -1577,6 +1611,8 @@ struct BrowserDoing: Sendable, Equatable {
     }
     private func begin(_ now: BrowserDoing, _ chat: UUID, _ record: Record?, _ command: BrowserCommand) {
         doing[chat] = now
+        // The agent is at work again: the strip says what it does, no longer why it has the browser.
+        endNotice(chat)
         guard let record else { return }
         // The outline is the element of the action at hand: a step that moves or changes the page otherwise takes it away.
         if Self.changing.contains(command), ![.click, .fill, .type, .press, .select].contains(command) { record.page.mark(nil) }
@@ -2000,10 +2036,10 @@ extension BrowserHub {
             "The browser is switched off in Shellstar's Settings › Browser for Agents › Let Agents Use a Browser. Go on without it, or ask the person to switch it on."
         }
         var userControl: String {
-            "The person is using the browser now, so nothing was done. Wait until they hand it back (\(tool(.status)) says when), or ask them in the chat what to do; reading the page with \(tool(.snapshot)) or \(tool(.text)) still works."
+            "The person is using the browser now, so nothing was done. Wait until they hand it back (\(tool(.status)) says when), or ask them in the chat what to do: when they write to you there, the browser is yours again. Reading the page with \(tool(.snapshot)) or \(tool(.text)) still works."
         }
         var takenDuring: String {
-            "The person took over the browser while this ran, so it stopped. Wait until they hand it back, or ask them in the chat what to do."
+            "The person took over the browser while this ran, so it stopped. Wait until they hand it back, or ask them in the chat what to do: when they write to you there, the browser is yours again."
         }
         /// The person was asked whether to take over and has not answered: what waited for them did nothing.
         /// `partway`: some of the command's steps had reached the page before it waited.

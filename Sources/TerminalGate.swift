@@ -47,6 +47,8 @@ final class TerminalGate: TerminalViewDelegate {
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
         inner?.hostCurrentDirectoryUpdate(source: source, directory: directory)
     }
+    // Only the terminal's own replies, such as a cursor report, and mouse reports pass here. What the person types or
+    // pastes goes to the program past the delegate, so their Return is heard as a key, in `OpenChat.intercept`.
     func send(source: TerminalView, data: ArraySlice<UInt8>) { inner?.send(source: source, data: data) }
     func scrolled(source: TerminalView, position: Double) { inner?.scrolled(source: source, position: position) }
     func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {

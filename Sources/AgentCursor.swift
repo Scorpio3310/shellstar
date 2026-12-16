@@ -806,7 +806,8 @@ struct PauseMarkShape: Shape {
 }
 
 /// The strip above the page that says who has the browser and what the agent does in it: "Codex is driving this
-/// tab · Take Over", or "You have the browser · Hand Back".
+/// tab · Take Over", "You have the browser · Hand Back", or for a few seconds after the person wrote in the chat,
+/// "Codex has the browser again · you wrote in the chat · Take Over".
 struct BrowserControlBar: View {
     let state: PickerState
     let chat: OpenChat
@@ -847,6 +848,9 @@ struct BrowserControlStrip: View {
         case paused
         /// The person took over.
         case person
+        /// The person wrote in the chat while they had the browser, which handed it back a moment ago. Take Over
+        /// keeps it theirs.
+        case wroteBack
 
         var owner: BrowserOwner { self == .person ? .user : .agent }
     }
@@ -860,6 +864,9 @@ struct BrowserControlStrip: View {
             return .away(verb: doing.flatMap { $0.tab == tab ? $0.verb : nil }, title: hub.title(chat, tab), tab: tab,
                          working: doing != nil || live)
         }
+        // For a few seconds after the person's words in the chat handed the browser back, and until the agent acts, the
+        // strip says why the agent has it.
+        if hub.wroteBack.contains(chat) { return .wroteBack }
         return doing != nil || live ? .driving : .waiting
     }
 
@@ -874,6 +881,7 @@ struct BrowserControlStrip: View {
                 : ("\(harness) has the browser", "waiting in \(title)", "Take Over", takeOver)
         case .paused: return ("\(harness) paused", "until you choose", "Take Over", takeOver)
         case .person: return ("You have the browser", "\(harness) waits", "Hand Back", "Let \(harness) use the browser again")
+        case .wroteBack: return ("\(harness) has the browser again", "you wrote in the chat", "Take Over", takeOver)
         }
     }
     /// The sentence as VoiceOver reads it and its help shows it, with the agent's tab by its name too.
@@ -960,7 +968,9 @@ struct BrowserControlStrip: View {
             }
             .onGeometryChange(for: Bool.self) { $0.size.width < Self.narrowest } action: { narrow = $0 }
             .animation(.easeOut(duration: 0.2), value: mode)
-            .onChange(of: owner) { _, now in AccessibilityNotification.Announcement(Self.announcement(now, harness)).post() }
+            .onChange(of: owner) { _, now in
+                AccessibilityNotification.Announcement(mode == .wroteBack ? Self.spoken(mode, harness) : Self.announcement(now, harness)).post()
+            }
             .task(id: latest) { await follow(latest) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Browser control")
@@ -971,7 +981,7 @@ struct BrowserControlStrip: View {
     /// person has the browser.
     @ViewBuilder static func wash(_ mode: Mode) -> some View {
         if mode != .person {
-            let strong = mode == .waiting || mode == .paused ? 0.10 : 0.17
+            let strong = [.waiting, .paused, .wroteBack].contains(mode) ? 0.10 : 0.17
             LinearGradient(colors: [AgentTint.color.opacity(strong), AgentTint.color.opacity(0.03)], startPoint: .leading, endPoint: .trailing)
         }
     }

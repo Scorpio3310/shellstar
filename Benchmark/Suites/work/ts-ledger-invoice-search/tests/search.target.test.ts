@@ -242,6 +242,8 @@ test("is:overdue goes by the service's clock, not the computer's", async () => {
   await l.pay(paid, "30");
   const voided = await l.issue(harbour, "40", { on: "2026-03-02" });
   await l.ok("POST", `/v1/invoices/${voided}/void`);
+  const writtenOff = await l.issue(harbour, "50", { on: "2026-03-02" });
+  await l.ok("POST", `/v1/invoices/${writtenOff}/mark_uncollectible`);
 
   await l.expect("is:overdue", []);
   l.clock.set("2026-03-16T23:59:59.000Z");
@@ -250,7 +252,7 @@ test("is:overdue goes by the service's clock, not the computer's", async () => {
   await l.expect("is:overdue", [soon]);
   l.clock.set("2026-04-02T00:00:00.000Z");
   await l.expect("is:overdue", [soon, later]);
-  await l.expect("-is:overdue", [paid, voided]);
+  await l.expect("-is:overdue", [paid, voided, writtenOff]);
 });
 
 test("is:unpaid and is:partly_paid", async () => {

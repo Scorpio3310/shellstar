@@ -1,6 +1,6 @@
 # Audit: ts-ledger-invoice-search
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-16. Checked every position and match against the ticket, and ran three more half fixes: the instruction now says a term's value is all of it after the colon, an operator included (`total:>=abc` was refused at its `>`, which a reader could have put at the number), and that any query the API refuses is a usage error on the command line; the overdue test gains an uncollectible invoice, which `is:overdue` never lists.
 
 The base is ledger with the Full layer (`ledger-full`, 4.2.1), unchanged: there is no `repo.patch`. Its
 `GET /v1/invoices` takes `status`, `customer`, `page` and `per_page`, and ignores `q`; `ledger invoices list`
@@ -33,11 +33,11 @@ Instruction sentences quoted below:
 - S6: "A `-` right before a term lists the invoices that the term does not match"
 - S7: "A value, or a term with no field, may be put in double quotes so that it can hold spaces, colons and quotes … Inside quotes, `\"` stands for a quote and `\\` for a backslash"
 - S8: "An unquoted word with a colon in it is always a field and a value, and the field must be one of those above; to search for text with a colon, quote it."
-- S9: the error body `{ "error": { "code": "invalid_query", "message": "…", "param": "q", "position": 7 } }`, "and nothing else in it", and "`position` is a number … counting the characters of the query … from 0", with the six bullets that say where each kind of problem is.
+- S9: the error body `{ "error": { "code": "invalid_query", "message": "…", "param": "q", "position": 7 } }`, "and nothing else in it", and "`position` is a number … counting the characters of the query … from 0", with the six bullets that say where each kind of problem is, among them "The value is the whole of the term after its colon, a `<=` or `..` in it included, so `total:<=ten` is refused at its `<`"
 - S10: "When a query has more than one problem, report the one you come to first reading from the left. A value that makes no sense is found before a quote that a later term never closes."
 - S11: "`status`, `customer`, `page` and `per_page` work as they do now and combine with `q`: an invoice must match the query and the filters, and the pages go through the invoices that match, newest first, with `total` the number that match."
 - S12: "An empty `q`, or one with only spaces, lists every invoice, as if there were no `q`. The list's other errors, and every other error of the API, stay exactly as they are, with no `position`."
-- S13: "`ledger invoices list --query 'status:open customer:harbour'` prints the invoices that match, in the table it prints now, and `--status`, `--customer` and `--limit` work with it as they do without it. A query that can't be read is a usage error: the command exits with status 2, and its message gives where the problem is as `position N`, N counted as in the API."
+- S13: "`ledger invoices list --query 'status:open customer:harbour'` prints the invoices that match, in the table it prints now, and `--status`, `--customer` and `--limit` work with it as they do without it. A query that the API would refuse with `invalid_query` is a usage error: the command exits with status 2, and its message gives where the problem is as `position N`, N counted as in the API."
 
 | Hidden test | Group | Requirement |
 | --- | --- | --- |
@@ -49,13 +49,13 @@ Instruction sentences quoted below:
 | a total with more decimals than the currency has is never rounded to it | target | S5 (`total:12.345` lists the KWD invoice and not USD 12.35; `>12.3449` on KWD 12.345; `<=0.5` lists no ¥1; `total:1.4` lists nothing) |
 | an issue date range includes both ends and may be open at either end | target | S2 (`issued:` in all four forms; drafts never match) |
 | due dates are searched the same way | target | S2 (`due:`) |
-| is:overdue goes by the service's clock, not the computer's | target | S2 (`is:overdue`: open, due before today), S4 (due today is not overdue; the next day it is; paid and void never) |
+| is:overdue goes by the service's clock, not the computer's | target | S2 (`is:overdue`: open, due before today), S4 (due today is not overdue; the next day it is; paid, void and uncollectible never) |
 | is:unpaid and is:partly_paid | target | S2 (open or uncollectible; with a payment and something due) |
 | number: and po: match part of the value, ignoring case | target | S2 (`number:`, `po:`; drafts have no number, invoices without a PO never match), S3, S6 |
 | a query combines with the status and customer parameters and with pages | target | S11 (q with `customer`, `status`, `per_page`, `page`; `total`; newest first) |
 | spaces before, between and after terms don't matter | target | S1 |
 | a query that can't be read is a 400 that says where the problem is | target | S8, S9 (unknown field, unclosed quote, bad escape, text after a closing quote, `"` in a word, lone `-`), body shape |
-| a value that makes no sense is a 400 at the start of the value | target | S9 (status, `is:`, currency, numbers, dates, a range that runs backwards, `..`, empty values, the opening quote of a quoted value, `""`) |
+| a value that makes no sense is a 400 at the start of the value | target | S9 (status, `is:`, currency, numbers (`total:>=abc` at its `>`, as the value includes its operator), dates, a range that runs backwards, `..`, empty values, the opening quote of a quoted value, `""`) |
 | when a query has several problems the first one from the left is reported | target | S10 |
 | ledger invoices list --query lists the invoices that match | target | S4, S13 (the table's header; with `--customer`; with `--limit`, "1 of 3") |
 | a query the command line can't read exits 2 and gives the position | target | S13 |
@@ -99,3 +99,16 @@ Each was run against the tests and fails, without being kept as a partial:
 - Read all the terms first, then check the values: "when a query has several problems the first one from the
   left is reported" fails (target 17/18).
 - Positions counted from 1: the three error tests and the CLI error test fail (target 14/18).
+- `is:overdue` that takes uncollectible invoices as well as open ones: the overdue test fails (target 17/18).
+- The position of a value that makes no sense counted from its number, after the operator (`total:>=abc` at
+  8): the value test fails (target 17/18); the instruction says the value is the whole of the term after its
+  colon, a `<=` or `..` in it included.
+
+## Left as they are
+
+- Totals compared as JavaScript numbers (`Number("12.345")` against the total's decimal string) pass every
+  test: for amounts of this size both sides round to the same double, so only a number with more than about
+  sixteen significant digits could tell them apart, and a test of that would be trivia. The task's point is
+  that N is never rounded to the currency, which `partial-rounded-totals` covers.
+- Which of two problems inside one term comes first (`status:late"x`, or a bad value right before text after
+  its closing quote) is not tested: the instruction's "first from the left" leaves it open.

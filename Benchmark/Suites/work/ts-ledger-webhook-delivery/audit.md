@@ -1,6 +1,6 @@
 # Audit: ts-ledger-webhook-delivery
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-16. Checked each test against the ticket and ran five more fixes of cause 1 (polling for an endpoint on a timer, per store and per process; a `sending` status; a lease on `next_attempt_at`; a run that looks again after its queue), which now all pass: `finish()` and the clean-up after each test give a run that waits on a timer of its own real time, and the slow-endpoint keep test checks the open request rather than the delivery's status. The instruction now says a 410 fails the endpoint's other pending deliveries then and there, as the 410 test checks.
 
 The base is ledger with the Full layer (`ledger-full`, 4.2.1, some 16,500 lines of TypeScript), whose webhook
 dispatcher sends due deliveries one at a time from `ledger webhooks deliver`; the reports' subscriptions have a
@@ -38,11 +38,17 @@ does, and finds `retry-after` whatever the case of its name.
 The tests drive everything by hand: a manual clock, data made through the API (`POST /v1/customers` makes one
 `customer.created` event, so one delivery to each endpoint), and runs started with the exported `deliverDue`
 and a fake sender. The fake answers each URL by a plan; "hold" keeps a request open until the test answers it.
-`settle()` lets the event loop turn ten times (`setImmediate`), so every promise that can move has moved; there
-are no timers and no sleeps, and nothing goes to the network. The fake logs every request and the most requests
-open at once per URL. Its answers have lower-case header names, as `fetchSender` gives them. After each test, pass
-or fail, whatever is still held is answered, so that a run left behind cannot spill into the next test (a
-module-level flag would otherwise poison every test after the first failure).
+`settle()` lets the event loop turn ten times (`setImmediate`), waits a millisecond of real time, and turns it ten
+times more, so every promise that can move has moved; nothing goes to the network. The fake logs every request
+and the most requests open at once per URL. Its answers have lower-case header names, as `fetchSender` gives
+them. `finish()` answers held requests oldest first until the runs end; when no request is held and the runs
+have not ended, it gives them up to two seconds of real time before it calls them stuck, so that a fix whose run
+waits for its turn at an endpoint on a timer of its own (checking again every so many milliseconds) passes like
+one that waits on a promise. After each test, pass or fail, whatever is still held is answered and a run still
+going is given up to two seconds, so that a run left behind cannot spill into the next test (a module-level flag
+would otherwise poison every test after the first failure). The tests never look at a delivery while it is being
+sent, beyond its id, so a fix that marks it in the store while it is out (another status, or a later
+`next_attempt_at` as a lease) passes too.
 
 Instruction sentences quoted below:
 
@@ -53,7 +59,7 @@ Instruction sentences quoted below:
 - S5: "A `429` or `503` answer may carry `Retry-After`, as a number of seconds or as an HTTP date. The next try is then at the later of the time the schedule gives and the time `Retry-After` asks for, but never more than 24 hours after the failed try."
 - S6: "A `Retry-After` that can't be read, or that comes with any other answer, changes nothing."
 - S7: "Waiting longer doesn't give a delivery more tries: it still has eight."
-- S8: "`410 Gone` means the endpoint is gone for good. That delivery fails at once, without retries; the endpoint is disabled (`active: false`); its other pending deliveries, also those waiting for a retry, fail without being sent; and nothing more is sent to it, not even what is due in the same run."
+- S8: "`410 Gone` means the endpoint is gone for good. That delivery fails at once, without retries; the endpoint is disabled (`active: false`); its other pending deliveries, also those waiting for a retry, fail then and there, without being sent; and nothing more is sent to it, not even what is due in the same run."
 - S9: "Events that happen while it is disabled are not sent to it. Once someone turns it back on (`PATCH` with `active: true`), it gets the events that happen from then on. Other endpoints carry on as before."
 - S10: "In the same way, an endpoint that is disabled through the API gets nothing more, also from a run that is already under way."
 - S11: "Nothing else changes: the requests, their headers and signature, which events go to which endpoints, how each try is recorded, that disabled and deleted endpoints get nothing, sending a delivery again by hand, and the API."
@@ -127,3 +133,16 @@ Each was run against the tests and fails, without being kept as a partial:
 - The give-up boundary left as it is: the schedule, outage and `Retry-After` tries tests fail (target 10/13).
 - A 410 that fails only its own delivery, without disabling the endpoint: three of the 410 tests fail
   (target 10/13).
+- A 410 that disables the endpoint and leaves its other deliveries to fail as each comes due: the delivery
+  waiting for its retry is still pending after the run, which the instruction says fails "then and there"
+  (target 12/13).
+
+## Other valid designs checked
+
+Each was made from the reference by changing how cause 1 is fixed, and passes every test (22/22): a run that
+finds an endpoint taken waits for it by checking again every 20 ms, or every 250 ms with one set of endpoints
+for the whole process instead of one per store; a delivery marked `sending` in the store while it is out; a
+delivery whose `next_attempt_at` is pushed 15 minutes ahead while it is out, as a lease; and a run that, having
+sent its endpoint's queue, looks again for what has come due there meanwhile. With solution-alt, which waits in
+the endpoint's line, and the reference, which leaves the endpoint to a later run, that covers waiting, skipping,
+claiming in the store and polling.

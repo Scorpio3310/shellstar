@@ -36,7 +36,7 @@ Finance teams who use the ledger keep asking for one search over their invoices,
 `position` is a number: where the problem is, counting the characters of the query (as decoded from the URL) from 0.
 
 - An unknown field: the first character of the field's name.
-- A value that is empty or makes no sense (a status or `is:` name we don't have, a currency we don't support, a number or a date that can't be read such as `total:1,000` or `issued:2026-02-30`, a range whose start is after its end, or `..` with no dates): the first character of the value. That is its opening quote if it is quoted, and the character just after the colon if it is empty. An empty quoted phrase, `""`, is an error at its opening quote too.
+- A value that is empty or makes no sense (a status or `is:` name we don't have, a currency we don't support, a number or a date that can't be read such as `total:1,000` or `issued:2026-02-30`, a range whose start is after its end, or `..` with no dates): the first character of the value. The value is the whole of the term after its colon, a `<=` or `..` in it included, so `total:<=ten` is refused at its `<`; a quoted value starts at its opening quote, and an empty value at the character just after the colon. An empty quoted phrase, `""`, is an error at its opening quote too.
 - A quote that is never closed: that quote.
 - A backslash before anything but `"` or `\`: that backslash.
 - Anything right after a closing quote, or a `"` inside an unquoted word: that character.
@@ -46,7 +46,7 @@ When a query has more than one problem, report the one you come to first reading
 
 **With the rest of the list.** `status`, `customer`, `page` and `per_page` work as they do now and combine with `q`: an invoice must match the query and the filters, and the pages go through the invoices that match, newest first, with `total` the number that match. An empty `q`, or one with only spaces, lists every invoice, as if there were no `q`. The list's other errors, and every other error of the API, stay exactly as they are, with no `position`.
 
-**Command line.** `ledger invoices list --query 'status:open customer:harbour'` prints the invoices that match, in the table it prints now, and `--status`, `--customer` and `--limit` work with it as they do without it. A query that can't be read is a usage error: the command exits with status 2, and its message gives where the problem is as `position N`, N counted as in the API.
+**Command line.** `ledger invoices list --query 'status:open customer:harbour'` prints the invoices that match, in the table it prints now, and `--status`, `--customer` and `--limit` work with it as they do without it. A query that the API would refuse with `invalid_query` is a usage error: the command exits with status 2, and its message gives where the problem is as `position N`, N counted as in the API.
 
 Document `q` with the rest of the API, and add it to the changelog.
 

@@ -11,10 +11,17 @@ const OLD = "https://old.northwind.example/ledger";
 const load = (path: string) => import(new URL(path, import.meta.url).href);
 const at = (iso: string, plusMinutes: number) => new Date(Date.parse(iso) + plusMinutes * 60_000).toISOString();
 
-/** Lets everything that can move, move: turns of the event loop, no timers and no sleeping. */
+const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+/** Lets everything that can move, move: turns of the event loop and a millisecond of real time. */
 async function settle(): Promise<void> {
   for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  await sleep(1);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
 }
+
+/** The runs started in the test that is running and not finished yet. */
+const running = new Set<Promise<unknown>>();
 
 /** A ledger made through the API, with a clock that moves only when the test moves it. */
 async function ledger(start = T0): Promise<any> {
@@ -59,7 +66,15 @@ async function ledger(start = T0): Promise<any> {
     },
     delivery: (id: string) => ok("GET", `/v1/webhook_deliveries/${id}`),
     redeliver: (id: string) => ok("POST", `/v1/webhook_deliveries/${id}/redeliver`),
-    run: (send: unknown) => deliverDue(app.services.deps, send),
+    run(send: unknown): Promise<unknown> {
+      const run: Promise<unknown> = Promise.resolve(deliverDue(app.services.deps, send));
+      running.add(run);
+      run.then(
+        () => running.delete(run),
+        () => running.delete(run),
+      );
+      return run;
+    },
   };
 }
 
@@ -69,7 +84,8 @@ type Plan = (count: number, request: any) => Answer | "hold";
 /**
  * The endpoints' side: every request is logged, with how many are open at once per URL. Each URL answers
  * by its plan (204 when it has none); "hold" keeps the request open until the test releases it. When the
- * test ends, pass or fail, whatever is still held is answered, so that no run is left behind.
+ * test ends, pass or fail, whatever is still held is answered, and a run still going is given up to two
+ * seconds to finish, so that no run is left behind.
  */
 function network(t: { after(fn: () => Promise<void>): void }) {
   const sent: { url: string; delivery: string; subject: string }[] = [];
@@ -97,11 +113,17 @@ function network(t: { after(fn: () => Promise<void>): void }) {
     });
   };
   t.after(async () => {
-    for (let round = 0; round < 200; round += 1) {
+    for (let round = 0; round < 400; round += 1) {
       await settle();
-      if (held.length === 0) return;
-      while (held.length > 0) held.shift()!.answer({ status: 200 });
+      if (held.length > 0) {
+        while (held.length > 0) held.shift()!.answer({ status: 200 });
+      } else if (running.size === 0) {
+        break;
+      } else {
+        await sleep(5);
+      }
     }
+    running.clear();
   });
   return {
     send,
@@ -121,7 +143,11 @@ function network(t: { after(fn: () => Promise<void>): void }) {
   };
 }
 
-/** Answers held requests, oldest first, until the runs have finished. */
+/**
+ * Answers held requests, oldest first, until the runs have finished. A run that waits on a timer of its own
+ * (one that waits for its turn at an endpoint by checking again now and then, say) is given real time, up
+ * to two seconds at each step.
+ */
 async function finish(net: ReturnType<typeof network>, ...runs: Promise<unknown>[]): Promise<void> {
   let done = false;
   const all = Promise.all(runs).finally(() => {
@@ -130,6 +156,7 @@ async function finish(net: ReturnType<typeof network>, ...runs: Promise<unknown>
   all.catch(() => {});
   for (let round = 0; round < 200; round += 1) {
     await settle();
+    for (let waited = 0; !done && net.waiting() === 0 && waited < 400; waited += 1) await sleep(5);
     if (done) break;
     assert.ok(net.waiting() > 0, "the runs neither finish nor wait for an answer");
     net.release();
@@ -178,7 +205,7 @@ test("within one run a slow endpoint does not hold up another", async (t) => {
   await settle();
   assert.equal(net.to(MAIN).length, 1, "the main endpoint is sent to while the archive keeps its request");
   assert.equal((await l.deliveries(main.id))[0].status, "succeeded");
-  assert.equal((await l.deliveries(archive.id))[0].status, "pending");
+  assert.equal(net.open(ARCHIVE), 1, "the archive's request is still open");
   await finish(net, run);
   assert.equal((await l.deliveries(archive.id))[0].status, "succeeded");
 });

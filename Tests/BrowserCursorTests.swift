@@ -14,15 +14,60 @@ private final class CursorPage: NSView {
 
 extension Tests {
     static func browserCursor(_ temp: URL) async throws {
-        // Pictures of the pointer and the bar, for looking at the design, only when asked for.
+        // Pictures of the pointer and the address, for looking at the design, only when asked for.
         if let folder = ProcessInfo.processInfo.environment["SHELLSTAR_CURSOR_PICTURES"] {
             try await cursorPictures(URL(fileURLWithPath: folder), temp)
         }
+        cursorColour()
         try await cursorPointer()
         cursorMarkBalance()
         try await cursorReducedMotion()
         try await cursorTurn(temp)
         try await cursorGlow(temp)
+    }
+
+    /// The agent's colour is violet, whatever the harness, and coral only for a person whose accent is purple.
+    private static func cursorColour() {
+        /// A system colour's hue and saturation as an appearance draws it.
+        func drawn(_ colour: NSColor, dark: Bool) -> NSColor {
+            var rgb = colour
+            NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance { rgb = colour.usingColorSpace(.sRGB) ?? colour }
+            return rgb
+        }
+        func hues(_ colour: NSColor) -> String {
+            [false, true].map { String(format: "%.3f", drawn(colour, dark: $0).hueComponent) }.joined(separator: " and ")
+        }
+        print("Hues, light and dark: purple \(hues(.systemPurple)), pink \(hues(.systemPink)), blue \(hues(.systemBlue)), indigo \(hues(.systemIndigo)); the accent here \(hues(.controlAccentColor))")
+        for dark in [false, true] {
+            check(AgentTint.clashes(with: drawn(.systemPurple, dark: dark)),
+                  "A purple accent would meet the agent's violet, so the agent takes coral beside it" + (dark ? " in the dark" : ""))
+            for (name, colour) in [("Blue", NSColor.systemBlue), ("Pink", .systemPink), ("Graphite", .systemGray), ("Red", .systemRed),
+                                   ("Orange", .systemOrange), ("Yellow", .systemYellow), ("Green", .systemGreen)] {
+                check(!AgentTint.clashes(with: drawn(colour, dark: dark)),
+                      "\(name) as the accent leaves the agent its violet" + (dark ? " in the dark" : "") + ": hue \(drawn(colour, dark: dark).hueComponent)")
+            }
+        }
+        // macOS's own accents as Settings shows them: Purple, and Blue, Pink and Graphite.
+        let purple = NSColor(srgbRed: 0.584, green: 0.239, blue: 0.588, alpha: 1), blue = NSColor(srgbRed: 0, green: 0.478, blue: 1, alpha: 1)
+        let pink = NSColor(srgbRed: 0.969, green: 0.310, blue: 0.620, alpha: 1), graphite = NSColor(srgbRed: 0.549, green: 0.549, blue: 0.549, alpha: 1)
+        check(AgentTint.clashes(with: purple) && !AgentTint.clashes(with: blue) && !AgentTint.clashes(with: pink) && !AgentTint.clashes(with: graphite),
+              "Only the Purple accent turns the agent coral")
+        /// How white text stands out on a colour, as WCAG counts it.
+        func contrast(_ colour: NSColor) -> CGFloat {
+            let linear = [colour.redComponent, colour.greenComponent, colour.blueComponent].map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 1.05 / (0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2] + 0.05)
+        }
+        for dark in [false, true] {
+            let deep = drawn(AgentTint.deepNS, dark: dark)
+            check(contrast(deep) >= 4.5, "Hand Back's white words stand out on the agent's deeper colour" + (dark ? " in the dark" : "") + ": \(contrast(deep)) to 1")
+        }
+        if !AgentTint.clashes(with: .controlAccentColor) {
+            for dark in [false, true] {
+                let tint = drawn(AgentTint.ns, dark: dark)
+                check(tint.blueComponent > tint.redComponent && tint.redComponent > tint.greenComponent && tint.saturationComponent > 0.4,
+                      "With this Mac's accent the agent's colour is violet" + (dark ? " in the dark" : "") + ": \(tint)")
+            }
+        }
     }
 
     /// The dart in the round marks sits by its weight, not by its box, so that it does not look pushed to the left.

@@ -222,13 +222,16 @@ final class BrowserGlowView: NSView {
         }
     }
 
-    /// The agent's colour with a warm tint and a pink one between, round the circle.
+    /// The agent's colour with a lighter tint and a pink one between, round the circle: lavender and orchid for its
+    /// violet, never towards the person's blue; warm and pink for coral.
     private func recolour() {
-        var tint = NSColor(srgbRed: 0.86, green: 0.39, blue: 0.24, alpha: 1)
+        var tint = NSColor(srgbRed: 0.52, green: 0.36, blue: 0.92, alpha: 1)
         effectiveAppearance.performAsCurrentDrawingAppearance { tint = AgentTint.ns.usingColorSpace(.sRGB) ?? AgentTint.ns }
-        let warm = NSColor(srgbRed: 1, green: 0.75, blue: 0.35, alpha: 1), pink = NSColor(srgbRed: 0.95, green: 0.35, blue: 0.55, alpha: 1)
+        let coral = AgentTint.clashes(with: NSColor.controlAccentColor)
+        let light = coral ? NSColor(srgbRed: 1, green: 0.75, blue: 0.35, alpha: 1) : NSColor(srgbRed: 0.8, green: 0.68, blue: 1, alpha: 1)
+        let pink = coral ? NSColor(srgbRed: 0.95, green: 0.35, blue: 0.55, alpha: 1) : NSColor(srgbRed: 0.95, green: 0.38, blue: 0.78, alpha: 1)
         let mixed = { (other: NSColor, part: CGFloat) in (tint.blended(withFraction: part, of: other) ?? tint).cgColor }
-        quietly { colours.colors = [tint.cgColor, mixed(warm, 0.45), tint.cgColor, mixed(pink, 0.35), tint.cgColor] }
+        quietly { colours.colors = [tint.cgColor, mixed(light, 0.45), tint.cgColor, mixed(pink, 0.35), tint.cgColor] }
     }
 
     /// The mask: the edge and the glow inside it, for the corner, the screen's scale and the appearance, stretched

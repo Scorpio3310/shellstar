@@ -97,7 +97,8 @@ extension BrowserHub {
     }
 
     /// A tab's page as the agent sees it: the refs of every tab but t1 carry the tab's name, and a ref given with it
-    /// reaches the page without it.
+    /// reaches the page without it. A step that changes the page waits first while the person is asked whether to
+    /// take over, when it is part of the agent's command (`Turn`).
     @MainActor final class NamedPage: Page {
         let inner: any Page
         /// `t2:`, or nothing for t1.
@@ -118,18 +119,33 @@ extension BrowserHub {
         var loading: Bool { inner.loading }
         var generation: Int { inner.generation }
         var viewport: CGSize { inner.viewport }
-        func open(_ url: URL, timeout: Duration) async throws { try await inner.open(url, timeout: timeout) }
-        func back(timeout: Duration) async throws { try await inner.back(timeout: timeout) }
-        func forward(timeout: Duration) async throws { try await inner.forward(timeout: timeout) }
-        func reload(timeout: Duration) async throws { try await inner.reload(timeout: timeout) }
+        func open(_ url: URL, timeout: Duration) async throws {
+            try await Turn.gate()
+            try await inner.open(url, timeout: timeout)
+        }
+        func back(timeout: Duration) async throws {
+            try await Turn.gate()
+            try await inner.back(timeout: timeout)
+        }
+        func forward(timeout: Duration) async throws {
+            try await Turn.gate()
+            try await inner.forward(timeout: timeout)
+        }
+        func reload(timeout: Duration) async throws {
+            try await Turn.gate()
+            try await inner.reload(timeout: timeout)
+        }
         func settle(timeout: Duration) async { await inner.settle(timeout: timeout) }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
             try await inner.evaluate(body, arguments: arguments, in: world)
         }
-        func click(at point: CGPoint) async { await inner.click(at: point) }
-        func type(_ text: String) async { await inner.type(text) }
-        func press(_ key: String) async throws { try await inner.press(key) }
-        func scroll(by delta: CGVector, at point: CGPoint?) async { await inner.scroll(by: delta, at: point) }
+        func click(at point: CGPoint) async { if await Turn.pass() { await inner.click(at: point) } }
+        func type(_ text: String) async { if await Turn.pass() { await inner.type(text) } }
+        func press(_ key: String) async throws {
+            try await Turn.gate()
+            try await inner.press(key)
+        }
+        func scroll(by delta: CGVector, at point: CGPoint?) async { if await Turn.pass() { await inner.scroll(by: delta, at: point) } }
         func screenshot(full: Bool) async throws -> Data { try await inner.screenshot(full: full) }
         func takeConsole() -> [BrowserConsoleLine] { inner.takeConsole() }
         func takeRequests() -> BrowserTraffic.Taken { inner.takeRequests() }
@@ -144,8 +160,14 @@ extension BrowserHub {
             try await inner.find(role: role, name: name, text: text, limit: limit).map(named)
         }
         func target(_ ref: String) async throws -> PageTarget { try await inner.target(own(ref)) }
-        func setValue(_ ref: String, text: String) async throws { try await inner.setValue(own(ref), text: text) }
-        func select(_ ref: String, value: String) async throws -> String { try await inner.select(own(ref), value: value) }
+        func setValue(_ ref: String, text: String) async throws {
+            try await Turn.gate()
+            try await inner.setValue(own(ref), text: text)
+        }
+        func select(_ ref: String, value: String) async throws -> String {
+            try await Turn.gate()
+            return try await inner.select(own(ref), value: value)
+        }
         func text(scope: String?, limit: Int) async throws -> String { try await inner.text(scope: scope.map(own), limit: limit) }
         func contains(_ text: String) async throws -> Bool { try await inner.contains(text) }
         func focused() async throws -> PageElement? { try await inner.focused().map(named) }
@@ -186,6 +208,11 @@ extension BrowserHub {
             return await self.admit(url, record)
         }
         tab.userActed = { [weak self] in self?.takeOver(chat) }
+        tab.userPressed = { [weak self, weak record] press in
+            guard let self, let record else { return false }
+            return self.holds(record, press)
+        }
+        tab.proceeds = { await Turn.pass() }
         // An offer goes once its server's page is open in a tab anyway.
         tab.changed = { [weak self] in
             self?.revision += 1
@@ -337,6 +364,7 @@ extension BrowserHub {
         let chat = record.chat, name = record.name
         record.closedBy = actor
         conclude(record, .deny, .closed)
+        unpause(closing: record)
         let tab = record.tab
         let wasFront = group.front == name, wasAgents = group.agent == name
         group.order.remove(at: index)

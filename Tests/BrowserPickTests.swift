@@ -232,7 +232,7 @@ extension Tests {
         let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -120, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:))!
         layer.scrollWheel(with: wheel)
         check(hub.owner(of: chat.id) == .agent && hub.picking == [chat.id] && (web as? BrowserWebView)?.personActed != nil,
-              "Scrolling while pointing does not hand the browser to the person, and the page's own watch is back afterwards")
+              "Scrolling while pointing does not hand the browser to the person, and the page's own watch stays")
         let scrolled = await pickUntil(.seconds(3)) { await page("return Math.round(scrollY)") > 0 }
         check(scrolled, "The page scrolls under the layer")
         _ = try await tab.evaluate("scrollTo(0, 0)", arguments: [:], in: .page)

@@ -50,6 +50,8 @@ extension Tests {
         check(found("JavaScript") == ["browser-scripts"] && found("scripts").contains("browser-scripts")
               && found("browser scripts") == ["browser-scripts"], "“JavaScript” and “scripts” find Allow Scripts in Pages")
         check(found("npm") == ["harness-updates"], "“npm” finds Check for Harness Updates")
+        check(found("take over").contains("browser-ask-take-over") && found("pause").contains("browser-ask-take-over"),
+              "“take over” and “pause” find Ask Before Taking Over")
         check(found("endpoint") == [EndpointSettings.file, "endpoint-key"] && found("custom endpoint key") == ["endpoint-key"],
               "A section's title finds its rows: “endpoint” finds the Custom Endpoint's Address and API Key")
         check(found("cpu") == ["status-item-cpu"] && found("CPU") == ["status-item-cpu"], "“cpu” finds the status bar's CPU")
@@ -298,6 +300,7 @@ extension Tests {
         policy.scripts = true
         policy.unasked = true
         policy.devServers = false
+        policy.askBeforeTakeOver = false
         policy.sites = [project.path: ["example.com"]]
         picker.browsers.update(policy)
         picker.reload()
@@ -328,7 +331,8 @@ extension Tests {
               "The update channel goes back to Stable, and whether GitHub is asked at all stays as it was chosen")
         let browser = picker.browsers.policy
         check(browser.enabled == fresh.enabled && browser.scripts == fresh.scripts && browser.unasked == fresh.unasked
-              && browser.devServers == fresh.devServers && browser.sites == policy.sites && BrowserPolicy.load(from: store) == browser,
+              && browser.devServers == fresh.devServers && browser.askBeforeTakeOver == fresh.askBeforeTakeOver && browser.askBeforeTakeOver
+              && browser.sites == policy.sites && BrowserPolicy.load(from: store) == browser,
               "The browser's switches go back too, and the sites that were allowed stay")
         check(try store.projects() == kept.projects && store.savedModels() == kept.models && store.harnesses() == kept.harnesses
               && store.launchOptions() == kept.options && store.openChats() == kept.chats,

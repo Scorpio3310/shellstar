@@ -1084,6 +1084,7 @@ final class PickerState {
         policy.scripts = standard.scripts
         policy.unasked = standard.unasked
         policy.devServers = standard.devServers
+        policy.askBeforeTakeOver = standard.askBeforeTakeOver
         if policy != browsers.policy { browsers.update(policy) }
     }
     func setAppearance(_ style: Appearance) {
@@ -2572,6 +2573,13 @@ final class PickerState {
             // Close Window cannot close a sheet, so that one shortcut stays here.
             guard key == "w", screen != .projects else { return false }
             show(.projects)
+            return true
+        }
+        // The question over the shown chat's page answers Return and Escape while the window has the keyboard. In the
+        // page they are answered there; in the terminal or a field they stay that program's and that field's keys.
+        if focus == .window, screen == .projects, let chat = terminals.shown, browsers.paused.contains(chat.id), browsers.shown.contains(chat.id),
+           event.keyCode == BrowserPress.continueKey || BrowserPress.takeOverKeys.contains(event.keyCode) {
+            if !held { browsers.answer(chat.id, takingOver: event.keyCode != BrowserPress.continueKey) }
             return true
         }
         if event.keyCode == 53 {

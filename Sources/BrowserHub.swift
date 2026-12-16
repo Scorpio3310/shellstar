@@ -28,12 +28,18 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
 @MainActor @Observable final class BrowserHub {
     /// Each chat's tabs, and which of them the pane shows and the agent uses.
     var groups: [UUID: BrowserTabGroup] = [:]
-    /// The chats whose browser pane shows.
-    var shown: Set<UUID> = []
+    /// The chats whose browser pane shows. A question over a pane that is hidden goes, and the agent goes on.
+    var shown: Set<UUID> = [] {
+        didSet { for chat in paused.subtracting(shown) { unpause(chat) } }
+    }
     private(set) var owners: [UUID: BrowserOwner] = [:]
     /// The chats whose agent is paused while the person answers whether to take over: they clicked or typed in
     /// the page while the agent had the browser. The agent's changing commands wait; reading goes on.
     var paused: Set<UUID> = []
+    /// The chats whose question has Don't Ask Again ticked: answered either way, it turns Ask Before Taking Over off.
+    var stopsAsking: Set<UUID> = []
+    /// The tab each chat's question came from. The question goes with that tab.
+    @ObservationIgnored var askedFrom: [UUID: ObjectIdentifier] = [:]
     /// The latest steps per chat, newest last, a few dozen at most.
     private(set) var steps: [UUID: [BrowserStep]] = [:]
     /// The sites the agent or a page wants to open that the person has to allow first, per chat: at most one per
@@ -234,6 +240,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         questions[chat] = nil
         steps[chat] = nil
         owners[chat] = nil
+        unpause(chat)
         shown.remove(chat)
         offers[chat] = nil
         picking.remove(chat)
@@ -257,6 +264,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         owners[chat] = .user
         // What the agent was changing stops: its keys must not mix with the person's. Reading goes on.
         for lane in lanes[chat] ?? [] where lane.changing { lane.task.cancel() }
+        // The strip's Take Over while the question shows is the question's Take Over.
+        answered(chat)
     }
     /// The agent gets the browser back, and the pane follows its tab again.
     func handBack(_ chat: UUID) {
@@ -307,6 +316,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
                 for approval in open { if let record = groups[chat]?.record(approval.tab) { conclude(record, .deny, .off) } }
             }
             for chat in clearQuestions.keys { concludeClear(chat, false) }
+            for chat in paused { unpause(chat) }
         }
         wire()
     }
@@ -435,6 +445,10 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if [.status, .show].contains(request.command) || request.command == .tabs && Self.tabAction(request.arguments.action) == "list" {
             return await run(request, chat)
         }
+        // While the person is asked whether to take over, a command that would change something waits outside the
+        // lane, so that reading goes on meanwhile.
+        let opener = request.command == .open && request.client == BrowserWire.openerClient
+        if Self.changes(request), !opener, paused.contains(chat.id), let refused = await waited(request, chat) { return refused }
         let previous = lanes[chat.id]?.last?.task, arrived = ContinuousClock.now
         let work = Task { @MainActor [weak self] () -> BrowserReply in
             _ = await previous?.value
@@ -456,6 +470,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         // Only `open`: any other command is the agent's, whatever client it says it comes from.
         let opener = forgiven.command == .open && forgiven.client == BrowserWire.openerClient
         let changing = Self.changes(forgiven)
+        // One that came into the lane before the person clicked waits here.
+        if changing, !opener, paused.contains(chat.id), let refused = await waited(forgiven, chat, ignored: ignored) { return refused }
         if changing, owner(of: chat.id) == .user, !opener {
             return .failure(forgiven.id, .userControl, reply(chat.id, nil, ignored + [say.userControl]))
         }
@@ -473,7 +489,10 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         record?.acting += changing ? 1 : 0
         defer { record?.acting -= changing ? 1 : 0 }
         do {
-            let outcome = try await execute(request, chat, record, say, since: since)
+            // Each of its steps waits while the person is asked whether to take over.
+            let turn = changing && !opener ? Turn(hub: self, chat: chat.id, say: say) : nil
+            let outcome = try await Turn.$current.withValue(turn) { try await execute(request, chat, record, say, since: since) }
+            if let stop = turn?.stop { throw stop }
             let ran = outcome.record ?? record
             // The person took over while it ran: it may not have done all it was asked.
             if Task.isCancelled, changing, owner(of: chat.id) == .user {
@@ -518,6 +537,16 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
                 calls[chat.id] = Call(signature: signature, failed: !late)
             }
             return .failure(request.id, failure, reply(chat.id, record, ignored + [text]), tab: record?.name)
+        }
+    }
+    /// Waits for the person's answer to the question over the page, for a command that would change something.
+    /// Nil when it may go on, or when the person took over, which the caller answers as it does any command then.
+    private func waited(_ request: BrowserRequest, _ chat: OpenChat, ignored: [String] = []) async -> BrowserReply? {
+        let say = Speech(request.client)
+        switch await awaitAnswer(chat.id) {
+        case .goOn, .takenOver: return nil
+        case .late: return .failure(request.id, .timeout, reply(chat.id, nil, ignored + [say.unanswered(patience)]))
+        case .stopped: return .failure(request.id, .failed, "The command was stopped before it began. Try it again.")
         }
     }
     /// The reply's text: with two tabs or more, the tab it is about first, then what the agent has not heard yet of
@@ -635,6 +664,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         lines.append(owner(of: chat.id) == .user
                      ? "The person has the browser now: wait until they hand it back, or ask them in the chat."
+                     : paused.contains(chat.id)
+                     ? "The person clicked in the page and is being asked whether to take over. Your actions wait for their answer; reading works."
                      : "You have the browser. The person can watch, and take it over.")
         if let agent, let line = viewportLine(agent) { lines.append(line) }
         lines.append(shown.contains(chat.id) ? "The browser shows beside the chat." : "The browser is hidden: \(say.tool(.show)) shows it to the person.")
@@ -1764,6 +1795,10 @@ extension BrowserHub {
         }
         var takenDuring: String {
             "The person took over the browser while this ran, so it stopped. Wait until they hand it back, or ask them in the chat what to do."
+        }
+        /// The person was asked whether to take over and has not answered: what waited for them did nothing.
+        func unanswered(_ patience: Duration) -> String {
+            "The person clicked in the page and is being asked whether to take over the browser. They did not answer within \(BrowserHub.span(patience)), so nothing was done. Try again in a while, or ask them in the chat; reading the page with \(tool(.snapshot)) or \(tool(.text)) still works."
         }
         var noPage: String {
             "No page is open yet. Open one first with \(tool(.open)), for example the project's dev server (http://localhost:5173, or the port it prints)."

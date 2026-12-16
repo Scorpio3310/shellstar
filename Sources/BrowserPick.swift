@@ -281,14 +281,11 @@ final class BrowserPickLayer: NSView {
     override func keyDown(with event: NSEvent) { if active && event.keyCode == 53 { stop() } else { super.keyDown(with: event) } }
     override func cancelOperation(_ sender: Any?) { if active { stop() } else { super.cancelOperation(sender) } }
 
-    /// Scrolling while pointing scrolls the page, without handing the browser to the person: they are pointing,
-    /// not taking over. What is under the pointer is asked again afterwards.
+    /// Scrolling while pointing scrolls the page. A scroll never hands the browser to the person, here or anywhere.
+    /// What is under the pointer is asked again afterwards.
     override func scrollWheel(with event: NSEvent) {
         guard active || quiet, let webView = tab?.webView else { return super.scrollWheel(with: event) }
-        let surface = webView as? BrowserWebView, acted = surface?.personActed
-        surface?.personActed = nil
         webView.scrollWheel(with: event)
-        surface?.personActed = acted
         if active { look(at: convert(event.locationInWindow, from: nil)) }
     }
 

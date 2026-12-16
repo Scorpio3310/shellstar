@@ -315,7 +315,7 @@ extension Tests {
     // MARK: Pictures
 
     /// The browser beside a chat, light and dark, with a page and the agent's pointer; the pane before any page;
-    /// and the step list, open and folded.
+    /// the step list, open and folded; and the question over the page after the person's click.
     static func renderBrowser(_ store: Store) throws {
         _ = NSApplication.shared
         @MainActor final class Shot { var image: NSImage?; var done = false }
@@ -460,6 +460,22 @@ extension Tests {
             NSGraphicsContext.restoreGraphicsState()
             try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
         }
+        /// The question over the page, as the person's click leaves it: the page from WebKit's own picture of it, since
+        /// a picture of the window does not reach the page, with the question drawn over it.
+        func asked(_ name: String, _ appearance: NSAppearance?) throws {
+            let box = Shot()
+            tab.webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
+            wait { box.done }
+            guard let page = box.image else { fatalError("FAILED: No picture of the page") }
+            hub.paused = [chat.id]
+            defer { hub.paused = [] }
+            let question = ZStack {
+                Image(nsImage: page).resizable().aspectRatio(contentMode: .fill).frame(width: 503, height: 520, alignment: .top).clipped()
+                BrowserTakeOverQuestion(hub: hub, chat: chat)
+            }
+            .frame(height: 520)
+            try part(question, name, appearance)
+        }
         let start = Date(timeIntervalSinceNow: -40)
         let steps = [
             BrowserStep(time: start, command: .open, summary: "Opened localhost:5173/cart", ok: true),
@@ -476,6 +492,7 @@ extension Tests {
             try picture("Browser-Empty-" + suffix, LauncherLayout.chat, appearance, chat: fresh)
             try part(BrowserSteps(steps: steps, expanded: .constant(true)), "Browser-Steps-" + suffix, appearance)
             try part(BrowserSteps(steps: steps, expanded: .constant(false)), "Browser-Steps-Folded-" + suffix, appearance)
+            try asked("Browser-Ask-" + suffix, appearance)
         }
         hub.close(chat.id)
         hub.close(fresh.id)

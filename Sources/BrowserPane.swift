@@ -271,6 +271,8 @@ struct BrowserPane: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // While the agent is paused at the person's click, the question whether to take over shows over the page.
+            .overlay { BrowserTakeOverQuestion(hub: hub, chat: chat) }
             if parts.approval {
                 Divider()
                 BrowserApprovalBar(state: state, chat: chat)

@@ -11,6 +11,7 @@ extension Tests {
         try await browserCursor(root)
         try await browserPolicy(root)
         try await browserHub(root)
+        try await browserAsking(root)
         try await browserNetwork(root)
         try await browserControl(root)
         try await browserHelper(root)

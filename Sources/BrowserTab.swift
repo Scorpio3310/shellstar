@@ -43,11 +43,15 @@ struct BrowserConsoleLine: Codable, Sendable, Equatable {
     var resource: String? = nil
 }
 
-/// The web view of a tab. It tells the person's own clicks, scrolls and keys from the engine's, so that the
-/// person taking the page into their own hands hands the browser to them, and the agent's events never do.
+/// The web view of a tab. It tells the person's own clicks and keys from the engine's, so that the person taking
+/// the page into their own hands hands the browser to them, and the agent's events never do. A scroll is no step
+/// in the page: it never does.
 final class BrowserWebView: WKWebView {
-    /// The person clicked, scrolled or typed in the page.
+    /// The person clicked or typed in the page.
     var personActed: (() -> Void)?
+    /// Asked first about the person's click or key, but a ⌘-click or middle-click that may open a tab: true keeps it
+    /// from the page, with its drag and release, such as while the hub asks whether to take over.
+    var holdsBack: ((BrowserPress) -> Bool)?
     /// Above zero while the engine hands the view an event of its own.
     fileprivate var sending = 0
     /// The tab's own window, which nobody sees: there the web view may have the focus whenever WebKit asks.
@@ -56,17 +60,25 @@ final class BrowserWebView: WKWebView {
     fileprivate(set) var lastPersonEvent: ContinuousClock.Instant?
     /// A ⌘-click or a middle-click, held back for a moment: one that opens a tab does not take the browser over.
     private var held: Task<Void, Never>?
+    /// The buttons and keys whose press was kept from the page. Their drags and releases are kept from it as well.
+    private var heldButtons: Set<Int> = []
+    private var heldKeys: Set<UInt16> = []
     /// How long a ⌘-click or a middle-click waits for the tab it may open.
     static let holdBack = Duration.milliseconds(500)
 
-    private func noticed(_ event: NSEvent) {
-        guard sending == 0, !SyntheticInput.made(event) else { return }
-        lastPersonEvent = .now
+    /// The person's own press of a button or a key. False when it is kept from the page.
+    private func noticed(_ event: NSEvent) -> Bool {
+        guard sending == 0, !SyntheticInput.made(event) else { return true }
         let opening = event.type == .otherMouseDown
             || event.type == .leftMouseDown && event.modifierFlags.intersection([.command, .control, .option]) == .command
+        if !opening, let press = BrowserPress(event), holdsBack?(press) == true {
+            if event.type == .keyDown { heldKeys.insert(event.keyCode) } else { heldButtons.insert(event.buttonNumber) }
+            return false
+        }
+        lastPersonEvent = .now
         guard opening else {
             personActed?()
-            return
+            return true
         }
         held?.cancel()
         held = Task { @MainActor [weak self] in
@@ -75,6 +87,13 @@ final class BrowserWebView: WKWebView {
             self?.held = nil
             self?.personActed?()
         }
+        return true
+    }
+    /// The release or drag of a press that was kept from the page, which goes the same way. The engine's own never is.
+    private func released(_ event: NSEvent, up: Bool) -> Bool {
+        guard sending == 0, heldButtons.contains(event.buttonNumber) else { return false }
+        if up { heldButtons.remove(event.buttonNumber) }
+        return true
     }
     /// The person's ⌘-click or middle-click is held back: a link that asks for a new tab now is theirs.
     fileprivate var holding: Bool { held != nil }
@@ -83,21 +102,21 @@ final class BrowserWebView: WKWebView {
         held?.cancel()
         held = nil
     }
-    override func mouseDown(with event: NSEvent) { noticed(event); super.mouseDown(with: event) }
-    override func rightMouseDown(with event: NSEvent) { noticed(event); super.rightMouseDown(with: event) }
-    override func otherMouseDown(with event: NSEvent) { noticed(event); super.otherMouseDown(with: event) }
-    override func scrollWheel(with event: NSEvent) {
-        // The tail of a flick goes on by itself, and may come after the person's pointing at an element has ended.
-        if event.momentumPhase.isEmpty { noticed(event) }
-        super.scrollWheel(with: event)
-    }
-    override func keyDown(with event: NSEvent) { noticed(event); super.keyDown(with: event) }
+    override func mouseDown(with event: NSEvent) { if noticed(event) { super.mouseDown(with: event) } }
+    override func rightMouseDown(with event: NSEvent) { if noticed(event) { super.rightMouseDown(with: event) } }
+    override func otherMouseDown(with event: NSEvent) { if noticed(event) { super.otherMouseDown(with: event) } }
+    override func mouseDragged(with event: NSEvent) { if !released(event, up: false) { super.mouseDragged(with: event) } }
+    override func rightMouseDragged(with event: NSEvent) { if !released(event, up: false) { super.rightMouseDragged(with: event) } }
+    override func mouseUp(with event: NSEvent) { if !released(event, up: true) { super.mouseUp(with: event) } }
+    override func rightMouseUp(with event: NSEvent) { if !released(event, up: true) { super.rightMouseUp(with: event) } }
+    override func keyDown(with event: NSEvent) { if noticed(event) { super.keyDown(with: event) } }
+    override func keyUp(with event: NSEvent) { if sending > 0 || heldKeys.remove(event.keyCode) == nil { super.keyUp(with: event) } }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Point at Element's shortcut and the tabs' are the menu's, and none is a step in the page: the agent keeps the browser.
         // When the menu has no use for it, it is a key like any other.
         if event.type == .keyDown, BrowserMenus.first(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
         // The window offers every shortcut to every view. Only one typed into the page is the person's doing.
-        if event.type == .keyDown, window?.firstResponder === self { noticed(event) }
+        if event.type == .keyDown, window?.firstResponder === self, !noticed(event) { return true }
         return super.performKeyEquivalent(with: event)
     }
     // A Tab past the page's last field makes WebKit move the window's focus to the view after the web view.
@@ -349,8 +368,14 @@ private struct Unchecked: @unchecked Sendable {
     var changed: (() -> Void)?
     /// Asked before every main-frame navigation, the page's own links too. False stops it.
     var admit: ((URL) async -> Bool)?
-    /// The person clicked, scrolled or typed in the page: the hub hands the browser to them.
+    /// The person clicked or typed in the page: the hub hands the browser to them.
     var userActed: (() -> Void)?
+    /// Asked first about the person's click or key in the page: true keeps it from the page, such as while the hub
+    /// asks whether to take over. A ⌘-click or middle-click that may open a tab is not asked about.
+    var userPressed: ((BrowserPress) -> Bool)?
+    /// Asked before the engine's click and before each character it types: false stops the step there. The hub
+    /// waits in it while the person is asked whether to take over, so that nothing reaches the page meanwhile.
+    var proceeds: @MainActor () async -> Bool = { true }
     /// The page opens a window (a link to a new window, `window.open`): the web view of the tab made for it, made
     /// from WebKit's configuration, or nil when there is no room for another tab.
     var opening: ((WKWebViewConfiguration, WKNavigationAction) -> WKWebView?)?
@@ -497,6 +522,7 @@ private struct Unchecked: @unchecked Sendable {
         loads.tab = self
         watchesRequests = BrowserLoadWatch.attach(loads, to: surface)
         surface.personActed = { [weak self] in self?.userActed?() }
+        surface.holdsBack = { [weak self] press in self?.userPressed?(press) ?? false }
         observations = [
             surface.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
             surface.observe(\.title) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
@@ -587,6 +613,10 @@ private struct Unchecked: @unchecked Sendable {
             await pointer.press()
         }
         guard !closed else { return }
+        guard await proceeds(), !closed else {
+            pointer?.rest()
+            return
+        }
         let location = webView.convert(viewPoint(point), to: nil), seen = mouseups
         deliver(mouse(.mouseMoved, at: location))
         try? await Task.sleep(for: .milliseconds(10))
@@ -610,6 +640,7 @@ private struct Unchecked: @unchecked Sendable {
         var sent = 0
         for character in text {
             guard !closed else { return }
+            guard await proceeds(), !closed else { break }
             if let stroke = Keys.stroke(typing: character),
                let down = key(.keyDown, stroke, flags: stroke.flags), let up = key(.keyUp, stroke, flags: stroke.flags) {
                 deliver(down)
@@ -830,6 +861,8 @@ private struct Unchecked: @unchecked Sendable {
         traffic.clear()
         refused.removeAll()
         surface.personActed = nil
+        surface.holdsBack = nil
+        userPressed = nil
         opening = nil
         newTab = nil
         closing = nil

@@ -85,6 +85,9 @@ final class EngineServer: Sendable {
     var changes = 0
     var sawLoading = false
     var acted = 0
+    /// The person's presses the tab asked about, and whether it keeps them from the page.
+    var pressed: [BrowserPress] = []
+    var holds = false
     var admitted: [URL] = []
     /// How long the person takes to answer.
     var hold = Duration.zero
@@ -110,6 +113,10 @@ extension Tests {
             if tab?.loading == true { record.sawLoading = true }
         }
         tab.userActed = { record.acted += 1 }
+        tab.userPressed = { press in
+            record.pressed.append(press)
+            return record.holds
+        }
         tab.admit = { url in await record.decide(url) }
 
         // The web view and where it lives.
@@ -303,14 +310,62 @@ extension Tests {
             if type == .keyDown { tab.webView.keyDown(with: event) } else { tab.webView.keyUp(with: event) }
         }
         check(record.acted == 2, "So does a key the person types")
+        check(record.pressed == [.button, .key(12, repeated: false)], "Each was asked about first, and went on to the page")
         let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -10, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:))!
         tab.webView.scrollWheel(with: wheel)
-        check(record.acted == 3, "And a scroll of the person's")
+        check(record.acted == 2 && record.pressed.count == 2, "A scroll of the person's is no step in the page: it neither takes over nor asks")
         await tab.click(at: field)
         await tab.type("x")
         try await tab.press("Escape")
         await tab.scroll(by: CGVector(dx: 0, dy: 50))
-        check(record.acted == 3, "The agent's clicks, keys and scrolls never count as the person's")
+        check(record.acted == 2 && record.pressed.count == 2, "The agent's clicks, keys and scrolls never count as the person's")
+
+        // A press the hub keeps from the page: it never gets there, nor its release, and nothing counts as taking over.
+        record.holds = true
+        let email = try await enginePoint(tab, "#email"), atEmail = tab.webView.convert(NSPoint(x: email.x, y: email.y), to: nil)
+        let keysBefore = await engineValue(tab, "keys.length"), nameBefore = await engineValue(tab, "document.querySelector('#name').value")
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: atEmail, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1)!
+            switch type {
+            case .leftMouseDown: tab.webView.mouseDown(with: event)
+            case .leftMouseDragged: tab.webView.mouseDragged(with: event)
+            default: tab.webView.mouseUp(with: event)
+            }
+        }
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w",
+                                         isARepeat: false, keyCode: 13)!
+            if type == .keyDown { tab.webView.keyDown(with: event) } else { tab.webView.keyUp(with: event) }
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        check(record.pressed == [.button, .key(12, repeated: false), .button, .key(13, repeated: false)] && record.acted == 2,
+              "A click and a key the hub holds back are asked about once each, and do not take the browser over")
+        let focusHeld = await engineValue(tab, "document.activeElement.id"), keysHeld = await engineValue(tab, "keys.length")
+        let nameHeld = await engineValue(tab, "document.querySelector('#name').value")
+        check(focusHeld == "name" && keysHeld == keysBefore && nameHeld == nameBefore,
+              "Neither reaches the page: the focus stays in the field it was in, and the page hears no key: \(focusHeld), \(keysHeld) keys")
+        record.holds = false
+
+        // The hub can hold the engine's own steps back: a click that does not go on is not made, and typing stops.
+        tab.proceeds = { false }
+        await tab.click(at: email)
+        await tab.type("yz")
+        let focusStill = await engineValue(tab, "document.activeElement.id"), nameStill = await engineValue(tab, "document.querySelector('#name').value")
+        check(focusStill == "name" && nameStill == nameBefore, "While the engine may not go on, its click and its keys stay out of the page")
+        tab.proceeds = { true }
+
+        // A ⌘-click may open a tab: it is never asked about, and takes the browser over only when no tab came of it.
+        record.holds = true
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: atEmail, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 3, clickCount: 1, pressure: 1)!
+            if type == .leftMouseDown { tab.webView.mouseDown(with: event) } else { tab.webView.mouseUp(with: event) }
+        }
+        check(record.pressed.count == 4 && record.acted == 2, "A ⌘-click is not asked about, and waits for the tab it may open")
+        check(await until(.seconds(3)) { record.acted == 3 } && record.pressed.count == 4, "No tab came of it: it takes the browser over, as before")
+        record.holds = false
 
         // In a window of the person's: the focus stays where it was, and the web view comes back when let go.
         let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 560), styleMask: [.titled], backing: .buffered, defer: true)

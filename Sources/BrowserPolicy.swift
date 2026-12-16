@@ -38,6 +38,9 @@ struct BrowserPolicy: Sendable, Equatable {
     var unasked = false
     /// A page on this Mac that a chat's program opens, prints or links to, such as a dev server, opens beside the chat.
     var devServers = true
+    /// A click or key of the person's in a page the agent has pauses the agent and asks whether to take over, instead of
+    /// taking the browser over at once. The press does not reach the page either way until they answer.
+    var askBeforeTakeOver = true
     /// Sites allowed per project folder, beyond the ones that are always allowed.
     var sites: [String: Set<String>] = [:]
 
@@ -442,6 +445,7 @@ struct BrowserPolicy: Sendable, Equatable {
         var scripts: Bool?
         var unasked: Bool?
         var devServers: Bool?
+        var askBeforeTakeOver: Bool?
         var sites: [String: [String]]?
     }
 
@@ -458,6 +462,7 @@ struct BrowserPolicy: Sendable, Equatable {
         policy.scripts = saved.scripts ?? policy.scripts
         policy.unasked = saved.unasked ?? policy.unasked
         policy.devServers = saved.devServers ?? policy.devServers
+        policy.askBeforeTakeOver = saved.askBeforeTakeOver ?? policy.askBeforeTakeOver
         // An entry the app could not have written would never match, so it is dropped, not kept.
         for (project, sites) in saved.sites ?? [:] where project.hasPrefix("/") && printable(project) {
             let kept = Set(sites.filter(canonical))
@@ -485,7 +490,7 @@ struct BrowserPolicy: Sendable, Equatable {
             while fm.fileExists(atPath: copy.path) { n += 1; copy = store.file("\(stem).damaged-\(stamp)-\(n).json") }
             try fm.moveItem(at: target, to: copy)
         }
-        let saved = Saved(enabled: enabled, scripts: scripts, unasked: unasked, devServers: devServers,
+        let saved = Saved(enabled: enabled, scripts: scripts, unasked: unasked, devServers: devServers, askBeforeTakeOver: askBeforeTakeOver,
                           sites: sites.filter { !$0.value.isEmpty }.mapValues { $0.sorted() })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -736,6 +741,11 @@ enum BrowserSettings {
     // Links and printed addresses follow the setting at once. `BROWSER` is in a chat's environment from its start.
     static let devServersHelp = "Pages on this Mac that a chat's program opens, prints or links to, such as a dev server, open in the chat's "
         + "browser instead of your default browser. For programs that open a browser themselves, a change applies to new chats."
+
+    static let askBeforeTakeOverTitle = "Ask Before Taking Over"
+    // Scrolling never takes over, so a click or a key is all it is about.
+    static let askBeforeTakeOverHelp = "When you click or type in a page the agent is using, ask first whether to take over. "
+        + "Off, a click takes over at once."
 
     static let forgetHelp = "Agents ask again before they open a site you chose Always Allow for"
 

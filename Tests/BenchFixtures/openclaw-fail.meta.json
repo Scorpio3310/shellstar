@@ -1,0 +1,24 @@
+{
+ "name": "openclaw-fail",
+ "harness": "openclaw",
+ "version": "OpenClaw 2026.12.12 (7ee53db)",
+ "model": "Qwen3-4B-Instruct-2507-4bit",
+ "engine": "none: nothing listened at the port its config named, as when the engine is down",
+ "machine": "macOS 27.3 VM",
+ "task": "Reply with OK., in a copy with calc.py and AGENTS.md",
+ "sandbox": true,
+ "stdoutLines": 13,
+ "nonJSONLines": [],
+ "stderrTail": "[provider-transport-fetch] [model-fetch] error provider=shellstar api=openai-completions model=Qwen3-4B-Instruct-2507-4bit elapsedMs=2 name=TypeError causeName=Error causeCode=ECONNREFUSED ...\n(eight requests, then)\n[agent/embedded] transient retry window elapsed for shellstar/Qwen3-4B-Instruct-2507-4bit after 7/8 retries; stopping same-model retries\n[model-fallback/decision] model fallback decision: decision=candidate_failed requested=shellstar/Qwen3-4B-Instruct-2507-4bit candidate=shellstar/Qwen3-4B-Instruct-2507-4bit reason=timeout next=none\nCouldn't connect to the AI service. Check your connection, then try again. ...",
+ "command": "/bin/zsh -l -i -c 'exec \"$@\"' zsh /usr/bin/sandbox-exec -f <cell>/agent.sb openclaw agent exec --json --model shellstar/Qwen3-4B-Instruct-2507-4bit -- 'Reply with OK.'",
+ "environment": {
+  "OPENCLAW_HOME": "<cell>/home/openclaw",
+  "OPENCLAW_NO_AUTO_UPDATE": "1",
+  "DO_NOT_TRACK": "1",
+  "OPENCLAW_OFFLINE": "1",
+  "SHELLSTAR_ENGINE_KEY": "<token>"
+ },
+ "stdin": "/dev/null",
+ "exit": 2,
+ "note": "Its eight tries were refused at once (ECONNREFUSED), with waits between them; it then printed this document, with the status timeout, and exited 2."
+}

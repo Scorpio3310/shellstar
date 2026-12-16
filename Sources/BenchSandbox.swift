@@ -61,8 +61,11 @@ enum BenchSandbox {
     /// Makes a cell's folders and copies the task's repository into `work`, with a first commit. APFS makes the copy
     /// in an instant and shares the blocks until one changes. A git worktree is never used: it would share its
     /// repository's settings and hooks with a run that has every permission. The repository is kept beside the copy
-    /// (`--separate-git-dir`), out of the run's reach: `work/.git` is only a file that names it.
-    @concurrent static func prepare(_ cell: Cell, task: BenchTask, root: URL = BenchSandbox.root, git: String? = Git.tool()) async throws {
+    /// (`--separate-git-dir`), out of the run's reach: `work/.git` is only a file that names it. The folders a harness
+    /// keeps of its own in the copy, `ignoring`, are in the repository's own list of what git leaves out, so that
+    /// what the run changed is the run's work alone.
+    @concurrent static func prepare(_ cell: Cell, task: BenchTask, root: URL = BenchSandbox.root, git: String? = Git.tool(),
+                                    ignoring: [String] = []) async throws {
         guard inside(cell.folder, root: root) else { throw Fault.outside(cell.folder.path) }
         remove(cell.folder)
         do {
@@ -72,6 +75,13 @@ enum BenchSandbox {
         } catch { throw Fault.copy(error.localizedDescription) }
         guard let git else { return }
         try await repository(cell, git: git)
+        if !ignoring.isEmpty {
+            let info = cell.repository.appendingPathComponent("info")
+            do {
+                try fm.createDirectory(at: info, withIntermediateDirectories: true)
+                try ignoring.map { "/" + $0 + "/\n" }.joined().write(to: info.appendingPathComponent("exclude"), atomically: true, encoding: .utf8)
+            } catch { throw Fault.copy(error.localizedDescription) }
+        }
         for command in [self.git(git, cell, ["add", "-A"]),
                         self.git(git, cell, ["commit", "-q", "--no-verify", "--no-gpg-sign", "-m", "The task as given"])] {
             guard let result = await BenchProcess.run(command, environment: gitEnvironment(), directory: cell.folder.path),
@@ -178,7 +188,7 @@ enum BenchSandbox {
         return String(cString: resolved)
     }
     /// The folders of `Cell.home`, one for each kind of thing a harness keeps.
-    static let homeFolders = ["claude", "codex", "config", "data", "state", "cache", "npm", "pi", "qwen", "vibe", "omp", "copilot"]
+    static let homeFolders = ["claude", "codex", "config", "data", "state", "cache", "npm", "pi", "qwen", "vibe", "omp", "copilot", "openclaw"]
     /// Where a harness keeps its settings, sessions and caches during a run: in the run's own folder, never in the
     /// person's, so that nothing a run writes there, a hook, a plugin or a server, runs at the person's next session.
     /// HOME stays, for oMLX's own settings. Claude Code's temporary files, zsh's here-documents and everything that

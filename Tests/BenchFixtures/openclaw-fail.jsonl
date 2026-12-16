@@ -1,0 +1,13 @@
+{
+  "ok": false,
+  "status": "timeout",
+  "final": "",
+  "payloads": [],
+  "model": null,
+  "provider": null,
+  "sessionId": "e7f25a82-0af0-4be2-8972-b4c6fa40600d",
+  "error": {
+    "message": "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+    "kind": "timeout"
+  }
+}

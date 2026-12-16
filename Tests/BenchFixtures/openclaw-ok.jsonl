@@ -1,0 +1,35 @@
+{
+  "ok": true,
+  "status": "ok",
+  "final": "OK.",
+  "payloads": [
+    {
+      "text": "OK.",
+      "mediaUrl": null
+    }
+  ],
+  "usage": {
+    "usageReport": {
+      "state": "available"
+    },
+    "input": 7560,
+    "output": 2,
+    "cacheRead": 256,
+    "cacheWrite": 0,
+    "total": 7818,
+    "cost": {
+      "total": 0
+    }
+  },
+  "costUsd": 0,
+  "codeModeEngaged": false,
+  "assistantTurns": 1,
+  "bridgeCalls": {
+    "search": 0,
+    "describe": 0,
+    "call": 0
+  },
+  "model": "Qwen3-4B-Instruct-2507-4bit",
+  "provider": "shellstar",
+  "sessionId": "1978f086-9cd5-4d88-8c08-0f0e2d19e6de"
+}

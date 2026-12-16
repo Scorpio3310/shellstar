@@ -4,11 +4,22 @@ import Synchronization
 /// What the benchmark knows of a harness beyond what chats know: how it is run headless, with its own JSON events
 /// and every permission, and what it needs at a small context. The words were tried in the macOS 26 VM on
 /// Claude Code 2.1.346, OpenCode 1.19.6, Pi 1.10.0, Codex, Qwen Code 0.30.1, Oh My Pi 19.6.1, Goose 1.63.0 and
-/// Mistral Vibe 3.2.3, and in the macOS 27 VM on Copilot CLI 1.0.127 (Tests/BenchFixtures has their streams).
+/// Mistral Vibe 3.2.3, and in the macOS 27 VM on Copilot CLI 1.0.127 and OpenClaw 2026.12.12 (Tests/BenchFixtures
+/// has their streams).
 struct BenchHarness: Identifiable, Equatable, Sendable {
     let id: String
     /// Whether it takes a limit of turns. The others are bounded by time alone.
     var takesTurns = false
+    /// Whether the benchmark starts it with a config of its own on every engine, not through the engine's launcher
+    /// or the app's recipes: OpenClaw (see `BenchEngine.openclawStart`).
+    var starts: Bool { id == "openclaw" }
+    /// Whether it says what it did only as it ends, and then only which tools it used and how many calls it made:
+    /// OpenClaw's `agent exec` prints one document at its end. Its steps arrive then, one for each tool.
+    var summarizes: Bool { id == "openclaw" }
+    /// The folders it keeps of its own in the copy, which are not the run's work: OpenClaw's `.openclaw`, whose `tmp` is
+    /// the temporary folder of every command it runs and where it tells the model to put files for itself. What a run
+    /// changed leaves them out.
+    var scratch: [String] { id == "openclaw" ? [".openclaw"] : [] }
 
     var name: String { self == .oracle ? "Oracle" : Harness.named(id).name }
 
@@ -48,6 +59,11 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
             // Headless, Copilot CLI asks nothing: without --yolo a tool that needs a permission is refused, and
             // --no-ask-user takes its question form away. The launch names the model; it takes no limit of turns.
             ["-p", prompt, "--output-format", "json", "--yolo", "--no-ask-user"]
+        case "openclaw":
+            // `agent exec` is its headless command: one turn of its own agent, with no gateway, and its sessions in a
+            // temporary folder it removes as it ends. Its config is the run's own (see `BenchEngine.openclawStart`).
+            // It prints one JSON document as it ends, and has no limit of turns.
+            ["agent", "exec", "--json", "--model", model, "--", prompt]
         default: []
         }
     }
@@ -76,6 +92,9 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
             // get the run's environment as it is, not what a login shell of bash exports on top, which would put back
             // what the run's own variables move.
             ["COPILOT_OFFLINE": "true", "COPILOT_AUTO_UPDATE": "false", "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1"]
+        case "openclaw":
+            // No update check, no usage statistics and no download of its helper programs: none would get through.
+            ["OPENCLAW_NO_AUTO_UPDATE": "1", "DO_NOT_TRACK": "1", "OPENCLAW_OFFLINE": "1"]
         default: [:]
         }
     }
@@ -83,11 +102,18 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
     /// Where it keeps its files, in the run's own home folder, where a harness names that folder only by the variable
     /// named here. Oh My Pi takes its folder by a path that it lays under the account's home folder, `user`, as Pi
     /// does not; its data, state and caches follow it, and the native code it unpacks as it starts goes where its own
-    /// variable says.
+    /// variable says. OpenClaw takes the run's folder as its home: its config, logs and plugins are in `.openclaw`
+    /// there, and nothing of the person's `~/.openclaw` is read.
     func folders(home: URL, user: String) -> [String: String] {
-        guard id == "omp" else { return [:] }
-        let folder = home.appendingPathComponent("omp")
-        return ["PI_CONFIG_DIR": BenchHarness.relative(folder.path, from: user), "PI_NATIVES_DIR": folder.appendingPathComponent("natives").path]
+        switch id {
+        case "omp":
+            let folder = home.appendingPathComponent("omp")
+            return ["PI_CONFIG_DIR": BenchHarness.relative(folder.path, from: user), "PI_NATIVES_DIR": folder.appendingPathComponent("natives").path]
+        case "openclaw":
+            return ["OPENCLAW_HOME": home.appendingPathComponent("openclaw").path]
+        default:
+            return [:]
+        }
     }
     /// Folders of the run's home that hold only the harness's own program, unpacked as it starts: they are removed
     /// once the run is over, kept or not. Copilot CLI unpacks itself, about 330 MB, into its cache folder whenever
@@ -105,7 +131,8 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
     }
 
     /// The harnesses the benchmark runs headless, on every engine: through oMLX's launcher those it has an
-    /// integration for, through the app's helper and its recipes the rest.
+    /// integration for, through the app's helper and its recipes the rest, and OpenClaw with a config of the
+    /// benchmark's own.
     static let supported: [BenchHarness] = [
         BenchHarness(id: "claude", takesTurns: true),
         BenchHarness(id: "opencode"),
@@ -116,6 +143,7 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
         BenchHarness(id: "goose", takesTurns: true),
         BenchHarness(id: "vibe", takesTurns: true),
         BenchHarness(id: "copilot"),
+        BenchHarness(id: "openclaw"),
     ]
 
     /// The options of a harness's headless command that only some versions have, as its help lists them: Codex's
@@ -831,7 +859,7 @@ struct BenchRunner: Sendable {
         let power = BenchMac.power()
         do {
             let prompt = BenchTask.prompt(try cell.task.instruction(), nonce: cell.nonce)
-            try await BenchSandbox.prepare(folders, task: cell.task, root: root, git: git)
+            try await BenchSandbox.prepare(folders, task: cell.task, root: root, git: git, ignoring: cell.harness.scratch)
             let limit = Duration.seconds(Double(cell.task.timeout) * max(cell.patience, 0.001))
             execution = cell.harness == .oracle ? try await oracle(task: cell.task, folders: folders, limit: limit)
                 : try await execute(harness: cell.harness, model: cell.model, window: cell.window, folders: folders, prompt: prompt,
@@ -869,7 +897,8 @@ struct BenchRunner: Sendable {
             record.elided = review.elided
             if let expected = cell.task.expectedFiles { record.scope = BenchScope(changed: review.paths, expected: expected) }
         }
-        record.loops = trace.loops
+        // A harness that says only which tools it used, as it ends, says nothing of what it ran or how often.
+        record.loops = trace.summary ? nil : trace.loops
         record.reported = trace.reported
         record.firstReply = trace.firstReply
         // What the harness does not say of its prompts, the replies through the proxy do.
@@ -890,7 +919,7 @@ struct BenchRunner: Sendable {
                                                      turns: turnsOut ? cell.task.maxTurns : nil, launcher: execution.launcher)
         record.outcome = outcome
         record.error = problem
-        if let tests = cell.task.testCommands, !tests.isEmpty {
+        if let tests = cell.task.testCommands, !tests.isEmpty, !trace.summary {
             // It ended of itself when it was neither stopped nor out of time or turns.
             record.testUse = trace.testUse(finished: !ending.timedOut && record.limit == nil)
         }

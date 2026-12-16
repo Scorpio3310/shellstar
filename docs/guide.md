@@ -315,7 +315,7 @@ A chat in the window can have a browser beside its terminal (⌥⌘B). The chat'
 - how its tool calls went;
 - what the result means, in a few plain sentences.
 
-Claude Code, Codex, OpenCode, Pi, Qwen Code, Oh My Pi, Goose, Mistral Vibe and Copilot CLI take part, those of them that are installed. Hermes and OpenClaw are not in the benchmark, and the window names them under its list of harnesses, with why. Hermes Agent runs its tools in a separate background service, outside the benchmark's sandbox. The app can't start OpenClaw headless yet. The window is also **Open…** in **Settings › Harnesses**.
+Claude Code, Codex, OpenCode, Pi, Qwen Code, Oh My Pi, Goose, Mistral Vibe, Copilot CLI and OpenClaw take part, those of them that are installed. OpenClaw says what it did only as it ends, so its steps appear then, one for each tool it used. Hermes is not in the benchmark, and the window names it under its list of harnesses, with why. Hermes Agent runs its tools in a separate background service, outside the benchmark's sandbox. The window is also **Open…** in **Settings › Harnesses**.
 
 [How the benchmark works](#how-the-benchmark-works), below, says in plain words what a result can tell you, and what it can't.
 

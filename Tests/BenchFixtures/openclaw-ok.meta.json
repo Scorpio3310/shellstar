@@ -1,0 +1,29 @@
+{
+ "name": "openclaw-ok",
+ "harness": "openclaw",
+ "version": "OpenClaw 2026.12.12 (7ee53db)",
+ "model": "Qwen3-4B-Instruct-2507-4bit",
+ "engine": "oMLX in the VM, through the benchmark's proxy",
+ "machine": "macOS 27.3 VM, 15 GB",
+ "task": "the warm-up of a real run of the benchmark (SHELLSTAR_TEST_ONLY=bench-live): Reply with OK. in an empty folder",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 1,
+  "prompt": 7816,
+  "cached": 256,
+  "completion": 2
+ },
+ "stdoutLines": 35,
+ "nonJSONLines": [],
+ "stderrTail": "[memory] watcher unavailable; periodic memory recovery remains active: FsSafeError: native watch registration failed (three times; the sandbox log has node's reads of the folders above the run's refused)\n[agents/agent-command] [agent] run <id> ended with stopReason=stop\n[trajectory] retention for agent main: complete; deleted 0 runs (0 logical bytes)\n[state/agent-db] agent database clean-close receipt: written; agent=main",
+ "command": "/bin/zsh -l -i -c 'exec \"$@\"' zsh /usr/bin/sandbox-exec -f <cell>/agent.sb openclaw agent exec --json --model shellstar/Qwen3-4B-Instruct-2507-4bit -- 'Reply with OK.'",
+ "environment": {
+  "OPENCLAW_HOME": "<cell>/home/openclaw",
+  "OPENCLAW_NO_AUTO_UPDATE": "1",
+  "DO_NOT_TRACK": "1",
+  "OPENCLAW_OFFLINE": "1",
+  "SHELLSTAR_ENGINE_KEY": "<the proxy's token>"
+ },
+ "stdin": "/dev/null",
+ "note": "The config was the one BenchEngine.openclawStart writes, at <cell>/home/openclaw/.openclaw/openclaw.json. Its usage is the proxy's: input 7560 + cacheRead 256 = 7816 prompt tokens. With no tools used, the document has no toolSummary."
+}

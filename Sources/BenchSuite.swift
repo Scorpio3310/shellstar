@@ -267,7 +267,8 @@ struct BenchSuite: Identifiable, Equatable, Sendable {
 }
 
 /// The programs tasks need, as a chat's shell finds them, and their versions. A task whose program is missing, or
-/// older than it needs, is left out of a run, with the reason.
+/// older than it needs, is left out of a run, with the reason. OpenClaw's is looked for too: the benchmark starts it
+/// itself, and on an engine other than oMLX the app's list of harnesses can't say whether it is installed.
 struct BenchToolchains: Equatable, Sendable {
     /// Each program and where it is, nil where it is missing.
     var found: [String: String?] = [:]
@@ -353,7 +354,7 @@ struct BenchToolchains: Equatable, Sendable {
     /// Asks the account's login shell, as a chat's harness would find them, and each one found its version. The
     /// shell finds them by its own PATH and settings, as for a harness; `go` says its version as `go version`.
     @concurrent static func look(shell: ChatShell = .account, environment: [String: String] = env,
-                                 programs: [String] = ["python3", "node", "sh", "git", "go", "cargo", "swiftc"]) async -> BenchToolchains {
+                                 programs: [String] = ["python3", "node", "sh", "git", "go", "cargo", "swiftc", "openclaw"]) async -> BenchToolchains {
         let script = "for p in \"$@\"; do command -v \"$p\" 2>/dev/null || echo -; done"
         let command = [shell.path] + shell.arguments(["/bin/sh", "-c", script, "sh"] + programs)
         let text = await BenchProcess.output(command, environment: environment, patience: .seconds(15)) ?? ""

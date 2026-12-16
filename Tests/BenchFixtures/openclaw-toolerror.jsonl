@@ -1,0 +1,47 @@
+{
+  "ok": true,
+  "status": "ok",
+  "final": "Done.",
+  "payloads": [
+    {
+      "text": "Done.",
+      "mediaUrl": null
+    }
+  ],
+  "usage": {
+    "usageReport": {
+      "state": "available"
+    },
+    "input": 4060,
+    "output": 28,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "total": 4088,
+    "cost": {
+      "total": 0
+    }
+  },
+  "costUsd": 0,
+  "codeModeEngaged": false,
+  "assistantTurns": 4,
+  "bridgeCalls": {
+    "search": 0,
+    "describe": 0,
+    "call": 0
+  },
+  "toolSummary": {
+    "calls": 3,
+    "tools": [
+      "write",
+      "exec",
+      "edit"
+    ],
+    "failures": 1,
+    "unresolvedError": {
+      "toolName": "edit"
+    }
+  },
+  "model": "fake-model",
+  "provider": "shellstar",
+  "sessionId": "12bd283c-9b08-49ff-ac2c-234aed4c258f"
+}

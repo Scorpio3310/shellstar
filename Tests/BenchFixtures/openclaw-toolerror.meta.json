@@ -1,0 +1,24 @@
+{
+ "name": "openclaw-toolerror",
+ "harness": "openclaw",
+ "version": "OpenClaw 2026.12.12 (7ee53db)",
+ "model": "fake-model, a scripted chat-completions server that asks for write, then exec, then an edit whose old text is not there, then says Done.",
+ "engine": "the scripted server on 127.0.0.1:18611",
+ "machine": "macOS 27.3 VM",
+ "task": "a probe: a copy with calc.py and AGENTS.md",
+ "sandbox": true,
+ "stdoutLines": 47,
+ "nonJSONLines": [],
+ "stderrTail": "[tools] edit failed: ToolInputError: Could not find the exact text in <work>/probe.txt. The old text must match exactly including all whitespace and newlines.\n...\n[agents/agent-command] [agent] run <id> ended with stopReason=stop\n[trajectory] retention for agent main: revoked; deleted 0 runs (0 logical bytes)\n[state/agent-db] agent database clean-close receipt: written; agent=main",
+ "command": "/bin/zsh -l -i -c 'exec \"$@\"' zsh /usr/bin/sandbox-exec -f <cell>/agent.sb openclaw agent exec --json --model shellstar/fake-model -- '-Write probe.txt, then run the command.'",
+ "environment": {
+  "OPENCLAW_HOME": "<cell>/home/openclaw",
+  "OPENCLAW_NO_AUTO_UPDATE": "1",
+  "DO_NOT_TRACK": "1",
+  "OPENCLAW_OFFLINE": "1",
+  "SHELLSTAR_ENGINE_KEY": "<token>"
+ },
+ "stdin": "/dev/null",
+ "exit": 0,
+ "note": "The sandbox profile is the benchmark's, with the scripted server's port as the proxy's. The exec call's command exited 3, touched a file in the home folder (refused by the sandbox) and tried the network (refused): OpenClaw counts neither as a failure. Only the edit failed, and nothing after it made it good."
+}

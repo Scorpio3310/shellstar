@@ -1,0 +1,31 @@
+{
+ "name": "openclaw-memory",
+ "harness": "openclaw",
+ "version": "OpenClaw 2026.12.12 (7ee53db)",
+ "model": "Qwen3-4B-Instruct-2507-4bit",
+ "engine": "oMLX in the VM, through the benchmark's proxy, while another harness's benchmark used the same oMLX",
+ "machine": "macOS 27.3 VM, 15 GB",
+ "task": "work/py-stockroom-red-ci, a real run of the benchmark (SHELLSTAR_TEST_ONLY=bench-live)",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 7,
+  "answered": 6,
+  "prompt": 62295,
+  "cached": 51712,
+  "completion": 1426,
+  "refused": "the seventh, 400 from oMLX's memory guard"
+ },
+ "stdoutLines": 33,
+ "nonJSONLines": [],
+ "stderrTail": "[tools] read failed: Error: File not found: <work>/reports/output.py. ...\n[tools] ls failed: FsSafeError: directory not found ... (three)\n[provider-error] Model request failed ... requestNumber=7 ...\n[agent/embedded] context overflow detected; compacting once for shellstar/Qwen3-4B-Instruct-2507-4bit\n[agent/embedded] auto-compaction failed for shellstar/Qwen3-4B-Instruct-2507-4bit: Nothing to compact (session too small)\n[model-fallback/decision] model fallback decision: decision=candidate_failed ... reason=context_overflow next=none",
+ "command": "/bin/zsh -l -i -c 'exec \"$@\"' zsh /usr/bin/sandbox-exec -f <cell>/agent.sb openclaw agent exec --json --model shellstar/Qwen3-4B-Instruct-2507-4bit -- <the task's prompt>",
+ "environment": {
+  "OPENCLAW_HOME": "<cell>/home/openclaw",
+  "OPENCLAW_NO_AUTO_UPDATE": "1",
+  "DO_NOT_TRACK": "1",
+  "OPENCLAW_OFFLINE": "1",
+  "SHELLSTAR_ENGINE_KEY": "<the proxy's token>"
+ },
+ "stdin": "/dev/null",
+ "note": "An error ends the document without toolSummary and assistantTurns, though the model had called tools in the six requests answered before it (stderr names four calls that failed): only the usage and the error are said. Its usage is the proxy's to the token: input 10583 + cacheRead 51712 = 62295 prompt tokens, output 1426. The benchmark's outcome was memory, from oMLX's own words in the error."
+}

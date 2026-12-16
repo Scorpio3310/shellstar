@@ -100,7 +100,9 @@ struct BenchEngine: Sendable {
             port: engine.port(),
             launch: { tool, model in
                 guard Harness.valid(tool), printable(model), !model.hasPrefix("-"),
-                      EngineRun.refusal(tool, on: engine, benchmark: !direct) == nil else { return nil }
+                      BenchEngine.refusal(tool, on: engine, benchmark: !direct) == nil else { return nil }
+                // OpenClaw starts with a config of the benchmark's own (see `openclawStart`).
+                if tool == "openclaw" { return ["openclaw"] }
                 return engine.runner + ["launch", tool, "--model", model, "--"]
             },
             // The app's recipes name their provider for every harness that is told one. Codex is told the model alone.
@@ -121,7 +123,12 @@ struct BenchEngine: Sendable {
                 return BenchOutside(environment: [Recipe.keyVariable: key])
             },
             // The app's own launcher gives Pi, Oh My Pi and Qwen Code files of the app's, which a run cannot write.
-            prepare: { tool, model, _, _, environment in
+            // OpenClaw is told the proxy, or with `SHELLSTAR_BENCH_DIRECT=1` the engine itself, and the key the run has.
+            prepare: { tool, model, window, cell, environment in
+                if tool == "openclaw" {
+                    let base = environment[proxyVariable] ?? engine.target?.base ?? ""
+                    return BenchEngine.openclawStart(model: model, window: window, cell: cell, base: base, key: nil, environment: environment)
+                }
                 await BenchEngine.ready(tool, model, engine: engine, environment: environment)
                 return BenchStart()
             })
@@ -139,6 +146,16 @@ struct BenchEngine: Sendable {
             // The app's helper, inside the run, asks the proxy in place of the engine, with the run's token as its key.
             { _ in BenchOutside(environment: [Recipe.keyVariable: proxy.token, proxyVariable: "http://127.0.0.1:\(proxy.port)"]) }
         }
+    }
+
+    /// Why the benchmark can't start a harness on an engine other than oMLX, nil when it can: a chat's reason, but for
+    /// OpenClaw, which the benchmark starts with a config of its own (see `openclawStart`) and which needs chat
+    /// completions alone. `benchmark`: through the benchmark's proxy (see `EngineRun.refusal`).
+    static func refusal(_ tool: String, on engine: any Engine, benchmark: Bool = false) -> String? {
+        guard tool == "openclaw" else { return EngineRun.refusal(tool, on: engine, benchmark: benchmark) }
+        let name = engine.target?.name ?? engine.name
+        return engine.target?.wires.contains(.chat) == true ? nil
+            : "\(Harness.named(tool).name) needs chat completions at /v1/chat/completions, which \(name) does not answer."
     }
 
     /// The same engine behind a proxy of its own, which the runs reach in place of the engine: its port and its count
@@ -187,6 +204,9 @@ struct BenchEngine: Sendable {
             port: found?.port,
             launch: { tool, model in
                 guard Harness.valid(tool), printable(model), !model.hasPrefix("-") else { return nil }
+                // oMLX's integration for OpenClaw writes `~/.openclaw` and starts a gateway and OpenClaw's terminal
+                // interface: OpenClaw starts with a config of the benchmark's own (see `openclawStart`).
+                if tool == "openclaw" { return ["openclaw"] }
                 // A harness oMLX has no integration for starts through the app's helper, with the app's recipe.
                 guard Harness.named(tool).integrated else { return [helper, "--run", "omlx", "launch", tool, "--model", model, "--"] }
                 // Claude Code's background and sub-agent calls go to the same model as its main one, so that
@@ -194,7 +214,7 @@ struct BenchEngine: Sendable {
                 let tiers = Harness.named(tool).tiered ? ["--haiku", model, "--sonnet", model, "--opus", model] : []
                 return [cli, "launch", tool, "--model", model] + tiers + ["--"]
             },
-            reference: { tool, model in tool == "codex" ? model : "omlx/" + model },
+            reference: { tool, model in tool == "codex" ? model : tool == "openclaw" ? Recipe.provider + "/" + model : "omlx/" + model },
             // The app's own requests, outside the runs, go to oMLX itself, by the same settings as the rest.
             catalog: { await Catalog.fetch($0, settings: settings()) },
             load: { await Catalog.change(.load, $0, settings: settings()) },
@@ -204,7 +224,12 @@ struct BenchEngine: Sendable {
             usage: { BenchEngine.totals(at: history, since: $0) },
             version: { await BenchEngine.omlxVersion(cli: cli) },
             outside: omlxOutside,
-            prepare: { tool, model, _, _, environment in
+            prepare: { tool, model, window, cell, environment in
+                // Without the proxy, for checks alone, OpenClaw asks oMLX itself, with its key.
+                if tool == "openclaw" {
+                    return BenchEngine.openclawStart(model: model, window: window, cell: cell, base: found?.address ?? "",
+                                                     key: found?.token, environment: environment)
+                }
                 await BenchEngine.ready(tool, model, engine: OMLXEngine(cli: cli), environment: environment)
                 return BenchStart()
             })
@@ -234,6 +259,10 @@ struct BenchEngine: Sendable {
                 let copilot = BenchEngine.copilotStart(model: model, window: window, port: proxy.port, token: proxy.token, environment: inside)
                 start.words = copilot.words
                 start.environment.merge(copilot.environment) { $1 }
+            } else if tool == "openclaw" {
+                let openclaw = BenchEngine.openclawStart(model: model, window: window, cell: cell, base: "http://127.0.0.1:\(proxy.port)",
+                                                         key: proxy.token, environment: inside)
+                start.environment.merge(openclaw.environment) { $1 }
             } else {
                 _ = await made.prepare(tool, model, window, cell, inside)
             }
@@ -266,6 +295,38 @@ struct BenchEngine: Sendable {
                                           models: [(model, window)], folder: Store().dir, environment: environment,
                                           benchmark: true) else { return BenchStart() }
         return BenchStart(words: plan.arguments, environment: plan.environment)
+    }
+
+    // MARK: OpenClaw
+
+    /// OpenClaw on every engine: neither oMLX's launcher nor the app's recipes start it headless. Its config is the
+    /// benchmark's own, written before the run in the run's OpenClaw home, which `OPENCLAW_HOME` names (see
+    /// `BenchHarness.folders`), where `openclaw agent exec` reads it: the one model, at `base`, which is the proxy, as
+    /// oMLX's integration describes a model (`integrations/openclaw.py`), with its window and the room for a reply a
+    /// chat leaves. The key is read from the run's environment by the variable's name, and is never in the file: `key`
+    /// where the start gives it, else the key the run has, else a stand-in for an engine that asks for none.
+    static func openclawStart(model: String, window: Int?, cell: BenchSandbox.Cell, base: String, key: String?,
+                              environment: [String: String]) -> BenchStart {
+        var entry: [String: Any] = ["id": model, "name": model, "reasoning": false, "input": ["text"],
+                                    "cost": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0]]
+        if let window, window > 0 {
+            entry["contextWindow"] = window
+            entry["maxTokens"] = EngineRun.output(window)
+        }
+        // `${…}` is OpenClaw's own substitution from the environment, as it loads the file. Its other form for a key
+        // from the environment, a SecretRef, asks its gateway first and says so on every start.
+        let provider: [String: Any] = ["baseUrl": base + "/v1", "api": "openai-completions", "models": [entry],
+                                       "apiKey": "${" + Recipe.keyVariable + "}"]
+        let config: [String: Any] = ["models": ["mode": "replace", "providers": [Recipe.provider: provider]],
+                                     "agents": ["defaults": ["model": ["primary": Recipe.provider + "/" + model]]]]
+        let home = URL(fileURLWithPath: environment["OPENCLAW_HOME"] ?? cell.home.appendingPathComponent("openclaw").path)
+        let folder = home.appendingPathComponent(".openclaw")
+        if (try? fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil,
+           let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+            fm.createFile(atPath: folder.appendingPathComponent("openclaw.json").path, contents: data, attributes: [.posixPermissions: 0o600])
+        }
+        let given = key ?? environment[Recipe.keyVariable]
+        return BenchStart(environment: [Recipe.keyVariable: given.flatMap { $0.isEmpty ? nil : $0 } ?? Recipe.noKey])
     }
 
     // MARK: Codex on oMLX

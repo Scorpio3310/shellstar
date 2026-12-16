@@ -1,0 +1,33 @@
+{
+  "ok": false,
+  "status": "error",
+  "final": "",
+  "payloads": [
+    {
+      "text": "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.",
+      "mediaUrl": null,
+      "isError": true
+    }
+  ],
+  "usage": {
+    "usageReport": {
+      "state": "available"
+    },
+    "input": 10583,
+    "output": 1426,
+    "cacheRead": 51712,
+    "cacheWrite": 0,
+    "total": 63721,
+    "cost": {
+      "total": 0
+    }
+  },
+  "costUsd": 0,
+  "model": "Qwen3-4B-Instruct-2507-4bit",
+  "provider": "shellstar",
+  "sessionId": "8b629f54-6f58-49b1-817a-a0a1861dd507",
+  "error": {
+    "message": "400 oMLX prefill memory guard rejected this prompt: Prefill would require ~9.04 GB peak (current 7.43 GB + KV+SDPA 1.61 GB) but the prefill limit is 7.41 GB (dynamic ceiling 8.06 GB - safety margin 660.24 MB). Close other apps to free RAM (macOS and other apps leave oMLX 8.06 GB of the 12.00 GB static cap, and oMLX itself uses 7.43 GB of that), raise memory_guard_tier (safe → balanced → aggressive), or reduce context length. To continue, set Memory Guard to aggressive, raise the custom memory guard ceiling, free system memory, or compact/reduce context.",
+    "kind": "fallback_exhausted"
+  }
+}

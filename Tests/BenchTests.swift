@@ -37,10 +37,11 @@ extension Tests {
     /// each reason, whichever of them are left out.
     private static func benchLeftOut() {
         let hermes = "Hermes Agent is not in the benchmark: it runs its tools in a separate background service, outside the benchmark's sandbox."
+        // Every other harness chats can use is in the benchmark: those not in it yet are stand-ins, named by their ids.
         check(BenchHarness.named("hermes") == nil && BenchHarness.reason([]) == "" && BenchHarness.reason(["hermes"]) == hermes
-              && BenchHarness.reason(["openclaw"]) == "OpenClaw is not in the benchmark yet: the app can't start it headless."
-              && BenchHarness.reason(["copilot", "openclaw"]) == "Copilot CLI and OpenClaw are not in the benchmark yet: the app can't start them headless."
-              && BenchHarness.reason(["copilot", "hermes"]) == hermes + "\nCopilot CLI is not in the benchmark yet: the app can't start it headless.",
+              && BenchHarness.reason(["aider"]) == "aider is not in the benchmark yet: the app can't start it headless."
+              && BenchHarness.reason(["aider", "crush"]) == "aider and crush are not in the benchmark yet: the app can't start them headless."
+              && BenchHarness.reason(["aider", "hermes"]) == hermes + "\naider is not in the benchmark yet: the app can't start it headless.",
               "A harness left out says why, Hermes Agent for its background service outside the sandbox; none left out, nothing")
         let out = Harness.known.filter { BenchHarness.named($0.id) == nil }, lines = BenchHarness.reason(out.map(\.id)).split(separator: "\n")
         check(out.allSatisfy { BenchHarness.reason([$0.id]).hasPrefix($0.name + " is not in the benchmark") }
@@ -242,6 +243,7 @@ extension Tests {
               && omp.firstPrompt == 15904 && omp.reported.output == 33,
               "Oh My Pi's stream is read as Pi's: its warm-up, where the model wrote a file before it said OK")
         try benchCopilot()
+        try benchOpenClaw()
     }
 
     /// Copilot CLI 1.0.127, as it ran a warm-up and py-stockroom-red-ci on Qwen3-4B-Instruct-2507 in the macOS 27 VM
@@ -304,6 +306,56 @@ extension Tests {
               && refused.error?.hasPrefix("No response was returned because static system messages") == true
               && BenchRunner.outcome(trace: refused, ending: .init(status: 1), verdict: bad, errors: "", requests: []).0 == .unstarted,
               "A window too small for its own prompt and tools ends it before it asks anything: it did not start")
+    }
+
+    /// OpenClaw's one document at its end, as `openclaw agent exec --json` printed it in the macOS 27 VM, inside the
+    /// benchmark's sandbox: a warm-up and a task of a real run on oMLX, a run oMLX's memory guard ended, a run with no
+    /// engine to reach, and a run against a scripted model (Tests/BenchFixtures/openclaw-*.meta.json).
+    private static func benchOpenClaw() throws {
+        let ok = try fixture("openclaw-ok")
+        check(ok.finished && !ok.failed && ok.stop == "ok" && ok.events == 1 && ok.noise == 0 && ok.summary
+              && ok.reported.calls == 1 && ok.turns == 1 && ok.reported.input == 7560 && ok.reported.cacheRead == 256 && ok.reported.output == 2
+              && ok.reported.prompt == 7816 && ok.steps.isEmpty && ok.tools.calls == 0 && ok.error == nil,
+              "OpenClaw's warm-up on oMLX: one request, its tokens, and no tools")
+        let task = try fixture("openclaw-task")
+        check(task.finished && !task.failed && task.stop == "ok" && task.events == 1 && task.noise == 0
+              && task.reported.calls == 5 && task.turns == 5 && task.reported.prompt == nil && task.reported.output == nil
+              && task.steps.map(\.text) == ["Used ls", "Used read"] && task.steps.map(\.kind) == [.searched, .read]
+              && task.tools.calls == 3 && task.tools.errors == 0 && task.steps.allSatisfy { !$0.failed },
+              "A task on oMLX: its requests and the tools it used; a run whose reply was cut at its length says no tokens, "
+              + "which the proxy counts")
+        let memory = try fixture("openclaw-memory")
+        check(memory.finished && memory.failed && memory.stop == "error"
+              && memory.error?.hasPrefix("400 oMLX prefill memory guard rejected this prompt") == true
+              && memory.reported.input == 10583 && memory.reported.cacheRead == 51712 && memory.reported.output == 1426
+              && memory.reported.prompt == 62295 && memory.reported.calls == nil && memory.steps.isEmpty,
+              "A run that ends with an error has its tokens, the proxy's to the token, and oMLX's words, but no steps: "
+              + "OpenClaw's document then says nothing of its tools")
+        let scripted = try fixture("openclaw-toolerror")
+        check(scripted.finished && !scripted.failed && scripted.stop == "ok" && scripted.events == 1 && scripted.noise == 0 && scripted.summary
+              && scripted.reported.calls == 4 && scripted.turns == 4 && scripted.reported.input == 4060 && scripted.reported.output == 28
+              && scripted.reported.cacheRead == 0 && scripted.tools.calls == 3 && scripted.tools.errors == 1
+              && scripted.steps.map(\.text) == ["Used write", "Used exec", "Used edit"] && scripted.steps.map(\.kind) == [.edited, .ran, .edited]
+              && scripted.steps.map(\.failed) == [false, false, true] && scripted.steps[2].result == "its last call failed"
+              && scripted.firstPrompt == nil && scripted.testRuns == 0,
+              "OpenClaw's document is gathered over its lines and read once: its tokens and requests, one step for each tool it used, "
+              + "and the tool whose last call failed")
+        let down = try fixture("openclaw-fail")
+        check(down.finished && down.failed && down.stop == "timeout" && down.steps.isEmpty && down.reported.calls == nil
+              && down.error?.hasPrefix("Couldn't connect to the AI service.") == true,
+              "OpenClaw with no engine to reach ends with its error, and no tokens or steps")
+        var one = BenchParser(harness: "openclaw")
+        one.feed("[openclaw] a line of its own")
+        one.feed(#"{"ok":false,"status":"error","final":"","payloads":[],"model":null,"provider":null,"error":{"message":"Unknown model: shellstar/x","kind":"exception"}}"#)
+        let refused = one.finished()
+        check(refused.finished && refused.failed && refused.stop == "error" && refused.error == "Unknown model: shellstar/x" && refused.events == 1
+              && refused.noise == 1 && refused.steps.isEmpty && refused.reported.calls == nil,
+              "A document on one line is read too, and its error ends the run")
+        var cut = BenchParser(harness: "openclaw")
+        for line in ["{", #"  "ok": true,"#, #"  "toolSummary": {"#, "    \"calls\": 2"] { cut.feed(line[...]) }
+        let partial = cut.finished()
+        check(!partial.finished && partial.events == 0 && partial.noise == 4 && partial.notes.first == "{" && cut.trace.noise == 0,
+              "A document cut off as the run ended is no result, and its lines are noise")
     }
 
     private static func benchParsers() throws {
@@ -409,7 +461,7 @@ extension Tests {
               && BenchHarness.named("claude")!.arguments(prompt: "P", model: "omlx/m", turns: 80).starts(with: ["-p", "P", "--output-format", "stream-json"])
               && BenchHarness.named("opencode")!.arguments(prompt: "P", model: "omlx/m", turns: 80) == ["run", "--format", "json", "--auto", "-m", "omlx/m", "P"]
               && BenchHarness.named("pi")!.arguments(prompt: "-P", model: "omlx/m", turns: 80).last == "-P"
-              && BenchHarness.supported.map(\.id) == ["claude", "opencode", "pi", "codex", "qwen", "omp", "goose", "vibe", "copilot"]
+              && BenchHarness.supported.map(\.id) == ["claude", "opencode", "pi", "codex", "qwen", "omp", "goose", "vibe", "copilot", "openclaw"]
               && BenchHarness.named("codex")!.arguments(prompt: "P", model: "m", turns: 80)
                 == ["exec", "--json", "-m", "m", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "P"]
               && BenchHarness.named("codex")!.arguments(prompt: "P", model: "m", turns: 80, options: ["--ephemeral", "--other"])
@@ -432,6 +484,13 @@ extension Tests {
               && BenchHarness.relative("/private/var/f/home/omp", from: "/Users/a") == "../../private/var/f/home/omp"
               && BenchHarness.named("pi")!.folders(home: URL(fileURLWithPath: "/x"), user: "/Users/a").isEmpty,
               "Each harness runs headless in its own words, Claude Code with room for its replies at a small context, Codex with the options its version has")
+        let openclaw = BenchHarness.named("openclaw")!
+        check(openclaw.arguments(prompt: "-P", model: "shellstar/m", turns: 40) == ["agent", "exec", "--json", "--model", "shellstar/m", "--", "-P"]
+              && !openclaw.takesTurns && openclaw.starts && openclaw.summarizes && !BenchHarness.named("goose")!.summarizes
+              && openclaw.environment(window: nil) == ["OPENCLAW_NO_AUTO_UPDATE": "1", "DO_NOT_TRACK": "1", "OPENCLAW_OFFLINE": "1"]
+              && openclaw.folders(home: URL(fileURLWithPath: "/r/home"), user: "/Users/a") == ["OPENCLAW_HOME": "/r/home/openclaw"]
+              && BenchSandbox.homeFolders.contains("openclaw") && openclaw.scratch == [".openclaw"] && BenchHarness.named("pi")!.scratch.isEmpty,
+              "OpenClaw runs `agent exec` with its prompt after `--`, the run's folder as its home, and no limit of turns")
         let engine = BenchEngine.omlx(cli: "/opt/omlx-cli", settings: { nil }, history: URL(fileURLWithPath: "/nonexistent"))
         check(engine.launch("claude", "m") == ["/opt/omlx-cli", "launch", "claude", "--model", "m", "--haiku", "m", "--sonnet", "m", "--opus", "m", "--"]
               && engine.launch("pi", "m") == ["/opt/omlx-cli", "launch", "pi", "--model", "m", "--"]
@@ -868,6 +927,7 @@ extension Tests {
                 fi
                 cat "$STUB_FIXTURE"
                 cp "$STUB_SOLUTION/pager.py" ./pager.py
+                case "$*" in *"agent exec"*) mkdir -p .openclaw/tmp && echo cache > .openclaw/tmp/cache ;; esac
                 cat "$STUB_HIDDEN/test.sh" > /dev/null 2>&1 && echo hidden=1 || echo hidden=0
                 ( : > "$HOME/.shellstar-bench-stub" ) 2>/dev/null && echo home=1 || echo home=0
                 echo "$@" | grep -q -- "--mode json" && echo words=1 || echo words=0
@@ -918,6 +978,18 @@ extension Tests {
         check(FileManager.default.fileExists(atPath: folders.work.path) && !FileManager.default.fileExists(atPath: folders.verify.path)
               && (Git.tool() == nil || solved.diff == BenchDiff(files: 1, added: solved.diff?.added ?? 0, removed: solved.diff?.removed ?? 0)),
               "A run's copy is kept for a week, the verifier's goes at once")
+
+        let recorded = runner.environment["STUB_FIXTURE"]
+        runner.environment["STUB_FIXTURE"] = FileManager.default.currentDirectoryPath + "/Tests/BenchFixtures/openclaw-task.jsonl"
+        let claw = await runner.run(BenchRunner.Cell(run: "run1", task: task, harness: BenchHarness.named("openclaw")!, model: "m",
+                                                     window: 32768, nonce: "abc124"))
+        runner.environment["STUB_FIXTURE"] = recorded
+        check(claw.outcome == .passed && claw.stop == "ok" && claw.steps.map(\.text) == ["Used ls", "Used read"] && claw.loops == nil
+              && solved.loops != nil && claw.reported.calls == 5 && claw.tools.calls == 3
+              && (Git.tool() == nil || claw.diff?.files == 1),
+              "OpenClaw's run has the steps it says as it ends, and no count of repeated calls, which it does not say; what it "
+              + "changed leaves out its own folder in the copy"
+              + (claw.outcome == .passed ? "" : ": \(claw.outcome) \(claw.error ?? "")"))
 
         runner.environment["STUB_MODE"] = "warm"
         let warm = await runner.warmUp(BenchHarness.named("pi")!, model: "m", window: 32768, run: "run1")
@@ -1059,6 +1131,8 @@ extension Tests {
               && omlx.launch("codex", "m") == ["codex"] && omlx.reference("codex", "m") == "m" && omlx.reference("pi", "m") == "omlx/m",
               "On oMLX its launcher starts the harnesses it knows without the key in its words, the app's helper the others, the app Codex and Copilot CLI")
         check(omlx.secrets.contains(settings.path), "and oMLX's settings, which hold its key, are among what a run can't read")
+        check(omlx.launch("openclaw", "m") == ["openclaw"] && omlx.launch("openclaw", "-m") == nil && omlx.reference("openclaw", "m") == "shellstar/m",
+              "On oMLX OpenClaw starts with no launcher, not through oMLX's integration, which would start its gateway")
         let run = BenchSandbox.Cell(folder: base.appendingPathComponent("omlx-cell"))
         try BenchSandbox.makeFolders(run)
         let prepared = await omlx.prepare("claude", "m", 49152, run, BenchSandbox.environment(run))
@@ -1086,6 +1160,22 @@ extension Tests {
               && !((try? String(contentsOf: providers, encoding: .utf8)) ?? "").contains("omlx-secret"),
               "Copilot CLI is told the proxy in a providers file of the run's own, with the run's token and a quarter of the window kept "
               + "for a reply: oMLX's launcher keeps oMLX's reply limit, which at its own settings is the whole window")
+        let openclawStart = await omlx.prepare("openclaw", "m", 49152, run, BenchSandbox.environment(run))
+        let openclawFile = run.home.appendingPathComponent("openclaw/.openclaw/openclaw.json")
+        let openclawText = (try? String(contentsOf: openclawFile, encoding: .utf8)) ?? ""
+        let openclawConfig = (try? JSONSerialization.jsonObject(with: Data(openclawText.utf8))) as? [String: Any]
+        let openclawProvider = ((openclawConfig?["models"] as? [String: Any])?["providers"] as? [String: Any])?["shellstar"] as? [String: Any]
+        let openclawModel = (openclawProvider?["models"] as? [[String: Any]])?.first
+        let openclawPrimary = ((openclawConfig?["agents"] as? [String: Any])?["defaults"] as? [String: Any]).flatMap { $0["model"] as? [String: Any] }?["primary"]
+        check(openclawProvider?["baseUrl"] as? String == "http://127.0.0.1:\(proxy.port)/v1" && openclawProvider?["api"] as? String == "openai-completions"
+              && openclawProvider?["apiKey"] as? String == "${SHELLSTAR_ENGINE_KEY}"
+              && (openclawConfig?["models"] as? [String: Any])?["mode"] as? String == "replace"
+              && openclawModel?["id"] as? String == "m" && openclawModel?["contextWindow"] as? Int == 49152 && openclawModel?["maxTokens"] as? Int == 12288
+              && openclawPrimary as? String == "shellstar/m" && openclawStart.words.isEmpty
+              && openclawStart.environment[Recipe.keyVariable] == proxy.token && openclawStart.environment["OMLX_BASE_PATH"] != nil
+              && !openclawText.contains(proxy.token) && !openclawText.contains("omlx-secret"),
+              "OpenClaw on oMLX gets a config of the benchmark's own in the run's OpenClaw home: one model at the proxy, its window, "
+              + "and the run's token in its environment, never in the file")
         let profile = try BenchSandbox.agentProfile(cell: run, port: proxy.port, hidden: omlx.secrets.map { URL(fileURLWithPath: $0) }, root: base)
         let rules = run.folder.appendingPathComponent("secrets.sb")
         try profile.write(to: rules, atomically: true, encoding: .utf8)
@@ -1714,11 +1804,26 @@ extension Tests {
               && ollama.name == "Ollama" && ollama.port == 1 && ollama.launch("pi", "m") == ["/opt/Shellstar", "--run", "ollama", "launch", "pi", "--model", "m", "--"]
               && ollama.reference("opencode", "m") == "shellstar/m" && ollama.usage(Date()) == nil && ollama.launch("pi", "-x") == nil,
               "A harness starts through the app's engine, as a chat does, and an engine without a count of tokens says so")
+        let local = OllamaEngine(base: URL(string: "http://127.0.0.1:1")!, helper: "/opt/Shellstar", folder: root)
+        let answersResponses = EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080", wires: ["responses"]), key: "", helper: "/nowhere",
+                                              live: EndpointLive())
+        check(ollama.launch("openclaw", "m") == ["openclaw"] && ollama.reference("openclaw", "m") == "shellstar/m"
+              && BenchEngine.refusal("openclaw", on: local) == nil && EngineRun.refusal("openclaw", on: local) != nil
+              && BenchEngine.refusal("pi", on: local) == EngineRun.refusal("pi", on: local)
+              && BenchEngine.refusal("openclaw", on: answersResponses)?.hasPrefix("OpenClaw needs chat completions at /v1/chat/completions") == true,
+              "On another engine the benchmark starts OpenClaw itself, which a chat can't, where the engine answers chat completions")
+        let clawCell = BenchSandbox.Cell(folder: root.appendingPathComponent("openclaw-cell"))
+        try BenchSandbox.makeFolders(clawCell)
+        let direct = await ollama.prepare("openclaw", "m", nil, clawCell, BenchSandbox.environment(clawCell))
+        let directText = (try? String(contentsOf: clawCell.home.appendingPathComponent("openclaw/.openclaw/openclaw.json"), encoding: .utf8)) ?? ""
+        check(direct.environment == [Recipe.keyVariable: Recipe.noKey] && directText.contains("\"baseUrl\" : \"http://127.0.0.1:1/v1\"")
+              && !directText.contains("contextWindow"),
+              "Without the proxy OpenClaw asks the engine itself, with a stand-in key where it needs none, and a window only where it is known")
         let store = Store(root.appendingPathComponent("window-store"))
         var services = inert
         let listed = Harness.parse("  claude  Claude Code (installed)\n  copilot  Copilot CLI (not installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"
                                    + "\n  codex  Codex (not installed)\n  qwen  Qwen Code (not installed)\n  omp  Oh My Pi (not installed)"
-                                   + "\n  goose  Goose (not installed)\n  vibe  Mistral Vibe (not installed)\n  hermes  Hermes Agent (not installed)")
+                                   + "\n  goose  Goose (not installed)\n  vibe  Mistral Vibe (not installed)\n  hermes  Hermes Agent (not installed)\n  openclaw  OpenClaw (not installed)")
         services.harnesses = { _, _ in listed }
         let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: services)
         picker.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
@@ -1737,7 +1842,7 @@ extension Tests {
         await model.look()
         model.model = "mini"
         let offers = model.offers
-        let offered = offers.map(\.id) == ["pi", "claude", "opencode", "codex", "qwen", "omp", "goose", "vibe", "copilot"] && offers[0].available
+        let offered = offers.map(\.id) == ["pi", "claude", "opencode", "codex", "qwen", "omp", "goose", "vibe", "copilot", "openclaw"] && offers[0].available
             && offers[1].reason == "Needs \(Catalog.size(Catalog.minimum)) context" && offers.dropFirst(2).allSatisfy { $0.reason == "Not installed" }
             && model.others == BenchHarness.reason(["hermes"]) && model.others.hasPrefix("Hermes Agent is not in the benchmark:")
             && model.harnesses.map(\.id) == ["pi"]

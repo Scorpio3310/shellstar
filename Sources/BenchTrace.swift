@@ -76,6 +76,9 @@ struct BenchTrace: Equatable, Sendable, Codable {
     /// Seconds from the start to the first event that carried usage: the first reply.
     var firstReply: Double?
     var steps: [BenchStep] = []
+    /// Whether its steps are only what it says as it ends, one for each tool it used, and not each call: OpenClaw's.
+    /// What it ran, and how often, is not known.
+    var summary = false
     /// Times it ran the visible tests, of every step, kept or not.
     var testRuns = 0
     /// Times it made the same tool call, with the same arguments, three times in a row. A longer row counts once.
@@ -125,10 +128,13 @@ struct BenchParser: Sendable {
     /// The last tool call, and how many times in a row it came.
     private var lastCall: String?
     private var row = 0
+    /// The lines of OpenClaw's document so far, until it closes.
+    private var gathered: String?
 
     init(harness: String, tests: [String] = []) {
         kind = harness
         trace = BenchTrace(harness: harness)
+        trace.summary = harness == "openclaw"
         self.tests = tests
     }
 
@@ -143,13 +149,11 @@ struct BenchParser: Sendable {
     }
 
     mutating func feed(_ line: Substring, at seconds: Double = 0) {
+        if kind == "openclaw", gather(line, at: seconds) { return }
         let text = line.trimmingCharacters(in: .whitespaces)
         guard text.hasPrefix("{"), let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let type = object["type"] as? String else {
-            if !text.isEmpty {
-                trace.noise += 1
-                if trace.notes.count < 8 { trace.notes.append(Self.line(text, 200)) }
-            }
+            Self.noise(text, in: &trace)
             return
         }
         trace.events += 1
@@ -174,6 +178,9 @@ struct BenchParser: Sendable {
     func finished() -> BenchTrace {
         var result = trace
         switch kind {
+        case "openclaw":
+            // A document that never closed, cut off as the run was ended, is what any other line is.
+            for line in (gathered ?? "").split(whereSeparator: \.isNewline) { Self.noise(line.trimmingCharacters(in: .whitespaces), in: &result) }
         case "opencode":
             // OpenCode has no result event. It ended well when its last step stopped of itself and no error came.
             result.finished = result.stop != nil || opencodeError
@@ -197,6 +204,13 @@ struct BenchParser: Sendable {
     }
 
     // MARK: Shared
+
+    /// A line that is not an event: oMLX's own words, a shell's. The first are kept, for why a harness did not start.
+    private static func noise(_ text: String, in trace: inout BenchTrace) {
+        guard !text.isEmpty else { return }
+        trace.noise += 1
+        if trace.notes.count < 8 { trace.notes.append(line(text, 200)) }
+    }
 
     private mutating func call(prompt: Int?, at seconds: Double) {
         trace.reported.calls = (trace.reported.calls ?? 0) + 1
@@ -331,7 +345,7 @@ struct BenchParser: Sendable {
         if edits.contains(tool) && missed.contains(where: text.contains) { return .edit }
         if edits.contains(tool) && text.contains("<tool_use_error>") { return .edit }
         if text.contains("<tool_use_error>") { return .invalid }
-        if exit != nil || ["bash", "shell", "exec_command", "command_execution", "run", "run_shell_command", "developer__shell"].contains(tool) || text.hasPrefix("exit code") { return .command }
+        if exit != nil || ["bash", "shell", "exec", "exec_command", "command_execution", "run", "run_shell_command", "developer__shell"].contains(tool) || text.hasPrefix("exit code") { return .command }
         return .other
     }
 
@@ -354,7 +368,7 @@ struct BenchParser: Sendable {
             return nil
         }
         switch name.lowercased() {
-        case "bash", "shell", "exec_command", "run_shell_command", "developer__shell":
+        case "bash", "shell", "exec", "exec_command", "run_shell_command", "developer__shell":
             let command = Self.command(input) ?? ""
             return (.ran, "Ran `" + line(command, 80) + "`")
         case "edit", "multiedit", "str_replace", "apply_patch", "patch", "replace", "search_replace":
@@ -757,6 +771,73 @@ struct BenchParser: Sendable {
         let input = arguments as? [String: Any] ?? [:]
         let (kind, text) = Self.describe(name, input)
         step(kind, text, at: seconds, id: id, name: name, input: arguments ?? input, command: kind == .ran ? Self.command(input) : nil)
+    }
+
+    // MARK: OpenClaw
+
+    /// Gathers OpenClaw's document, from a line that is `{` alone to the line that closes it, the only one that starts
+    /// with `}`, and reads it once whole; a document on one line is read at once. A line of anything else is passed
+    /// back, and counts as noise.
+    private mutating func gather(_ line: Substring, at seconds: Double) -> Bool {
+        if gathered == nil {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("{") else { return false }
+            if text != "{" {
+                guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], object["type"] == nil else { return false }
+                trace.events += 1
+                openclaw(object, at: seconds)
+                return true
+            }
+            gathered = ""
+        }
+        gathered! += line + "\n"
+        guard line.hasPrefix("}"), let whole = gathered else { return true }
+        gathered = nil
+        guard let object = try? JSONSerialization.jsonObject(with: Data(whole.utf8)) as? [String: Any] else {
+            for part in whole.split(whereSeparator: \.isNewline) { Self.noise(part.trimmingCharacters(in: .whitespaces), in: &trace) }
+            return true
+        }
+        trace.events += 1
+        openclaw(object, at: seconds)
+        return true
+    }
+
+    /// OpenClaw's `agent exec --json`: one document as it ends, its envelope, and nothing before it. It says how the run
+    /// ended (`status` ok, error or timeout, and an `error` with its message), the tokens of the whole run, its requests
+    /// to the model (`assistantTurns`), and of its tools the number of calls, which tools and how many calls failed
+    /// (`toolSummary`). It does not say each call, what a command was or how it exited, or why a tool failed: its steps
+    /// are one for each tool it used, and the one whose last call failed with nothing after to make it good is marked.
+    private mutating func openclaw(_ object: [String: Any], at seconds: Double) {
+        trace.finished = true
+        let status = object["status"] as? String
+        trace.stop = status
+        if object["ok"] as? Bool == false || (status != nil && status != "ok") { trace.failed = true }
+        if let error = object["error"] as? [String: Any] {
+            trace.failed = true
+            trace.error = Self.line(Self.text(error["message"]) ?? (error["kind"] as? String) ?? "error", 200)
+        }
+        if let usage = object["usage"] as? [String: Any] {
+            trace.reported.input = Self.int(usage["input"])
+            trace.reported.output = Self.int(usage["output"])
+            trace.reported.cacheRead = Self.int(usage["cacheRead"])
+            trace.reported.cacheWrite = Self.int(usage["cacheWrite"])
+        }
+        if let turns = Self.int(object["assistantTurns"]) {
+            trace.reported.calls = turns
+            trace.turns = turns
+        }
+        guard let summary = object["toolSummary"] as? [String: Any] else { return }
+        let unresolved = (summary["unresolvedError"] as? [String: Any])?["toolName"] as? String
+        for name in summary["tools"] as? [String] ?? [] where printable(name) && !name.isEmpty {
+            var step = BenchStep(kind: Self.describe(name, [:]).0, text: Self.line("Used " + name), at: seconds)
+            if name == unresolved {
+                step.result = "its last call failed"
+                step.failed = true
+            }
+            trace.steps.append(step)
+        }
+        trace.tools.calls = Self.int(summary["calls"]) ?? trace.steps.count
+        trace.tools.errors = Self.int(summary["failures"]) ?? 0
     }
 
     // MARK: The oracle

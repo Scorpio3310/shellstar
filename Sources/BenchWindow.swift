@@ -206,9 +206,13 @@ final class BenchWindowModel {
         return BenchHarness.supported.map { bench in
             let harness = state?.harness(bench.id) ?? Harness.named(bench.id)
             var reason: String?
+            // A harness the benchmark starts itself is one the app's list of another engine can't say is installed:
+            // the account's shell says, as it says of the tasks' programs.
+            var installed = harness.installed
+            if let engine = state?.engine, engine.kind != .omlx, bench.starts, let toolchains { installed = toolchains.has(bench.id) }
             if let engine = state?.engine, engine.kind != .omlx,
-               let why = EngineRun.refusal(bench.id, on: engine, benchmark: !BenchEngine.direct) { reason = why }
-            else if !harness.installed { reason = "Not installed" }
+               let why = BenchEngine.refusal(bench.id, on: engine, benchmark: !BenchEngine.direct) { reason = why }
+            else if !installed { reason = "Not installed" }
             else if let minimum = harness.minimum, let window, window < minimum {
                 reason = "Needs \(Catalog.size(minimum)) context" + (lineup.count > 1 ? ", more than \(smallest?.id ?? "a model") has" : "")
             }
@@ -1020,7 +1024,9 @@ struct BenchLiveView: View {
                             }
                             Divider()
                             if live.steps.isEmpty {
-                                Text(phase == .running ? "Waiting for the first step…" : "No steps yet.").foregroundStyle(.secondary)
+                                Text(phase != .running ? "No steps yet."
+                                     : current?.harness.summarizes == true ? "\(current?.harness.name ?? "It") says what it did only as it ends."
+                                     : "Waiting for the first step…").foregroundStyle(.secondary)
                             }
                             ForEach(Array(live.steps.enumerated()), id: \.offset) { _, step in BenchStepRow(step: step) }
                         }
@@ -1711,6 +1717,9 @@ struct BenchRunDetail: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         if run.steps.isEmpty { Text("The harness reported no steps.").foregroundStyle(.secondary) }
+                        if let harness = BenchHarness.named(run.harness), harness.summarizes, !run.steps.isEmpty {
+                            Text("\(harness.name) says only which tools it used, as it ends, not each call.").foregroundStyle(.secondary)
+                        }
                         ForEach(Array(run.steps.enumerated()), id: \.offset) { _, step in BenchStepRow(step: step) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

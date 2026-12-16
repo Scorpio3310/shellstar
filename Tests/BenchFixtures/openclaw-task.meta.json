@@ -1,0 +1,30 @@
+{
+ "name": "openclaw-task",
+ "harness": "openclaw",
+ "version": "OpenClaw 2026.12.12 (7ee53db)",
+ "model": "Qwen3-4B-Instruct-2507-4bit",
+ "engine": "oMLX in the VM, through the benchmark's proxy",
+ "machine": "macOS 27.3 VM, 15 GB",
+ "task": "work/ts-ledger-yen, a real run of the benchmark (SHELLSTAR_TEST_ONLY=bench-live): failed in 154 s, 11 of 21 hidden tests (target 0/10, keep 11/11)",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 5,
+  "prompt": 39684,
+  "cached": 29952,
+  "completion": 12656,
+  "note": "the fourth reply's stream broke off with no usage; the fifth ran to its 12288 tokens"
+ },
+ "stdoutLines": 41,
+ "nonJSONLines": [],
+ "stderrTail": "[provider-error] Model request failed ... requestNumber=4 ...\n[agent/embedded] embedded run agent end: ... isError=true ... failoverReason=server_error\n[agent/embedded] Assistant reply looks like a tool call, but no structured tool invocation was emitted; treating it as text. ... pattern=xml_tool_call toolName=edit registeredTool=true\n[agents/agent-command] [agent] run <id> ended with stopReason=length\n[state/agent-db] agent database clean-close receipt: written; agent=main\n[openclaw] log file append failed; records dropped; check that the path is a writable regular file; file=openclaw-2026-12-16.log",
+ "command": "/bin/zsh -l -i -c 'exec \"$@\"' zsh /usr/bin/sandbox-exec -f <cell>/agent.sb openclaw agent exec --json --model shellstar/Qwen3-4B-Instruct-2507-4bit -- <the task's prompt>",
+ "environment": {
+  "OPENCLAW_HOME": "<cell>/home/openclaw",
+  "OPENCLAW_NO_AUTO_UPDATE": "1",
+  "DO_NOT_TRACK": "1",
+  "OPENCLAW_OFFLINE": "1",
+  "SHELLSTAR_ENGINE_KEY": "<the proxy's token>"
+ },
+ "stdin": "/dev/null",
+ "note": "The model read the project, then wrote its edit as text, which OpenClaw did not take for a call, until its reply reached the length limit: status ok, though the reply is cut, and no usage (usageReport unavailable), so the tokens are the proxy's alone. The config's key was then a SecretRef to SHELLSTAR_ENGINE_KEY, which made OpenClaw print a [secrets] line on stderr; it is now ${SHELLSTAR_ENGINE_KEY}, which the document does not show."
+}

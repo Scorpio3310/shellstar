@@ -330,8 +330,8 @@ When a result names a best harness, as Likely or Clear, **Use *harness* for *pro
 
 - **Tasks.** Each choice shows its count of tasks and about how long it takes with the models and harnesses chosen.
   - **Quick**, the default, has four tasks.
-  - **Standard** has eight: Quick's and four more.
-  - **Full** has fourteen: Standard's and six more, for a night. Its Go and Rust tasks need Go 1.22 or later and Rust's `cargo`.
+  - **Standard** has eleven: Quick's and seven more.
+  - **Full** has twenty: Standard's and nine more, for a night. Its Go and Rust tasks need Go 1.22 or later and Rust's `cargo`.
   - **Classic** is the eight tasks of before, for comparing with older results. It stays for one release.
 
   A task this Mac lacks a program for, or has it only in an older version than the task needs, is left out, and the window says so before the start: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". Quick, Standard and Full are tiers of the Work suite. Its tasks are mostly tickets, a symptom and what was expected without a file's name, in repositories too large to read whole: four codebases of our own, in TypeScript, Python, Go and Rust, and four tasks from Classic. [The tasks](how-it-works.md#the-tasks) lists them.
@@ -347,7 +347,7 @@ Before the start, a sheet says what will happen:
 - which models are loaded and unloaded;
 - how many runs there are;
 - about how long it takes;
-- how small a gap in success the run can tell from chance, as "With 8 tasks run 3 times, only gaps in success of about 40 points can be told from chance." It is reckoned from earlier results of the suite on this Mac, where there are some.
+- how small a gap in success the run can tell from chance, as "With 11 tasks run 3 times, only gaps in success of about 35 points can be told from chance." It is reckoned from earlier results of the suite on this Mac, where there are some.
 
 Each task's time is reckoned from what it takes at a known speed, scaled by how fast the model has been on this Mac. Earlier runs of the same task count instead, once there are some. The Mac stays awake meanwhile, and chats should wait, since they would share the engine.
 
@@ -399,7 +399,7 @@ Quitting asks first while a run is under way. So does closing the main window wh
 
   The best in each column is bold.
 - **Success Against Time** plots each harness, or each harness on each model, by the share it solved against its minutes per task solved. Where every harness solved the same share, **Time per Task Solved** shows a bar for each instead, the quickest first.
-- **The task grid** has a mark per run, with each task's kind and language. A task this Mac could not run says why, such as **Not run · Needs Go 1.22 or later**, and the header counts only the tasks that ran: **11 of 14 tasks**. A half-filled mark is a run that failed but solved part of what was asked. Click a mark for the run's steps, the tests' groups, what it broke, how it used the tests, and its folder.
+- **The task grid** has a mark per run, with each task's kind and language. A task this Mac could not run says why, such as **Not run · Needs Go 1.22 or later**, and the header counts only the tasks that ran: **17 of 20 tasks**. A half-filled mark is a run that failed but solved part of what was asked. Click a mark for the run's steps, the tests' groups, what it broke, how it used the tests, and its folder.
 
 On a finished result, two buttons run more:
 
@@ -506,7 +506,7 @@ A reviewer who did not write the tasks then checked each test against its ticket
 
 - The Work suite is marked **Preview** in the window and in its results: its tasks are new, and how hard they are is still being checked against real models. Until that is done, read its results as a first look.
 - **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: every gap in success is a tie, however often it runs.
-- For a real decision, run **Standard** or **Full** with 3 repeats overnight. With 8 tasks run 3 times, a gap of about 40 points can be told from chance; with 14, about 30. The window says this for your choice before the start.
+- For a real decision, run **Standard** or **Full** with 3 repeats overnight. With 11 tasks run 3 times, a gap of about 35 points can be told from chance; with 20, about 25. The window says this for your choice before the start.
 - More tasks help more than more runs. Repeats tell most where the harnesses disagreed: **Repeat the Close Calls** runs only those, in a fraction of the time of full repeats.
 - Published comparisons run each task 5 times, as Terminal-Bench requires. **Repeat Every Task** adds one run of each, up to 5.
 
@@ -514,9 +514,9 @@ For three harnesses on one model, a 30B-A3B model at 4 bits on a Max-class Mac, 
 
 | Tier | Tasks | Time |
 | --- | --- | --- |
-| **Quick** | 4 | about 1 h 25 |
-| **Standard** | 8 | about 2 h 40; with 3 repeats, about 8 h |
-| **Full** | 14 | about 5 h 30 |
+| **Quick** | 4 | about 1 h 45 |
+| **Standard** | 11 | about 4 h 45; with 3 repeats, about 14 h |
+| **Full** | 20 | about 10 h |
 
 Expect 1.5 to 2 times as long on a Pro-class Mac, and 2 to 3 times with a dense 27–32B model. Each model you add adds its own time.
 

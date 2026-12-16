@@ -5,7 +5,7 @@
   "language": "javascript",
   "kind": "bug",
   "tier": "standard",
-  "order": 5,
+  "order": 6,
   "difficulty": "hard",
   "tags": ["bug", "large-file", "edit-precision", "node", "directed"],
   "timeout": 1200,

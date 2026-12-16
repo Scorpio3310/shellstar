@@ -5,7 +5,7 @@
   "language": "python",
   "kind": "tests",
   "tier": "full",
-  "order": 13,
+  "order": 16,
   "difficulty": "medium",
   "tags": ["tests", "regression", "cli", "reproducer"],
   "timeout": 900,

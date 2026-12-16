@@ -5,7 +5,7 @@
   "language": "rust",
   "kind": "bug",
   "tier": "full",
-  "order": 11,
+  "order": 14,
   "difficulty": "medium",
   "tags": ["bug", "multi-file", "semver", "rust"],
   "timeout": 1200,

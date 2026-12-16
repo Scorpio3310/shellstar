@@ -5,7 +5,7 @@
   "language": "typescript",
   "kind": "debug",
   "tier": "full",
-  "order": 14,
+  "order": 17,
   "difficulty": "hard",
   "tags": ["debug", "csv", "reports", "large-repo", "typescript", "node"],
   "timeout": 1800,

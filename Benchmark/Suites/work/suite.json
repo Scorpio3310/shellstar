@@ -1,6 +1,6 @@
 {
   "id": "work",
-  "version": 1,
+  "version": 2,
   "title": "Work",
   "licence": "MIT",
   "default": true,
@@ -9,17 +9,23 @@
   "tasks": [
     "ts-ledger-yen",
     "py-stockroom-red-ci",
-    "py-log-triage",
     "py-stockroom-group-by",
+    "py-stockroom-transfer-drift",
+    "py-log-triage",
     "js-big-file-edit",
     "py-rename-wide",
     "ts-ledger-cursor-pages",
     "sh-pipeline",
+    "ts-ledger-webhook-delivery",
+    "py-stockroom-import-speed",
     "go-shortlink-flaky",
     "go-shortlink-ratelimit",
     "rs-verspec-caret",
     "py-stockroom-env-config",
     "py-stockroom-regression-test",
-    "ts-ledger-export-columns"
+    "ts-ledger-export-columns",
+    "ts-ledger-invoice-search",
+    "ts-ledger-proration",
+    "py-stockroom-location-migration"
   ]
 }

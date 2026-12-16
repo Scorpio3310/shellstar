@@ -5,7 +5,7 @@
   "language": "python",
   "kind": "feature",
   "tier": "quick",
-  "order": 4,
+  "order": 3,
   "difficulty": "medium",
   "tags": ["feature", "multi-file", "cli"],
   "timeout": 900,

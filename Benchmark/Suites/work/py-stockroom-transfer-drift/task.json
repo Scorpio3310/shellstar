@@ -5,7 +5,7 @@
   "language": "python",
   "kind": "bug",
   "tier": "quick",
-  "order": 90,
+  "order": 4,
   "difficulty": "hard",
   "tags": ["bug", "multi-cause", "lots", "money", "sqlite"],
   "timeout": 1200,

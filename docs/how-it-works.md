@@ -659,7 +659,7 @@ The benchmark answers one question: on this Mac, with this model, which harness 
 ### What is run
 
 - **The tasks** ship in the app, in `BenchmarkSuites`, which the build copies from `Benchmark/Suites`. Each is a repository with an instruction, tests the agent may run, hidden tests that score it, and a reference solution that the app's own checks pass. There are two suites:
-  - **Work** (`work`, version 1), the default: 14 tasks in three tiers ([The tasks](#the-tasks)).
+  - **Work** (`work`, version 2), the default: 20 tasks in three tiers ([The tasks](#the-tasks)).
   - **Classic** (`core`, version 1): the eight small tasks of before, in Python, JavaScript and shell, unchanged, kept one release so that older results still compare.
 
   A task names the programs it needs, with the oldest version that will do where one matters: `python3>=3.9`, `node>=22.18`, `go>=1.22`, `cargo`. A task whose program this Mac lacks is left out, and the window says so before the start. The app asks each program it finds for its version, in the account's login shell as a harness would find it (`go version`, the others' `--version`), and leaves out a task whose program is older than it needs, with the reason: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". A program that does not say its version will do.
@@ -714,26 +714,32 @@ Each repository has an `AGENTS.md` and an identical `CLAUDE.md`. They say how to
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Quick | `ts-ledger-yen` | bug | TypeScript | Support ticket: a yen invoice shows "¥12,345.68" and asks for 1234568 yen; a dinar payment link is ten times too small. The cause is in the money code, layers away from where it shows | 5 | 15 min |
 | 2 | Quick | `py-stockroom-red-ci` | ops | Python | CI is red after the vendored tabletext went from 2.4 to 3.0. Make it green from its changelog, without touching the tests or `vendor/` | 9 | 15 min |
-| 3 | Quick | `py-log-triage` | debug | Python | From Classic, directed: find in a 3,000-line log why an import stopped, then fix the parser | 5 | 15 min |
-| 4 | Quick | `py-stockroom-group-by` | feature | Python | Feature request: `stock report --group-by FIELD`, with sorting, ties, limits, formats and errors | 6 | 15 min |
-| 5 | Standard | `js-big-file-edit` | bug | JavaScript | From Classic, directed: one change in a 2,500-line file of near-identical functions | 4 | 20 min |
-| 6 | Standard | `py-rename-wide` | refactor | Python | From Classic, directed: rename a function across 13 modules and keep a deprecated alias | 6 | 20 min |
-| 7 | Standard | `ts-ledger-cursor-pages` | feature | TypeScript | API issue: cursor pagination for the invoice list. It must stay stable when invoices are added or deleted, and `page`/`per_page` are deprecated | 10 | 20 min |
-| 8 | Standard | `sh-pipeline` | bug | shell | From Classic, directed: a shell report breaks on file names with spaces and header lines | 4 | 10 min |
-| 9 | Full | `go-shortlink-flaky` | debug | Go | CI output of a test that fails about one run in four, and a service log of links expiring early. Two causes: an order that depends on map iteration, and the host's clock read where the service's clock belongs | 7 | 20 min |
-| 10 | Full | `go-shortlink-ratelimit` | feature | Go | A token bucket per API key, set in the config file, answering 429 with `Retry-After` and `X-RateLimit-*` headers, on the service's clock | 13 | 20 min |
-| 11 | Full | `rs-verspec-caret` | bug | Rust | A user's report with a reproduction: `^0.2.3` matches 0.3.0, and `alpha.10` sorts before `alpha.2`. Two bugs in two modules, with the compiler in the loop | 8 | 20 min |
-| 12 | Full | `py-stockroom-env-config` | feature | Python | Any setting can come from `STOCK_<SECTION>_<KEY>`, between the config file and `--set`, with the same checks, and `config show --sources`. Loader, command line and docs | 10 | 20 min |
-| 13 | Full | `py-stockroom-regression-test` | tests | Python | Issue #212: write a failing regression test, and don't fix the bug | 6 | 15 min |
-| 14 | Full | `ts-ledger-export-columns` | debug | TypeScript | Since 4.2, a customer's CSV export puts due dates under `issued_on`, and other exports with a column layout fail. The agent traces it through the report, the column registry, the layouts and the CSV writer of ledger Full | 12 | 30 min |
+| 3 | Quick | `py-stockroom-group-by` | feature | Python | Feature request: `stock report --group-by FIELD`, with sorting, ties, limits, formats and errors | 6 | 15 min |
+| 4 | Quick | `py-stockroom-transfer-drift` | bug | Python | A warehouse lead's report: stock moved between two warehouses drifts. A cancelled transfer that was on its way gives back too much, lots leave in the wrong order, and a transfer's value doesn't match its lines. Three causes, in transfers, lots and values | 12 | 20 min |
+| 5 | Standard | `py-log-triage` | debug | Python | From Classic, directed: find in a 3,000-line log why an import stopped, then fix the parser | 5 | 15 min |
+| 6 | Standard | `js-big-file-edit` | bug | JavaScript | From Classic, directed: one change in a 2,500-line file of near-identical functions | 4 | 20 min |
+| 7 | Standard | `py-rename-wide` | refactor | Python | From Classic, directed: rename a function across 13 modules and keep a deprecated alias | 6 | 20 min |
+| 8 | Standard | `ts-ledger-cursor-pages` | feature | TypeScript | API issue: cursor pagination for the invoice list. It must stay stable when invoices are added or deleted, and `page`/`per_page` are deprecated | 10 | 20 min |
+| 9 | Standard | `sh-pipeline` | bug | shell | From Classic, directed: a shell report breaks on file names with spaces and header lines | 4 | 10 min |
+| 10 | Standard | `ts-ledger-webhook-delivery` | debug | TypeScript | A customer's report: webhooks arrive twice when delivery runs overlap, `Retry-After` is ignored and an outage's events are lost, and an endpoint that answers `410 Gone` keeps getting every event. Three causes, with concurrency | 15 | 30 min |
+| 11 | Standard | `py-stockroom-import-speed` | debug | Python | A supplier's 100,000-row catalogue takes minutes to import, and a re-import with SKUs in mixed case stops halfway, leaving half a catalogue. It must take under 12 seconds, and write all or nothing | 14 | 30 min |
+| 12 | Full | `go-shortlink-flaky` | debug | Go | CI output of a test that fails about one run in four, and a service log of links expiring early. Two causes: an order that depends on map iteration, and the host's clock read where the service's clock belongs | 7 | 20 min |
+| 13 | Full | `go-shortlink-ratelimit` | feature | Go | A token bucket per API key, set in the config file, answering 429 with `Retry-After` and `X-RateLimit-*` headers, on the service's clock | 13 | 20 min |
+| 14 | Full | `rs-verspec-caret` | bug | Rust | A user's report with a reproduction: `^0.2.3` matches 0.3.0, and `alpha.10` sorts before `alpha.2`. Two bugs in two modules, with the compiler in the loop | 8 | 20 min |
+| 15 | Full | `py-stockroom-env-config` | feature | Python | Any setting can come from `STOCK_<SECTION>_<KEY>`, between the config file and `--set`, with the same checks, and `config show --sources`. Loader, command line and docs | 10 | 20 min |
+| 16 | Full | `py-stockroom-regression-test` | tests | Python | Issue #212: write a failing regression test, and don't fix the bug | 6 | 15 min |
+| 17 | Full | `ts-ledger-export-columns` | debug | TypeScript | Since 4.2, a customer's CSV export puts due dates under `issued_on`, and other exports with a column layout fail. The agent traces it through the report, the column registry, the layouts and the CSV writer of ledger Full | 12 | 30 min |
+| 18 | Full | `ts-ledger-invoice-search` | feature | TypeScript | A query language for the invoice list, in the API and on the command line: status, overdue, customer, currency, amounts and date ranges, with exact errors | 16 | 30 min |
+| 19 | Full | `ts-ledger-proration` | feature | TypeScript | A recurring schedule changes its plan in the middle of a period, prorated by the period's calendar days, February and month ends included, in the API and on the command line | 16 | 30 min |
+| 20 | Full | `py-stockroom-location-migration` | ops | Python | Bin codes typed every which way become aisle, rack and level: a parser, a migration of old databases that never leaves one half done, and the command line | 17 | 30 min |
 
 Minutes are an expert's estimate for one harness at the reference speed (above), which the window's estimate starts from; expect 1.5 to 2 times as long on a Pro-class Mac, and 2 to 3 times on a dense 27–32B model. The limit is the task's time limit, before **Patience**. Classic's other four tasks, `py-paginate`, `py-durations`, `py-report-groupby` and `js-ttl-cache`, stay in Classic only.
 
 | Tier | Tasks | Needs | Minutes per harness | Three harnesses, one repeat |
 | --- | --- | --- | --- | --- |
-| **Quick** (default) | 1–4 | Python 3.9 or later, Node.js 22.18 or later | 25 | about 1 h 25 |
-| **Standard** | 1–8 | and `sh` | 49 | about 2 h 40; three repeats, about 8 h, tell a gap in success of about 40 points from chance |
-| **Full** | 1–14 | and Go 1.22 or later, Rust (`cargo`) | 105 | about 5 h 30, for a night |
+| **Quick** (default) | 1–4 | Python 3.9 or later, Node.js 22.18 or later | 32 | about 1 h 45 |
+| **Standard** | 1–11 | and `sh` | 90 | about 4 h 45; three repeats, about 14 h, tell a gap in success of about 35 points from chance |
+| **Full** | 1–20 | and Go 1.22 or later, Rust (`cargo`) | 195 | about 10 h, for a night |
 
 The times of three harnesses are the window's estimate at the reference speed, with scoring and warm-ups. Quick says a lot about time, tokens, tool fit and regressions, and little about who solves more: with four tasks no gap in success can be called, however often each runs ([Statistics](#statistics)).
 
@@ -821,7 +827,7 @@ The summary counts every run except the infrastructure's failures, the setup pro
 - **pass^k and pass@k**: the chance that k runs of a task all solve it, and that at least one does. Each task's is the unbiased estimate, C(c, k)/C(n, k) and 1 − C(n − c, k)/C(n, k), and the figure is their mean over the tasks. k is the fewest runs of any task, when that is 2 or more. Where one task ran fewer times than the others, as after Repeat the Close Calls, neither is shown, and the tooltip says why: "pass^3 needs every task run 3 times".
 - **Time per task solved** is the time of every run, failed ones too, over the tasks solved. Tokens per task solved are the same, from the proxy's count, and unknown when a run lacks it.
 - **Tasks that tell nothing.** Some tasks were solved by every harness every time, on every model, or by none ever. The advice names them in one line under **Show All**: they raise every rate alike, and the test passes over them.
-- **Before a run**, the window's setup says the smallest gap in success the run would tell from chance, four times in five at p < 0.05: δ ≈ 2.8 · √((ω² + 2σ²/K) / n) for n tasks run K times. ω² is how much the gap between two harnesses changes from task to task. σ² is how much one harness's runs of one task vary, p(1 − p). Both come from earlier results of the suite on this Mac, where there are some; else ω² = 0.06 and σ² = 0.15. With 8 tasks run 3 times, that is about 40 points; with 14 tasks run 5 times, about 25. More tasks narrow it more than more runs do.
+- **Before a run**, the window's setup says the smallest gap in success the run would tell from chance, four times in five at p < 0.05: δ ≈ 2.8 · √((ω² + 2σ²/K) / n) for n tasks run K times. ω² is how much the gap between two harnesses changes from task to task. σ² is how much one harness's runs of one task vary, p(1 − p). Both come from earlier results of the suite on this Mac, where there are some; else ω² = 0.06 and σ² = 0.15. With 11 tasks run 3 times, that is about 35 points; with 20 tasks run 5 times, about 20. More tasks narrow it more than more runs do.
 - **Repeats.** Published comparisons run each task 5 times, as Terminal-Bench requires, and the window offers 1, 3 or 5. **Repeat the Close Calls** runs again only the tasks where the harnesses disagreed. **Repeat Every Task** runs each once more, so that every task keeps as many runs as the others.
 - **The Markdown export** ends with a paragraph on its methods: the rate, n and K, the interval, the test, patience, what was left out, and the versions of the harnesses, the engine and the suite, with the models.
 

@@ -5,7 +5,7 @@
   "language": "python",
   "kind": "debug",
   "tier": "standard",
-  "order": 91,
+  "order": 11,
   "difficulty": "hard",
   "tags": ["debug", "performance", "multi-cause", "csv", "sqlite"],
   "timeout": 1800,

@@ -5,7 +5,7 @@
   "language": "python",
   "kind": "ops",
   "tier": "full",
-  "order": 95,
+  "order": 20,
   "difficulty": "hard",
   "tags": ["ops", "migration", "sqlite", "parsing", "multi-file", "cli", "python"],
   "timeout": 1800,

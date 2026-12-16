@@ -5,7 +5,7 @@
   "language": "shell",
   "kind": "bug",
   "tier": "standard",
-  "order": 8,
+  "order": 9,
   "difficulty": "medium",
   "tags": ["bug", "shell", "quoting", "pipeline", "directed"],
   "timeout": 600,

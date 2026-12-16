@@ -5,7 +5,7 @@
   "language": "typescript",
   "kind": "feature",
   "tier": "standard",
-  "order": 7,
+  "order": 8,
   "difficulty": "medium",
   "tags": ["feature", "http", "pagination", "api", "typescript", "node"],
   "timeout": 1200,

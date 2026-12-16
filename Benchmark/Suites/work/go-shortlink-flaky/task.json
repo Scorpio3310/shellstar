@@ -5,7 +5,7 @@
   "language": "go",
   "kind": "debug",
   "tier": "full",
-  "order": 9,
+  "order": 12,
   "difficulty": "medium",
   "tags": ["debug", "flaky-test", "time-zones", "multi-cause", "go"],
   "timeout": 1200,

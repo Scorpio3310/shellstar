@@ -5,7 +5,7 @@
   "language": "python",
   "kind": "refactor",
   "tier": "standard",
-  "order": 6,
+  "order": 7,
   "difficulty": "medium",
   "tags": ["refactor", "multi-file", "many-edits", "directed"],
   "timeout": 1200,

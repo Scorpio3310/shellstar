@@ -5,7 +5,7 @@
   "language": "typescript",
   "kind": "feature",
   "tier": "full",
-  "order": 93,
+  "order": 18,
   "difficulty": "hard",
   "tags": ["feature", "parser", "search", "money", "dates", "api", "cli", "typescript", "node"],
   "timeout": 1800,

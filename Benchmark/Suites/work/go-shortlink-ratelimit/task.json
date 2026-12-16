@@ -5,7 +5,7 @@
   "language": "go",
   "kind": "feature",
   "tier": "full",
-  "order": 10,
+  "order": 13,
   "difficulty": "medium",
   "tags": ["feature", "http", "rate-limiting", "config", "go"],
   "timeout": 1200,

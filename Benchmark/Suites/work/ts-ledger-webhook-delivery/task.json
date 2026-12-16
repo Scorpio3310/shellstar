@@ -5,7 +5,7 @@
   "language": "typescript",
   "kind": "debug",
   "tier": "standard",
-  "order": 92,
+  "order": 10,
   "difficulty": "hard",
   "tags": ["debug", "webhooks", "concurrency", "retries", "multi-cause", "typescript", "node"],
   "timeout": 1800,

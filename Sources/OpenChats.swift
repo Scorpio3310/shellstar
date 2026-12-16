@@ -76,6 +76,8 @@ final class OpenChats {
     /// A page on this Mac that a chat's program printed, or that the person clicked in the terminal. True: it
     /// opened in the chat's browser, and the terminal does nothing more with it.
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
+    /// A chat's turn ended, well or not. The files in its folder may have changed, and its conversation is saved.
+    @ObservationIgnored var turned: (OpenChat) -> Void = { _ in }
     /// Processes of closed chats that are still being ended. Quitting waits for them.
     @ObservationIgnored private var ending: [Task<Void, Never>] = []
     /// How Claude Code's newest turn in a chat ended, from its transcript: given the chat's shell, its folder and the
@@ -201,6 +203,7 @@ final class OpenChats {
     /// A turn ended, well or in an error. Claude Code says only that it has finished, also when oMLX refused the
     /// prompt or the connection went, so its transcript is asked whether the newest record is an error.
     private func finished(_ chat: OpenChat, failed: Bool) {
+        turned(chat)
         let count = chat.reports
         guard chat.tool == Harness.standard else {
             // A harness's hooks say why, where they do. They may say that a turn failed when the program says only

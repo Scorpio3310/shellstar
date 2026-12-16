@@ -1,14 +1,14 @@
 #!/bin/bash
 # Measures the terminal it runs in: how fast it takes in text, and what a chat that is working costs it.
-# Results are appended to /private/tmp/ocl-bench-results.txt, one line per test.
+# Results are appended to /private/tmp/shellstar-bench-results.txt, one line per test.
 #
 #   In the app:        SHELLSTAR_DEMO_CHAT="$PWD/Tests/bench.sh" ./Tests/demo.sh   and then New Chat
 #   In Terminal.app:   ./Tests/bench.sh   in a window of the same size
 #
 # BENCH_REPEAT says how many times each file is written (default 5). The files are made once, in
-# /private/tmp/ocl-bench-data (about 120 MB). docs/how-it-works.md has the numbers of one such run.
-data=/private/tmp/ocl-bench-data
-out=/private/tmp/ocl-bench-results.txt
+# /private/tmp/shellstar-bench-data (about 120 MB). docs/how-it-works.md has the numbers of one such run.
+data=/private/tmp/shellstar-bench-data
+out=/private/tmp/shellstar-bench-results.txt
 case "${TERM_PROGRAM:-}" in
   Shellstar) label=built-in; pid=$(pgrep -a -x Launcher | head -1) ;;
   Apple_Terminal) label=terminal-app; pid=$(pgrep -a -x Terminal | head -1) ;;

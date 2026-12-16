@@ -238,7 +238,7 @@ struct Tests {
     ]
 
     static func main() throws {
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("ocl-test-" + UUID().uuidString)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("shellstar-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
         scratch.append(temp)
         // Before anything reads the environment: should a check ever fall through to the real requests,
@@ -808,6 +808,20 @@ struct Tests {
         try shell.run(); shell.waitUntilExit()
         let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding:.utf8)
         check(output == one && !fm.fileExists(atPath:wrapper.path), "Quoted, single-use Terminal request")
+        let folder = temp.appendingPathComponent("it's a config").path
+        try TerminalApp.command(script:"/bin/bash", args:["-c", "printf %s \"$SHELLSTAR_CONFIG_DIR\""], config: folder)
+            .write(to:wrapper, atomically:true, encoding:.utf8)
+        let handed = Process(), handedPipe = Pipe()
+        handed.executableURL = URL(fileURLWithPath:"/bin/bash")
+        handed.arguments = [wrapper.path]
+        handed.environment = ["PATH": "/usr/bin:/bin"]
+        handed.standardInput = FileHandle.nullDevice
+        handed.standardOutput = handedPipe
+        try handed.run(); handed.waitUntilExit()
+        check(String(data: handedPipe.fileHandleForReading.readDataToEndOfFile(), encoding:.utf8) == folder
+              && !fm.fileExists(atPath:wrapper.path), "A Terminal request hands on the window's config folder")
+        check(!TerminalApp.command(script:"/bin/true", args:[]).contains("SHELLSTAR_CONFIG_DIR"),
+              "Without a config folder of its own, the Terminal menu finds the usual one")
         check(Appearance.system.style == nil && Appearance.light.style?.name == .aqua
               && Appearance.dark.style?.name == .darkAqua, "System, light and dark appearances")
         // Transcripts in the layout Claude Code writes: one compact JSON record per line.
@@ -3883,6 +3897,11 @@ struct Tests {
         window.select(Project(path: a))
         await window.settled()
         check(window.repository == Repository(branch: "release", changes: 9), "It is counted again when its project is selected")
+        // A chat in the project changed a file while its details were shown. Selecting it again counts again.
+        known.update { $0[a] = (Repository(branch: "release"), 10) }
+        window.select(Project(path: a))
+        await window.settled()
+        check(window.repository?.changes == 10, "Selecting the project that is shown counts its changes again")
         known.update { $0[a] = nil }
         window.reload()
         await window.settled()

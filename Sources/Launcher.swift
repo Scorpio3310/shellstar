@@ -6,10 +6,17 @@ enum TerminalApp {
     static func quoted(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
-    static func command(script: String, args: [String]) -> String {
+    static func command(script: String, args: [String], config: String? = nil) -> String {
         // A fresh file for each request avoids races between two Finder drops.
         let invocation = ([script] + args).map(quoted).joined(separator: " ")
-        return "#!/bin/bash\n/bin/rm -f -- \"$0\"\nexec \(invocation)\n"
+        // Terminal starts the menu with its own environment, not this app's: a folder named with
+        // SHELLSTAR_CONFIG_DIR is handed on, so that the menu keeps the projects and choices the window keeps.
+        let export = config.map { "export SHELLSTAR_CONFIG_DIR=\(quoted($0))\n" } ?? ""
+        return "#!/bin/bash\n/bin/rm -f -- \"$0\"\n\(export)exec \(invocation)\n"
+    }
+    /// The folder this app keeps its files in when SHELLSTAR_CONFIG_DIR names one, as `Store` reads it.
+    static var configFolder: String? {
+        ProcessInfo.processInfo.environment["SHELLSTAR_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : $0 }
     }
     /// What `--snapshot` prints for the Terminal menu: one line per fact, a kind and then its values, with tabs between.
     /// `engine` is the engine that gave `result`: the saved models are that engine's.
@@ -62,12 +69,13 @@ enum TerminalApp {
         guard let script = Bundle.main.path(forResource: "Shellstar", ofType: "command"),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         let url: URL
-        if args.isEmpty {
+        let config = configFolder
+        if args.isEmpty && config == nil {
             url = URL(fileURLWithPath: script)
         } else {
-            guard args.allSatisfy(printable) else { throw LauncherError.invalid }
+            guard args.allSatisfy(printable), config.map(printable) ?? true else { throw LauncherError.invalid }
             let temp = fm.temporaryDirectory.appendingPathComponent("Shellstar-\(UUID().uuidString).command")
-            let bytes = Data(command(script: script, args: args).utf8)
+            let bytes = Data(command(script: script, args: args, config: config).utf8)
             try bytes.write(to: temp, options: .withoutOverwriting)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: temp.path)
             url = temp
@@ -81,7 +89,7 @@ enum TerminalApp {
             task.waitUntilExit()
             guard task.terminationStatus == 0 else { throw LauncherError.terminal }
         } catch {
-            if !args.isEmpty { try? fm.removeItem(at: url) }
+            if url.path != script { try? fm.removeItem(at: url) }
             throw error
         }
     }

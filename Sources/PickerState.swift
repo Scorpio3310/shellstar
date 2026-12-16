@@ -208,6 +208,12 @@ final class PickerState {
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
         terminals.turnEnd = services.turnEnd
+        // A turn that ended in the project on show may have changed its files and saved its conversation.
+        terminals.turned = { [weak self] chat in
+            guard let self, chat.folder == self.path else { return }
+            self.loadChats()
+            self.inspect()
+        }
     }
     var projects: [Project] = [] {
         // A first start asks GitHub nothing before the welcome screen, which shows that choice, has been left.
@@ -948,7 +954,11 @@ final class PickerState {
         if screen != .projects { show(.projects) }
         terminals.show(nil)
         touched &+= 1
+        let again = path == project.path
         path = project.path
+        // The project that is already selected: nothing calls on `path` to look again, and a chat may have changed
+        // its files or saved a conversation since.
+        if again { loadChats(); inspect() }
         notice = ""
         pendingPath = nil
         searching = false
@@ -2286,6 +2296,8 @@ final class PickerState {
     private func close(_ chat: OpenChat) {
         terminals.close(chat)
         browsers.close(chat.id)
+        // Its project's details show what it left: the changed files and the conversation to resume.
+        if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil
         startWarnings[chat.id] = nil
         if closeRequest == chat.id { closeRequest = nil }

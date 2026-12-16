@@ -696,7 +696,7 @@ extension Tests {
     /// The folders the updater makes for its downloads in the temporary folder.
     static func downloads() -> Set<String> {
         Set(((try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? [])
-            .filter { $0.hasPrefix("Shellstar-Update-") && !$0.hasPrefix(UpdateWorker.prefix) })
+            .filter { $0.hasPrefix("Shellstar-Update-") })
     }
 
     private static func updateInstall(_ root: URL, _ server: ReleaseServer, _ images: UpdateImages) async throws {
@@ -1098,7 +1098,7 @@ extension Tests {
         check(UpdateWorker.main([String(try exited()), other.path, installed.path]) == 1 && fm.fileExists(atPath: other.appendingPathComponent("keep.txt").path)
               && version(of: installed) == "1.0.2", "Started by anyone but the process it names, as Launch Services starts it, the worker does nothing at all")
 
-        // The real thing: the app's own program, copied to a folder of its own, started with the hidden argument.
+        // The real thing: the app's own program, in its bundle, started with the hidden argument.
         let plist = NSDictionary(contentsOfFile: "Info.plist")
         let program = URL(fileURLWithPath: "build/Shellstar-\(plist?["CFBundleShortVersionString"] as? String ?? "").app/Contents/MacOS/Launcher")
         let identifier = plist?["CFBundleIdentifier"] as? String ?? ""
@@ -1108,31 +1108,32 @@ extension Tests {
         var environment = ProcessInfo.processInfo.environment
         environment["HOME"] = profile.path
         environment["SHELLSTAR_UPDATE_TRUST"] = "adhoc"
-        func workers() -> Set<String> { Set(((try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix(UpdateWorker.prefix) }) }
-        let before = workers()
+        check(UpdateWorker.startable(executable: program, code: UpdateWorker.code(of: program)),
+              "Started with the hidden argument alone, the app's program answers at once, so the app knows the worker runs")
+        check(!UpdateWorker.startable(executable: program, code: Data([1, 2, 3])) && !UpdateWorker.startable(executable: nil),
+              "A program that is not the app's own code, or none, is not tried")
         // The installed app here is not the program's own identifier, so the worker changes nothing and opens nothing.
         let candidate = try staged("1.0.3")
         let worker = try UpdateWorker.launch(UpdateHandOff(staged: candidate, installed: installed), executable: program,
                                              code: UpdateWorker.code(of: program), environment: environment)
-        let copy = worker.executableURL
         for _ in 0 ..< 300 where worker.isRunning { usleep(100_000) }
         var said = (try? String(contentsOf: written, encoding: .utf8)) ?? ""
-        check(!worker.isRunning && worker.terminationStatus == 1 && copy?.lastPathComponent == "Shellstar Update"
-              && copy?.deletingLastPathComponent().lastPathComponent.hasPrefix(UpdateWorker.prefix) == true && workers() == before
-              && said.contains("\(home.path) is not \(identifier) as this copy is signed.") && left(candidate) && version(of: installed) == "1.0.2",
-              "The app's program runs as the worker from a copy of its own, tells this process it is ready, replaces only its own app, "
-              + "writes to ~/Library/Logs/Shellstar/Update.log, and removes its copy")
+        check(!worker.isRunning && worker.terminationStatus == 1
+              && worker.executableURL?.standardizedFileURL.path == program.standardizedFileURL.path,
+              "The app's program runs as the worker from its own bundle and tells this process it is ready")
+        check(said.contains("\(home.path) is not \(identifier) as this copy is signed.") && left(candidate) && version(of: installed) == "1.0.2",
+              "It replaces only its own app, and writes to ~/Library/Logs/Shellstar/Update.log")
         func refused(_ launch: () throws -> Process) -> Bool {
             do { _ = try launch(); return false } catch { return error as? UpdateFailure == .worker }
         }
         let stranger = try exited()
         check(refused { try UpdateWorker.launch(UpdateHandOff(staged: candidate, installed: installed), pid: stranger, executable: program,
-                                                code: UpdateWorker.code(of: program), environment: environment) } && workers() == before,
+                                                code: UpdateWorker.code(of: program), environment: environment) },
               "Asked to wait for a process that did not start it, the worker refuses, and starting it fails")
         said = (try? String(contentsOf: written, encoding: .utf8)) ?? ""
         check(said.contains("Refused: process \(stranger) did not start this one. Nothing was changed."), "and the log says so")
         check(refused { try UpdateWorker.launch(UpdateHandOff(staged: candidate, installed: installed), executable: program, code: Data([1, 2, 3]),
-                                                environment: environment) } && workers() == before
+                                                environment: environment) }
               && (try? String(contentsOf: written, encoding: .utf8)) == said,
               "A copy that is not the app's own code is not run")
         clear(candidate)
@@ -1264,6 +1265,16 @@ extension Tests {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         check(spawned == [handOff], "As the app ends, the worker is started with the new app and the installed one")
         try await wait { app.quits == quits + 2 && updates.progress == .ready }
+        // A worker that macOS would not run: the app does not quit, says so, and lets go of the new app.
+        let kept = handOff.staged
+        try fm.copyItem(at: handOff.staged, to: folder.appendingPathComponent("kept.app"))
+        updates.startable = { false }
+        updates.install()
+        check(app.quits == quits + 2 && updates.progress == .failed(UpdateFailure.worker.text) && updates.handOff == nil && !fm.fileExists(atPath: kept.path),
+              "When macOS would not run the worker, Install and Relaunch leaves the app open, says why, and removes the new app")
+        updates.startable = { true }
+        try fm.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.moveItem(at: folder.appendingPathComponent("kept.app"), to: kept)
         var opened: [UpdateWorker.Opening] = []
         let status = UpdateWorker.run(pid: try exited(), staged: handOff.staged, installed: installed, log: UpdateLog(url: nil), trust: .adhoc,
                                       identity: UpdateIdentity(identifier: updateIdentifier, team: nil), open: { opened.append($0); return true })

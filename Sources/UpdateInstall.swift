@@ -209,7 +209,7 @@ enum UpdateFailure: Error, Equatable {
         case .gatekeeper: "Gatekeeper refuses the new version, as macOS would refuse to open it."
         case .unconfirmed: "\(appName) could not ask Apple whether the new version's signature still holds. Check that this Mac is online, then try again."
         case .copy: "The new app could not be put beside this one."
-        case .worker: "The installer could not be started."
+        case .worker: "The installer could not be started, so \(appName) stays as it is. The release's page on GitHub has the new version to install by hand."
         }
     }
 }
@@ -638,16 +638,14 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendable {
     }
 }
 
-/// The last step, in a process of its own: a copy of the app's executable, started from a temporary folder with a
-/// hidden first argument, before anything of the app's own is set up. It takes nothing on trust from its command line.
+/// The last step, in a process of its own: the app's own executable, started from the app with a hidden first
+/// argument, before anything of the app's own is set up. It takes nothing on trust from its command line.
 /// It runs only as the child of the app that is quitting, takes only an app of its own identifier and team, newer
 /// than the installed one, from the folder macOS made for it beside the installed app, and checks that once more
 /// before it swaps the two with one atomic rename. It checks the app in place after the swap, and swaps back if that
 /// fails; only then does it remove the old app and open the new one. Anything it refuses, it leaves where it is.
 enum UpdateWorker {
     static let argument = "--shellstar-update-worker"
-    /// The temporary folder a copy runs from. The copy removes it when it is done.
-    static let prefix = "Shellstar-Update-Worker-"
     /// What the worker tells the app once it has seen that the app started it. The app waits for it before it goes
     /// on quitting: a process whose parent has ended is launchd's child, and could not tell who started it.
     static let ready = "ready\n"
@@ -664,25 +662,21 @@ enum UpdateWorker {
         init(_ reason: String) { self.reason = reason }
     }
 
-    /// Starts the worker for this process, and returns once the worker has said that this process started it. The
-    /// executable is copied first, because the bundle it is in is about to be swapped out and removed; the copy must
-    /// be this app's own code, as its signature's hash says, because it runs with the app's standing with macOS.
+    /// Starts the worker for this process, and returns once the worker has said that this process started it. It runs
+    /// from the app's own bundle, where the program must still be this app's own code, as its signature's hash says,
+    /// because it runs with the app's standing with macOS. Not from a copy of the program alone: macOS ends a copy of a
+    /// Developer ID app's program that runs outside its bundle at once, since its signature names the bundle's
+    /// Info.plist. The swap moves the bundle away and removes it while the worker runs, which a running program
+    /// outlives: it keeps the file it was started from until it ends.
     @discardableResult
     static func launch(_ handOff: UpdateHandOff, pid: pid_t = getpid(), executable: URL? = Bundle.main.executableURL,
                        code: Data? = ownCode(), environment: [String: String]? = nil, answer limit: Duration = .seconds(10)) throws -> Process {
         guard let executable, let code else { throw UpdateFailure.worker }
-        let folder = fm.temporaryDirectory.appendingPathComponent(prefix + UUID().uuidString)
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        var started = false
-        defer { if !started { try? fm.removeItem(at: folder) } }
-        // The name Activity Monitor shows for it.
-        let copy = folder.appendingPathComponent("Shellstar Update")
-        try fm.copyItem(at: executable, to: copy)
         // The kernel runs only pages that match the hash its signature names, so the same hash is the same code.
-        guard self.code(of: copy) == code else { throw UpdateFailure.worker }
+        guard self.code(of: executable) == code else { throw UpdateFailure.worker }
         let answers = Pipe()
         let task = Process()
-        task.executableURL = copy
+        task.executableURL = executable
         task.arguments = [argument, String(pid), handOff.staged.path, handOff.installed.path]
         if let environment { task.environment = environment }
         task.standardInput = FileHandle.nullDevice
@@ -694,8 +688,15 @@ enum UpdateWorker {
             if task.isRunning { kill(task.processIdentifier, SIGKILL) }
             throw UpdateFailure.worker
         }
-        started = true
         return task
+    }
+    /// Whether macOS runs the worker: the app's program, started with the hidden argument alone, answers 64 at once
+    /// and does nothing else. Asked before the app quits to install, so that a worker that would not start leaves the
+    /// app open and says so, rather than quitting with nothing to put the new version in place and open it again.
+    static func startable(executable: URL? = Bundle.main.executableURL, code: Data? = ownCode(), within limit: Duration = .seconds(10)) -> Bool {
+        guard let executable, let code, self.code(of: executable) == code,
+              let ran = UpdateInstaller.run(executable.path, [argument], within: limit) else { return false }
+        return ran.status == 64
     }
     /// Whether the worker said it is ready in time. It says nothing when it refuses to start, and ends.
     private static func heard(_ descriptor: Int32, from task: Process, within limit: Duration) -> Bool {
@@ -771,17 +772,8 @@ enum UpdateWorker {
         // of its own as well: an app started from a terminal hangs up with it, and the worker must not.
         setsid()
         signal(SIGHUP, SIG_IGN)
-        let status = run(pid: pid, staged: URL(fileURLWithPath: arguments[1]), installed: URL(fileURLWithPath: arguments[2]),
-                         log: log, trust: UpdateTrust())
-        // The copy that runs this removes its own folder, and only a folder that the app made for it.
-        if let path = Bundle.main.executablePath {
-            let folder = URL(fileURLWithPath: path).deletingLastPathComponent()
-            if folder.lastPathComponent.hasPrefix(prefix),
-               folder.deletingLastPathComponent().resolvingSymlinksInPath() == fm.temporaryDirectory.resolvingSymlinksInPath() {
-                try? fm.removeItem(at: folder)
-            }
-        }
-        return status
+        return run(pid: pid, staged: URL(fileURLWithPath: arguments[1]), installed: URL(fileURLWithPath: arguments[2]),
+                   log: log, trust: UpdateTrust())
     }
 
     /// Waits for `pid` to end, then puts `staged` in place of `installed`. `own` is the signature of the app this is a

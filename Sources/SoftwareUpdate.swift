@@ -426,6 +426,15 @@ final class SoftwareUpdate {
     @ObservationIgnored var openPage: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Starts the worker that swaps the apps once this one has quit.
     @ObservationIgnored var spawn: (UpdateHandOff) throws -> Void = { try UpdateWorker.launch($0) }
+    /// Whether macOS runs the worker, asked before the app quits to install.
+    @ObservationIgnored var startable: () -> Bool = {
+        #if TESTING
+        // The checks' own program is no app. They try the worker of the app that was built on its own.
+        true
+        #else
+        UpdateWorker.startable()
+        #endif
+    }
     @ObservationIgnored var fetch: @Sendable (_ feed: URL, _ running: String, _ channel: UpdateChannel) async -> UpdateCheck = {
         await UpdateFeed.ask($0, running: $1, channel: $2)
     }
@@ -561,6 +570,15 @@ final class SoftwareUpdate {
         progress = .verifying
     }
     private func relaunch() {
+        // A worker that will not start would leave the app quit, with nothing to install the new version and open it
+        // again. The app stays open instead and says so.
+        guard startable() else {
+            setup.log.say("The worker could not be started, so nothing is installed, and Shellstar stays open.")
+            if let handOff { UpdateInstaller.discard(handOff) }
+            handOff = nil
+            progress = .failed(UpdateFailure.worker.text)
+            return
+        }
         progress = .relaunching
         quit()
     }

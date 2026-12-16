@@ -2,7 +2,7 @@
 
 Every month NORD, our biggest supplier, sends their whole catalogue as one CSV for `stock import items`: about 100,000 rows, with all eight columns (`sku`, `name`, `category`, `unit`, `supplier`, `unit_cost`, `reorder_point`, `reorder_qty`), every row with `NORD` as the supplier. On the current build it has become unusable, in two ways.
 
-**It is far too slow.** On this Mac a file of 10,000 of their rows takes about 6 seconds to import, one of 20,000 about 14, and the whole catalogue close to four minutes, where it used to take seconds. Re-importing a catalogue we already have, with `--update`, is no better.
+**It is far too slow.** On this Mac a file of 10,000 of their rows takes a few seconds to import, one of 20,000 more than twice as long, and the whole catalogue several minutes, where it used to take seconds. Re-importing a catalogue we already have, with `--update`, is no better.
 
 **The re-import stops halfway.** NORD's export writes some SKUs in lower or mixed case (`nc-004417`, `Nc-004418`) and pads others with spaces. December's re-import with `--update` stopped with
 
@@ -14,7 +14,7 @@ and by then it had already written every row above that one, so we were left wit
 
 What we need:
 
-- An import of a file like NORD's with 100,000 items finishes in under 8 seconds on this Mac: both the first import into a stockroom that has none of the items yet, and a re-import of the same 100,000 items with `--update` (new prices, and the SKUs written in other cases and with spaces around them). It's fine if an import keeps other `stock` commands waiting for the few seconds it takes.
+- An import of a file like NORD's with 100,000 items finishes in under 12 seconds on this Mac, the whole `stock import items` command from start to end: both the first import into a stockroom that has none of the items yet, and a re-import of the same 100,000 items with `--update` (new prices, and the SKUs written in other cases and with spaces around them). It's fine if an import keeps other `stock` commands waiting for the few seconds it takes.
 - A SKU in the file is the item's SKU however it is written: in any case, with or without spaces around it. `nc-004417`, ` NC-004417 ` and `Nc-004417` all mean `NC-004417`. That goes for the items we already have: `--update` updates them, and without `--update` each such row is reported as `sku: NC-004417 already exists (use --update to change it)`. And it goes for the file's own rows: a SKU that comes again, in another case or not, is reported as `sku: NC-001200 appears again (first on line 2)`. A new item is stored with its SKU in upper case, as it is today.
 - An import stays all or nothing, whatever the problem is and wherever it is in the file: a file with any problem writes nothing at all.
 - Problems are reported exactly as today: one line `stock: FILE:LINE: message` on standard error for each bad row, in the order of their lines, up to `import.max_errors` of them, with the same messages and line numbers as now, and exit status 2.

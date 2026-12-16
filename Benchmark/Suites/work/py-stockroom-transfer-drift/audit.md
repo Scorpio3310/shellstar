@@ -1,6 +1,6 @@
 # Audit: py-stockroom-transfer-drift
 
-Reviewed by:
+Reviewed by: independent review, 2026-12-16. Checked each test against the ticket, ran them with the clock stockroom reads when not frozen set in 2027 (19/19: every test freezes it at 2026-03-14), and wrote a third solution of my own (the ledger netted per SKU and lot in one SQL query, lots sorted by expiry with undated ones as 9999-12-31, the value a Decimal sum of `line_value`), which scores 19/19 with the visible suite green; no change.
 
 The repo is the stockroom base with `repo.patch`, which adds two features to transfers and changes one line of
 lot picking, each with a plausible bug and all described in the CHANGELOG as ordinary work:

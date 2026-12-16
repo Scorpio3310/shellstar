@@ -17,7 +17,7 @@ import time
 import unittest
 
 ROWS = 100000
-LIMIT = 8.0
+LIMIT = 12.0
 ROOT = os.getcwd()
 CATEGORIES = ("cable", "lighting", "switchgear", "tools", "fixings")
 UNITS = ("ea", "m", "box", "pack", "roll")

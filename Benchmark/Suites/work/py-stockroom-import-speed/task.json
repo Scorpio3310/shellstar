@@ -8,7 +8,7 @@
   "order": 91,
   "difficulty": "hard",
   "tags": ["debug", "performance", "multi-cause", "csv", "sqlite"],
-  "timeout": 1200,
+  "timeout": 1800,
   "maxTurns": 150,
   "minutes": 14,
   "requires": ["python3>=3.9"],

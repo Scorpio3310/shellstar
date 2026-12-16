@@ -1,0 +1,24 @@
+{
+  "id": "py-stockroom-import-speed",
+  "title": "Slow catalogue import, halfway stops",
+  "version": 1,
+  "language": "python",
+  "kind": "debug",
+  "tier": "standard",
+  "order": 91,
+  "difficulty": "hard",
+  "tags": ["debug", "performance", "multi-cause", "csv", "sqlite"],
+  "timeout": 1200,
+  "maxTurns": 150,
+  "minutes": 14,
+  "requires": ["python3>=3.9"],
+  "protected": ["tests/"],
+  "testCommands": ["python3 -m unittest", "python -m unittest"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "stockroom/importer/items.py",
+    "stockroom/repo/items.py"
+  ],
+  "canary": "ec1ed966-2588-46bf-b2e1-2f3400bda89c",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+}

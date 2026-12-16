@@ -1,0 +1,90 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -16,6 +16,10 @@
+ - Transfers between warehouses: `stock transfer new/add/remove/send/receive/cancel/list/show`, through the
+   receiving warehouse's `TRANSIT` bin. A transfer in transit can be cancelled: its stock goes back where it came
+   from. `transfer list` and `transfer show` have a `value` column, what is in transit is worth.
++- Cancelling a transfer in transit sends back only what that transfer still has in transit, lot by lot, and a
++  transfer received in full can no longer be cancelled.
++- Lots are picked first expiry first out again, however long ago they arrived.
++- A transfer's `value` in `transfer list` is worked out in Decimals, not floats, so it no longer loses a cent.
+ - Suppliers' price lists: `stock price set/remove/list` and `stock import prices`. Purchase order lines take the
+   list price and must be whole packs; a supplier that lists an item can be ordered it from; low-stock rounds to
+   the supplier's pack. `stock po suggest --all` drafts an order for every supplier.
+diff --git a/stockroom/reports/transfers.py b/stockroom/reports/transfers.py
+--- a/stockroom/reports/transfers.py
++++ b/stockroom/reports/transfers.py
+@@ -37,7 +37,8 @@
+ 
+ 
+ def row(transfer: Transfer, costs: Mapping[str, Decimal]) -> dict:
+-    """One transfer's row. Its value is what its outstanding units are worth at the items' unit cost."""
++    """One transfer's row. Its value is what its outstanding units are worth at the items' unit cost, in exact
++    Decimals, rounded to the cent."""
+     outstanding = [line for line in transfer.lines if line.outstanding] if transfer.status != "cancelled" else []
+     return {
+         "number": transfer.number,
+@@ -49,7 +50,7 @@
+         "lines": len(transfer.lines),
+         "units": sum(line.qty for line in transfer.lines),
+         "outstanding": sum(line.outstanding for line in outstanding),
+-        "value": Decimal("%.2f" % sum(line.outstanding * float(costs[line.sku]) for line in outstanding)),
++        "value": decimals.cents(sum((line.outstanding * costs[line.sku] for line in outstanding), Decimal(0))),
+     }
+ 
+ 
+diff --git a/stockroom/services/lots.py b/stockroom/services/lots.py
+--- a/stockroom/services/lots.py
++++ b/stockroom/services/lots.py
+@@ -83,8 +83,9 @@
+     picked = []
+     passed_over = 0
+     now = today()
+-    # The oldest stock goes first, so nothing is left at the back of the shelf.
+-    for level in sorted(lot_repo.in_bin(conn, sku, location), key=lambda level: level.lot.received_on):
++    # in_bin gives the lots in the order they leave: the soonest expiry first however long ago it arrived, lots
++    # that do not expire last, and lots with the same date in the order they arrived.
++    for level in lot_repo.in_bin(conn, sku, location):
+         if not expired and level.lot.expired(now):
+             passed_over += level.qty
+             continue
+diff --git a/stockroom/services/transfers.py b/stockroom/services/transfers.py
+--- a/stockroom/services/transfers.py
++++ b/stockroom/services/transfers.py
+@@ -9,8 +9,10 @@
+ - Receiving moves units from the transit bin into a bin of the receiving warehouse, the lots that were sent in
+   the order they were sent. The transfer is ``partial`` until every line is in, then ``received``.
+ - A draft can be cancelled, and so can a transfer in transit: what it still has in transit goes back to the bins
+-  its lines were taken from, with the transfer's number as the movements' reference. What has arrived stays
+-  where it was received.
++  its lines were taken from, with the transfer's number as the movements' reference. That is the units and lots
++  the ledger says it sent and has not received (``in_transit``), not whatever the transit bin holds: other
++  transfers' stock waits there too. What has arrived stays where it was received. A transfer received in full
++  has nothing left to cancel.
+ """
+ 
+ from __future__ import annotations
+@@ -171,14 +173,16 @@
+     """Cancels a draft, or a transfer in transit: its stock in transit goes back to the bins it was taken from."""
+     with transaction(conn):
+         transfer = transfer_repo.get(conn, _number(number))
+-        if transfer.status == "cancelled":
+-            raise ValidationError("%s is cancelled; only drafts and transfers in transit can be cancelled"
+-                                  % transfer.number)
+-        if transfer.status != "draft":
++        if transfer.status != "draft" and not transfer.open:
++            raise ValidationError("%s is %s; only drafts and transfers in transit can be cancelled"
++                                  % (transfer.number, transfer.status))
++        if transfer.open:
+             transit = transit_bin(transfer.target)
+             for line in transfer.lines:
+-                lots.move(conn, line.sku, line.qty, transit, Location(transfer.source, line.bin),
+-                          reference=transfer.number, note="back from %s" % transfer.target)
++                home = Location(transfer.source, line.bin)
++                for lot, units in in_transit(conn, transfer, line.sku):
++                    inventory.move(conn, line.sku, units, transit, home, reference=transfer.number,
++                                   note="back from %s" % transfer.target, lot=lot)
+         transfer.status = "cancelled"
+         transfer_repo.update(conn, transfer)
+     return transfer

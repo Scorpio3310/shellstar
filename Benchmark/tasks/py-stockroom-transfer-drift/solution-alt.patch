@@ -1,0 +1,126 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -16,6 +16,9 @@
+ - Transfers between warehouses: `stock transfer new/add/remove/send/receive/cancel/list/show`, through the
+   receiving warehouse's `TRANSIT` bin. A transfer in transit can be cancelled: its stock goes back where it came
+   from. `transfer list` and `transfer show` have a `value` column, what is in transit is worth.
++- Cancelling a transfer in transit returns only what that transfer has still in transit, lot for lot; a received
++  transfer cannot be cancelled. Lots leave first expiry first out whenever they arrived. The value of a transfer
++  in `transfer list` adds up its lines' values, each rounded to the cent.
+ - Suppliers' price lists: `stock price set/remove/list` and `stock import prices`. Purchase order lines take the
+   list price and must be whole packs; a supplier that lists an item can be ordered it from; low-stock rounds to
+   the supplier's pack. `stock po suggest --all` drafts an order for every supplier.
+diff --git a/stockroom/reports/transfers.py b/stockroom/reports/transfers.py
+--- a/stockroom/reports/transfers.py
++++ b/stockroom/reports/transfers.py
+@@ -3,7 +3,7 @@
+ from __future__ import annotations
+ 
+ import sqlite3
+-from decimal import Decimal
++from decimal import ROUND_HALF_UP, Decimal
+ from typing import Mapping, Optional
+ 
+ from ..model import Transfer
+@@ -39,6 +39,10 @@
+ def row(transfer: Transfer, costs: Mapping[str, Decimal]) -> dict:
+     """One transfer's row. Its value is what its outstanding units are worth at the items' unit cost."""
+     outstanding = [line for line in transfer.lines if line.outstanding] if transfer.status != "cancelled" else []
++    # Accounts book each line of a transfer on its own, in cents; the transfer is worth what its lines add up to.
++    value = Decimal("0.00")
++    for line in outstanding:
++        value += (line.outstanding * costs[line.sku]).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+     return {
+         "number": transfer.number,
+         "from": transfer.source,
+@@ -49,7 +53,7 @@
+         "lines": len(transfer.lines),
+         "units": sum(line.qty for line in transfer.lines),
+         "outstanding": sum(line.outstanding for line in outstanding),
+-        "value": Decimal("%.2f" % sum(line.outstanding * float(costs[line.sku]) for line in outstanding)),
++        "value": value,
+     }
+ 
+ 
+diff --git a/stockroom/services/lots.py b/stockroom/services/lots.py
+--- a/stockroom/services/lots.py
++++ b/stockroom/services/lots.py
+@@ -15,7 +15,7 @@
+ 
+ from ..db import transaction
+ from ..errors import InsufficientStock, ValidationError
+-from ..model import Item, Location, Lot, Movement
++from ..model import Item, Location, Lot, LotLevel, Movement
+ from ..repo import items as item_repo
+ from ..repo import lots as lot_repo
+ from ..repo import stock as stock_repo
+@@ -75,6 +75,13 @@
+     return item
+ 
+ 
++def _leaving_order(level: LotLevel) -> tuple:
++    """First expiry first out, however long ago a lot arrived; lots without a date last; on the same date, the lot
++    that arrived first."""
++    lot = level.lot
++    return (lot.expires_on is None, lot.expires_on or "", lot.received_on, lot.code)
++
++
+ def pick(conn: sqlite3.Connection, sku: str, qty: int, location: Location, *,
+          expired: bool = False) -> list[tuple[str, int]]:
+     """Which lots ``qty`` units come out of a bin from, first expiry first out: [(lot, units), ...]. Lots past
+@@ -83,8 +90,7 @@
+     picked = []
+     passed_over = 0
+     now = today()
+-    # The oldest stock goes first, so nothing is left at the back of the shelf.
+-    for level in sorted(lot_repo.in_bin(conn, sku, location), key=lambda level: level.lot.received_on):
++    for level in sorted(lot_repo.in_bin(conn, sku, location), key=_leaving_order):
+         if not expired and level.lot.expired(now):
+             passed_over += level.qty
+             continue
+diff --git a/stockroom/services/transfers.py b/stockroom/services/transfers.py
+--- a/stockroom/services/transfers.py
++++ b/stockroom/services/transfers.py
+@@ -167,18 +167,34 @@
+     return transfer
+ 
+ 
++def _still_in_transit(conn: sqlite3.Connection, transfer: Transfer) -> dict:
++    """Per (SKU, lot), the units the transfer moved into transit less those it moved out again."""
++    transit = transit_bin(transfer.target)
++    net: dict = defaultdict(int)
++    for movement in movement_repo.search(conn, kinds=("move",), reference=transfer.number):
++        if movement.target == transit:
++            net[(movement.sku, movement.lot)] += movement.qty
++        elif movement.source == transit:
++            net[(movement.sku, movement.lot)] -= movement.qty
++    return net
++
++
+ def cancel(conn: sqlite3.Connection, number: str) -> Transfer:
+-    """Cancels a draft, or a transfer in transit: its stock in transit goes back to the bins it was taken from."""
++    """Cancels a draft, or a transfer in transit: the units and lots it still has in transit go back to the bins
++    they were taken from. Stock of other transfers in the same transit bin stays where it is."""
+     with transaction(conn):
+         transfer = transfer_repo.get(conn, _number(number))
+-        if transfer.status == "cancelled":
+-            raise ValidationError("%s is cancelled; only drafts and transfers in transit can be cancelled"
+-                                  % transfer.number)
++        if transfer.status in ("received", "cancelled"):
++            raise ValidationError("%s is %s; only drafts and transfers in transit can be cancelled"
++                                  % (transfer.number, transfer.status))
+         if transfer.status != "draft":
+             transit = transit_bin(transfer.target)
+-            for line in transfer.lines:
+-                lots.move(conn, line.sku, line.qty, transit, Location(transfer.source, line.bin),
+-                          reference=transfer.number, note="back from %s" % transfer.target)
++            bins = {line.sku: Location(transfer.source, line.bin) for line in transfer.lines}
++            for (sku, lot), units in sorted(_still_in_transit(conn, transfer).items(),
++                                            key=lambda entry: (entry[0][0], entry[0][1] or "")):
++                if units > 0:
++                    lots.move(conn, sku, units, transit, bins[sku], lot=lot, reference=transfer.number,
++                              note="back from %s" % transfer.target)
+         transfer.status = "cancelled"
+         transfer_repo.update(conn, transfer)
+     return transfer

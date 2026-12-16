@@ -1,0 +1,50 @@
+diff --git a/stockroom/importer/items.py b/stockroom/importer/items.py
+--- a/stockroom/importer/items.py
++++ b/stockroom/importer/items.py
+@@ -6,8 +6,8 @@
+ which case the row's columns replace the item's.
+ 
+ The whole file is checked before anything is written: each row's fields, SKUs that appear twice, suppliers that
+-do not exist and items that exist already. Only a file that passes is written, each item in a transaction of its
+-own, so that a big import never holds the database's lock for long and other `stock` commands can go on meanwhile.
++do not exist and items that exist already. Only a file that passes is written, in one transaction. SKUs are
++compared in their one form (``nc-1200`` is NC-1200).
+ """
+ 
+ from __future__ import annotations
+@@ -82,7 +82,7 @@
+         except StockError as error:
+             problems.append((row.line, str(error)))
+         else:
+-            sku = row.get("sku")
++            sku = item.sku
+             first = _first_line(rows, sku)
+             if first is not None:
+                 problems.append((row.line, "sku: %s appears again (first on line %d)" % (item.sku, first)))
+@@ -96,7 +96,7 @@
+         raise ImportFailed(source, [(2, "no rows to import")])
+     outcome = Outcome()
+     for entry in rows:
+-        entry.existing = item_repo.by_code(conn, entry.sku)
++        entry.existing = item_repo.find(conn, entry.sku)
+         if entry.existing is not None and not update:
+             problems.append((entry.line, "sku: %s already exists (use --update to change it)" % entry.item.sku))
+         elif entry.existing is not None:
+@@ -109,13 +109,14 @@
+         problems.sort()
+         raise ImportFailed(source, problems[:limit])
+     if not dry_run:
+-        for entry in rows:
+-            _write(conn, entry)
++        with transaction(conn):
++            for entry in rows:
++                _write(conn, entry)
+     return outcome
+ 
+ 
+ def _write(conn: sqlite3.Connection, entry: _Row) -> None:
+-    """Writes one row's item, in a transaction of its own."""
++    """Writes one row's item. The caller holds the transaction, so the file is written whole or not at all."""
+     item = entry.item
+     with transaction(conn):
+         if entry.existing is not None:

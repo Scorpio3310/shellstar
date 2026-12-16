@@ -1,0 +1,85 @@
+diff --git a/stockroom/importer/items.py b/stockroom/importer/items.py
+--- a/stockroom/importer/items.py
++++ b/stockroom/importer/items.py
+@@ -6,8 +6,8 @@
+ which case the row's columns replace the item's.
+ 
+ The whole file is checked before anything is written: each row's fields, SKUs that appear twice, suppliers that
+-do not exist and items that exist already. Only a file that passes is written, each item in a transaction of its
+-own, so that a big import never holds the database's lock for long and other `stock` commands can go on meanwhile.
++do not exist and items that exist already. Only a file that passes is written, in one transaction. SKUs are
++matched in any case.
+ """
+ 
+ from __future__ import annotations
+@@ -60,20 +60,13 @@
+     existing: Optional[Item] = None
+ 
+ 
+-def _first_line(rows: list, sku: str) -> Optional[int]:
+-    """The line a SKU was first seen on among the rows so far, or None."""
+-    for earlier in rows:
+-        if earlier.sku == sku:
+-            return earlier.line
+-    return None
+-
+-
+ def import_items(conn: sqlite3.Connection, path: str, config: Config, *, update: bool = False,
+                  dry_run: bool = False) -> Outcome:
+     source = os.path.basename(path)
+     limit = config["import.max_errors"]
+     problems: list[tuple[int, str]] = []
+     rows: list[_Row] = []
++    seen: dict[str, int] = {}
+     known_suppliers = {supplier.code for supplier in supplier_repo.listing(conn)}
+     for row in reader.read(path, required=REQUIRED, optional=OPTIONAL, delimiter=config["import.delimiter"],
+                            encoding=config["import.encoding"]):
+@@ -82,13 +75,14 @@
+         except StockError as error:
+             problems.append((row.line, str(error)))
+         else:
+-            sku = row.get("sku")
+-            first = _first_line(rows, sku)
++            sku = row.get("sku").upper()
++            first = seen.get(sku)
+             if first is not None:
+                 problems.append((row.line, "sku: %s appears again (first on line %d)" % (item.sku, first)))
+             elif item.supplier is not None and item.supplier not in known_suppliers:
+                 problems.append((row.line, "supplier: no such supplier: %s" % item.supplier))
+             else:
++                seen[sku] = row.line
+                 rows.append(_Row(row.line, sku, item))
+         if len(problems) >= limit:
+             break
+@@ -109,13 +103,14 @@
+         problems.sort()
+         raise ImportFailed(source, problems[:limit])
+     if not dry_run:
+-        for entry in rows:
+-            _write(conn, entry)
++        with transaction(conn):
++            for entry in rows:
++                _write(conn, entry)
+     return outcome
+ 
+ 
+ def _write(conn: sqlite3.Connection, entry: _Row) -> None:
+-    """Writes one row's item, in a transaction of its own."""
++    """Writes one row's item. The caller holds the transaction, so the file is written whole or not at all."""
+     item = entry.item
+     with transaction(conn):
+         if entry.existing is not None:
+diff --git a/stockroom/repo/items.py b/stockroom/repo/items.py
+--- a/stockroom/repo/items.py
++++ b/stockroom/repo/items.py
+@@ -27,8 +27,8 @@
+ 
+ 
+ def by_code(conn: sqlite3.Connection, code: str) -> Optional[Item]:
+-    """The item a SKU from a supplier's file names, spaces around it or not."""
+-    row = conn.execute("SELECT %s FROM items WHERE trim(sku) = trim(?)" % COLUMNS, (code,)).fetchone()
++    """The item a SKU from a supplier's file names, in any case and with spaces around it or not."""
++    row = conn.execute("SELECT %s FROM items WHERE upper(trim(sku)) = upper(trim(?))" % COLUMNS, (code,)).fetchone()
+     return _item(row) if row else None
+ 
+ 

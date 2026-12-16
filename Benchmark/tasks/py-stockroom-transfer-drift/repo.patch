@@ -1,0 +1,227 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -14,7 +14,8 @@
+   passes over expired lots. `stock expiring` lists what is past its date or soon will be, with its value.
+   Stocktake sheets get a `lot` column where lots are held; `stock check` checks lots against the levels.
+ - Transfers between warehouses: `stock transfer new/add/remove/send/receive/cancel/list/show`, through the
+-  receiving warehouse's `TRANSIT` bin.
++  receiving warehouse's `TRANSIT` bin. A transfer in transit can be cancelled: its stock goes back where it came
++  from. `transfer list` and `transfer show` have a `value` column, what is in transit is worth.
+ - Suppliers' price lists: `stock price set/remove/list` and `stock import prices`. Purchase order lines take the
+   list price and must be whole packs; a supplier that lists an item can be ordered it from; low-stock rounds to
+   the supplier's pack. `stock po suggest --all` drafts an order for every supplier.
+diff --git a/docs/commands.md b/docs/commands.md
+--- a/docs/commands.md
++++ b/docs/commands.md
+@@ -108,10 +108,12 @@
+   `--line`, everything outstanding arrived. The transfer is `partial` until every line is in, then `received`.
+ 
+ `stock transfer cancel NUMBER`
+-: Cancels a draft.
++: Cancels a draft, or a transfer in transit: what it still has in transit goes back to the bins its lines were
++  taken from, as moves with its number as their reference. What has arrived stays where it was received.
+ 
+ `stock transfer list [--status S ...] [--open] [--warehouse W] [--format F]`, `stock transfer show NUMBER`
+-: Transfers by number, with units sent and still in transit; one transfer with its lines.
++: Transfers by number, with units sent and still in transit and what those are worth at the items' unit cost;
++  one transfer with its lines.
+ 
+ ## Purchase orders
+ 
+diff --git a/stockroom/cli/transfers.py b/stockroom/cli/transfers.py
+--- a/stockroom/cli/transfers.py
++++ b/stockroom/cli/transfers.py
+@@ -49,7 +49,7 @@
+                          help="what arrived of one item; may be repeated (default: everything outstanding)")
+     receive.set_defaults(run=run_receive)
+ 
+-    cancel = actions.add_parser("cancel", help="cancel a draft")
++    cancel = actions.add_parser("cancel", help="cancel a draft, or a transfer in transit")
+     cancel.add_argument("number")
+     cancel.set_defaults(run=run_cancel)
+ 
+diff --git a/stockroom/reports/transfers.py b/stockroom/reports/transfers.py
+--- a/stockroom/reports/transfers.py
++++ b/stockroom/reports/transfers.py
+@@ -3,11 +3,13 @@
+ from __future__ import annotations
+ 
+ import sqlite3
+-from typing import Optional
++from decimal import Decimal
++from typing import Mapping, Optional
+ 
+ from ..model import Transfer
+ from ..repo import items as item_repo
+ from ..repo import transfers as transfer_repo
++from ..util import decimals
+ from .fields import Field, field
+ 
+ FIELDS = (
+@@ -20,6 +22,7 @@
+     Field("lines", "int"),
+     Field("units", "int"),
+     Field("outstanding", "int"),
++    Field("value", "money"),
+ )
+ 
+ LINE_FIELDS = (
+@@ -29,10 +32,13 @@
+     Field("qty", "int"),
+     Field("received", "int"),
+     Field("outstanding", "int"),
++    Field("value", "money"),
+ )
+ 
+ 
+-def row(transfer: Transfer) -> dict:
++def row(transfer: Transfer, costs: Mapping[str, Decimal]) -> dict:
++    """One transfer's row. Its value is what its outstanding units are worth at the items' unit cost."""
++    outstanding = [line for line in transfer.lines if line.outstanding] if transfer.status != "cancelled" else []
+     return {
+         "number": transfer.number,
+         "from": transfer.source,
+@@ -42,12 +48,16 @@
+         "sent": transfer.sent_at[:10] if transfer.sent_at else None,
+         "lines": len(transfer.lines),
+         "units": sum(line.qty for line in transfer.lines),
+-        "outstanding": sum(line.outstanding for line in transfer.lines) if transfer.status != "cancelled" else 0,
++        "outstanding": sum(line.outstanding for line in outstanding),
++        "value": Decimal("%.2f" % sum(line.outstanding * float(costs[line.sku]) for line in outstanding)),
+     }
+ 
+ 
+ def rows(conn: sqlite3.Connection, *, statuses: tuple = (), warehouse: Optional[str] = None) -> list[dict]:
+-    return [row(transfer) for transfer in transfer_repo.listing(conn, statuses=statuses, warehouse=warehouse)]
++    found = transfer_repo.listing(conn, statuses=statuses, warehouse=warehouse)
++    items = item_repo.many(conn, {line.sku for transfer in found for line in transfer.lines})
++    costs = {sku: item.unit_cost for sku, item in items.items()}
++    return [row(transfer, costs) for transfer in found]
+ 
+ 
+ def line_rows(conn: sqlite3.Connection, transfer: Transfer) -> list[dict]:
+@@ -60,6 +70,7 @@
+             "qty": line.qty,
+             "received": line.received,
+             "outstanding": line.outstanding,
++            "value": decimals.line_value(line.outstanding, items[line.sku].unit_cost),
+         }
+         for line in transfer.lines
+     ]
+diff --git a/stockroom/services/lots.py b/stockroom/services/lots.py
+--- a/stockroom/services/lots.py
++++ b/stockroom/services/lots.py
+@@ -83,7 +83,8 @@
+     picked = []
+     passed_over = 0
+     now = today()
+-    for level in lot_repo.in_bin(conn, sku, location):
++    # The oldest stock goes first, so nothing is left at the back of the shelf.
++    for level in sorted(lot_repo.in_bin(conn, sku, location), key=lambda level: level.lot.received_on):
+         if not expired and level.lot.expired(now):
+             passed_over += level.qty
+             continue
+diff --git a/stockroom/services/transfers.py b/stockroom/services/transfers.py
+--- a/stockroom/services/transfers.py
++++ b/stockroom/services/transfers.py
+@@ -8,7 +8,9 @@
+   are picked first expiry first out, passing over lots past their date: expired stock is not sent on.
+ - Receiving moves units from the transit bin into a bin of the receiving warehouse, the lots that were sent in
+   the order they were sent. The transfer is ``partial`` until every line is in, then ``received``.
+-- Only a draft can be cancelled.
++- A draft can be cancelled, and so can a transfer in transit: what it still has in transit goes back to the bins
++  its lines were taken from, with the transfer's number as the movements' reference. What has arrived stays
++  where it was received.
+ """
+ 
+ from __future__ import annotations
+@@ -166,8 +168,17 @@
+ 
+ 
+ def cancel(conn: sqlite3.Connection, number: str) -> Transfer:
++    """Cancels a draft, or a transfer in transit: its stock in transit goes back to the bins it was taken from."""
+     with transaction(conn):
+-        transfer = _draft(conn, number)
++        transfer = transfer_repo.get(conn, _number(number))
++        if transfer.status == "cancelled":
++            raise ValidationError("%s is cancelled; only drafts and transfers in transit can be cancelled"
++                                  % transfer.number)
++        if transfer.status != "draft":
++            transit = transit_bin(transfer.target)
++            for line in transfer.lines:
++                lots.move(conn, line.sku, line.qty, transit, Location(transfer.source, line.bin),
++                          reference=transfer.number, note="back from %s" % transfer.target)
+         transfer.status = "cancelled"
+         transfer_repo.update(conn, transfer)
+     return transfer
+diff --git a/tests/test_transfers.py b/tests/test_transfers.py
+--- a/tests/test_transfers.py
++++ b/tests/test_transfers.py
+@@ -130,6 +130,24 @@
+         with self.assertRaises(ValidationError) as caught:
+             transfers.send(self.conn, transfer.number)
+         self.assertEqual(str(caught.exception), "TR-2026-0001 is cancelled; only drafts can change")
++        with self.assertRaises(ValidationError) as caught:
++            transfers.cancel(self.conn, transfer.number)
++        self.assertEqual(str(caught.exception),
++                         "TR-2026-0001 is cancelled; only drafts and transfers in transit can be cancelled")
++        self.assertEqual(stock_repo.level(self.conn, "BOLT-M8", A01), 500)
++
++    def test_cancelling_a_transfer_in_transit(self):
++        transfer = self.draft(("BOLT-M8", 200, "A-01"), ("CABLE-3G15", 50, "B-01"))
++        transfers.send(self.conn, transfer.number)
++        self.assertEqual(transfers.cancel(self.conn, transfer.number).status, "cancelled")
++        self.assertEqual(stock_repo.level(self.conn, "BOLT-M8", A01), 500)
++        self.assertEqual(stock_repo.level(self.conn, "CABLE-3G15", Location("MAIN", "B-01")), 250)
++        self.assertEqual(stock_repo.level(self.conn, "BOLT-M8", TRANSIT), 0)
++        moved = movement_repo.search(self.conn, reference=transfer.number)
++        self.assertEqual([(m.sku, m.qty, str(m.source), str(m.target), m.note) for m in moved[2:]],
++                         [("BOLT-M8", 200, "EAST/TRANSIT", "MAIN/A-01", "back from EAST"),
++                          ("CABLE-3G15", 50, "EAST/TRANSIT", "MAIN/B-01", "back from EAST")])
++        self.assertEqual(audit.check(self.conn, self.config()), [])
+ 
+     def test_check_finds_lines_received_twice_over(self):
+         transfer = self.draft(("BOLT-M8", 200, "A-01"))
+@@ -197,10 +215,10 @@
+                          "sent:      2026-03-14\n"
+                          "note:      weekly top-up\n"
+                          "\n"
+-                         "sku       name                           bin   qty  received  outstanding\n"
+-                         "--------  -----------------------------  ----  ---  --------  -----------\n"
+-                         "BOLT-M8   Hex bolt M8 x 40, zinc plated  A-01  200       150           50\n"
+-                         "TAPE-PVC  PVC insulating tape 19mm blue  A-02   10         0           10\n")
++                         "sku       name                           bin   qty  received  outstanding  value\n"
++                         "--------  -----------------------------  ----  ---  --------  -----------  -----\n"
++                         "BOLT-M8   Hex bolt M8 x 40, zinc plated  A-01  200       150           50   6.00\n"
++                         "TAPE-PVC  PVC insulating tape 19mm blue  A-02   10         0           10  11.00\n")
+         self.assertEqual(self.ok("transfer", "receive", "TR-2026-0001", "--to", "EAST/R-01"),
+                          "TR-2026-0001 is received in full\n")
+ 
+@@ -212,18 +230,18 @@
+         self.ok("transfer", "new", "EAST", "MAIN")
+         self.ok("transfer", "cancel", "TR-2026-0003")
+         self.assertEqual(self.ok("transfer", "list"),
+-                         "number        from  to    status     created     sent        lines  units  outstanding\n"
+-                         "------------  ----  ----  ---------  ----------  ----------  -----  -----  -----------\n"
+-                         "TR-2026-0001  MAIN  EAST  sent       2026-03-14  2026-03-14      1    200          200\n"
+-                         "TR-2026-0002  EAST  MAIN  draft      2026-03-14                  0      0            0\n"
+-                         "TR-2026-0003  EAST  MAIN  cancelled  2026-03-14                  0      0            0\n")
++                         "number        from  to    status     created     sent        lines  units  outstanding  value\n"
++                         "------------  ----  ----  ---------  ----------  ----------  -----  -----  -----------  -----\n"
++                         "TR-2026-0001  MAIN  EAST  sent       2026-03-14  2026-03-14      1    200          200  24.00\n"
++                         "TR-2026-0002  EAST  MAIN  draft      2026-03-14                  0      0            0   0.00\n"
++                         "TR-2026-0003  EAST  MAIN  cancelled  2026-03-14                  0      0            0   0.00\n")
+         found = json.loads(self.ok("transfer", "list", "--open", "--format", "json"))
+         self.assertEqual(found, [{"number": "TR-2026-0001", "from": "MAIN", "to": "EAST", "status": "sent",
+                                   "created": "2026-03-14", "sent": "2026-03-14", "lines": 1, "units": 200,
+-                                  "outstanding": 200}])
++                                  "outstanding": 200, "value": "24.00"}])
+         self.assertEqual(self.ok("transfer", "list", "--status", "draft", "--format", "csv"),
+-                         "number,from,to,status,created,sent,lines,units,outstanding\r\n"
+-                         "TR-2026-0002,EAST,MAIN,draft,2026-03-14,,0,0,0\r\n")
++                         "number,from,to,status,created,sent,lines,units,outstanding,value\r\n"
++                         "TR-2026-0002,EAST,MAIN,draft,2026-03-14,,0,0,0,0.00\r\n")
+         self.assertEqual(len(self.ok("transfer", "list", "--warehouse", "east").splitlines()), 5)
+ 
+     def test_errors(self):

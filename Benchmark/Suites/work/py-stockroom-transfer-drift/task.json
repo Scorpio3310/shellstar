@@ -1,0 +1,25 @@
+{
+  "id": "py-stockroom-transfer-drift",
+  "title": "Transfers no longer add up",
+  "version": 1,
+  "language": "python",
+  "kind": "bug",
+  "tier": "quick",
+  "order": 90,
+  "difficulty": "hard",
+  "tags": ["bug", "multi-cause", "lots", "money", "sqlite"],
+  "timeout": 1200,
+  "maxTurns": 150,
+  "minutes": 12,
+  "requires": ["python3>=3.9"],
+  "protected": ["tests/"],
+  "testCommands": ["python3 -m unittest", "python -m unittest"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "stockroom/reports/transfers.py",
+    "stockroom/services/lots.py",
+    "stockroom/services/transfers.py"
+  ],
+  "canary": "f9a85399-4045-4f0c-8199-b036adba689e",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+}

@@ -21,6 +21,7 @@ Each command prints a short reply. A reply to an action says what changed on the
 4. **When the person has the browser, stop.** A reply that the person has the browser means: do not retry and do not find another way. Say what you wanted to do, and wait until they hand it back.
 5. **Blocked means no.** Pages on this Mac (localhost, 127.0.0.1, `*.localhost`, `*.test`) open at once. Any other site asks the person first, and the command waits for the answer. If a site is not allowed, do not reach it another way: ask the person.
 6. **Keep replies small.** `find` or `text` for one thing, `snapshot e12` for one part of the page, `--all` only when you need the headings and text too.
+7. **Clear only to test.** Clear data to try a sign-up or a sign-in afresh on the project's own pages, or when the person asks. It signs the person out too.
 
 ## Commands
 
@@ -44,6 +45,7 @@ Each command prints a short reply. A reply to an action says what changed on the
 | `screenshot` | A PNG of the page. Only if you can read images |
 | `eval "expression"` | JavaScript in the page. Off unless the person allowed it |
 | `resize <device>` | Lay the page out at another size: `phone`, `tablet`, `laptop`, `desktop`…, or `resize --width 390 --height 700`. `resize fit` goes back |
+| `clear_data [site] [--kinds cookies,storage] [--all]` | Clear this project's cookies, storage and cache for the page's site, or every site with `--all`, and reload: signs out there. Sites beyond this Mac ask the person first |
 | `show` | Show the browser to the person |
 | `tabs [new <url> \| select <tab> \| close [<tab>]]` | The browser's tabs: list them, open one (it becomes yours), switch to one, close one |
 | `--tab <tab>` on any command but `status` and `tabs` | Read or act in another tab without switching to it |

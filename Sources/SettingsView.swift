@@ -410,6 +410,8 @@ struct SettingsRow: View {
         case "browser-dev-servers":
             toggle(Binding(get: { state.browsers.policy.devServers },
                            set: { value in BrowserSettings.change(state) { $0.devServers = value } }), enabled: on)
+        case "website-data":
+            SettingLine(text: text, explainsControl: false) { WebsiteDataControl(state: state) }
         default:
             SettingLine(text: text, explainsControl: false) { AllowedSitesControl(state: state) }
         }
@@ -548,7 +550,7 @@ struct ResetControl: View {
 
     static let question = "Reset Settings to Their Defaults?"
     static let message = "The choices in \(SettingsCatalog.resetPanes) go back to how they were at first, and so does Update Channel. "
-        + "Your projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay as they are."
+        + "Your projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, the website data of each project, allowed sites and open chats stay as they are."
 
     var body: some View {
         Button("Reset…") { asking = true }

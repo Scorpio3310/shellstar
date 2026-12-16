@@ -208,6 +208,11 @@ enum SettingsCatalog {
                     detail: "Sites you chose Always Allow for, in any project.",
                     help: "Agents open these sites without asking. Forget Allowed Sites… makes them ask again.",
                     keywords: ["Always Allow", "forget", "permission", "domains"]),
+        SettingText(id: "website-data", pane: .browser, section: "Sites", title: "Website Data",
+                    detail: "The cookies, storage and cache each project's browser keeps.",
+                    help: WebsiteDataControl.help,
+                    keywords: ["cookies", "cache", "clear cache", "local storage", "session storage", "IndexedDB", "service worker", "sign out",
+                               "privacy", "remove", "delete", "clear", "wipe", "Safari", "Manage Website Data", "Clear Website Data", "disk", "space"]),
 
         SettingText(id: Store.appUpdates, pane: .about, section: "Software Update", title: "Check for Updates Automatically",
                     detail: "Once a day, asks GitHub if a newer \(appName) is out.",

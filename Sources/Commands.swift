@@ -198,6 +198,12 @@ enum MainMenu {
         point.keyEquivalentModifierMask = BrowserPickMenu.shortcut.modifiers
         point.target = pointing
         point.representedObject = pointing
+        // What the shown chat's project's browser keeps, cleared after the popover's question. No key: it is rare,
+        // and signs the person out.
+        let clearing = BrowserDataMenu(state: browser)
+        let clear = view.addItem(withTitle: BrowserDataMenu.title, action: #selector(BrowserDataMenu.clear(_:)), keyEquivalent: "")
+        clear.target = clearing
+        clear.representedObject = clearing
         standard("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control], to: view)
         view.addItem(.separator())
         // The text of the built-in terminal.

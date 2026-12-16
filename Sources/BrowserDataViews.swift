@@ -1,0 +1,393 @@
+import SwiftUI
+import AppKit
+
+// The views of clearing website data: the site button at the start of the address field and its popover, the
+// line that says what went, the question before the agent clears a site beyond this Mac, the View menu's item,
+// and Settings › Browser for Agents › Website Data.
+
+/// The button at the start of the address field, where Safari has its page menu: what this project's browser keeps,
+/// and Clear Website Data… in a popover.
+struct BrowserSiteButton: View {
+    let hub: BrowserHub
+    let chat: OpenChat
+    let page: URL?
+    /// What a clear removed, for the line under the address row.
+    let done: (String) -> Void
+    @State private var open = false
+
+    static let title = "Website Data"
+    static func help(_ page: URL?) -> String {
+        let site = BrowserClearPopover.Model.site(of: page)
+        return "What this project's browser keeps for \(site ?? "this project"), and Clear Website Data…"
+    }
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            Label(Self.title, systemImage: "info.circle").labelStyle(.iconOnly)
+                .frame(width: 22, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(Self.help(page))
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            BrowserClearPopover(hub: hub, chat: chat, page: page) { words in
+                open = false
+                if let words { done(words) }
+            }
+        }
+        // View › Clear Website Data… opens the same popover.
+        .onChange(of: hub.clearAsked.contains(chat.id), initial: true) { _, asked in
+            guard asked else { return }
+            hub.clearAsked.remove(chat.id)
+            open = true
+        }
+    }
+}
+
+/// Clear Website Data: this site or every site of the project, and what to clear. The popover is the confirmation.
+struct BrowserClearPopover: View {
+    let hub: BrowserHub
+    let chat: OpenChat
+    let page: URL?
+    /// The sentence of what went, or nil for Cancel.
+    let finish: (String?) -> Void
+    @State private var sites: [BrowserSiteData]?
+    @State private var everySite = false
+    @State private var kinds = Set(WebsiteDataKind.allCases)
+    @State private var clearing = false
+
+    /// What the popover offers, apart from drawing it.
+    struct Model: Equatable {
+        let site: String?
+        let sites: [BrowserSiteData]
+        let project: String
+        /// The record the page's data is filed under, if it keeps any.
+        var record: String? { site.flatMap { BrowserHub.record(for: $0, among: sites.map(\.name)) } }
+        var siteEnabled: Bool { site != nil }
+        func canClear(everySite: Bool, kinds: Set<WebsiteDataKind>) -> Bool {
+            guard !kinds.isEmpty else { return false }
+            let chosen = everySite ? sites : sites.filter { $0.name == record }
+            return chosen.contains { !$0.kinds.isDisjoint(with: kinds) }
+        }
+        /// What the scope keeps, beside it.
+        var siteKept: String { sites.first { $0.name == record }?.kept ?? "Nothing" }
+        var allKept: String {
+            switch sites.count {
+            case 0: "Nothing"
+            case 1 ... 2: sites.map(\.name).joined(separator: ", ")
+            default: "\(sites[0].name), \(sites[1].name) and \(sites.count - 2) more"
+            }
+        }
+        func footnote(everySite: Bool) -> String {
+            let name = URL(fileURLWithPath: project).lastPathComponent
+            let pages = everySite ? "Its open pages reload." : record.map { "Its pages of \($0) reload." } ?? "Its open pages reload."
+            return "Every chat of \(name) shares this data. " + pages
+        }
+        /// The site of a page that has website data of its own: none for a file or a blank page.
+        static func site(of page: URL?) -> String? {
+            guard let page, ["http", "https"].contains(page.scheme?.lowercased() ?? "") else { return nil }
+            return page.host(percentEncoded: false)?.lowercased()
+        }
+    }
+
+    var model: Model {
+        Model(site: Model.site(of: page), sites: sites ?? [], project: chat.folder)
+    }
+
+    var body: some View {
+        let model = model
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Clear Website Data").font(.headline)
+            if sites == nil {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+            } else if model.sites.isEmpty {
+                Text("This project's browser keeps no website data.").foregroundStyle(.secondary)
+            } else {
+                Picker("Clear", selection: $everySite) {
+                    scope(model.record ?? model.site ?? "This site", kept: model.siteKept,
+                          line: model.record.map { "Every port, and every name under \($0)." }).tag(false)
+                        .disabled(!model.siteEnabled)
+                    scope("All sites of this project (\(model.sites.count))", kept: model.allKept, line: nil).tag(true)
+                }
+                .pickerStyle(.radioGroup).labelsHidden()
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(WebsiteDataKind.allCases, id: \.self) { kind in
+                        Toggle(isOn: Binding(get: { kinds.contains(kind) }, set: { if $0 { kinds.insert(kind) } else { kinds.remove(kind) } })) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(kind.title).frame(width: 60, alignment: .leading)
+                                Text(kind.line).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                Text(model.footnote(everySite: everySite || model.record == nil)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { finish(nil) }.keyboardShortcut(.cancelAction)
+                // Not the default button: Return is the terminal's.
+                if clearing {
+                    ProgressView().controlSize(.small)
+                    Text("Clearing…").foregroundStyle(.secondary)
+                } else {
+                    Button("Clear", role: .destructive) { clear(model) }
+                        .disabled(!model.canClear(everySite: everySite || model.record == nil, kinds: kinds))
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+        .task {
+            sites = await hub.websiteData(of: chat.folder)
+            everySite = model.record == nil
+        }
+    }
+
+    private func scope(_ title: String, kept: String, line: String?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                Text(kept).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if let line { Text(line).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func clear(_ model: Model) {
+        clearing = true
+        let all = everySite || model.record == nil
+        let scope: BrowserHub.DataScope = all ? .all : .site(model.record ?? "")
+        Task {
+            let cleared = await hub.clearData(of: chat.folder, scope, kinds: kinds, by: .person)
+            clearing = false
+            finish(cleared.sentence(site: all ? nil : model.record))
+        }
+    }
+}
+
+/// A line under the address row about what was done, which goes by itself after a few seconds.
+struct BrowserNotice: View {
+    let text: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "checkmark.circle").accessibilityHidden(true)
+            Text(text).lineLimit(3).help(text)
+            Spacer(minLength: 4)
+            Button("Dismiss", systemImage: "xmark", action: dismiss)
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+        }
+        .font(.callout).foregroundStyle(.secondary)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .task(id: text) {
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { dismiss() }
+        }
+    }
+}
+
+/// The question before the agent clears the data of a site beyond this Mac, under the page.
+struct BrowserClearBar: View {
+    let state: PickerState
+    let chat: OpenChat
+    @Environment(\.browserHub) private var standIn
+
+    var body: some View {
+        let hub = standIn ?? state.browsers
+        if let question = hub.clearQuestions[chat.id] {
+            BrowserClearQuestionView(question: question, harness: chat.harness.name) { hub.decideClear(chat.id, $0) }
+        }
+    }
+}
+
+/// The question itself, apart from the hub.
+struct BrowserClearQuestionView: View {
+    let question: BrowserClearQuestion
+    let harness: String
+    let answer: (Bool) -> Void
+
+    var sites: String { BrowserSettings.listed(question.sites) }
+    var line: String { "\(harness) wants to clear the \(WebsiteDataKind.words(question.kinds)) of \(sites) in this project." }
+    var consequence: String { "You would have to sign in to \(sites) again here." }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "eraser").foregroundStyle(.tint).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(Text(harness).bold()) wants to clear the \(WebsiteDataKind.words(question.kinds)) of \(Text(sites).bold()) in this project.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(consequence).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            // No button answers Return: the keyboard belongs to the terminal beside the pane.
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button("Don't Clear") { answer(false) }.help("\(harness) leaves the data of \(sites) as it is, and is told that you said no")
+                Button("Clear") { answer(true) }.help("Removes the data of \(sites) from this project's browser")
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// View › Clear Website Data…, for the chat shown.
+@MainActor final class BrowserDataMenu: NSObject, NSMenuItemValidation {
+    static let title = "Clear Website Data…"
+    private let state: @MainActor () -> PickerState?
+    init(state: @escaping @MainActor () -> PickerState?) { self.state = state }
+
+    @objc func clear(_ sender: NSMenuItem) { state()?.askClearData() }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { state()?.clearDataEnabled == true }
+}
+
+extension PickerState {
+    /// Clear Website Data…, for the chat shown, by the rules of the window's other commands.
+    var clearDataEnabled: Bool { closeRequest == nil && screen == .projects && canToggleBrowser }
+    /// Shows the pane and its popover.
+    func askClearData() {
+        guard clearDataEnabled, let chat = terminals.shown else { return }
+        browsers.shown.insert(chat.id)
+        browsers.clearAsked.insert(chat.id)
+    }
+    /// The folders the app knows, to name the stores `stores.json` does not.
+    var knownFolders: [String] {
+        projects.map(\.path) + Array(missing) + terminals.chats.map(\.folder) + Array(browsers.policy.sites.keys)
+    }
+}
+
+// MARK: Settings
+
+/// The trailing end of the Website Data row: Manage…, which opens the sheet.
+struct WebsiteDataControl: View {
+    let state: PickerState
+    @State private var managing = false
+
+    nonisolated static let help = "Lists the projects whose browser keeps cookies, storage or cache, and the sites of each. Remove clears what you select, a project whose folder is gone included, and Remove All… every project's. Safari and your other browsers keep theirs."
+
+    var body: some View {
+        Button("Manage…") { managing = true }
+            .help("What each project's browser keeps, by site")
+            .sheet(isPresented: $managing) { WebsiteDataSheet(hub: state.browsers, known: state.knownFolders) { managing = false } }
+    }
+}
+
+/// What each project's browser keeps, by site, in the style of Safari's Manage Website Data. A project whose folder
+/// is gone is listed too, and can be removed whole.
+struct WebsiteDataSheet: View {
+    let hub: BrowserHub
+    let known: [String]
+    let done: () -> Void
+    @State private var entries: [BrowserStoreEntry]?
+    @State private var selection: Set<String> = []
+    @State private var search = ""
+    @State private var asking = false
+    @State private var working = false
+    /// What Remove All… removed.
+    @State private var result: String?
+
+    static let question = "Clear Website Data for All Projects?"
+    static let message = "Every project's browser forgets its cookies, storage and cache, and you will have to sign in again there. Open pages reload. Safari and your other browsers keep theirs."
+
+    /// A row: a project, or one of its sites.
+    struct Row: Identifiable, Hashable {
+        let id: String
+        let name: String
+        let note: String
+        let kept: String
+        var children: [Row]?
+    }
+
+    static func rows(_ entries: [BrowserStoreEntry], search: String) -> [Row] {
+        let words = search.trimmingCharacters(in: .whitespaces).lowercased()
+        return entries.compactMap { entry in
+            let matches = words.isEmpty || entry.name.lowercased().contains(words) || entry.note.lowercased().contains(words)
+            let sites = entry.sites.filter { matches || $0.name.lowercased().contains(words) }
+            guard matches || !sites.isEmpty else { return nil }
+            let kinds = entry.sites.reduce(into: Set<WebsiteDataKind>()) { $0.formUnion($1.kinds) }
+            return Row(id: entry.id.uuidString, name: entry.name, note: entry.note, kept: kinds.sorted().map(\.title).joined(separator: ", "),
+                       children: sites.map { Row(id: entry.id.uuidString + "/" + $0.name, name: $0.name, note: "", kept: $0.kept, children: nil) })
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Website Data").font(.headline)
+                Spacer()
+                TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 180)
+            }
+            if let entries {
+                if entries.isEmpty {
+                    Text("No project's browser keeps website data.").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Table(Self.rows(entries, search: search), children: \.children, selection: $selection) {
+                        TableColumn("Name") { row in
+                            HStack(spacing: 6) {
+                                Text(row.name)
+                                if !row.note.isEmpty { Text(row.note).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                            }
+                        }
+                        TableColumn("Kept", value: \.kept).width(min: 120, ideal: 160)
+                    }
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            HStack {
+                Button("Remove") { remove() }.disabled(selection.isEmpty || working)
+                Button("Remove All…") { asking = true }.disabled(entries?.isEmpty ?? true || working)
+                if working { ProgressView().controlSize(.small) }
+                if let result { Text(result).foregroundStyle(.secondary).lineLimit(1) }
+                Spacer()
+                Button("Done", action: done).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 520, minHeight: 360)
+        .task { await load() }
+        .alert(Self.question, isPresented: $asking) {
+            Button("Clear All", role: .destructive) {
+                run { result = await hub.clearAllProjects().allProjects }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(Self.message)
+        }
+    }
+
+    private func load() async { entries = await hub.storeEntries(known: known) }
+    private func run(_ work: @escaping @MainActor () async -> Void) {
+        working = true
+        Task {
+            await work()
+            selection = []
+            await load()
+            working = false
+        }
+    }
+    /// A project goes whole; a site of one goes with all it keeps.
+    private func remove() {
+        result = nil
+        let chosen = selection, list = entries ?? []
+        run {
+            for item in chosen {
+                let parts = item.split(separator: "/", maxSplits: 1).map(String.init)
+                guard let id = UUID(uuidString: parts[0]), let entry = list.first(where: { $0.id == id }) else { continue }
+                if parts.count == 2 {
+                    if chosen.contains(parts[0]) { continue }
+                    guard let folder = entry.folder else { continue }
+                    _ = await hub.clearData(of: folder, .site(parts[1]), kinds: Set(WebsiteDataKind.allCases), by: .person)
+                } else {
+                    await hub.removeStore(id)
+                }
+            }
+        }
+    }
+}

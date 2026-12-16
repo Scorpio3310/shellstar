@@ -52,6 +52,8 @@ enum BrowserCommand: String, Codable, CaseIterable, Sendable {
     case screenshot
     /// JavaScript in the page. Off unless the person allowed it.
     case eval
+    /// This project's cookies, storage and cache for a site, or every site. Signs out there.
+    case clearData = "clear_data"
     /// The size the page is laid out at: a device such as a phone, or a width and height, or the pane's own.
     case resize
     /// Shows the browser pane to the person.
@@ -85,7 +87,8 @@ struct BrowserArguments: Codable, Sendable, Equatable {
     var name: String?
     /// A ref whose part of the page a snapshot or text is limited to.
     var scope: String?
-    /// `snapshot`: also the text and headings around the controls. `screenshot`: the whole page.
+    /// `snapshot`: also the text and headings around the controls. `screenshot`: the whole page. `clear_data`: every
+    /// site of this project.
     var all: Bool?
     var expression: String?
     /// `resize`: a device by name (`phone`, `tablet`, `laptop`… or `fit` for the pane's own size).
@@ -101,21 +104,27 @@ struct BrowserArguments: Codable, Sendable, Equatable {
     var tab: String?
     /// `tabs`: `list`, `new`, `select` or `close`.
     var action: String?
+    /// `clear_data`: a site or URL, reduced to the site its data is filed under. Nil: the page's.
+    var site: String?
+    /// `clear_data`: cookies, storage, cache or all, separated by commas or blanks. Nil: all.
+    var kinds: String?
 
     enum CodingKeys: String, CodingKey {
         case url, ref, x, y, text, key, value, direction, amount, timeout, role, name, scope, all, expression, device, width, height, failed
         case waitFor = "wait_for"
-        case tab, action
+        case tab, action, site, kinds
     }
 
     init(url: String? = nil, ref: String? = nil, x: Double? = nil, y: Double? = nil, text: String? = nil, key: String? = nil,
          value: String? = nil, direction: String? = nil, amount: Int? = nil, timeout: Double? = nil, role: String? = nil,
          name: String? = nil, scope: String? = nil, all: Bool? = nil, expression: String? = nil, device: String? = nil,
-         width: Int? = nil, height: Int? = nil, failed: Bool? = nil, waitFor: String? = nil, tab: String? = nil, action: String? = nil) {
+         width: Int? = nil, height: Int? = nil, failed: Bool? = nil, waitFor: String? = nil, tab: String? = nil, action: String? = nil,
+         site: String? = nil, kinds: String? = nil) {
         self.url = url; self.ref = ref; self.x = x; self.y = y; self.text = text; self.key = key; self.value = value
         self.direction = direction; self.amount = amount; self.timeout = timeout; self.role = role; self.name = name
         self.scope = scope; self.all = all; self.expression = expression; self.device = device; self.width = width
         self.height = height; self.failed = failed; self.waitFor = waitFor; self.tab = tab; self.action = action
+        self.site = site; self.kinds = kinds
     }
     /// The ref without a leading `@`, or nil.
     var element: String? {
@@ -267,6 +276,11 @@ struct BrowserTool: Sendable {
         BrowserTool(command: .eval, summary: "Run a JavaScript expression in the page and return its value, if the person allowed it.",
                     parameters: [.init(name: "expression", type: "string", required: true, summary: "expression")],
                     positional: ["expression"]),
+        BrowserTool(command: .clearData, summary: "Clear this project's cookies, storage and cache for the page's site, or every site with all, and reload the page. Signs out there: use it to test sign-up and sign-in. Sites beyond this Mac ask the person first.",
+                    parameters: [.init(name: "site", type: "string", required: false, summary: "site or URL; default the page's"),
+                                 .init(name: "kinds", type: "string", required: false, summary: "cookies, storage, cache; default all three"),
+                                 .init(name: "all", type: "boolean", required: false, summary: "every site of this project", standard: "false")],
+                    positional: ["site"]),
         BrowserTool(command: .resize, summary: "Lay the page out at another size, to check a phone or tablet layout: a device, or a width and height. fit goes back to the pane's size.",
                     parameters: [.init(name: "device", type: "string", required: false, summary: "phone, phone-small, phone-large, tablet, tablet-landscape, laptop, desktop or fit"),
                                  .init(name: "width", type: "integer", required: false, summary: "CSS pixels"),

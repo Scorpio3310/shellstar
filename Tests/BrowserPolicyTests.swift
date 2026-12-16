@@ -551,7 +551,7 @@ extension Tests {
               "Under Allow Scripts in Pages: Use Browser Tools Without Asking, off, and Open Dev Servers Beside the Chat, on: \(switches())")
         let rows = SettingsCatalog.rows(in: .browser)
         check(rows.allSatisfy { row in found.contains { $0.text == row.detail } }
-              && rows.dropLast().allSatisfy { row in toggle(row.title)?.help == row.help }
+              && rows.filter { !["allowed-sites", "website-data"].contains($0.id) }.allSatisfy { row in toggle(row.title)?.help == row.help }
               && button("Forget Allowed Sites…")?.help == BrowserSettings.forgetHelp,
               "Each row says in one line what it does, and each switch and the button explain themselves when the pointer rests on them")
         // The footer is one line of the same size as the heading over the sites.

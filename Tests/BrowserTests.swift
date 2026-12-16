@@ -20,6 +20,7 @@ extension Tests {
         try await browserViewport(root)
         try await browserDevServers(root)
         try await browserTabs(root)
+        try await browserData(root)
         try await browserTogether(root)
     }
 }

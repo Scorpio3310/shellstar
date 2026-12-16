@@ -322,7 +322,8 @@ extension Tests {
         check(["  fill <ref> <text> [--tab <tab>]\n", "  snapshot [scope] [--all] [--amount n] [--tab <tab>]\n",
                "  wait [text] [--ref <ref>] [--url <url>] [--timeout n] [--tab <tab>]\n",
                "  status\n", "  click [ref] [--x n] [--y n] [--wait_for <wait_for>] [--tab <tab>]\n", "  resize [device] [--width n] [--height n] [--tab <tab>]\n",
-               "  tabs [list | new [<url>] | select <tab> | close [<tab>]]\n"].allSatisfy(help.out.contains),
+               "  tabs [list | new [<url>] | select <tab> | close [<tab>]]\n",
+               "  clear_data [site] [--kinds <kinds>] [--all] [--tab <tab>]\n"].allSatisfy(help.out.contains),
               "Usage lines come from the table: required words in angle brackets, optional ones in square brackets, then the options")
         let fillHelp = await run(["help", "fill"]), fillDashed = await run(["fill", "--help"])
         check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: shellstar-browser fill <ref> <text> [--tab <tab>]\n\nReplace a field's text.\n")
@@ -415,6 +416,9 @@ extension Tests {
             (["snapshot", "--tab", "t1", "--amount", "50"], BrowserArguments(amount: 50, tab: "t1")),
             (["resize", "--width=1280", "--height", "800"], BrowserArguments(width: 1280, height: 800)),
             (["browser_resize", "--device", "laptop"], BrowserArguments(device: "laptop")),
+            (["clear_data"], BrowserArguments()),
+            (["clear_data", "localhost:5173", "--kinds", "cookies,storage"], BrowserArguments(site: "localhost:5173", kinds: "cookies,storage")),
+            (["clear_data", "--all"], BrowserArguments(all: true)),
         ] {
             let (result, asked) = await ask(words)
             let command = BrowserCommand(rawValue: words[0].replacingOccurrences(of: BrowserWire.toolPrefix, with: ""))
@@ -814,6 +818,13 @@ extension Tests {
         check(tabsEntry != nil && Set(tabsProperties?.keys.map { $0 } ?? []) == ["action", "tab", "url"]
               && (tabsEntry?["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == false,
               "tools/list has browser_tabs with an action, a tab and a url, and it is not read-only")
+        // Clearing website data is the one tool that removes what cannot be brought back.
+        let clearEntry = listed.first { $0["name"] as? String == "browser_clear_data" }
+        let clearProperties = (clearEntry?["inputSchema"] as? [String: Any])?["properties"] as? [String: [String: Any]]
+        let destructive = listed.filter { ($0["annotations"] as? [String: Any])?["destructiveHint"] as? Bool == true }.compactMap { $0["name"] as? String }
+        check(Set(clearProperties?.keys.map { $0 } ?? []) == ["site", "kinds", "all", "tab"]
+              && (clearEntry?["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == false && destructive == ["browser_clear_data"],
+              "tools/list has browser_clear_data with a site, kinds, all and tab, marked destructive, and no other tool is")
         let tabbed = listed.filter { (($0["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])?["tab"] != nil }.compactMap { $0["name"] as? String }
         check(Set(tabbed) == Set(BrowserTool.all.filter { ![.status, .tabs].contains($0.command) }.map { $0.command.toolName } + ["browser_tabs"]),
               "Every page tool takes an optional tab, and status does not")

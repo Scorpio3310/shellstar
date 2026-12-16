@@ -156,8 +156,8 @@ extension Tests {
         check(await until { !find(BrowserAddressField.self, in: detail).isEmpty }, "Shown, the pane is beside the terminal")
         let field = find(BrowserAddressField.self, in: detail)[0]
         let place = field.convert(field.bounds, to: detail)
-        // The field shares its row with Back, Forward, Reload, Point at Element and Page Size.
-        check(place.minX > 550 && place.maxX <= 1001 && place.width > 240, "The pane is on the right, at 45 % of the width: \(place)")
+        // The field shares its row with Back, Forward, Reload, Website Data, New Tab, Point at Element and Page Size.
+        check(place.minX > 550 && place.maxX <= 1001 && place.width > 200, "The pane is on the right, at 45 % of the width: \(place)")
         check(find(BrowserPageContainer.self, in: detail).isEmpty && field.stringValue.isEmpty && field.placeholderString?.contains("localhost") == true,
               "Before any page: no page, an empty address field that says what to type")
 

@@ -494,7 +494,7 @@ struct BrowserPolicy: Sendable, Equatable {
 
     /// A new file made with mode 0600 from the start, then renamed over the old one, so that no reader sees half
     /// of it and nobody else can read it even for a moment.
-    private static func write(_ data: Data, to target: URL) throws {
+    static func write(_ data: Data, to target: URL) throws {
         let draft = target.deletingLastPathComponent()
             .appendingPathComponent(".\(target.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8))")
         func failure() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }

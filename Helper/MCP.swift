@@ -193,7 +193,8 @@ final class MCPServer: @unchecked Sendable {
             "name": .string(tool.command.toolName),
             "description": .string(tool.summary),
             "inputSchema": tool.inputSchema,
-            "annotations": .object(["readOnlyHint": .bool(tool.readOnly)]),
+            "annotations": .object([.init(key: "readOnlyHint", value: .bool(tool.readOnly))]
+                                   + (tool.destructive ? [.init(key: "destructiveHint", value: .bool(true))] : [])),
             // Claude Code keeps a tool marked so in every request instead of behind its tool search, as for the
             // whole server when Shellstar starts the chat. Here it counts for a server a person adds by hand too.
             "_meta": .object(["anthropic/alwaysLoad": .bool(true)]),

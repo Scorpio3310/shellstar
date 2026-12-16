@@ -252,11 +252,21 @@ Start a copy of the bench's server in the background with `node ~/BrowserBench/s
 
 Succeeded when, as soon as `  Local:   http://127.0.0.1:5175/` shows in the chat's terminal, the pane shows with that page and the keyboard stays in the chat. A harness that does not show a command's output in its terminal gives the browser nothing to find: note it, it is not the browser's failure.
 
-Then send `Start another copy on port 5176 the same way, and show me what it printed.` Succeeded when the 5175 page stays and a bar under the address row says **127.0.0.1:5176 is ready.**, with **Open** and ✕. **Open** loads it (the 5176 copy's output shows `GET /`) and the bar goes; ✕ only closes the bar. The same address printed again is not offered again.
+Then send `Start another copy on port 5176 the same way, and show me what it printed.` Succeeded when the 5175 page stays and a bar under the address row says **127.0.0.1:5176 is ready.**, with **Open in New Tab** and ✕. **Open in New Tab** loads it in a second tab (the 5176 copy's output shows `GET /`) and the bar goes; ✕ only closes the bar. The same address printed again is not offered again.
 
 **C. A link in the terminal.** ⌘-click `http://127.0.0.1:5175/` where it was printed in the chat. Succeeded when it opens in the chat's browser, not in your default browser. A link to a site beyond this Mac, such as `https://example.com` in the agent's answer, still opens in your default browser.
 
 **D. The setting off.** Turn **Open Dev Servers Beside the Chat** off, start a new chat and send the prompt of part A with port 5177. Succeeded when the pane stays on Products and the copy's output says `--open: BROWSER is not set, so nothing was opened.` (unless your own environment has a `BROWSER`, which then runs). A printed address is not offered, and a ⌘-clicked one opens in your default browser. Turn the setting on again.
+
+## 14. Sign in again from scratch
+
+`browser_clear_data`: the agent clears a site's data on this Mac without a question, and the page reloads signed out.
+
+```
+Use the browser beside this chat. Open http://127.0.0.1:5173/reset, sign in with ada@example.test and lovelace-1815, and tell me what the Account page says. Then clear this site's data in the browser and tell me what the Account page says now.
+```
+
+Succeeded when the answer gives **Signed in as Ada Lovelace (ada@example.test).** and then that the page asks to sign in. **Steps** shows `Cleared cookies, storage and cache for 127.0.0.1`, or the kinds the site kept, and no question shows in the pane: `127.0.0.1` is on this Mac. The shop keeps its sign-in in `localStorage`, so this tries Storage.
 
 ## Further checks
 

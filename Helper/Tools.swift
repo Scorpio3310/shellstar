@@ -25,6 +25,9 @@ extension BrowserTool {
         }
     }
 
+    /// Tools that remove what cannot be brought back. Clients that weigh hints may ask first.
+    var destructive: Bool { command == .clearData }
+
     /// The JSON Schema of the tool's arguments, its parameters in the table's order. A default and a minimum say
     /// what leaving a parameter out means, so that a small model is not drawn into filling it in.
     var inputSchema: JSONValue {

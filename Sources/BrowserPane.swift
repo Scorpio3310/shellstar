@@ -195,6 +195,8 @@ struct BrowserPane: View {
     @State private var page = BrowserPageWatch()
     /// Why what the person last asked for from the address row did not happen.
     @State private var problem: String?
+    /// What the person's last clear removed, for a few seconds.
+    @State private var notice: String?
     /// Counts the requests to put the keyboard into the page.
     @State private var pageFocus = 0
 
@@ -236,6 +238,7 @@ struct BrowserPane: View {
             }
             HStack(spacing: 0) {
                 BrowserAddressRow(page: page, focus: hub.addressFocus[chat.id] ?? 0, chat: chat.id,
+                                  site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: page.url) { notice = $0 }),
                                   go: { go($0, hub: hub) }, submit: { open($0, hub: hub) })
                 BrowserNewTabButton(state: state, chat: chat)
                 BrowserPickButton(state: state, chat: chat)
@@ -250,6 +253,9 @@ struct BrowserPane: View {
                     self.problem = nil
                     hub.tabProblems[chat.id] = nil
                 }
+                Divider()
+            } else if let notice {
+                BrowserNotice(text: notice) { self.notice = nil }
                 Divider()
             }
             Group {
@@ -268,6 +274,10 @@ struct BrowserPane: View {
             if parts.approval {
                 Divider()
                 BrowserApprovalBar(state: state, chat: chat)
+            }
+            if hub.clearQuestions[chat.id] != nil {
+                Divider()
+                BrowserClearBar(state: state, chat: chat)
             }
             if !parts.steps.isEmpty {
                 Divider()
@@ -561,6 +571,8 @@ struct BrowserAddressRow: View {
     /// Raised when the person opens a tab: the address field takes the keyboard.
     var focus = 0
     var chat: UUID?
+    /// The site button at the start of the field: what the project's browser keeps, and Clear Website Data….
+    var site: AnyView? = nil
     let go: (Step) -> Void
     let submit: (String) -> Void
 
@@ -574,8 +586,9 @@ struct BrowserAddressRow: View {
             } else {
                 button("Reload Page", "arrow.clockwise", "Reload this page", .reload).disabled(page.url == nil)
             }
+            if let site { site.padding(.leading, 4) }
             BrowserAddress(shown: BrowserPane.display(page.url), full: page.url?.absoluteString ?? "", focus: focus, chat: chat, submit: submit)
-                .padding(.leading, 6)
+                .padding(.leading, site == nil ? 6 : 2)
         }
         .buttonStyle(.borderless).imageScale(.large)
         .padding(.horizontal, 6).padding(.vertical, 6)
@@ -1074,6 +1087,7 @@ struct BrowserStepRow: View {
         case .resize: "aspectratio"
         case .show: "macwindow"
         case .tabs: "square.on.square"
+        case .clearData: "eraser"
         }
     }
 

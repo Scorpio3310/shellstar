@@ -50,13 +50,20 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     var offers: [UUID: URL] = [:]
     /// The chats whose pane waits for the person to point at an element, to tell the agent about it.
     var picking: Set<UUID> = []
+    /// The agent's wish to clear the data of a site beyond this Mac, waiting for the person's answer, by chat.
+    var clearQuestions: [UUID: BrowserClearQuestion] = [:]
+    /// The chats whose pane opens Clear Website Data, asked for from the View menu.
+    var clearAsked: Set<UUID> = []
     /// The port of the model server on this Mac that the harnesses talk to. Their own banners show its address
     /// (Claude Code's "API Base URL"), and it is no page to open beside the chat. Nil when it is not known.
     @ObservationIgnored var modelPort: () -> Int? = { nil }
 
     /// False in the checks: every project then gets a store that keeps nothing on disk.
     let persistent: Bool
-    init(persistent: Bool = true) { self.persistent = persistent }
+    init(persistent: Bool = true) {
+        self.persistent = persistent
+        backing = persistent ? WebKitStores() : MemoryStores()
+    }
 
     /// What the hub works through for each tab: the engine and the page library. The checks hand in stand-ins.
     @ObservationIgnored var makePage: @MainActor (BrowserTab) -> any Page = { TabPage($0) }
@@ -76,7 +83,17 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     /// A folder of the temporary directory made for the socket, when the configuration folder's path is too long for one.
     @ObservationIgnored private var madeFolder: URL?
     @ObservationIgnored private var started = false
-    @ObservationIgnored private var stores: [String: WKWebsiteDataStore] = [:]
+    @ObservationIgnored var stores: [String: WKWebsiteDataStore] = [:]
+    /// Where the projects' stores come from: WebKit's on disk, or the checks' in memory.
+    @ObservationIgnored var backing: any BrowserStores
+    /// `browser/stores.json`, once read.
+    @ObservationIgnored var storeMap: BrowserStoreMap?
+    /// Each project's clear under way, which the next one waits for.
+    @ObservationIgnored var clearing: [String: Task<Void, Never>] = [:]
+    /// Lines for each chat's agent at the end of its next reply, such as a clear made in another chat. Three at most.
+    @ObservationIgnored var notes: [UUID: [String]] = [:]
+    @ObservationIgnored var clearExpiry: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var clearWaiters: [UUID: [CheckedContinuation<Bool, Never>]] = [:]
     /// The commands of each chat, the running one first. Each waits for the one before: one browser does one thing at a time.
     @ObservationIgnored private var lanes: [UUID: [Lane]] = [:]
     @ObservationIgnored var refusals: [UUID: [Refusal]] = [:]
@@ -85,7 +102,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     @ObservationIgnored private var calls: [UUID: Call] = [:]
 
     /// Commands that change the page or what is in it. They wait while the person has the browser.
-    static let changing: Set<BrowserCommand> = [.open, .back, .forward, .reload, .click, .fill, .type, .press, .select, .scroll, .eval, .resize]
+    static let changing: Set<BrowserCommand> = [.open, .back, .forward, .reload, .click, .fill, .type, .press, .select, .scroll, .eval, .clearData, .resize]
     /// Whether a request changes something: a changing command, or opening or closing a tab. Selecting one does not.
     static func changes(_ request: BrowserRequest) -> Bool {
         if request.command == .tabs { return ["new", "close"].contains(tabAction(request.arguments.action) ?? "") }
@@ -221,6 +238,9 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         calls[chat] = nil
         tabProblems[chat] = nil
         addressFocus[chat] = nil
+        notes[chat] = nil
+        concludeClear(chat, false)
+        clearAsked.remove(chat)
     }
     /// Tabs of chats that left the window without `close`, such as all of them when the window went.
     func prune() {
@@ -283,6 +303,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             for (chat, open) in questions {
                 for approval in open { if let record = groups[chat]?.record(approval.tab) { conclude(record, .deny, .off) } }
             }
+            for chat in clearQuestions.keys { concludeClear(chat, false) }
         }
         wire()
     }
@@ -501,7 +522,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         var head: [String] = []
         if !status, let record, (groups[chat]?.order.count ?? 0) >= 2 { head.append("Tab \(record.name).") }
         head += news(chat)
-        return (head + lines).joined(separator: "\n")
+        // What happened meanwhile elsewhere, such as a clear in another chat, comes last.
+        return (head + lines + (notes.removeValue(forKey: chat) ?? [])).joined(separator: "\n")
     }
     /// What a call is, to tell the same one sent again.
     nonisolated static func signature(_ request: BrowserRequest) -> String {
@@ -563,6 +585,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         case .open: return try await openPage(arguments, chat, record, say)
         // Before a page too: the agent may choose the size first.
         case .resize: return try await resize(arguments, chat, record, say)
+        // Without a page too, for a site named or every site.
+        case .clearData: return try await clearDataCommand(arguments, chat, record, say)
         case .wait where arguments.text == nil && arguments.element == nil && arguments.url == nil:
             return try await pause(arguments)
         default: break
@@ -584,7 +608,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         case .network: return readNetwork(arguments, tab, say)
         case .screenshot: return try await screenshot(arguments, tab.page)
         case .eval: return try await runScript(arguments, chat, tab, say)
-        case .status, .show, .open, .resize, .tabs: throw Stop(.failed, "That command was handled already.")
+        case .status, .show, .open, .resize, .tabs, .clearData: throw Stop(.failed, "That command was handled already.")
         }
     }
 
@@ -1335,6 +1359,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         case .screenshot: return "Could not take a screenshot"
         case .eval: return "Script failed"
         case .resize: return "Could not change the page's size"
+        case .clearData: return "Could not clear website data"
         }
     }
     /// A failure in words a small model can act on.
@@ -1423,8 +1448,9 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     func store(for project: String) -> WKWebsiteDataStore {
         let key = Self.standard(project)
         if let store = stores[key] { return store }
-        let store = persistent ? WKWebsiteDataStore(forIdentifier: Self.identifier(for: key)) : .nonPersistent()
+        let store = backing.store(Self.identifier(for: key))
         stores[key] = store
+        remember(store: key)
         return store
     }
     /// The project's store's name: a UUID made from the SHA-256 of its standardized path.

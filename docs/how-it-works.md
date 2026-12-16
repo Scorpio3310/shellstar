@@ -72,7 +72,7 @@ Every row of Settings is one entry in `Sources/SettingsCatalog.swift`: its pane,
 
 - A change is saved as it is made, through the same paths as the menus and the keys: the small files in the settings folder (`interface`, `engine`, `endpoint`, `chats`, `notifications`, `restore-chats`, `menu-bar`, `font-family`, `font-size`, `harness`, `harness-updates`, `status-bar`, `status-bar-items`, `app-updates`, `update-channel`), `browser.json` for the browser, the Keychain for the custom endpoint's key, and the app's preferences for the appearance. A change that cannot be saved is undone and a banner at the foot of the window says why.
 - The search matches each of its words against a row's title, its line, its pane's name and its other words, ignoring case and accents, and shows what it found by pane, with the rows' own controls.
-- **Reset to Defaults** (its button **Reset…**) goes through each row's own setter with the value it has at first, so that the window, the open chats and the menu bar follow as they do for a click: the window at the start, the system's appearance, the item in the menu bar, chats in the window, the open chats listed again, notifications, the system's monospaced font at 13 points, the default harness from `TOOL` in the config or Claude Code (the `harness` file is removed), oMLX for new projects (the `engine` file is removed), the daily question to npm, benchmark run folders kept for 7 days, the status bar with all nine facts, and the browser on, without scripts, asking before its tools, with dev servers beside the chat. The recent and pinned folders, each folder's engine, model, harness and launch options, the custom endpoint and its key, the sites allowed in `browser.json` and the list of open chats are not touched, and of About only the update channel goes back, to Stable: whether the app asks GitHub for updates stays as you chose it, because a reset should not start a request you turned off.
+- **Reset to Defaults** (its button **Reset…**) goes through each row's own setter with the value it has at first, so that the window, the open chats and the menu bar follow as they do for a click: the window at the start, the system's appearance, the item in the menu bar, chats in the window, the open chats listed again, notifications, the system's monospaced font at 13 points, the default harness from `TOOL` in the config or Claude Code (the `harness` file is removed), oMLX for new projects (the `engine` file is removed), the daily question to npm, benchmark run folders kept for 7 days, the status bar with all nine facts, and the browser on, without scripts, asking before its tools, with dev servers beside the chat. The recent and pinned folders, each folder's engine, model, harness and launch options, the custom endpoint and its key, the sites allowed in `browser.json`, each project's website data and the list of open chats are not touched, and of About only the update channel goes back, to Stable: whether the app asks GitHub for updates stays as you chose it, because a reset should not start a request you turned off.
 
 ## The browser for agents
 
@@ -186,6 +186,7 @@ The MCP server and the command are made from one table in `Sources/BrowserProtoc
 | `browser_network` | `network [url] [--failed] [--all]` | The page's requests since the last call, up to 50: method, status, type, URL and time, and why one failed. `failed` keeps those that failed, `url` those whose URL contains the words, `all` every request kept (500 at most), not only new ones. A request still under way is shown each time until it is done |
 | `browser_screenshot` | `screenshot [--all]` | A PNG of the view, or of the whole page, for models that read images |
 | `browser_eval` | `eval <expression>` | Runs JavaScript in the page and returns its value as JSON, at most 4,000 characters. Only with **Allow Scripts in Pages** |
+| `browser_clear_data` | `clear_data [site] [--kinds <kinds>] [--all]` | Clears this project's cookies, storage and cache for the page's site, a site or address given, or every site with `all`, and reloads the chat's pages of it. `kinds` is `cookies`, `storage`, `cache` or `all`. Sites beyond this Mac ask the person. See [Website data](#website-data) |
 | `browser_resize` | `resize [device]`, or `resize --width <w> --height <h>` | Lays the page out at a device's size (`phone`, `tablet`…), at a width and height in CSS pixels, or with `fit` at the pane's own again. See [Page sizes](#page-sizes) |
 | `browser_show` | `show` | Shows the pane to the person, with the tab given at the front |
 | `browser_tabs` | `tabs [list \| new [<url>] \| select <tab> \| close [<tab>]]` | Lists the chat's tabs, or opens, selects or closes one. See [Tabs](#tabs) |
@@ -256,7 +257,7 @@ WebKit does not write its own console lines (a request that failed, a refusal of
 | `notChat` | The process that asked is not in a chat of the window |
 | `off` | **Settings › Browser for Agents › Let Agents Use a Browser** is off |
 | `userControl` | The person has the browser, every tab of it. Reading still works; the rest waits for **Hand Back** |
-| `blocked` | The site was not allowed, or scripts are not |
+| `blocked` | The site was not allowed, scripts are not, or the person did not allow clearing a site's data |
 | `staleRef` | The ref is from a page that has changed since, or from a tab that is closed (`t2 is closed, so t2:e5 is gone. Your tab is t1: take a new snapshot.`). The reply has the page as it is now |
 | `noElement` | No element answers to the ref or the description |
 | `timeout` | A page or a `wait` did not get there in time |
@@ -276,7 +277,7 @@ A page's `alert` and `confirm` are answered with OK and a `prompt` with its defa
 
 ### Who has the browser
 
-A chat's browser belongs to the agent or to the person. A click, a scroll or a key of yours in the page, or **Take Over**, makes it yours. The app tells your events from its own because it marks the ones it sends. From then on the agent's commands that change something (`open`, `back`, `forward`, `reload`, `click`, `fill`, `type`, `press`, `select`, `scroll`, `eval`, `resize`, and `tabs new` and `tabs close`) answer `userControl`, in every tab, with words that tell it to wait or to ask you. `status`, `snapshot`, `find`, `text`, `wait`, `console`, `network`, `screenshot`, `show`, and the tab list and `tabs select` still work. Picking a tab in the strip, and a ⌘-click or middle-click that opens a tab, do not take the browser over: such a click waits half a second, and takes it over only when no tab came of it. **Hand Back** returns it.
+A chat's browser belongs to the agent or to the person. A click, a scroll or a key of yours in the page, or **Take Over**, makes it yours. The app tells your events from its own because it marks the ones it sends. From then on the agent's commands that change something (`open`, `back`, `forward`, `reload`, `click`, `fill`, `type`, `press`, `select`, `scroll`, `eval`, `clear_data`, `resize`, and `tabs new` and `tabs close`) answer `userControl`, in every tab, with words that tell it to wait or to ask you. `status`, `snapshot`, `find`, `text`, `wait`, `console`, `network`, `screenshot`, `show`, and the tab list and `tabs select` still work. Picking a tab in the strip, and a ⌘-click or middle-click that opens a tab, do not take the browser over: such a click waits half a second, and takes it over only when no tab came of it. **Hand Back** returns it.
 
 A page that a program in the chat opens through `BROWSER` (an `open` whose client is `shellstar-open`) is not the agent's step, and opens even while the person has the browser. Pointing at an element does not make the browser the person's: the page never sees those moves and clicks.
 
@@ -371,7 +372,32 @@ With the setting off, links open in the default browser, printed addresses are l
 
 ### Website data
 
-Each project folder has a persistent `WKWebsiteDataStore(forIdentifier:)`. The identifier is a UUID made from the SHA-256 of the folder's standardized path, so a folder always gets the same store, across chats and launches. A worktree is a folder of its own and has a store of its own. The chats of one project share its store, and each has its own tabs, and all of them share the project's store. Safari and the other browsers keep their data apart.
+Each project folder has a persistent `WKWebsiteDataStore(forIdentifier:)`. The identifier is a UUID made from the SHA-256 of the folder's standardized path, so a folder always gets the same store, across chats and launches. A worktree is a folder of its own and has a store of its own. The chats of one project share its store, each with its own tabs. Safari and the other browsers keep their data apart.
+
+WebKit files a store's data by site: one record per registrable domain. `localhost` is one record for every port and every `*.localhost`, `sub.example.com` is filed under `example.com`, and an IP address such as `127.0.0.1` is a record of its own. A page's record is the one its host equals, or the longest one it ends in after a dot, so `notexample.com` is not `example.com`'s. Nothing narrower can be cleared through WebKit's API, which is also Safari's unit, so the pane and the replies name the record and say that every port shares it.
+
+What is cleared comes in three kinds, which together are every type `WKWebsiteDataStore.allWebsiteDataTypes()` lists:
+
+| Kind | Means | WebKit's types |
+| --- | --- | --- |
+| Cookies | signed out | `Cookies`, HttpOnly ones too |
+| Storage | the app's own state, and tokens kept by script | every type that is not a cookie or the cache: local and session storage, IndexedDB, WebSQL, service worker registrations, the Cache API, and any type a later WebKit adds |
+| Cache | fresh copies of scripts and styles | `DiskCache`, `MemoryCache` |
+
+A clear, from the pane, Settings or the agent:
+
+1. waits for the project's previous clear: clears of one project run one after another;
+2. fetches the store's records, and of them the sites and the kinds present, which is what the reply and the pane report;
+3. if Storage is chosen, unregisters the service workers of the project's open pages of those sites, in the page library's own world, two seconds at most. Removing the data leaves a running worker registered, and it would serve the old pages again;
+4. removes: `removeData(ofTypes:for:)` for one site, `removeData(ofTypes:modifiedSince: .distantPast)` for every site;
+5. reloads: the person's clear every chat's pages of those sites, through the person's own path; the agent's clear only its own chat's;
+6. leaves a note for the next reply of every other chat that had such a page.
+
+WebKit removes a site's data from a store only while a web view holds the store's session. For a project with no tab open, a blank web view that loads nothing and is never in a window is made on the store for the time of the call.
+
+**Manage…** in **Settings › Browser for Agents › Website Data** lists every store, by project and site. `WKWebsiteDataStore.allDataStoreIdentifiers` gives the stores, and `browser/stores.json` in the configuration folder, written whole with mode 0600 when a store is first made, names the folder of each. A store it does not name is matched by hashing the folders the app knows: its projects, open chats and allowed sites. A store is then a project, "Not in your projects", "Folder is gone", or "Unknown project". **Remove** clears a site of it, or deletes a whole store with `WKWebsiteDataStore.remove(forIdentifier:)`, which also takes what the per-site path cannot reach, such as HSTS. WebKit refuses to delete a store a tab uses: that one is emptied instead, and its pages reload. **Remove All…** does the same for every store, after a question. Nothing is removed on its own, such as when a folder goes or a project leaves the history. There are no sizes: WebKit has no public call for them.
+
+`clear_data` takes `site` (a host, a host and port, or an address, reduced to its record), `kinds` and `all`. Without `site` or `all` it clears the site of the page in the agent's tab, or the `tab` given. It never reaches another project's store: the request names none, and the store is the one of the chat the socket tells apart. It follows **Use Browser Tools Without Asking** as the other tools do. A site on this Mac, by the rule for opening pages without asking, clears at once; that is the repeated sign-up test it is for. Any other site asks the person in the pane, under the page: **Clear** or **Don't Clear**, with no default button and no "always". Two minutes without an answer, the chat closing or the browser going off count as Don't Clear, which answers `blocked` and removes nothing, the local sites of an `all` included. The agent's reply says what went, that every port shares it, and how many of its tabs reloaded. Another chat of the project gets a step, `Website data of localhost cleared from another chat`, and at the end of its agent's next reply a line that its sign-ins there are gone; its pages do not reload.
 
 The web view can be inspected: with Safari's Develop menu turned on, the pane's page is listed there under the Mac's name, for Web Inspector. Its user agent ends in `Shellstar`.
 
@@ -404,6 +430,7 @@ Whatever comes from the page (snapshots, found elements, text, console lines, re
 - Read a cross-origin frame or act in it by ref.
 - Run Playwright, Puppeteer or WebDriver suites. The pane is not a browser they can connect to: run them as usual, with their own browsers.
 - Keep tabs when the app quits: a chat starts again with no tab.
+- Clear one port or one origin of a site: WebKit clears whole records, and Web Inspector is there for more.
 - Let the person and the agent work in two tabs at once: Take Over is for the whole browser.
 - Emulate a device. A page size is a viewport's width and height: no other user agent, no touch events.
 - Chats in Terminal.app and from the Terminal menu, and the harnesses Hermes, OpenClaw, Qwen Code, Oh My Pi and Goose.

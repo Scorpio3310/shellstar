@@ -345,7 +345,7 @@ private struct Unchecked: @unchecked Sendable {
     let name: String
     let webView: WKWebView
     weak var pointer: BrowserPointer?
-    /// Called after the URL, title or loading state changes.
+    /// Called after the URL, title, loading state or icon changes.
     var changed: (() -> Void)?
     /// Asked before every main-frame navigation, the page's own links too. False stops it.
     var admit: ((URL) async -> Bool)?
@@ -383,6 +383,8 @@ private struct Unchecked: @unchecked Sendable {
     weak var holder: (any BrowserPageHolder)?
     /// The size the page last had while it fitted the pane, which it gets back when it fits again away from the pane.
     private(set) var fitted: NSSize?
+    /// The page's icon, small, for its tab in the strip. Nil: the page has none, or it is not known yet.
+    private(set) var icon: NSImage?
 
     /// Lays the page out at another size: the pane that holds the web view places it again, and while no pane
     /// does, the tab's own window takes the size.
@@ -446,6 +448,17 @@ private struct Unchecked: @unchecked Sendable {
     private var eventNumber = 0
     private var lastCrash: ContinuousClock.Instant?
     private var acceptedCertificates: Set<String> = []
+    /// The icons of the origins the tab has shown, as their pages gave them, the newest last.
+    private var icons: [Icon] = []
+    /// Which of the page's answers `icon` was made from.
+    private var shownIcon: Int?
+    private var iconRead: Task<Void, Never>?
+    /// The main document came from a server, which can be asked for its icon. A page made from a string has none.
+    private var served = false
+    /// The icon's requests: by address until WebKit reports them, then by load. They are the app's, not the page's,
+    /// and stay out of its requests and its console.
+    private var iconAddresses: Set<String> = []
+    private var iconLoads: Set<UInt64> = []
 
     convenience init(chat: UUID, project: String, store: WKWebsiteDataStore, name: String = "t1") {
         let configuration = WKWebViewConfiguration()
@@ -742,19 +755,145 @@ private struct Unchecked: @unchecked Sendable {
         return taken
     }
 
+    // MARK: The page's icon
+
+    /// The side of the icon a tab shows, in pixels: the strip draws it at 14 points.
+    nonisolated static let iconPixels = 32
+    /// The most an icon may weigh, as the page gives it.
+    nonisolated static let iconBytes = 256 * 1024
+    /// The origins whose icons the tab remembers, so that a page of the same origin, or one gone back to, shows its
+    /// icon at once.
+    static let iconOrigins = 8
+
+    private struct Icon {
+        let origin: String
+        /// Which answer it was made from. Nil: the origin has no icon.
+        let key: Int?
+        let image: NSImage?
+    }
+
+    /// Asks a page that came from a server for its icon: a `link rel=icon` of its own origin, else `/favicon.ico`.
+    /// The engine's world asks, where the page cannot see it, only the page's own origin, which the page may ask
+    /// anyway, and follows no redirect: nothing loads that the page could not load itself, and the site policy is
+    /// asked to allow nothing new. Its requests stay out of the page's own list and console. What comes is drawn
+    /// small here, from a few kinds of picture only.
+    private func readIcon() {
+        iconRead?.cancel()
+        let generation = generation, page = webView.url
+        iconRead = Task { [weak self] in
+            guard let self else { return }
+            let found = try? await evaluate(Self.iconLinksScript, arguments: ["size": Self.iconPixels], in: Self.engineWorld)
+            let links = (found as? [Any])?.compactMap { $0 as? String } ?? []
+            guard !Task.isCancelled, self.generation == generation, !links.isEmpty else { return }
+            let asked = Set(links.filter { !$0.hasPrefix("data:") })
+            iconAddresses.formUnion(asked)
+            let answer = try? await evaluate(Self.iconScript, arguments: ["links": links, "limit": Self.iconBytes], in: Self.engineWorld)
+            guard !Task.isCancelled, self.generation == generation else { return }
+            keepIcon(answer as? String, of: page)
+            // WebKit's network side may report a request a moment after the page has its answer. An address it never
+            // reports, one the script did not get to, is the page's own again after that.
+            try? await Task.sleep(for: .seconds(1))
+            iconAddresses.subtract(asked)
+        }
+    }
+
+    /// Keeps a page's answer as its origin's icon, and shows it while the tab is on that origin. An answer that is
+    /// no picture counts as none.
+    func keepIcon(_ answer: String?, of page: URL?) {
+        guard let origin = Self.origin(page) else { return }
+        let image = answer.flatMap(Self.icon(from:))
+        icons.removeAll { $0.origin == origin }
+        icons.append(Icon(origin: origin, key: image == nil ? nil : answer?.hashValue, image: image))
+        if icons.count > Self.iconOrigins { icons.removeFirst(icons.count - Self.iconOrigins) }
+        if Self.origin(webView.url) == origin { showIcon(icons.last) }
+    }
+
+    private func showIcon(_ known: Icon?) {
+        guard known?.key != shownIcon else { return }
+        shownIcon = known?.key
+        icon = known?.image
+        changed?()
+    }
+
+    /// `http://localhost:5173`: the scheme, host and port of a web page. Nil for any other page.
+    nonisolated static func origin(_ url: URL?) -> String? {
+        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
+        return scheme + "://" + (host.contains(":") ? "[\(host)]" : host) + (url.port.map { ":\($0)" } ?? "")
+    }
+
+    /// The kinds of picture an icon may be, as ImageIO names them, besides SVG.
+    nonisolated static let iconKinds: Set<String> = ["public.png", "com.microsoft.ico", "com.compuserve.gif", "public.jpeg",
+                                                     "org.webmproject.webp", "com.microsoft.bmp"]
+
+    /// The icon in a page's answer, a `data:` URL of its bytes, drawn at `iconPixels` a side. PNG, ICO, GIF, JPEG,
+    /// WebP and BMP of at most 1024 pixels a side, and SVG without a DOCTYPE of its own; anything else is none.
+    nonisolated static func icon(from answer: String) -> NSImage? {
+        guard answer.hasPrefix("data:"), answer.utf8.count <= iconBytes * 4 / 3 + 200, let comma = answer.firstIndex(of: ","),
+              answer[..<comma].lowercased().hasSuffix(";base64"),
+              let data = Data(base64Encoded: String(answer[answer.index(after: comma)...])), !data.isEmpty, data.count <= iconBytes
+        else { return nil }
+        let side = iconPixels
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        /// A picture of `size` fitted into the square, in its middle.
+        func fitted(_ size: CGSize) -> CGRect {
+            let scale = min(CGFloat(side) / max(size.width, 1), CGFloat(side) / max(size.height, 1))
+            let width = size.width * scale, height = size.height * scale
+            return CGRect(x: (CGFloat(side) - width) / 2, y: (CGFloat(side) - height) / 2, width: width, height: height)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        if let text = String(data: data.prefix(1024), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           text.hasPrefix("<svg") || text.hasPrefix("<?xml") {
+            // Entities of its own could make a small file a large one.
+            guard let whole = String(data: data, encoding: .utf8)?.lowercased(), whole.contains("<svg"), !whole.contains("<!doctype"),
+                  !whole.contains("<!entity"), let image = NSImage(data: data), image.size.width > 0, image.size.height > 0
+            else { return nil }
+            image.draw(in: fitted(image.size))
+        } else {
+            guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  let kind = CGImageSourceGetType(source) as String?, iconKinds.contains(kind) else { return nil }
+            // An .ico holds several sizes: the one nearest the size shown, rather larger than smaller.
+            func distance(_ size: Int) -> Int { size < side ? (side - size) * 2 : size - side }
+            var best: (index: Int, size: Int)?
+            for index in 0 ..< min(CGImageSourceGetCount(source), 16) {
+                guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                      let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+                      (1 ... 1024).contains(width), (1 ... 1024).contains(height) else { continue }
+                if best.map({ distance(max(width, height)) < distance($0.size) }) ?? true { best = (index, max(width, height)) }
+            }
+            let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: side,
+                           kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+            guard let best, let picture = CGImageSourceCreateThumbnailAtIndex(source, best.index, options) else { return nil }
+            context.cgContext.draw(picture, in: fitted(CGSize(width: picture.width, height: picture.height)))
+        }
+        rep.size = NSSize(width: side / 2, height: side / 2)
+        let image = NSImage(size: rep.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
     // MARK: Requests, as WebKit reports them
 
     func requestSent(_ load: BrowserLoadWatch.Load) {
         guard !closed else { return }
+        if iconAddresses.remove(load.url) != nil {
+            iconLoads.insert(load.id)
+            return
+        }
         traffic.sent(load.id, method: load.method, url: load.url, kind: load.kind, at: .now)
     }
     func requestMoved(_ load: BrowserLoadWatch.Load, to url: String) {
-        guard !closed else { return }
+        guard !closed, !iconLoads.contains(load.id) else { return }
         traffic.redirected(load.id, to: url)
     }
     /// A request that is done. One that failed writes the line a browser's console shows for it.
     func requestCompleted(_ load: BrowserLoadWatch.Load, status: Int?, mime: String?, error: NSError?) {
-        guard !closed else { return }
+        guard !closed, iconLoads.remove(load.id) == nil else { return }
         let entry = traffic.completed(load.id, method: load.method, url: load.url, kind: load.kind, status: status, mime: mime,
                                       cached: load.cached, error: error, at: .now)
         // The page may have said already that an element could not use it, and its line is still unread.
@@ -822,6 +961,7 @@ private struct Unchecked: @unchecked Sendable {
         closed = true
         kept = webView.interactionState
         webView.stopLoading()
+        iconRead?.cancel()
         observations.removeAll()
         surface.navigationDelegate = nil
         surface.uiDelegate = nil
@@ -1156,6 +1296,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        if response.isForMainFrame { served = response.response is HTTPURLResponse }
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
         guard !response.canShowMIMEType || disposition.lowercased().hasPrefix("attachment") else { return .allow }
         refuseDownload(response.response.suggestedFilename ?? response.response.url?.lastPathComponent ?? "a file", main: response.isForMainFrame)
@@ -1170,6 +1311,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         current = navigation
         navigationBegun = .now
+        served = false
         for watch in watches where watch.target == nil || (watch.superseded && watch.target !== navigation) {
             watch.target = navigation
             watch.superseded = false
@@ -1185,6 +1327,10 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         if let navigationBegun { traffic.leftBehind(before: navigationBegun, at: .now) }
         for watch in watches where watch.target === navigation { watch.committed = true }
         activity()
+        // The icon is the new page's origin's, as far as the tab knows it, until the page has loaded and says.
+        iconRead?.cancel()
+        iconAddresses.removeAll()
+        showIcon(Self.origin(webView.url).flatMap { origin in icons.last { $0.origin == origin } })
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1192,6 +1338,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         for watch in watches where watch.target === navigation { watch.finished = true }
         activity()
         refresh()
+        if served { readIcon() }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -1450,6 +1597,65 @@ extension BrowserTab {
       addEventListener('keyup', (event) => { if (event.isTrusted) post('keyup') }, true);
       addEventListener('mouseup', (event) => { if (event.isTrusted) post('mouseup') }, true);
     })();
+    """#
+
+    /// The addresses to ask for the page's icon, best first: its `link rel=icon` of its own origin or inline, an SVG or
+    /// the size nearest `size` first and one for the other colour scheme left out, then its `/favicon.ico`. Three at most.
+    static let iconLinksScript = #"""
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return [];
+    const score = (link) => {
+      const sizes = String(link.getAttribute('sizes') || '').toLowerCase();
+      if (sizes === 'any' || /svg/i.test(link.type || '')) return 0;
+      const sides = sizes.split(/\s+/).map((each) => parseInt(each, 10)).filter((side) => side > 0);
+      return sides.length ? Math.min(...sides.map((side) => side < size ? (size - side) * 2 : side - size)) : size;
+    };
+    const links = Array.from(document.querySelectorAll('link[rel~="icon" i][href]'))
+      .filter((link) => !link.media || matchMedia(link.media).matches)
+      .sort((a, b) => score(a) - score(b));
+    const found = [];
+    for (const link of links) {
+      let url;
+      try { url = new URL(link.href) } catch (_) { continue }
+      if (url.protocol === 'data:' ? url.href.length <= 100000 : url.origin === location.origin) found.push(url.href);
+    }
+    found.push(location.origin + '/favicon.ico');
+    return Array.from(new Set(found)).slice(0, 3);
+    """#
+
+    /// The first of `links` that is a picture, as a `data:` URL of its bytes, or null. A link is fetched from the
+    /// page's origin without following a redirect, in 4 seconds, or read from its own `data:` URL; at most `limit` bytes.
+    static let iconScript = #"""
+    const bytesOf = async (href) => {
+      if (href.startsWith('data:')) {
+        const comma = href.indexOf(','), head = href.slice(5, comma), body = href.slice(comma + 1);
+        if (/;base64$/i.test(head)) return Uint8Array.from(atob(body), (each) => each.charCodeAt(0));
+        return new TextEncoder().encode(decodeURIComponent(body));
+      }
+      const control = new AbortController(), timer = setTimeout(() => control.abort(), 4000);
+      try {
+        const response = await fetch(href, { redirect: 'error', credentials: 'same-origin', cache: 'force-cache', signal: control.signal });
+        if (!response.ok || /^text\/html/i.test(response.headers.get('content-type') || '')) return null;
+        return new Uint8Array(await response.arrayBuffer());
+      } finally { clearTimeout(timer) }
+    };
+    // PNG, GIF, JPEG, ICO, BMP, WebP, or SVG's text.
+    const picture = (bytes) => {
+      const starts = (...head) => head.every((each, index) => bytes[index] === each);
+      if (starts(0x89, 0x50, 0x4e, 0x47) || starts(0x47, 0x49, 0x46) || starts(0xff, 0xd8, 0xff) || starts(0, 0, 1, 0) || starts(0x42, 0x4d)
+          || (starts(0x52, 0x49, 0x46, 0x46) && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50)) return true;
+      const text = new TextDecoder().decode(bytes.subarray(0, 1024)).trim().toLowerCase();
+      return text.startsWith('<svg') || text.startsWith('<?xml');
+    };
+    for (const href of links) {
+      try {
+        const bytes = await bytesOf(href);
+        if (!bytes || !bytes.length || bytes.length > limit || !picture(bytes)) continue;
+        let text = '';
+        for (let start = 0; start < bytes.length; start += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(start, start + 0x8000));
+        return 'data:;base64,' + btoa(text);
+      } catch (_) {}
+    }
+    return null;
     """#
 
     /// Where the window and the boxes under a point are scrolled to, to tell whether a wheel moved anything.

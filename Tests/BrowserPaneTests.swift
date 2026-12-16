@@ -158,8 +158,10 @@ extension Tests {
         check(await until { !find(BrowserAddressField.self, in: detail).isEmpty }, "Shown, the pane is beside the terminal")
         let field = find(BrowserAddressField.self, in: detail)[0]
         let place = field.convert(field.bounds, to: detail)
-        // The field shares its row with Back, Forward, Reload, Website Data, New Tab, Point at Element and Page Size.
-        check(place.minX > 550 && place.maxX <= 1001 && place.width > 200, "The pane is on the right, at 45 % of the width: \(place)")
+        // The field shares the toolbar with Back, Forward, Reload, Website Data, Point at Element, Page Size and New Tab.
+        check(place.minX > 550 && place.maxX <= 1001 && place.width > 150, "The pane is on the right, at 45 % of the width: \(place)")
+        check(field.isBezeled == false && field.drawsBackground == false && field.alignment == .center,
+              "The field has no bezel of its own: the toolbar's capsule is its frame, and it shows the address in the middle")
         check(find(BrowserPageContainer.self, in: detail).isEmpty && field.stringValue.isEmpty && field.placeholderString?.contains("localhost") == true,
               "Before any page: no page, an empty address field that says what to type")
 
@@ -182,10 +184,20 @@ extension Tests {
         let editor = window.firstResponder as? NSTextView
         check(editor?.string == "http://localhost:5173/cart" && editor?.selectedRange == NSRange(location: 0, length: 26) && BrowserPane.keepsKeys(editor),
               "Editing, the field has the whole address, chosen to be typed over, and keeps its keys")
+        check(field.alignment == .left, "Edited, the address starts at the left, as Safari's does")
         editor?.string = "what is this"
         _ = (field.delegate as? BrowserAddress.Coordinator)?.control(field, textView: editor!, doCommandBy: #selector(NSResponder.insertNewline(_:)))
         check(window.firstResponder !== editor && field.stringValue == "localhost:5173/cart" && tab.webView.url?.absoluteString == "http://localhost:5173/cart",
               "Return with words that are no address leaves the field, which shows the page's address again, and opens nothing")
+        let styled = field.attributedStringValue
+        let hostColour = styled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        let restColour = styled.attribute(.foregroundColor, at: styled.length - 1, effectiveRange: nil) as? NSColor
+        check(field.alignment == .center && hostColour == .labelColor && restColour == .secondaryLabelColor,
+              "Not edited, the field shows the host in the label's colour and the rest dimmer, in the middle")
+        check(BrowserAddressField.parts("localhost:5173/cart?id=3") == ("localhost:5173", "/cart?id=3")
+              && BrowserAddressField.parts("example.com") == ("example.com", "") && BrowserAddressField.parts("/tmp/a.html") == ("/tmp/a.html", "")
+              && BrowserAddressField.parts("about:blank") == ("about:blank", "") && BrowserAddressField.parts("example.com#top") == ("example.com", "#top"),
+              "The host is what comes before the path, and a file's path or about:blank is all host")
         check(window.makeFirstResponder(field), "The field takes the keyboard again")
         (window.firstResponder as? NSTextView)?.string = "example.com"
         _ = (field.delegate as? BrowserAddress.Coordinator)?.control(field, textView: window.firstResponder as! NSTextView,
@@ -315,7 +327,7 @@ extension Tests {
     // MARK: Pictures
 
     /// The browser beside a chat, light and dark, with a page and the agent's pointer; the pane before any page;
-    /// and the step list, open and folded.
+    /// the step list, open and folded; the tabs in each of their states; and the banners.
     static func renderBrowser(_ store: Store) throws {
         _ = NSApplication.shared
         @MainActor final class Shot { var image: NSImage?; var done = false }
@@ -355,12 +367,24 @@ extension Tests {
             }
         }
         wait { count.done == 2 }
+        // Two tabs of the person's beside the agent's: one with its page's icon, one with its site's tile.
+        for (path, title, icon) in [("http://localhost:5173/stats", "Stats", false), ("https://docs.coffee.test/brewing", "Brewing Guide", true)] {
+            guard let record = hub.newTab(chat) else { continue }
+            let url = URL(string: path)!
+            record.tab.webView.loadHTMLString("<title>\(title)</title>", baseURL: url)
+            wait { record.tab.webView.url == url && !record.tab.webView.isLoading }
+            if icon { record.tab.keepIcon(Self.pictureIcon(), of: url) }
+        }
+        hub.select(chat.id, "t1")
+        // A new tab of the person's asks for the keyboard in its address field: the pictures show the field at rest.
+        BrowserAddress.handled[chat.id] = hub.addressFocus[chat.id] ?? 0
 
         func picture(_ name: String, _ size: CGSize, _ appearance: NSAppearance?, chat shown: OpenChat) throws {
             state.show(shown)
             let root = PickerView(state: state)
                 .environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
                 .environment(\.browserHub, hub)
+                .environment(\.browserPaintsGlass, true)
             let window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             defer { window.contentViewController = nil; window.close() }
             let view = window.contentView!
@@ -412,8 +436,18 @@ extension Tests {
                     rows.draw(in: place(list))
                     selected?.isSelected = true
                 }
-                // The page is drawn by WebKit's own process, which a picture of the window does not reach.
+                // The page is drawn by WebKit's own process, which a picture of the window does not reach. Its
+                // card's corners and edge are its layer's, which a picture of the window does not draw either.
                 if let page, let shot, let webView = page.tab?.webView {
+                    let card = NSBezierPath(roundedRect: place(page), xRadius: BrowserPageContainer.corner, yRadius: BrowserPageContainer.corner)
+                    NSGraphicsContext.saveGraphicsState()
+                    defer {
+                        NSGraphicsContext.restoreGraphicsState()
+                        NSColor.separatorColor.setStroke()
+                        card.lineWidth = 0.5
+                        card.stroke()
+                    }
+                    card.addClip()
                     shot.draw(in: place(webView))
                     if let cursor = page.cursor, let layer = cursor.layer {
                         cursor.displayIfNeeded()
@@ -438,8 +472,8 @@ extension Tests {
         }
 
         /// A part of the pane by itself, as wide as the pane in the window's picture.
-        func part<Content: View>(_ root: Content, _ name: String, _ appearance: NSAppearance?) throws {
-            let view = NSHostingView(rootView: root.frame(width: 503))
+        func part<Content: View>(_ root: Content, _ name: String, _ appearance: NSAppearance?, then: ((NSView) -> Void)? = nil) throws {
+            let view = NSHostingView(rootView: root.frame(width: 503).environment(\.browserPaintsGlass, true))
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: view.fittingSize), styleMask: .borderless,
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -447,6 +481,10 @@ extension Tests {
             window.contentView = view
             defer { window.contentView = nil; window.close() }
             view.layoutSubtreeIfNeeded()
+            if let then {
+                turn(0.1)
+                then(view)
+            }
             turn(0.1)
             guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds), let graphics = NSGraphicsContext(bitmapImageRep: rep)
             else { fatalError("FAILED: No picture of " + name) }
@@ -460,6 +498,50 @@ extension Tests {
             NSGraphicsContext.restoreGraphicsState()
             try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
         }
+        // Every way a tab shows, a row for each moment: the agent at work in front; behind the person's tab; done
+        // a while ago; and waiting while the person has the browser.
+        let icon = BrowserTab.icon(from: Self.pictureIcon())
+        func item(_ name: String, _ title: String, site: String, front: Bool = false, agents: Bool = false, asking: Bool = false,
+                 live: Bool = false, paused: Bool = false, icon: NSImage? = nil) -> BrowserTabStrip.Item {
+            BrowserTabStrip.Item(name: name, title: title, address: site, site: site, front: front, agents: agents, asking: asking,
+                                 live: live, paused: paused, loading: false, icon: icon)
+        }
+        let rows: [[BrowserTabStrip.Item]] = [
+            [item("t1", "Cart · Coffee Store", site: "localhost:5173", front: true, agents: true, live: true),
+             item("t2", "Brewing Guide", site: "docs.coffee.test", icon: icon), item("t3", "Sign In", site: "accounts.example.com", asking: true)],
+            [item("t1", "Brewing Guide", site: "docs.coffee.test", front: true, icon: icon),
+             item("t2", "Cart · Coffee Store", site: "localhost:5173", agents: true, live: true), item("t3", "New Tab", site: "")],
+            [item("t1", "Cart · Coffee Store", site: "localhost:5173", front: true, agents: true),
+             item("t2", "Stats", site: "localhost:5173"), item("t3", "Brewing Guide", site: "docs.coffee.test", icon: icon)],
+            [item("t1", "Cart · Coffee Store", site: "localhost:5173", front: true, agents: true, paused: true),
+             item("t2", "Stats", site: "localhost:5173")],
+        ]
+        let tabStates = VStack(spacing: 12) {
+            ForEach(rows.indices, id: \.self) { row in
+                HStack(spacing: BrowserTabStrip.spacing) {
+                    ForEach(Array(rows[row].enumerated()), id: \.offset) { index, item in
+                        BrowserTabButton(item: item, place: index + 1, count: rows[row].count, select: {}, close: {}, closeOthers: {}, reload: {})
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 12)
+        .background(BrowserSurface.colour)
+        // The toolbar by itself, at rest and while its address is edited.
+        let watch = BrowserPageWatch()
+        watch.follow(tab.webView)
+        let toolbar = BrowserToolbar(state: state, chat: chat, page: watch,
+                                     site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: watch.url) { _ in }), go: { _ in }, submit: { _ in })
+            .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 8)
+            .background(BrowserSurface.colour)
+            .environment(\.browserHub, hub)
+        let banners = VStack(spacing: 0) {
+            BrowserDevServerOffer(url: URL(string: "http://localhost:5173/")!, open: {}, dismiss: {}).modifier(BrowserBannerPlace())
+            BrowserProblem(text: "Could not connect to the server.") {}.modifier(BrowserBannerPlace())
+            BrowserNotice(text: "Cleared cookies and storage of localhost:5173.") {}.modifier(BrowserBannerPlace())
+        }
+        .padding(.top, 8)
+        .background(BrowserSurface.colour)
         let start = Date(timeIntervalSinceNow: -40)
         let steps = [
             BrowserStep(time: start, command: .open, summary: "Opened localhost:5173/cart", ok: true),
@@ -476,10 +558,36 @@ extension Tests {
             try picture("Browser-Empty-" + suffix, LauncherLayout.chat, appearance, chat: fresh)
             try part(BrowserSteps(steps: steps, expanded: .constant(true)), "Browser-Steps-" + suffix, appearance)
             try part(BrowserSteps(steps: steps, expanded: .constant(false)), "Browser-Steps-Folded-" + suffix, appearance)
+            try part(toolbar, "Browser-Toolbar-" + suffix, appearance)
+            try part(toolbar, "Browser-Toolbar-Editing-" + suffix, appearance) { view in
+                if let field = all(view).compactMap({ $0 as? BrowserAddressField }).first { view.window?.makeFirstResponder(field) }
+            }
+            try part(tabStates, "Browser-Tabs-" + suffix, appearance)
+            try part(banners, "Browser-Banners-" + suffix, appearance)
         }
         hub.close(chat.id)
         hub.close(fresh.id)
         for each in state.terminals.chats { state.terminals.close(each) }
+    }
+
+    /// A page's icon for the pictures, as a page would give it: a coffee bean on a round square.
+    static func pictureIcon() -> String {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(red: 0.23, green: 0.16, blue: 0.13, alpha: 1).setFill()
+        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: 32, height: 32), xRadius: 8, yRadius: 8).fill()
+        NSColor(red: 0.85, green: 0.55, blue: 0.3, alpha: 1).setFill()
+        NSBezierPath(ovalIn: NSRect(x: 9, y: 6, width: 14, height: 20)).fill()
+        NSColor(red: 0.23, green: 0.16, blue: 0.13, alpha: 1).setStroke()
+        let crease = NSBezierPath()
+        crease.move(to: NSPoint(x: 16, y: 7))
+        crease.curve(to: NSPoint(x: 16, y: 25), controlPoint1: NSPoint(x: 12, y: 13), controlPoint2: NSPoint(x: 20, y: 19))
+        crease.lineWidth = 2
+        crease.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+        return "data:image/png;base64," + rep.representation(using: .png, properties: [:])!.base64EncodedString()
     }
 
     /// Turns black into white and grey into its opposite, and leaves coloured pixels alone, as `render(_:)` does

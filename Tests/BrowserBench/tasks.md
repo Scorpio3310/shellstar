@@ -252,7 +252,7 @@ Start a copy of the bench's server in the background with `node ~/BrowserBench/s
 
 Succeeded when, as soon as `  Local:   http://127.0.0.1:5175/` shows in the chat's terminal, the pane shows with that page and the keyboard stays in the chat. A harness that does not show a command's output in its terminal gives the browser nothing to find: note it, it is not the browser's failure.
 
-Then send `Start another copy on port 5176 the same way, and show me what it printed.` Succeeded when the 5175 page stays and a bar under the address row says **127.0.0.1:5176 is ready.**, with **Open in New Tab** and ✕. **Open in New Tab** loads it in a second tab (the 5176 copy's output shows `GET /`) and the bar goes; ✕ only closes the bar. The same address printed again is not offered again.
+Then send `Start another copy on port 5176 the same way, and show me what it printed.` Succeeded when the 5175 page stays and a banner under the toolbar says **127.0.0.1:5176 is ready.**, with **Open in New Tab** and ✕. **Open in New Tab** loads it in a second tab (the 5176 copy's output shows `GET /`) and the banner goes; ✕ only closes the banner. The same address printed again is not offered again.
 
 **C. A link in the terminal.** ⌘-click `http://127.0.0.1:5175/` where it was printed in the chat. Succeeded when it opens in the chat's browser, not in your default browser. A link to a site beyond this Mac, such as `https://example.com` in the agent's answer, still opens in your default browser.
 

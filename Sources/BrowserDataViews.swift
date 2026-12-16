@@ -11,7 +11,7 @@ struct BrowserSiteButton: View {
     let hub: BrowserHub
     let chat: OpenChat
     let page: URL?
-    /// What a clear removed, for the line under the address row.
+    /// What a clear removed, for the banner under the toolbar.
     let done: (String) -> Void
     @State private var open = false
 
@@ -24,9 +24,9 @@ struct BrowserSiteButton: View {
     var body: some View {
         Button { open.toggle() } label: {
             Label(Self.title, systemImage: "info.circle").labelStyle(.iconOnly)
-                .frame(width: 22, height: 24).contentShape(Rectangle())
+                .frame(width: 28, height: 28).contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(BrowserChromeButtonStyle(small: true))
         .help(Self.help(page))
         .popover(isPresented: $open, arrowEdge: .bottom) {
             BrowserClearPopover(hub: hub, chat: chat, page: page) { words in
@@ -169,21 +169,17 @@ struct BrowserClearPopover: View {
     }
 }
 
-/// A line under the address row about what was done, which goes by itself after a few seconds.
+/// A banner under the toolbar about what was done, which goes by itself after a few seconds.
 struct BrowserNotice: View {
     let text: String
     let dismiss: () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "checkmark.circle").accessibilityHidden(true)
+        BrowserBanner(symbol: "checkmark", colour: .green, dismiss: dismiss) {
             Text(text).lineLimit(3).help(text)
-            Spacer(minLength: 4)
-            Button("Dismiss", systemImage: "xmark", action: dismiss)
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
+        } action: {
+            EmptyView()
         }
-        .font(.callout).foregroundStyle(.secondary)
-        .padding(.horizontal, 12).padding(.vertical, 7)
         .task(id: text) {
             try? await Task.sleep(for: .seconds(6))
             if !Task.isCancelled { dismiss() }
@@ -238,8 +234,6 @@ struct BrowserClearQuestionView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
         .accessibilityElement(children: .contain)
     }
 }

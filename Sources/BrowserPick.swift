@@ -56,7 +56,7 @@ extension PickerState {
     }
 }
 
-/// The address row's button that starts and stops pointing, for the chat shown.
+/// The toolbar's button that starts and stops pointing, for the chat shown.
 struct BrowserPickButton: View {
     let state: PickerState
     let chat: OpenChat
@@ -68,16 +68,14 @@ struct BrowserPickButton: View {
         let _ = hub.revision
         let on = hub.picking.contains(chat.id)
         Button { hub.point(chat, !on) } label: {
-            let icon = Label(BrowserPickMenu.title, systemImage: "scope").labelStyle(.iconOnly)
-            // In the accent colour while on, as a toolbar's chosen tool is; else as the row's other buttons.
-            Group { if on { icon.foregroundStyle(.tint) } else { icon } }
-                .frame(width: 28, height: 24).contentShape(Rectangle())
+            Label(BrowserPickMenu.title, systemImage: "scope").labelStyle(.iconOnly)
+                .frame(width: BrowserToolbar.button.width, height: BrowserToolbar.button.height)
         }
-        .buttonStyle(.borderless).imageScale(.large)
+        // In the accent colour while on, as a toolbar's chosen tool is; else as the toolbar's other buttons.
+        .buttonStyle(BrowserChromeButtonStyle(on: on))
         .disabled(!on && !hub.pointable(chat.id))
         .accessibilityAddTraits(on ? .isSelected : [])
         .help(Self.help(chat.harness))
-        .padding(.trailing, 2)
     }
 
     static func help(_ harness: Harness) -> String { "Point at something in the page to tell \(harness.name) about it. Esc stops." }

@@ -81,6 +81,12 @@ struct BrowserDoing: Sendable, Equatable {
     var tabProblems: [UUID: String] = [:]
     /// Raised when the person opens a tab, so that the pane puts the keyboard into the address field.
     var addressFocus: [UUID: Int] = [:]
+    /// Raised when the keyboard is to go into the chat's page from outside the pane, as when the terminal it was in
+    /// is set aside.
+    var pageFocus: [UUID: Int] = [:]
+    /// The chats whose browser has the chat's whole area (View › Expand Browser). Their terminal is set aside
+    /// under it, at its size, so that the program in it is told of no change.
+    var expanded: Set<UUID> = []
     /// What may be opened, and whether the browser is on at all. Loaded by `start`.
     var policy = BrowserPolicy()
     /// The chat that currently gets a URL, title or loading change: the pane reads `tabs` through this.
@@ -288,6 +294,8 @@ struct BrowserDoing: Sendable, Equatable {
         handedBack[chat] = nil
         unpause(chat)
         shown.remove(chat)
+        expanded.remove(chat)
+        pageFocus[chat] = nil
         offers[chat] = nil
         picking.remove(chat)
         refusals[chat] = nil
@@ -2255,4 +2263,19 @@ extension BrowserHub {
 extension BrowserConsoleLine {
     /// Counts as an error: `error` lines and uncaught exceptions.
     var fault: Bool { level == "error" || level == "exception" }
+}
+
+// MARK: Expand Browser
+
+extension BrowserHub {
+    /// Gives a chat's browser the chat's whole area, or shares the area with its terminal again. When the browser
+    /// takes it and the keyboard was in the terminal, which is set aside, the keyboard goes to the page, or to the
+    /// address where there is no page yet.
+    func expand(_ id: UUID, _ on: Bool, keysInTerminal: Bool) {
+        guard on != expanded.contains(id) else { return }
+        guard on else { expanded.remove(id); return }
+        expanded.insert(id)
+        guard keysInTerminal else { return }
+        if frontTab(id)?.webView.url == nil { addressFocus[id, default: 0] += 1 } else { pageFocus[id, default: 0] += 1 }
+    }
 }

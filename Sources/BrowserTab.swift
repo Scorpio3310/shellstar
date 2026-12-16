@@ -533,6 +533,24 @@ private struct Unchecked: @unchecked Sendable {
     }
     /// A tab for a window a page opens, from the configuration WebKit hands over: it keeps the opener's data store
     /// and the link to the opener that `window.opener` and `postMessage` need.
+    /// What the tab adds to WebKit's user agent: Safari's version and name, in Safari's own words, then Shellstar.
+    /// Without Safari's words, sites that look for a browser they know serve their plain pages of long ago: Google
+    /// its search page with grey buttons and no search box of today.
+    static let userAgentName = "Version/\(safariVersion) Safari/605.1.15 Shellstar"
+    /// Safari's version on this Mac, as its user agent gives it: major and minor. Safari is the system's, so its
+    /// version is the system's where its bundle cannot be read.
+    static var safariVersion: String {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let bundled = Bundle(path: "/Applications/Safari.app")?.infoDictionary?["CFBundleShortVersionString"] as? String
+        return version(bundled) ?? "\(os.majorVersion).\(os.minorVersion)"
+    }
+    /// The first two numbers of a version, such as 27.3 of 27.3.1. Nil: no version.
+    static func version(_ text: String?) -> String? {
+        let parts = (text ?? "").split(separator: ".").prefix(2)
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }) else { return nil }
+        return parts.count == 1 ? "\(parts[0]).0" : parts.joined(separator: ".")
+    }
+
     convenience init(chat: UUID, project: String, name: String, opened configuration: WKWebViewConfiguration) {
         self.init(chat: chat, project: project, name: name, configuration: configuration, page: true)
     }
@@ -541,7 +559,7 @@ private struct Unchecked: @unchecked Sendable {
         self.project = project
         self.name = name
         openedByPage = page
-        configuration.applicationNameForUserAgent = "Shellstar"
+        configuration.applicationNameForUserAgent = Self.userAgentName
         // A page in a hidden pane must not start making sound. A trusted click still counts as the person's gesture.
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         // A tab out of sight, in the pane's background or parked while the pane is closed, keeps its page's timers

@@ -329,6 +329,11 @@ extension Tests {
               && font(quoted, 9) == AgentCursorView.font && alpha(quoted, 9) == 1
               && plain.string == "Reading the page" && font(plain, 0) == AgentCursorView.quietFont && alpha(plain, 0) == 1,
               "The badge shows the verb quieter and the element in bold without its quotes, and words with nothing quoted whole")
+        let two = AgentCursorView.styled("Choosing “Blue” in “Colour”"), lone = AgentCursorView.styled("Typing “x")
+        check(two.string == "Choosing Blue in Colour" && font(two, 9) == AgentCursorView.font && font(two, 14) == AgentCursorView.quietFont
+              && alpha(two, 14) < 0.7 && font(two, 17) == AgentCursorView.font && alpha(two, 17) == 1
+              && lone.string == "Typing “x" && font(lone, 0) == AgentCursorView.quietFont && alpha(lone, 0) == 1,
+              "Each quoted part is bold and the words between them quiet; a quote that is never closed is shown as it is")
         let wide = cursor.badge.bounds.width
         cursor.say("Clicking “Place Order”")
         check(cursor.badge.bounds.width == wide && cursor.caption == "Clicking “Place Order”", "The same words again change nothing")

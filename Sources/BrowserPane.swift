@@ -19,6 +19,19 @@ extension PickerState {
     /// The browser is for chats in the window, and only while it is on in Settings.
     var canToggleBrowser: Bool { terminals.shown != nil && browsers.policy.enabled }
     var browserTitle: String { browserShown ? "Hide Browser" : "Show Browser" }
+    /// Whether the shown chat's browser has the chat's whole area, its terminal set aside.
+    var browserExpanded: Bool {
+        guard let chat = terminals.shown else { return false }
+        return browserShown && browsers.expanded.contains(chat.id)
+    }
+    var expandTitle: String { browserExpanded ? "Show Chat Beside Browser" : "Expand Browser" }
+    /// Expand Browser is there while the shown chat's browser is open, by the rules of Show Browser.
+    var expandEnabled: Bool { browserEnabled && browserShown }
+    func toggleExpanded() {
+        guard let chat = terminals.shown, browserShown else { return }
+        browsers.expand(chat.id, !browsers.expanded.contains(chat.id),
+                        keysInTerminal: !BrowserPane.keepsKeys(NSApp?.keyWindow?.firstResponder))
+    }
     /// The menu's answer, by the rules of `enabled(_:)`: nothing while a sheet or a question about closing is up.
     var browserEnabled: Bool { closeRequest == nil && screen == .projects && canToggleBrowser }
     func toggleBrowser() {
@@ -27,6 +40,8 @@ extension PickerState {
             // The keyboard was in the page or its address. It goes back to the terminal, not to nowhere.
             let focused = BrowserPane.keepsKeys(NSApp?.keyWindow?.firstResponder)
             browsers.shown.remove(chat.id)
+            // Shown again, the browser is beside the terminal, as it first was.
+            browsers.expanded.remove(chat.id)
             if focused { terminals.focus() }
         } else {
             browsers.shown.insert(chat.id)
@@ -42,6 +57,21 @@ struct BrowserToggle: View {
         Toggle("Browser", systemImage: "globe", isOn: Binding(get: { state.browserShown }, set: { _ in state.toggleBrowser() }))
             .disabled(!state.canToggleBrowser)
             .help(state.browsers.policy.enabled ? "\(state.browserTitle) (⌥⌘B)" : "The browser for agents is off. Settings › Browser for Agents turns it on.")
+    }
+}
+
+/// The toolbar's Expand Browser button, beside the Browser button while the shown chat's browser is open: the browser
+/// takes the chat's whole area, and gives the terminal its share back. In the window's toolbar, not the pane's, whose
+/// address needs every point the pane has at its narrowest.
+struct BrowserExpandToggle: View {
+    let state: PickerState
+
+    var body: some View {
+        let on = state.browserExpanded
+        Toggle(state.expandTitle, systemImage: on ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+               isOn: Binding(get: { on }, set: { _ in state.toggleExpanded() }))
+            .disabled(!state.expandEnabled)
+            .help(on ? "Show the chat beside the browser (⇧⌥⌘B)" : "Give the browser the chat's whole area (⇧⌥⌘B)")
     }
 }
 
@@ -76,6 +106,9 @@ enum BrowserSplit {
 /// keeps its place in the view whether the pane is open or not, so that its terminal is never taken out.
 struct BrowserSplitView<Terminal: View, Pane: View>: View {
     let open: Bool
+    /// The pane has the whole area (Expand Browser). The terminal stays under it at the width it had, unseen and out
+    /// of reach: the program in it is told of no narrower window, and its screen is as it was when it comes back.
+    var full = false
     @ViewBuilder var terminal: Terminal
     @ViewBuilder var pane: Pane
     @AppStorage(BrowserSplit.key) private var share = BrowserSplit.standard
@@ -86,14 +119,22 @@ struct BrowserSplitView<Terminal: View, Pane: View>: View {
         GeometryReader { geometry in
             let total = geometry.size.width
             let widths = BrowserSplit.widths(total, share: dragging ?? share)
-            HStack(spacing: 0) {
-                terminal.frame(width: open ? widths.terminal : total)
+            let whole = open && full
+            // The pane is one view whichever room it has, so that it and its page are not made again.
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    terminal.frame(width: open ? widths.terminal : total)
+                        .opacity(whole ? 0 : 1)
+                        .allowsHitTesting(!whole)
+                        .accessibilityHidden(whole)
+                    if open && !whole { divider(total, pane: widths.pane) }
+                }
                 if open {
-                    divider(total, pane: widths.pane)
-                    pane.frame(width: widths.pane)
+                    pane.frame(width: whole ? total : widths.pane)
+                        .padding(.leading, whole ? 0 : widths.terminal + BrowserSplit.line)
                 }
             }
-            .frame(width: total, height: geometry.size.height)
+            .frame(width: total, height: geometry.size.height, alignment: .topLeading)
             .coordinateSpace(.named(BrowserSplit.space))
             .background { if open { BrowserRoom(detail: total) } }
         }
@@ -260,7 +301,7 @@ struct BrowserPane: View {
                 }
                 Group {
                     if parts.page, let tab {
-                        BrowserPage(tab: tab, chat: chat, hub: hub, label: chat.harness.name, focus: pageFocus)
+                        BrowserPage(tab: tab, chat: chat, hub: hub, label: chat.harness.name, focus: pageFocus + (hub.pageFocus[chat.id] ?? 0))
                     } else {
                         // A tab the person opened beside others waits for their address.
                         BrowserEmpty(line: parts.strip ? "Type an address above." : Self.emptyLine(chat.harness, hermesSkill: hub.hermesSkill == .ours))

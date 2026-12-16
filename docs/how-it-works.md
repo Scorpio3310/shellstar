@@ -338,6 +338,10 @@ The agent's pointer is a view over the page that never takes a click. It glides 
 
 The pane's **Steps** keep the last 50 commands of each chat. With two tabs or more a step names its tab by its page's title in the row, such as `Checkout · Clicked “Place Order”`, and by its name, `t2`, in help and to VoiceOver. The tab commands' own steps never name a tab by its name, which the pane does not show: `Opened a new tab`, `Switched to this tab`, `Closed “Stats”`, by the closed tab's title.
 
+### Expand Browser
+
+**View › Expand Browser** (⇧⌥⌘B), or the arrows beside the globe in the window's toolbar (shown while the browser is), gives the shown chat's browser the chat's whole area; **Show Chat Beside Browser**, the same item and key again, gives the terminal its share back. It is kept per chat in the hub (`expanded`), not on disk: a chat that closes takes it with it, and a browser hidden and shown again is beside the terminal as at first. The pane is one view in either place, so its page, its tabs and the agent's pointer are not made again. The terminal stays under it at the width it had, unseen and out of reach of clicks and of VoiceOver, so the program in it is told of no narrower window and its screen is as it was when it comes back. When the keyboard was in the terminal, it goes to the page, or to the address where the chat has no page yet. ⇧⌥⌘B is one of the keys that come to the menu before the page can keep them.
+
 ### Page sizes
 
 A chat's page is laid out at the pane's size until it is given a size of its own (`BrowserViewport` in `Sources/BrowserViewport.swift`), from the toolbar's Page Size menu or by the agent's `resize`. The sizes are CSS pixels, common viewports rather than any one maker's devices:
@@ -441,7 +445,7 @@ WebKit removes a site's data from a store only while a web view holds the store'
 
 `clear_data` takes `site` (a host, a host and port, or an address, reduced to its record), `kinds` and `all`. Without `site` or `all` it clears the site of the page in the agent's tab, or the `tab` given. It never reaches another project's store: the request names none, and the store is the one of the chat the socket tells apart. It follows **Use Browser Tools Without Asking** as the other tools do. A site on this Mac, by the rule for opening pages without asking, clears at once; that is the repeated sign-up test it is for. Any other site asks the person in the pane, under the page: **Clear** or **Don't Clear**, with no default button and no "always". Two minutes without an answer, the chat closing or the browser going off count as Don't Clear, which answers `blocked` and removes nothing, the local sites of an `all` included. The agent's reply says what went, that every port shares it, and how many of its tabs reloaded. Another chat of the project gets a step, `Website data of localhost cleared from another chat`, and at the end of its agent's next reply a line that its sign-ins there are gone; its pages do not reload.
 
-The web view can be inspected: with Safari's Develop menu turned on, the pane's page is listed there under the Mac's name, for Web Inspector. Its user agent ends in `Shellstar`.
+The web view can be inspected: with Safari's Develop menu turned on, the pane's page is listed there under the Mac's name, for Web Inspector. Its user agent is WebKit's with Safari's version and name added, as Safari's own has them, and `Shellstar` at the end: `… (KHTML, like Gecko) Version/27.3 Safari/605.1.15 Shellstar`. The version is that of Safari on the Mac, or of the system where Safari's bundle cannot be read. Without Safari's words, sites that look for a browser they know serve their plain pages of long ago, as Google does its search page with grey buttons.
 
 ### What may open
 

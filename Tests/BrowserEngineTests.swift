@@ -132,8 +132,13 @@ extension Tests {
 
         // The web view and where it lives.
         let scripts = tab.webView.configuration.userContentController.userScripts
-        check(tab.webView is BrowserWebView && tab.webView.isInspectable && tab.webView.configuration.applicationNameForUserAgent == "Shellstar",
-              "The tab's web view tells the person's events from the engine's, can be inspected, and names Shellstar in its user agent")
+        check(tab.webView is BrowserWebView && tab.webView.isInspectable
+              && tab.webView.configuration.applicationNameForUserAgent == "Version/\(BrowserTab.safariVersion) Safari/605.1.15 Shellstar",
+              "The tab's web view tells the person's events from the engine's, can be inspected, and names Safari's version and Shellstar in its user agent")
+        check(BrowserTab.version("27.3.1") == "27.3" && BrowserTab.version("26") == "26.0" && BrowserTab.version("27.3") == "27.3"
+              && BrowserTab.version(nil) == nil && BrowserTab.version("") == nil && BrowserTab.version("27.x") == nil && BrowserTab.version("２７.3") == nil
+              && BrowserTab.safariVersion.split(separator: ".").count == 2,
+              "Safari's version is its first two numbers, and nothing that is not a version is taken for one")
         check(scripts.count == (PageScripts.library.isEmpty ? 2 : 3) && scripts.allSatisfy { $0.injectionTime == .atDocumentStart && !$0.isForMainFrameOnly }
               && scripts.contains { $0.source == PageScripts.library } == !PageScripts.library.isEmpty,
               "The page library, when there is one, and the engine's hooks go into every frame at document start")

@@ -647,22 +647,25 @@ final class AgentCursorView: NSView, BrowserPointer {
 
     private static func measure(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
 
-    /// What the agent does as the badge shows it: the verb quieter, and the element it acts on, the words in curly
-    /// quotes, in the name's weight without the quotes. Words with nothing quoted, such as `Reading the page`, are
-    /// shown whole and plain. `caption` keeps the words as the steps have them.
+    /// What the agent does as the badge shows it: the verb quieter, and what it acts on, each part in curly quotes, in
+    /// the name's weight without the quotes, as `Choosing “Blue” in “Colour”`. Words with nothing quoted, such as
+    /// `Reading the page`, are shown whole and plain. `caption` keeps the words as the steps have them.
     static func styled(_ caption: String) -> NSAttributedString {
         func look(_ font: NSFont, _ alpha: CGFloat) -> [NSAttributedString.Key: Any] {
             // Core Text, which draws a text layer, reads its own colour key; AppKit, which measures, reads the other.
             [.font: font, .foregroundColor: NSColor(white: 1, alpha: alpha),
              NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: alpha)]
         }
-        guard let open = caption.firstIndex(of: "“"), let close = caption.lastIndex(of: "”"), open < close else {
-            return NSAttributedString(string: caption, attributes: look(quietFont, 1))
+        let styled = NSMutableAttributedString()
+        var rest = caption[...]
+        // Each opening quote with a closing one after it is a quoted part. What is left, a lone quote too, is quiet.
+        while let open = rest.firstIndex(of: "“"), let close = rest[rest.index(after: open)...].firstIndex(of: "”") {
+            if open > rest.startIndex { styled.append(NSAttributedString(string: String(rest[..<open]), attributes: look(quietFont, 0.62))) }
+            styled.append(NSAttributedString(string: String(rest[rest.index(after: open) ..< close]), attributes: look(font, 1)))
+            rest = rest[rest.index(after: close)...]
         }
-        let styled = NSMutableAttributedString(string: String(caption[..<open]), attributes: look(quietFont, 0.62))
-        styled.append(NSAttributedString(string: String(caption[caption.index(after: open) ..< close]), attributes: look(font, 1)))
-        let after = String(caption[caption.index(after: close)...])
-        if !after.isEmpty { styled.append(NSAttributedString(string: after, attributes: look(quietFont, 0.62))) }
+        guard styled.length > 0 else { return NSAttributedString(string: caption, attributes: look(quietFont, 1)) }
+        if !rest.isEmpty { styled.append(NSAttributedString(string: String(rest), attributes: look(quietFont, 0.62))) }
         return styled
     }
 

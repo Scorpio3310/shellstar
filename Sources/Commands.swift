@@ -102,11 +102,30 @@ enum Command: Int, CaseIterable {
     }
 }
 
-/// The menu's keys that come first in the page, before a web app can keep them: Point at Element and the tabs'.
+/// The View menu's Expand Browser and Show Chat Beside Browser, for the chat that is shown: its browser takes the
+/// chat's whole area, or shares it with the terminal again.
+@MainActor final class BrowserExpandMenu: NSObject, NSMenuItemValidation {
+    static let shortcut = (key: "b", modifiers: NSEvent.ModifierFlags([.command, .option, .shift]))
+    private let state: @MainActor () -> PickerState?
+    init(state: @escaping @MainActor () -> PickerState?) { self.state = state }
+
+    @objc func expand(_ sender: NSMenuItem) {
+        guard let state = state(), state.expandEnabled else { return }
+        state.toggleExpanded()
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let state = state()
+        item.title = state?.expandTitle ?? "Expand Browser"
+        return state?.expandEnabled == true
+    }
+}
+
+/// The menu's keys that come first in the page, before a web app can keep them: Point at Element, Expand Browser and
+/// the tabs'.
 /// None of them is the person's step in the page, so they do not take the browser over.
 @MainActor enum BrowserMenus {
     static var keys: [(key: String, modifiers: NSEvent.ModifierFlags)] {
-        [BrowserPickMenu.shortcut] + [Command.newTab, .reopenTab, .previousTab, .nextTab, .close].compactMap(\.shortcut)
+        [BrowserPickMenu.shortcut, BrowserExpandMenu.shortcut] + [Command.newTab, .reopenTab, .previousTab, .nextTab, .close].compactMap(\.shortcut)
     }
     /// Whether a key is one of them, Caps Lock or not.
     static func first(_ event: NSEvent) -> Bool {
@@ -191,6 +210,13 @@ enum MainMenu {
         // A menu item holds its target weakly. This keeps it.
         item.target = browsing
         item.representedObject = browsing
+        // The browser alone in the chat's area, and back beside the terminal.
+        let expanding = BrowserExpandMenu(state: browser)
+        let expand = view.addItem(withTitle: "Expand Browser", action: #selector(BrowserExpandMenu.expand(_:)),
+                                  keyEquivalent: BrowserExpandMenu.shortcut.key)
+        expand.keyEquivalentModifierMask = BrowserExpandMenu.shortcut.modifiers
+        expand.target = expanding
+        expand.representedObject = expanding
         // In the browser beside the chat shown: an element the person points at is told to its agent.
         let pointing = BrowserPickMenu(state: browser)
         let point = view.addItem(withTitle: BrowserPickMenu.title, action: #selector(BrowserPickMenu.point(_:)),

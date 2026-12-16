@@ -141,6 +141,51 @@ extension Tests {
         check(BrowserMenu.window() == nil || NSApp.windows.contains { $0.contentViewController is NSHostingController<PickerView> },
               "The menu finds the window's state through the window that shows it, and none without one")
 
+        // MARK: Expand Browser
+
+        let expandItem = viewMenu?.items.first { $0.action == #selector(BrowserExpandMenu.expand(_:)) }
+        func expandOffered() -> Bool { (expandItem?.target as? NSMenuItemValidation)?.validateMenuItem(expandItem!) == true }
+        func expand() { (expandItem?.target as? BrowserExpandMenu)?.expand(expandItem!) }
+        let titlesNow = viewMenu?.items.map(\.title) ?? []
+        check(expandItem != nil && titlesNow.firstIndex(of: "Expand Browser") == titlesNow.firstIndex(of: "Show Browser").map { $0 + 1 },
+              "Expand Browser follows Show Browser in the View menu: \(titlesNow)")
+        check(expandItem?.keyEquivalent == "b" && expandItem?.keyEquivalentModifierMask == [.command, .option, .shift]
+              && BrowserMenus.keys.contains { $0.key == "b" && $0.modifiers == [.command, .option, .shift] },
+              "Its key is Shift-Option-Command-B, a key the page cannot keep: \(expandItem?.keyEquivalent ?? "-") \(expandItem?.keyEquivalentModifierMask.rawValue ?? 0)")
+        check(!expandOffered() && !state.browserExpanded, "With the browser hidden there is nothing to expand")
+        choose()
+        check(expandOffered() && expandItem?.title == "Expand Browser", "With the browser shown, Expand Browser is offered")
+        expand()
+        check(state.browsers.expanded == [chat.id] && state.browserExpanded && expandOffered() && expandItem?.title == "Show Chat Beside Browser",
+              "Expand Browser gives the shown chat's browser the whole area, and the item becomes Show Chat Beside Browser")
+        state.show(other)
+        check(!state.browserExpanded && !expandOffered() && expandItem?.title == "Expand Browser",
+              "Each chat has its own: another chat, whose browser is hidden, is not expanded")
+        state.show(chat)
+        check(state.browserExpanded, "Back in the chat, its browser still has the whole area")
+        expand()
+        check(state.browsers.expanded.isEmpty && !state.browserExpanded && state.browserShown,
+              "Show Chat Beside Browser puts the terminal back beside the browser, which stays shown")
+        expand()
+        choose()
+        check(state.browsers.expanded.isEmpty && !state.browserShown && !expandOffered(),
+              "Hide Browser hides it from the whole area too, and shown again it is beside the terminal")
+        state.screen = .models
+        choose()
+        check(!state.browserShown, "And while a sheet is up, neither changes anything")
+        state.screen = .projects
+        let asked = state.browsers.addressFocus[chat.id] ?? 0
+        state.browsers.expand(chat.id, true, keysInTerminal: true)
+        check(state.browsers.addressFocus[chat.id] == asked + 1 && state.browsers.pageFocus[chat.id] == nil,
+              "Expanded from the terminal, the keyboard goes to the address while the chat has no page")
+        state.browsers.expand(chat.id, false, keysInTerminal: true)
+        state.browsers.expand(chat.id, true, keysInTerminal: false)
+        check(state.browsers.addressFocus[chat.id] == asked + 1, "From the page or the address, the keyboard stays where it is")
+        state.browsers.expand(chat.id, false, keysInTerminal: true)
+        state.browsers.expand(other.id, true, keysInTerminal: false)
+        state.browsers.close(other.id)
+        check(!state.browsers.expanded.contains(other.id), "A chat that closes takes its expanded browser with it")
+
         // MARK: The pane beside the terminal
 
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
@@ -161,6 +206,12 @@ extension Tests {
         let place = field.convert(field.bounds, to: detail)
         // The field shares the toolbar with Back, Forward, Reload, Website Data, Point at Element, Page Size and New Tab.
         check(place.minX > 550 && place.maxX <= 1001 && place.width > 150, "The pane is on the right, at 45 % of the width: \(place)")
+        hub.expanded.insert(chat.id)
+        check(await until { field.convert(field.bounds, to: detail).minX < 200 }, "Expanded, the pane takes the whole width")
+        check(find(BrowserAddressField.self, in: detail).count == 1 && find(BrowserAddressField.self, in: detail)[0] === field,
+              "It is the same pane, not made again: its field, its page and the agent's pointer stay as they were")
+        hub.expanded.remove(chat.id)
+        check(await until { field.convert(field.bounds, to: detail).minX > 550 }, "And back, it is beside the terminal again, at its share")
         check(field.isBezeled == false && field.drawsBackground == false && field.alignment == .center,
               "The field has no bezel of its own: the toolbar's capsule is its frame, and it shows the address in the middle")
         check(find(BrowserPageContainer.self, in: detail).isEmpty && field.stringValue.isEmpty && field.placeholderString?.contains("localhost") == true,
@@ -574,6 +625,9 @@ extension Tests {
             NSApp.appearance = appearance
             try picture("Browser-" + suffix, LauncherLayout.browsing, appearance, chat: chat)
             try picture("Browser-Empty-" + suffix, LauncherLayout.chat, appearance, chat: fresh)
+            hub.expanded.insert(chat.id)
+            try picture("Browser-Expanded-" + suffix, LauncherLayout.browsing, appearance, chat: chat)
+            hub.expanded.remove(chat.id)
             try part(BrowserSteps(steps: steps, expanded: .constant(true)), "Browser-Steps-" + suffix, appearance)
             try part(BrowserSteps(steps: steps, expanded: .constant(false)), "Browser-Steps-Folded-" + suffix, appearance)
             try asked("Browser-Ask-" + suffix, appearance)

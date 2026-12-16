@@ -145,7 +145,7 @@ struct ChatDetail: View {
 
     var body: some View {
         let hub = browsers ?? state.browsers
-        BrowserSplitView(open: hub.policy.enabled && hub.shown.contains(chat.id)) {
+        BrowserSplitView(open: hub.policy.enabled && hub.shown.contains(chat.id), full: hub.expanded.contains(chat.id)) {
             terminal
         } pane: {
             // A pane of its own for each chat: what one chat's page said is not shown beside another.

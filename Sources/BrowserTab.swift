@@ -124,12 +124,30 @@ final class BrowserWebView: WKWebView {
         if event.type == .keyDown, BrowserMenus.first(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
         // The window offers every shortcut to every view. Only one typed into the page is the person's doing.
         guard event.type == .keyDown, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
-        // The app's own shortcuts, such as Settings, Hide or Quit, and Copy or Select All, change nothing in the page:
-        // the menu does them, and the agent keeps the browser. Cut, paste, undo and redo change the page, and a
-        // shortcut the menu has no use for is the page's own: those are the person's doing.
-        if !Self.edits(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
+        // The app's own shortcuts, such as Settings, Hide Browser or Quit, and Copy or Select All, change nothing in
+        // the page: they go to the page and then to the menu, as in any browser, and the agent keeps the browser.
+        // Cut, paste, undo and redo change the page, and a shortcut no menu has is the page's own: those are the
+        // person's doing. The agent's own keys are never asked about.
+        if sending == 0, !SyntheticInput.made(event), !Self.edits(event), Self.inMenu(event, NSApp.mainMenu) {
+            return super.performKeyEquivalent(with: event)
+        }
         if !noticed(event) { return true }
         return super.performKeyEquivalent(with: event)
+    }
+    /// Whether a menu, or one of its submenus, has an item for the key and its modifiers.
+    static func inMenu(_ event: NSEvent, _ menu: NSMenu?) -> Bool {
+        guard let menu, let key = event.charactersIgnoringModifiers?.lowercased(), !key.isEmpty else { return false }
+        let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+        let flags = event.modifierFlags.intersection(relevant)
+        for item in menu.items {
+            if let sub = item.submenu, inMenu(event, sub) { return true }
+            guard !item.keyEquivalent.isEmpty else { continue }
+            var wants = item.keyEquivalentModifierMask.intersection(relevant)
+            // A capital letter is the shifted key.
+            if item.keyEquivalent != item.keyEquivalent.lowercased() { wants.insert(.shift) }
+            if item.keyEquivalent.lowercased() == key, wants == flags { return true }
+        }
+        return false
     }
     /// Cut, paste, undo, redo and ⌘⌫: shortcuts that change what is in the page.
     static func edits(_ event: NSEvent) -> Bool {

@@ -327,11 +327,17 @@ extension Tests {
                              windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
                              isARepeat: false, keyCode: code)!
         }
+        check(BrowserWebView.inMenu(shortcut(",", 43), bar) && !BrowserWebView.inMenu(shortcut("k", 40), bar),
+              "⌘, is a shortcut of the app's menu, ⌘K is not")
         _ = tab.webView.performKeyEquivalent(with: shortcut(",", 43))
-        check(menuTarget.hits == 1 && record.acted == 2, "⌘, in the page opens Settings, and the agent keeps the browser")
+        check(record.acted == 2, "⌘, in the page is the app's: the agent keeps the browser")
+        _ = tab.webView.performKeyEquivalent(with: shortcut("k", 40))
+        check(record.acted == 3, "⌘K no menu has is the page's own shortcut: the person's doing")
         _ = tab.webView.performKeyEquivalent(with: shortcut("v", 9))
-        check(record.acted == 3, "⌘V in the page pastes into it: the person's doing")
+        check(record.acted == 4, "⌘V in the page pastes into it: the person's doing")
+        withExtendedLifetime(menuTarget) {}
         NSApp.mainMenu = menuBefore
+        try await Task.sleep(for: .milliseconds(50))
         record.acted = 2
         check(record.pressed == [.button, .key(12, repeated: false)], "Each was asked about first, and went on to the page")
         let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -10, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:))!

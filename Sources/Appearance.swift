@@ -54,7 +54,7 @@ enum AgentTint {
     }
     /// A deeper shade, for a filled button with white text on it: at least 4.5 to 1 against white, in the dark too.
     static let deepNS = NSColor(name: "AgentTintDeep") { appearance in
-        tone(appearance, violet: (0.45, 0.29, 0.84), violetDark: (0.49, 0.35, 0.86), coral: (0.76, 0.31, 0.18), coralDark: (0.86, 0.40, 0.27))
+        tone(appearance, violet: (0.45, 0.29, 0.84), violetDark: (0.49, 0.35, 0.86), coral: (0.76, 0.31, 0.18), coralDark: (0.76, 0.32, 0.19))
     }
     static var color: Color { Color(nsColor: ns) }
     static var deep: Color { Color(nsColor: deepNS) }

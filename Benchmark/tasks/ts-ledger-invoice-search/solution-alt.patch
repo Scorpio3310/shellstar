@@ -1,0 +1,362 @@
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -119,7 +119,7 @@
+ 
+ | | |
+ | --- | --- |
+-| `GET /v1/invoices` | List, paged. `status` and `customer` filter. |
++| `GET /v1/invoices` | List, paged. `status` and `customer` filter; `q` searches (below). |
+ | `POST /v1/invoices` | Create a draft. |
+ | `GET /v1/invoices/:id` | Read. |
+ | `PATCH /v1/invoices/:id` | Change a draft's `memo`, `po_number` or all its `lines`. |
+@@ -135,6 +135,14 @@
+ | `GET /v1/invoices/:id/render` | The invoice as the customer sees it: `format=text` (default) or `html`. |
+ | `GET /v1/invoices/:id/instalments` | Split what is due: `count` (1 to 24, default 3), `interval_days` (default 30). |
+ | `GET /v1/outbox/:id` | An email that was composed: `to`, `subject`, `text`, `html`. |
++
++### Search
++
++`q` takes space-separated terms that must all match: `status:`, `is:overdue`/`unpaid`/`partly_paid`,
++`customer:`, `number:`, `po:`, `currency:`, `total:` (with `<`, `<=`, `>`, `>=`; exact, in the invoice's
++currency), `issued:` and `due:` (a day or `from..to`, either end open), and words or `"phrases"` that
++match the number, customer name or PO. `-` negates a term. In quotes, `\"` and `\\` escape. A bad query
++is `400 invalid_query` with `position`, counted from 0. CLI: `ledger invoices list --query Q`.
+ 
+ ### Creating
+ 
+diff --git a/src/cli/invoices.ts b/src/cli/invoices.ts
+--- a/src/cli/invoices.ts
++++ b/src/cli/invoices.ts
+@@ -4,17 +4,29 @@
+ import { renderInvoiceText } from "../render/invoice-text.ts";
+ import { renderInvoiceHtml } from "../render/invoice-html.ts";
+ import { table, UsageError } from "./io.ts";
++import { paginate } from "../store/page.ts";
++import { compileQuery, InvalidQuery, serviceQueryContext } from "../invoices/query.ts";
+ import type { CliContext } from "./context.ts";
+ 
+-export async function listInvoices(context: CliContext, options: { status?: string; customer?: string; limit?: string }): Promise<number> {
++export async function listInvoices(context: CliContext, options: { status?: string; customer?: string; limit?: string; query?: string }): Promise<number> {
+   if (options.status !== undefined && !isStatus(options.status)) throw new UsageError(`Unknown status: ${options.status}`);
+   const limit = options.limit === undefined ? 50 : Number(options.limit);
+   if (!Number.isInteger(limit) || limit < 1) throw new UsageError("--limit must be a whole number above zero");
+   const { invoices } = context.services;
+-  const result = invoices.list(
+-    { status: options.status !== undefined && isStatus(options.status) ? options.status : undefined, customerId: options.customer },
+-    { offset: 0, limit },
+-  );
++  const filter = { status: options.status !== undefined && isStatus(options.status) ? options.status : undefined, customerId: options.customer };
++  let result;
++  if (options.query === undefined || options.query.trim() === "") {
++    result = invoices.list(filter, { offset: 0, limit });
++  } else {
++    let test;
++    try {
++      test = compileQuery(options.query, serviceQueryContext(context.services));
++    } catch (error) {
++      if (error instanceof InvalidQuery) throw new UsageError(`bad --query at position ${error.at}: ${error.message}`);
++      throw error;
++    }
++    result = paginate(invoices.repo.matching(filter).filter(test), { offset: 0, limit });
++  }
+   const rows = result.items.map((invoice) => {
+     const totals = invoices.totalsFor(invoice);
+     return [invoice.number ?? "(draft)", invoice.status, invoice.customer_id, invoice.issued_on ?? "", invoice.currency, toDecimalString(totals.total), toDecimalString(totals.due)];
+diff --git a/src/cli/run.ts b/src/cli/run.ts
+--- a/src/cli/run.ts
++++ b/src/cli/run.ts
+@@ -22,7 +22,7 @@
+   serve [--port N]                                  run the HTTP API
+   export invoices|payments [--from D] [--to D] [--out FILE]
+                                                     CSV of issued invoices or of payments
+-  invoices list [--status S] [--customer ID] [--limit N]
++  invoices list [--status S] [--customer ID] [--query Q] [--limit N]
+   invoices show ID|NUMBER [--html]                  an invoice as the customer sees it
+   reminders [--as-of D] [--full] [--send]           overdue invoices to chase; --send queues the emails
+   statement CUSTOMER --from D --to D                a customer's account over a period
+@@ -53,6 +53,7 @@
+   status: { type: "string" },
+   customer: { type: "string" },
+   limit: { type: "string" },
++  query: { type: "string" },
+   html: { type: "boolean" },
+   "as-of": { type: "string" },
+   full: { type: "boolean" },
+@@ -97,7 +98,7 @@
+       case "export":
+         return await exportCommand(context, { what: sub, from: values.from, to: values.to, out: values.out });
+       case "invoices":
+-        if (sub === "list") return await listInvoices(context, { status: values.status, customer: values.customer, limit: values.limit });
++        if (sub === "list") return await listInvoices(context, { status: values.status, customer: values.customer, limit: values.limit, query: values.query });
+         if (sub === "show") return await showInvoice(context, third, values.html ?? false);
+         throw new UsageError("invoices what? list or show");
+       case "reminders":
+diff --git a/src/invoices/query.ts b/src/invoices/query.ts
+new file mode 100644
+--- /dev/null
++++ b/src/invoices/query.ts
+@@ -0,0 +1,229 @@
++import { minorDigits, isSupportedCurrency } from "../money/currency.ts";
++import { isIsoDate } from "../util/dates.ts";
++import { INVOICE_STATUSES } from "./invoice.ts";
++import type { Invoice } from "./invoice.ts";
++import type { InvoiceTotals } from "./totals.ts";
++
++/** What a compiled query needs to know about an invoice beyond the record itself. */
++export interface QueryContext {
++  /** Today in UTC, by the service clock. */
++  today: string;
++  customerName(invoice: Invoice): string;
++  totals(invoice: Invoice): InvoiceTotals;
++}
++
++export type InvoicePredicate = (invoice: Invoice) => boolean;
++
++/** Thrown for a query that can't be read; `at` is the character (from 0) where the problem is. */
++export class InvalidQuery extends Error {
++  readonly at: number;
++  constructor(at: number, message: string) {
++    super(message);
++    this.name = "InvalidQuery";
++    this.at = at;
++  }
++}
++
++const SPACE = " ";
++const QUOTE = '"';
++const BACKSLASH = "\\";
++
++/** Reads a query one character at a time. */
++class Scanner {
++  readonly text: string;
++  pos = 0;
++
++  constructor(text: string) {
++    this.text = text;
++  }
++
++  get done(): boolean {
++    return this.pos >= this.text.length;
++  }
++
++  get char(): string | undefined {
++    return this.text[this.pos];
++  }
++
++  skipSpaces(): void {
++    while (this.char === SPACE) this.pos += 1;
++  }
++
++  /** The body of a quoted string; the scanner stands on its opening quote. */
++  quoted(): string {
++    const opening = this.pos;
++    this.pos += 1;
++    const parts: string[] = [];
++    for (;;) {
++      const c = this.char;
++      if (c === undefined) throw new InvalidQuery(opening, "quote not closed");
++      if (c === QUOTE) break;
++      if (c === BACKSLASH) {
++        const escaped = this.text[this.pos + 1];
++        if (escaped !== QUOTE && escaped !== BACKSLASH) throw new InvalidQuery(this.pos, 'only \\" and \\\\ may follow a backslash');
++        parts.push(escaped);
++        this.pos += 2;
++      } else {
++        parts.push(c);
++        this.pos += 1;
++      }
++    }
++    this.pos += 1;
++    if (!this.done && this.char !== SPACE) throw new InvalidQuery(this.pos, "expected a space after the closing quote");
++    return parts.join("");
++  }
++
++  /** Plain characters up to a space, the end, or (when asked) a colon. */
++  bare(untilColon: boolean): string {
++    const from = this.pos;
++    while (!this.done && this.char !== SPACE && !(untilColon && this.char === ":")) {
++      if (this.char === QUOTE) throw new InvalidQuery(this.pos, "unexpected quote");
++      this.pos += 1;
++    }
++    return this.text.slice(from, this.pos);
++  }
++}
++
++const has = (value: string | null, needle: string) => value !== null && value.toLocaleLowerCase("en").includes(needle.toLocaleLowerCase("en"));
++
++/** -1, 0 or 1: an amount in minor units of a currency against a plain decimal, both exact. */
++function compareAmount(minor: number, currency: string, decimal: string): number {
++  const [whole, fraction = ""] = decimal.split(".");
++  const digits = minorDigits(currency);
++  const scale = Math.max(digits, fraction.length);
++  const left = BigInt(minor) * 10n ** BigInt(scale - digits);
++  const right = BigInt(whole + fraction) * 10n ** BigInt(scale - fraction.length);
++  return left === right ? 0 : left < right ? -1 : 1;
++}
++
++type Builder = (value: string, ctx: QueryContext) => InvoicePredicate | string;
++
++/** Each field: a predicate for a value, or the reason the value makes no sense. */
++const FIELDS: Record<string, Builder> = {
++  status: (value) => ((INVOICE_STATUSES as readonly string[]).includes(value) ? (invoice) => invoice.status === value : `no such status: ${value}`),
++  is: (value, ctx) => {
++    const owing = (invoice: Invoice) => invoice.status === "open" || invoice.status === "uncollectible";
++    if (value === "overdue") return (invoice) => invoice.status === "open" && invoice.due_on !== null && invoice.due_on < ctx.today;
++    if (value === "unpaid") return owing;
++    if (value === "partly_paid") {
++      return (invoice) => {
++        if (!owing(invoice)) return false;
++        const totals = ctx.totals(invoice);
++        return totals.paid.minor > 0 && totals.due.minor > 0;
++      };
++    }
++    return `is: knows overdue, unpaid and partly_paid, not ${value}`;
++  },
++  customer: (value, ctx) => (invoice) => has(ctx.customerName(invoice), value),
++  number: (value) => (invoice) => has(invoice.number, value),
++  po: (value) => (invoice) => has(invoice.po_number, value),
++  currency: (value) => {
++    const code = value.toUpperCase();
++    return isSupportedCurrency(code) ? (invoice) => invoice.currency === code : `not a currency we invoice in: ${value}`;
++  },
++  total: (value, ctx) => {
++    const match = /^(<=|>=|<|>)?(\d+(?:\.\d+)?)$/.exec(value);
++    if (!match) return `total: wants a number, optionally after <, <=, > or >=: ${value}`;
++    const [, op = "", amount] = match;
++    const accept: Record<string, (order: number) => boolean> = {
++      "": (order) => order === 0,
++      "<": (order) => order < 0,
++      "<=": (order) => order <= 0,
++      ">": (order) => order > 0,
++      ">=": (order) => order >= 0,
++    };
++    return (invoice) => {
++      const total = ctx.totals(invoice).total;
++      return accept[op](compareAmount(total.minor, total.currency, amount));
++    };
++  },
++  issued: (value) => dateRange(value, (invoice) => invoice.issued_on),
++  due: (value) => dateRange(value, (invoice) => invoice.due_on),
++};
++
++function dateRange(value: string, dateOf: (invoice: Invoice) => string | null): InvoicePredicate | string {
++  let from: string;
++  let to: string;
++  const dots = value.indexOf("..");
++  if (dots < 0) {
++    from = to = value;
++  } else {
++    from = value.slice(0, dots);
++    to = value.slice(dots + 2);
++  }
++  if (from === "" && to === "") return "a date range needs at least one date";
++  for (const date of [from, to]) if (date !== "" && !isIsoDate(date)) return `not a date (YYYY-MM-DD): ${date}`;
++  if (from !== "" && to !== "" && from > to) return `${from} is after ${to}`;
++  return (invoice) => {
++    const date = dateOf(invoice);
++    if (date === null) return false;
++    return (from === "" || date >= from) && (to === "" || date <= to);
++  };
++}
++
++/**
++ * Turns a search query into a test for invoices, reading it once from left to right: every term is checked
++ * as it is read, so the first problem from the left is the one reported.
++ */
++export function compileQuery(text: string, ctx: QueryContext): InvoicePredicate {
++  const scan = new Scanner(text);
++  const tests: InvoicePredicate[] = [];
++  for (scan.skipSpaces(); !scan.done; scan.skipSpaces()) {
++    let not = false;
++    if (scan.char === "-") {
++      const next = scan.text[scan.pos + 1];
++      if (next === undefined || next === SPACE) throw new InvalidQuery(scan.pos, "nothing after -");
++      not = true;
++      scan.pos += 1;
++    }
++    let test: InvoicePredicate;
++    const termAt = scan.pos;
++    if (scan.char === QUOTE) {
++      const phrase = scan.quoted();
++      if (phrase === "") throw new InvalidQuery(termAt, "empty phrase");
++      test = anyText(phrase, ctx);
++    } else {
++      const head = scan.bare(true);
++      if (scan.char !== ":") {
++        test = anyText(head, ctx);
++      } else {
++        const build = Object.hasOwn(FIELDS, head) ? FIELDS[head] : undefined;
++        if (build === undefined) throw new InvalidQuery(termAt, `no field called ${JSON.stringify(head)}`);
++        scan.pos += 1;
++        const valueAt = scan.pos;
++        const value = scan.char === QUOTE ? scan.quoted() : scan.bare(false);
++        if (value === "") throw new InvalidQuery(valueAt, `${head}: is missing its value`);
++        const built = build(value, ctx);
++        if (typeof built === "string") throw new InvalidQuery(valueAt, built);
++        test = built;
++      }
++    }
++    tests.push(not ? (invoice) => !test(invoice) : test);
++  }
++  return (invoice) => tests.every((test) => test(invoice));
++}
++
++function anyText(text: string, ctx: QueryContext): InvoicePredicate {
++  return (invoice) => has(invoice.number, text) || has(ctx.customerName(invoice), text) || has(invoice.po_number, text);
++}
++
++/** The context the service gives a query: its own clock, and the customer and totals of each invoice. */
++export function serviceQueryContext(services: {
++  deps: { clock: { now(): Date } };
++  customers: { get(id: string): { name: string } };
++  invoices: { totalsFor(invoice: Invoice): InvoiceTotals };
++}): QueryContext {
++  const names = new Map<string, string>();
++  return {
++    today: services.deps.clock.now().toISOString().slice(0, 10),
++    customerName(invoice) {
++      let name = names.get(invoice.customer_id);
++      if (name === undefined) {
++        name = services.customers.get(invoice.customer_id).name;
++        names.set(invoice.customer_id, name);
++      }
++      return name;
++    },
++    totals: (invoice) => services.invoices.totalsFor(invoice),
++  };
++}
+diff --git a/src/routes/invoices.ts b/src/routes/invoices.ts
+--- a/src/routes/invoices.ts
++++ b/src/routes/invoices.ts
+@@ -1,6 +1,8 @@
+ import { ApiError, invalidParameter } from "../http/errors.ts";
+ import { readJson } from "../http/body.ts";
+ import { pageBody, parsePage } from "../http/pagination.ts";
++import { paginate } from "../store/page.ts";
++import { compileQuery, InvalidQuery, serviceQueryContext } from "../invoices/query.ts";
+ import { optionalChoice, optionalParam } from "../http/query.ts";
+ import { json, noContent, text } from "../http/response.ts";
+ import type { Router } from "../http/router.ts";
+@@ -31,7 +33,20 @@
+     const page = parsePage(request.query);
+     const status = optionalChoice(request.query, "status", INVOICE_STATUSES);
+     const customerId = optionalParam(request.query, "customer");
+-    const result = invoices.list({ status, customerId }, page);
++    const q = request.query.get("q") ?? "";
++    let result;
++    if (q.trim() === "") {
++      result = invoices.list({ status, customerId }, page);
++    } else {
++      let test;
++      try {
++        test = compileQuery(q, serviceQueryContext(services));
++      } catch (error) {
++        if (!(error instanceof InvalidQuery)) throw error;
++        return json(400, { error: { code: "invalid_query", message: `q: ${error.message}`, param: "q", position: error.at } });
++      }
++      result = paginate(invoices.repo.matching({ status, customerId }).filter(test), page);
++    }
+     const data = result.items.map((invoice) => serializeInvoice(invoice, invoices.totalsFor(invoice)));
+     return json(200, pageBody(data, page, result.total));
+   });

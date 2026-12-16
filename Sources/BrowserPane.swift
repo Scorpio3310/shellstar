@@ -207,6 +207,8 @@ struct BrowserPane: View {
     struct Parts: Equatable {
         /// `BrowserControlBar`, which says who has the browser: there is something to have once the chat has a tab.
         var bar: Bool
+        /// `BrowserTabStrip`, from the second tab on.
+        var strip = false
         /// The page, or else the line about how pages are opened.
         var page: Bool
         var approval: Bool
@@ -216,19 +218,26 @@ struct BrowserPane: View {
     /// The step list's length. The agent's whole history is in its own transcript.
     static let latest = 5
 
-    static func parts(tab: BrowserTab?, started: Bool, approval: BrowserApproval?, steps: [BrowserStep]) -> Parts {
-        Parts(bar: tab != nil, page: tab != nil && started, approval: approval != nil, steps: Array(steps.suffix(latest)))
+    static func parts(tab: BrowserTab?, started: Bool, approval: BrowserApproval?, steps: [BrowserStep], tabs: Int = 1) -> Parts {
+        Parts(bar: tab != nil, strip: tabs > 1, page: tab != nil && started, approval: approval != nil, steps: Array(steps.suffix(latest)))
     }
 
     var body: some View {
         let hub = standIn ?? state.browsers
-        let tab = hub.tabs[chat.id]
-        let parts = Self.parts(tab: tab, started: page.started, approval: hub.approvals[chat.id], steps: hub.steps[chat.id] ?? [])
+        let tab = hub.frontTab(chat.id)
+        let parts = Self.parts(tab: tab, started: page.started, approval: hub.approvals[chat.id], steps: hub.steps[chat.id] ?? [],
+                               tabs: hub.records(chat.id).count)
         VStack(spacing: 0) {
             BrowserControlBar(state: state, chat: chat)
             if parts.bar { Divider() }
+            if parts.strip {
+                BrowserTabStrip(hub: hub, chat: chat)
+                Divider()
+            }
             HStack(spacing: 0) {
-                BrowserAddressRow(page: page, go: { go($0, hub: hub) }, submit: { open($0, hub: hub) })
+                BrowserAddressRow(page: page, focus: hub.addressFocus[chat.id] ?? 0, chat: chat.id,
+                                  go: { go($0, hub: hub) }, submit: { open($0, hub: hub) })
+                BrowserNewTabButton(state: state, chat: chat)
                 BrowserPickButton(state: state, chat: chat)
                 BrowserViewportMenu(state: state, chat: chat)
             }
@@ -236,8 +245,11 @@ struct BrowserPane: View {
             .overlay(alignment: .bottom) { BrowserLoadingBar(page: page) }
             Divider()
             BrowserDevServerBar(state: state, chat: chat)
-            if let problem {
-                BrowserProblem(text: problem) { self.problem = nil }
+            if let problem = problem ?? hub.tabProblems[chat.id] {
+                BrowserProblem(text: problem) {
+                    self.problem = nil
+                    hub.tabProblems[chat.id] = nil
+                }
                 Divider()
             }
             Group {
@@ -247,7 +259,8 @@ struct BrowserPane: View {
                     ContentUnavailableView {
                         Label("No Page Open", systemImage: "globe")
                     } description: {
-                        Text(Self.emptyLine(chat.harness))
+                        // A tab the person opened beside others waits for their address.
+                        Text(parts.strip ? "Type an address above." : Self.emptyLine(chat.harness))
                     }
                 }
             }
@@ -261,7 +274,11 @@ struct BrowserPane: View {
                 BrowserSteps(steps: parts.steps, expanded: $stepsShown)
             }
         }
-        .onChange(of: tab.map(ObjectIdentifier.init), initial: true) { page.follow(tab?.webView) }
+        .onChange(of: tab.map(ObjectIdentifier.init), initial: true) {
+            page.follow(tab?.webView)
+            // What went wrong in one tab is not about the next.
+            problem = nil
+        }
         // A page that opened after all says more than a failure that came before it.
         .onChange(of: page.url) { problem = nil }
         .accessibilityElement(children: .contain)
@@ -272,7 +289,7 @@ struct BrowserPane: View {
     private func go(_ step: BrowserAddressRow.Step, hub: BrowserHub) {
         problem = nil
         if step == .stop {
-            hub.tabs[chat.id]?.webView.stopLoading()
+            hub.frontTab(chat.id)?.webView.stopLoading()
             return
         }
         Task {
@@ -389,12 +406,161 @@ struct BrowserPane: View {
     }
 }
 
+// MARK: The tabs
+
+/// The chat's tabs above the address row, from the second tab on. Each shows its page's title, the agent's tab
+/// has the agent's mark, and a tab that asks the person about a site has a dot.
+struct BrowserTabStrip: View {
+    let hub: BrowserHub
+    let chat: OpenChat
+    /// A tab is never narrower: past that, the strip scrolls.
+    static let narrowest: CGFloat = 96
+
+    struct Item: Equatable, Identifiable {
+        let name: String
+        /// The page's title, else its host, else "New Tab".
+        let title: String
+        let address: String
+        let front: Bool
+        /// The agent's tab.
+        let agents: Bool
+        /// It asks the person about a site.
+        let asking: Bool
+        /// The agent acted in it a moment ago.
+        let live: Bool
+        let loading: Bool
+        var id: String { name }
+        /// `t2 · Stats — localhost:5173/stats`
+        var help: String { "\(name) · \(title)" + (address.isEmpty ? "" : " — " + address) }
+    }
+
+    /// What the strip shows, apart from drawing it.
+    static func items(group: BrowserTabGroup, approvals: [BrowserApproval], steps: [BrowserStep], now: Date = .now) -> [Item] {
+        group.order.map { record in
+            let page = record.page
+            let host = page.url.flatMap { $0.isFileURL ? $0.lastPathComponent : $0.host(percentEncoded: false) } ?? ""
+            let title = page.title.isEmpty ? (host.isEmpty ? "New Tab" : host) : page.title
+            let latest = steps.last { $0.tab == record.name }?.time
+            return Item(name: record.name, title: title, address: BrowserPane.display(page.url), front: record.name == group.front,
+                        agents: record.name == group.agent, asking: approvals.contains { $0.tab == record.name },
+                        live: BrowserControlStrip.live(since: latest, now: now), loading: page.loading)
+        }
+    }
+
+    var body: some View {
+        // A title or an address that changes shows at once.
+        let _ = hub.revision
+        if let group = hub.groups[chat.id], group.order.count > 1 {
+            let items = Self.items(group: group, approvals: hub.questions[chat.id] ?? [], steps: hub.steps[chat.id] ?? [])
+            GeometryReader { geometry in
+                let width = max(Self.narrowest, geometry.size.width / CGFloat(max(1, items.count)))
+                ScrollViewReader { scroller in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 0) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                BrowserTabButton(item: item, place: index + 1, count: items.count,
+                                                 select: { hub.select(chat.id, item.name) },
+                                                 close: { hub.closeTab(chat.id, item.name) },
+                                                 closeOthers: { for other in items where other.name != item.name { hub.closeTab(chat.id, other.name) } },
+                                                 reload: { hub.groups[chat.id]?.record(item.name)?.tab.webView.reload() })
+                                    .frame(width: width)
+                                    .id(item.name)
+                            }
+                        }
+                    }
+                    .onChange(of: group.front, initial: true) { scroller.scrollTo(group.front) }
+                }
+            }
+            .frame(height: 28)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Tabs")
+        }
+    }
+}
+
+/// One tab in the strip: a click shows it, its close button closes it.
+struct BrowserTabButton: View {
+    let item: BrowserTabStrip.Item
+    let place: Int
+    let count: Int
+    let select: () -> Void
+    let close: () -> Void
+    let closeOthers: () -> Void
+    let reload: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if item.agents {
+                AgentMarkShape().fill(.tint).frame(width: 8, height: 10)
+                    .opacity(item.live ? 1 : 0.6)
+                    .help("The agent's tab")
+            }
+            Text(item.title)
+                .lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(item.loading ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if item.asking {
+                Circle().fill(.orange).frame(width: 6, height: 6).help("Asks you about a site")
+            }
+            Button(action: close) {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                    .frame(width: 16, height: 16).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .opacity(item.front || hovered ? 1 : 0)
+            .help("Close \(item.name)")
+            .accessibilityLabel("Close \(item.name)")
+        }
+        .font(.callout)
+        .padding(.leading, 8).padding(.trailing, 4)
+        .frame(maxHeight: .infinity)
+        .background(item.front ? AnyShapeStyle(.background) : AnyShapeStyle(.clear))
+        .overlay(alignment: .trailing) { if !item.front { Divider().padding(.vertical, 6) } }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: select)
+        .onHover { hovered = $0 }
+        .help(item.help)
+        .contextMenu {
+            Button("Close Tab", action: close)
+            Button("Close Other Tabs", action: closeOthers).disabled(count < 2)
+            Button("Reload", action: reload)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(item.name), \(item.title), tab \(place) of \(count)" + (item.agents ? ", the agent's tab" : ""))
+        .accessibilityAddTraits(item.front ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(named: "Close Tab", close)
+    }
+}
+
+/// The address row's + : a new tab, at the front, for an address of the person's.
+struct BrowserNewTabButton: View {
+    let state: PickerState
+    let chat: OpenChat
+    @Environment(\.browserHub) private var standIn
+
+    var body: some View {
+        let hub = standIn ?? state.browsers
+        let room = hub.roomForTab(chat.id)
+        Button { hub.newTab(chat) } label: {
+            Label("New Tab", systemImage: "plus").labelStyle(.iconOnly)
+                .frame(width: 28, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless).imageScale(.large)
+        .disabled(!room)
+        .help(room ? "Open a new tab (⌘T)" : BrowserHub.limitWords)
+    }
+}
+
 // MARK: The address row
 
 /// Back, Forward, Reload or Stop, and the address, with a thin line under them while a page loads.
 struct BrowserAddressRow: View {
     enum Step { case back, forward, reload, stop }
     let page: BrowserPageWatch
+    /// Raised when the person opens a tab: the address field takes the keyboard.
+    var focus = 0
+    var chat: UUID?
     let go: (Step) -> Void
     let submit: (String) -> Void
 
@@ -408,7 +574,7 @@ struct BrowserAddressRow: View {
             } else {
                 button("Reload Page", "arrow.clockwise", "Reload this page", .reload).disabled(page.url == nil)
             }
-            BrowserAddress(shown: BrowserPane.display(page.url), full: page.url?.absoluteString ?? "", submit: submit)
+            BrowserAddress(shown: BrowserPane.display(page.url), full: page.url?.absoluteString ?? "", focus: focus, chat: chat, submit: submit)
                 .padding(.leading, 6)
         }
         .buttonStyle(.borderless).imageScale(.large)
@@ -457,7 +623,11 @@ final class BrowserAddressField: NSTextField {
 struct BrowserAddress: NSViewRepresentable {
     let shown: String
     let full: String
+    var focus = 0
+    var chat: UUID?
     let submit: (String) -> Void
+    /// The requests for the keyboard already met, per chat: a pane built again does not take it again.
+    @MainActor static var handled: [UUID: Int] = [:]
 
     @MainActor final class Coordinator: NSObject, NSTextFieldDelegate {
         var submit: (String) -> Void = { _ in }
@@ -499,6 +669,11 @@ struct BrowserAddress: NSViewRepresentable {
         context.coordinator.submit = submit
         field.full = full
         field.shown = shown
+        if let chat, focus > 0, Self.handled[chat] != focus {
+            Self.handled[chat] = focus
+            // Once the field is in the window: a pane that just came in is not there yet.
+            Task { @MainActor [weak field] in field?.window?.makeFirstResponder(field) }
+        }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView field: BrowserAddressField, context: Context) -> CGSize? {
         CGSize(width: proposal.width ?? 240, height: field.intrinsicContentSize.height)
@@ -629,6 +804,8 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
     /// `chat` and `hub` give the page its layer for pointing at elements. The checks of the container alone leave them out.
     func show(_ tab: BrowserTab, chat: OpenChat? = nil, hub: BrowserHub? = nil, label: String) {
         if self.tab !== tab || hosted == nil || hosted?.superview !== stage {
+            // Another tab comes to the front: the keyboard goes with it only if it was in the page.
+            let typing = hosted.map { old in (window?.firstResponder as? NSView).map { $0 === old || $0.isDescendant(of: old) } ?? false } ?? false
             release()
             let webView = tab.webView, cursor = AgentCursorView(frame: stage.bounds)
             mask = webView.autoresizingMask
@@ -642,6 +819,7 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
             tab.pointer = cursor
             tab.holder = self
             (self.tab, hosted, self.cursor) = (tab, webView, cursor)
+            if typing { window?.makeFirstResponder(webView) }
         }
         cursor?.label = label
         if let chat, let hub {
@@ -895,6 +1073,7 @@ struct BrowserStepRow: View {
         case .eval: "curlybraces"
         case .resize: "aspectratio"
         case .show: "macwindow"
+        case .tabs: "square.on.square"
         }
     }
 

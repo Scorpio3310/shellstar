@@ -119,7 +119,7 @@ enum CLI {
         }
         if help { return .help(tool.command) }
         // Words fill the positions the options left open, in the table's order.
-        let open = tool.positional.filter { name in !options.contains { $0.key == name } }
+        let open = positions(tool, positional).filter { name in !options.contains { $0.key == name } }
         var words = positional
         if words.count > open.count {
             guard let last = open.last, rest.contains(last) else {
@@ -137,6 +137,13 @@ enum CLI {
         } catch {
             throw Usage(words: explain(error, tool), tool: tool)
         }
+    }
+
+    /// The parameters the words go to: the table's, but `tabs select t2` and `tabs close t2` name a tab, where
+    /// `tabs new <url>` gives an address.
+    static func positions(_ tool: BrowserTool, _ words: [String]) -> [String] {
+        guard tool.command == .tabs, let action = words.first?.lowercased(), ["select", "close"].contains(action) else { return tool.positional }
+        return ["action", "tab"]
     }
 
     static func explain(_ problem: ArgumentProblem, _ tool: BrowserTool) -> String {
@@ -261,7 +268,8 @@ enum CLI {
           --socket <path>   Shellstar's socket. Without it: $\(BrowserWire.socketVariable), else \(BrowserWire.socketName) in Shellstar's settings folder.
           --version         Print the version.
 
-        Refs such as e12 come from the latest snapshot or find. Put text with spaces in quotes.
+        Refs such as e12 come from the latest snapshot or find, and t2:e5 from tab t2. Every page command takes
+        --tab <tab> to read or act in another tab. Put text with spaces in quotes.
         Exit status: 0 done, 1 it did not work (why is on standard error), 2 the command could not be read.
 
         """

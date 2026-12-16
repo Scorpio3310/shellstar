@@ -578,9 +578,17 @@ struct BrowserControlStrip: View {
         return now.timeIntervalSince(last) < lively
     }
 
+    /// The agent's tab while the pane shows another one, so that the bar can say where the agent is.
+    static func elsewhere(_ hub: BrowserHub, _ chat: UUID) -> String? {
+        guard let group = hub.groups[chat], group.order.count > 1, group.agentRecord != nil, group.agent != group.front else { return nil }
+        return group.agent
+    }
+
     var body: some View {
-        if hub.tabs[chat] != nil {
-            let owner = hub.owner(of: chat), words = Self.words(owner, harness)
+        if hub.frontTab(chat) != nil {
+            let owner = hub.owner(of: chat), away = owner == .agent ? Self.elsewhere(hub, chat) : nil
+            let words = Self.words(owner, harness)
+            let text = away.map { "\(harness) is using \($0)" } ?? words.text
             let latest = stepped ?? hub.steps[chat]?.last?.time
             HStack(spacing: 7) {
                 Group {
@@ -591,7 +599,7 @@ struct BrowserControlStrip: View {
                     }
                 }
                 .frame(width: 16).accessibilityHidden(true)
-                Text(Self.emphasis(words.text, harness)).lineLimit(1).truncationMode(.tail)
+                Text(Self.emphasis(text, harness)).lineLimit(1).truncationMode(.tail)
                 if owner == .agent {
                     Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.tint)
                         .symbolEffect(.pulse, options: .repeat(.continuous), isActive: live && !still)
@@ -601,6 +609,9 @@ struct BrowserControlStrip: View {
                         .accessibilityHidden(!live)
                 }
                 Spacer(minLength: 8)
+                if let away {
+                    Button("Show") { hub.follow(chat) }.help("Show \(away), where \(harness) is, and follow it from tab to tab")
+                }
                 if owner == .agent {
                     Button(words.button) { Self.act(owner, hub, chat) }.help(words.help)
                 } else {

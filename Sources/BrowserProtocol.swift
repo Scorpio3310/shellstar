@@ -56,13 +56,16 @@ enum BrowserCommand: String, Codable, CaseIterable, Sendable {
     case resize
     /// Shows the browser pane to the person.
     case show
+    /// The chat's tabs: list them, open, select or close one.
+    case tabs
 
     var toolName: String { BrowserWire.toolPrefix + rawValue }
 }
 
 struct BrowserArguments: Codable, Sendable, Equatable {
     var url: String?
-    /// An element from the latest snapshot or find: `e12` (a leading `@` is allowed and dropped).
+    /// An element from the latest snapshot or find: `e12`, or `t2:e12` for a ref from tab t2 (a leading `@` is
+    /// allowed and dropped).
     var ref: String?
     /// A point in the page's viewport, in CSS pixels from its top left, when there is no ref.
     var x: Double?
@@ -94,20 +97,25 @@ struct BrowserArguments: Codable, Sendable, Equatable {
     var failed: Bool?
     /// `click`, `press`: text to wait for after the action, with the rules of `wait`.
     var waitFor: String?
+    /// The tab a command is about, such as `t2`. Without it: the tab of the ref, else the agent's own.
+    var tab: String?
+    /// `tabs`: `list`, `new`, `select` or `close`.
+    var action: String?
 
     enum CodingKeys: String, CodingKey {
         case url, ref, x, y, text, key, value, direction, amount, timeout, role, name, scope, all, expression, device, width, height, failed
         case waitFor = "wait_for"
+        case tab, action
     }
 
     init(url: String? = nil, ref: String? = nil, x: Double? = nil, y: Double? = nil, text: String? = nil, key: String? = nil,
          value: String? = nil, direction: String? = nil, amount: Int? = nil, timeout: Double? = nil, role: String? = nil,
          name: String? = nil, scope: String? = nil, all: Bool? = nil, expression: String? = nil, device: String? = nil,
-         width: Int? = nil, height: Int? = nil, failed: Bool? = nil, waitFor: String? = nil) {
+         width: Int? = nil, height: Int? = nil, failed: Bool? = nil, waitFor: String? = nil, tab: String? = nil, action: String? = nil) {
         self.url = url; self.ref = ref; self.x = x; self.y = y; self.text = text; self.key = key; self.value = value
         self.direction = direction; self.amount = amount; self.timeout = timeout; self.role = role; self.name = name
         self.scope = scope; self.all = all; self.expression = expression; self.device = device; self.width = width
-        self.height = height; self.failed = failed; self.waitFor = waitFor
+        self.height = height; self.failed = failed; self.waitFor = waitFor; self.tab = tab; self.action = action
     }
     /// The ref without a leading `@`, or nil.
     var element: String? {
@@ -153,12 +161,14 @@ struct BrowserReply: Codable, Sendable, Equatable {
     /// A PNG file the app wrote, for `screenshot`. The helper reads it and removes it.
     var image: String?
     var error: BrowserFailure?
+    /// The tab the reply is about, such as `t1`, for programs. A helper that does not know it reads the text alone.
+    var tab: String?
 
-    static func success(_ id: Int, _ text: String, image: String? = nil) -> BrowserReply {
-        BrowserReply(id: id, ok: true, text: text, image: image, error: nil)
+    static func success(_ id: Int, _ text: String, image: String? = nil, tab: String? = nil) -> BrowserReply {
+        BrowserReply(id: id, ok: true, text: text, image: image, error: nil, tab: tab)
     }
-    static func failure(_ id: Int, _ error: BrowserFailure, _ text: String) -> BrowserReply {
-        BrowserReply(id: id, ok: false, text: text, image: nil, error: error)
+    static func failure(_ id: Int, _ error: BrowserFailure, _ text: String, tab: String? = nil) -> BrowserReply {
+        BrowserReply(id: id, ok: false, text: text, image: nil, error: error, tab: tab)
     }
 }
 
@@ -186,6 +196,9 @@ struct BrowserTool: Sendable {
 
     /// The parameters an MCP client is shown. One for the command line alone is left out.
     var listed: [Parameter] { parameters.filter { !$0.commandLine } }
+
+    /// Every page tool takes `tab`, apart from `status`, which lists the tabs, and `tabs`, which has its own.
+    static let tabParameter = Parameter(name: "tab", type: "string", required: false, summary: "tab, such as t2; default: yours")
 
     static let all: [BrowserTool] = [
         BrowserTool(command: .status, summary: "Which page the chat's browser shows, and whether you or the person has it.",
@@ -260,5 +273,16 @@ struct BrowserTool: Sendable {
                                  .init(name: "height", type: "integer", required: false, summary: "CSS pixels")],
                     positional: ["device"]),
         BrowserTool(command: .show, summary: "Show the browser to the person beside the chat.", parameters: [], positional: []),
-    ]
+        BrowserTool(command: .tabs, summary: "List the browser's tabs, or open, select or close one. Refs from tab t2 look like t2:e5.",
+                    parameters: [.init(name: "action", type: "string", required: false, summary: "list (default), new, select or close"),
+                                 .init(name: "tab", type: "string", required: false, summary: "tab, such as t2"),
+                                 .init(name: "url", type: "string", required: false, summary: "for new: http(s) URL")],
+                    positional: ["action", "url"]),
+    ].map { $0.withTab() }
+
+    /// The tool with `tab` at the end of its parameters, unless it is one of the two that do without.
+    func withTab() -> BrowserTool {
+        guard ![.status, .tabs].contains(command) else { return self }
+        return BrowserTool(command: command, summary: summary, parameters: parameters + [Self.tabParameter], positional: positional)
+    }
 }

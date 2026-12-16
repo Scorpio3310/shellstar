@@ -7,6 +7,8 @@ struct BrowserApproval: Identifiable, Sendable, Equatable {
     let url: URL
     /// `example.com` or `example.com:8080`.
     let site: String
+    /// The tab that asks, such as `t2`.
+    var tab = ""
 }
 
 extension BrowserApproval {
@@ -651,7 +653,9 @@ struct BrowserApprovalBar: View {
     var body: some View {
         let hub = standIn ?? state.browsers
         if let approval = hub.approvals[chat.id] {
-            BrowserApprovalQuestion(approval: approval, harness: chat.harness.name) { hub.decide(chat.id, $0) }
+            // With two tabs or more, the question says which one asks.
+            let tab = hub.records(chat.id).count > 1 ? approval.tab : nil
+            BrowserApprovalQuestion(approval: approval, harness: chat.harness.name, tab: tab) { hub.decide(chat.id, approval.tab, $0) }
         }
     }
 }
@@ -660,6 +664,8 @@ struct BrowserApprovalBar: View {
 struct BrowserApprovalQuestion: View {
     let approval: BrowserApproval
     let harness: String
+    /// The tab that asks, named while the chat has two tabs or more.
+    var tab: String? = nil
     let answer: (BrowserApproval.Answer) -> Void
 
     struct Choice: Identifiable {
@@ -682,7 +688,7 @@ struct BrowserApprovalQuestion: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "globe").foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(harness) wants to open \(Text(approval.site).bold())")
+                    Text("\(tab.map { "In \($0), " } ?? "")\(harness) wants to open \(Text(approval.site).bold())")
                         .fixedSize(horizontal: false, vertical: true)
                     // The whole address, so that the person sees the page as well as the site.
                     Text(approval.url.absoluteString)

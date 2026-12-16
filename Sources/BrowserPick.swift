@@ -331,9 +331,11 @@ final class BrowserPickLayer: NSView {
         guard active, !choosing, let chat, let hub, let page else { return nil }
         choosing = true
         defer { choosing = false }
-        guard let pick = await inspect(at: point, keep: true), active, page.generation == generation else { return nil }
+        guard var pick = await inspect(at: point, keep: true), active, page.generation == generation else { return nil }
+        // The ref as the agent writes it: `t2:e7` in tab t2.
+        if let named = page as? BrowserHub.NamedPage { pick.element = named.named(pick.element) }
         show(pick)
-        if !pick.element.ref.isEmpty { hub.remember(chat.id, page, [pick.element]) }
+        if !pick.element.ref.isEmpty, let record = hub.groups[chat.id]?.frontRecord, record.page === page { hub.remember(record, [pick.element]) }
         let viewport = tab.map { CGSize(width: $0.webView.bounds.width / zoom, height: $0.webView.bounds.height / zoom) } ?? page.viewport
         let file = picture ? await Self.picture(of: pick.element, page: page, viewport: viewport, in: hub.filesFolder) : nil
         // Esc, or another page, while the picture was taken: nothing goes into the chat.
@@ -419,14 +421,14 @@ final class BrowserPickLayer: NSView {
 
     /// What is typed into the chat's input: one line, ending in a space so that the person goes on typing.
     /// `[Browser: button "Sign In" [e7] · #signin · localhost:5173/login] `: the element as a snapshot names it, its
-    /// ref for the browser's tools, a selector for the code, the page as the address field shows it.
+    /// ref for the browser's tools (`t2:e7` in tab t2), a selector for the code, the page as the address field shows it.
     static func line(_ pick: PagePick, picture: String? = nil) -> String {
         let element = pick.element, name = plain(element.name), text = plain(pick.text ?? "")
         var head = role(element)
         let shown = name.isEmpty ? text : name
         if !shown.isEmpty { head += " " + quoted(shown, 60) }
         let ref = plain(element.ref)
-        if ref.range(of: #"^e\d+$"#, options: .regularExpression) != nil { head += " [\(ref)]" }
+        if ref.range(of: #"^(t\d+:)?e\d+$"#, options: .regularExpression) != nil { head += " [\(ref)]" }
         // The library's states are single lowercase words. Pointing moves the focus, so that one says nothing.
         let states = element.states.filter { $0 != "focused" && !$0.isEmpty && $0.count <= 20 && $0.allSatisfy { ("a" ... "z").contains($0) } }
         if !states.isEmpty { head += " " + states.prefix(4).joined(separator: " ") }

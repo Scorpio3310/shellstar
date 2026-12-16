@@ -9,6 +9,7 @@ enum Command: Int, CaseIterable {
     case find, sidebar, reload, settings
     case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
     case updateHarness, launchOptions, worktreeChat
+    case newTab, reopenTab, previousTab, nextTab
 
     var title: String {
         switch self {
@@ -38,6 +39,10 @@ enum Command: Int, CaseIterable {
         case .updateHarness: "Update Harness…"
         case .launchOptions: "Launch Options…"
         case .worktreeChat: "New Chat in Worktree…"
+        case .newTab: "New Tab"
+        case .reopenTab: "Reopen Closed Tab"
+        case .previousTab: "Show Previous Tab"
+        case .nextTab: "Show Next Tab"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -65,6 +70,11 @@ enum Command: Int, CaseIterable {
         case .previousChat: (String(UnicodeScalar(NSUpArrowFunctionKey)!), [.command, .option])
         // As in Finder and Safari.
         case .statusBar: ("/", .command)
+        // The tabs of the browser beside the chat, as in Safari and Chrome. The arrows pair with the chats' ⌥⌘↑ and ⌥⌘↓.
+        case .newTab: ("t", .command)
+        case .reopenTab: ("t", [.command, .shift])
+        case .previousTab: (String(UnicodeScalar(NSLeftArrowFunctionKey)!), [.command, .option])
+        case .nextTab: (String(UnicodeScalar(NSRightArrowFunctionKey)!), [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions: nil
         }
     }
@@ -89,6 +99,20 @@ enum Command: Int, CaseIterable {
         let state = state()
         item.title = state?.browserTitle ?? "Show Browser"
         return state?.browserEnabled == true
+    }
+}
+
+/// The menu's keys that come first in the page, before a web app can keep them: Point at Element and the tabs'.
+/// None of them is the person's step in the page, so they do not take the browser over.
+@MainActor enum BrowserMenus {
+    static var keys: [(key: String, modifiers: NSEvent.ModifierFlags)] {
+        [BrowserPickMenu.shortcut] + [Command.newTab, .reopenTab, .previousTab, .nextTab, .close].compactMap(\.shortcut)
+    }
+    /// Whether a key is one of them, Caps Lock or not.
+    static func first(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        return keys.contains { $0.modifiers == flags && $0.key == key }
     }
 }
 
@@ -140,6 +164,9 @@ enum MainMenu {
         file.addItem(.separator())
         // For the chat that is shown, with a checkmark while it is on.
         add(.keepAwake, to: file)
+        file.addItem(.separator())
+        // The browser beside the chat shown.
+        add(.newTab, .reopenTab, to: file)
         file.addItem(.separator())
         add(.close, to: file)
 
@@ -193,6 +220,7 @@ enum MainMenu {
         standard("Zoom", #selector(NSWindow.performZoom(_:)), to: windows)
         windows.addItem(.separator())
         add(.nextChat, .previousChat, to: windows)
+        add(.nextTab, .previousTab, to: windows)
         windows.addItem(.separator())
         // A window of its own, found the way Check for Updates is: up from the key window to the app's delegate.
         standard(BenchWindow.title, #selector(AppDelegate.showBenchmark(_:)), BenchWindow.shortcut.key, BenchWindow.shortcut.modifiers,

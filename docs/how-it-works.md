@@ -102,8 +102,10 @@ A request is one line of JSON, and so is its reply:
 
 ```
 {"version":1,"id":7,"command":"click","arguments":{"ref":"e3"},"client":"Codex"}
-{"id":7,"ok":true,"text":"Clicked \"Save\"."}
+{"id":7,"ok":true,"text":"Clicked \"Save\".","tab":"t1"}
 ```
+
+`tab` names the tab the reply is about. A helper that does not know it reads the text alone.
 
 A connection may send several requests, and they are answered in order. A line longer than 4 MiB, or one that is not a request, is answered with `badRequest`, and a helper of another version with `version`. A slow command, such as a `wait` or a site that waits for your answer, holds up only its own connection.
 
@@ -167,7 +169,7 @@ The MCP server and the command are made from one table in `Sources/BrowserProtoc
 
 | Tool | Command | What it does |
 | --- | --- | --- |
-| `browser_status` | `status` | Which page the chat's browser shows, and whether the agent or the person has it |
+| `browser_status` | `status` | Which page the agent's tab shows, or the list of tabs when there are two or more, and whether the agent or the person has the browser |
 | `browser_open` | `open <url>` | Opens a URL, and the reply lists the page. `localhost:5173` without a scheme gets `http://` |
 | `browser_back`, `browser_forward`, `browser_reload` | `back`, `forward`, `reload` | Moves through the tab's history, loads the page again |
 | `browser_snapshot` | `snapshot [scope] [--all] [--amount n]` | The page's interactive elements, each with a ref. `amount` is the command's alone: MCP's schema leaves it out |
@@ -185,7 +187,10 @@ The MCP server and the command are made from one table in `Sources/BrowserProtoc
 | `browser_screenshot` | `screenshot [--all]` | A PNG of the view, or of the whole page, for models that read images |
 | `browser_eval` | `eval <expression>` | Runs JavaScript in the page and returns its value as JSON, at most 4,000 characters. Only with **Allow Scripts in Pages** |
 | `browser_resize` | `resize [device]`, or `resize --width <w> --height <h>` | Lays the page out at a device's size (`phone`, `tablet`…), at a width and height in CSS pixels, or with `fit` at the pane's own again. See [Page sizes](#page-sizes) |
-| `browser_show` | `show` | Shows the pane to the person |
+| `browser_show` | `show` | Shows the pane to the person, with the tab given at the front |
+| `browser_tabs` | `tabs [list \| new [<url>] \| select <tab> \| close [<tab>]]` | Lists the chat's tabs, or opens, selects or closes one. See [Tabs](#tabs) |
+
+Every tool but `status` and `tabs` also takes `tab` (`--tab t2`), the tab to read or act in; without it the command goes to the agent's tab, or to the tab of the ref it is given.
 
 ### What the agent reads
 
@@ -250,14 +255,14 @@ WebKit does not write its own console lines (a request that failed, a refusal of
 | --- | --- |
 | `notChat` | The process that asked is not in a chat of the window |
 | `off` | **Settings › Browser for Agents › Let Agents Use a Browser** is off |
-| `userControl` | The person has the browser. Reading still works; the rest waits for **Hand Back** |
+| `userControl` | The person has the browser, every tab of it. Reading still works; the rest waits for **Hand Back** |
 | `blocked` | The site was not allowed, or scripts are not |
-| `staleRef` | The ref is from a page that has changed since. The reply has the page as it is now |
+| `staleRef` | The ref is from a page that has changed since, or from a tab that is closed (`t2 is closed, so t2:e5 is gone. Your tab is t1: take a new snapshot.`). The reply has the page as it is now |
 | `noElement` | No element answers to the ref or the description |
 | `timeout` | A page or a `wait` did not get there in time |
-| `badRequest` | A request the app could not read |
+| `badRequest` | A request the app could not read, a tab that does not exist (`There is no tab t5. The tabs are t1 and t2.`), or a ref of one tab given with another (`t2:e5 is in t2, not t3. Leave out tab, or take a ref from t3's snapshot.`) |
 | `version` | The helper and the app are of different versions |
-| `failed` | Anything else, in words |
+| `failed` | Anything else, in words, such as a ninth tab, or a tab the person closed while the command ran (`The person closed t2 while this ran. Your tab is t1 now.`) |
 
 ### Clicks and keys
 
@@ -267,13 +272,26 @@ The page gets real events, not JavaScript's `click()`. A click scrolls the eleme
 
 Events need a window. While the pane is closed, the web view waits in a window of its own that is never shown, so the agent can work with the pane hidden.
 
-A page's `alert` and `confirm` are answered with OK and a `prompt` with its default, and each is written to the console as a `dialog` line. A file chooser and a download are cancelled, and noted there too. A link that opens a new window, and `window.open`, load in the same tab.
+A page's `alert` and `confirm` are answered with OK and a `prompt` with its default, and each is written to the console as a `dialog` line. A file chooser and a download are cancelled, and noted there too. A link that opens a new window, and `window.open`, open a new tab, which keeps its opener; at 8 tabs they load in the same tab, and the console says so.
 
 ### Who has the browser
 
-A chat's browser belongs to the agent or to the person. A click, a scroll or a key of yours in the page, or **Take Over**, makes it yours. The app tells your events from its own because it marks the ones it sends. From then on the agent's commands that change something (`open`, `back`, `forward`, `reload`, `click`, `fill`, `type`, `press`, `select`, `scroll`, `eval` and `resize`) answer `userControl`, with words that tell it to wait or to ask you. `status`, `snapshot`, `find`, `text`, `wait`, `console`, `network`, `screenshot` and `show` still work. **Hand Back** returns it.
+A chat's browser belongs to the agent or to the person. A click, a scroll or a key of yours in the page, or **Take Over**, makes it yours. The app tells your events from its own because it marks the ones it sends. From then on the agent's commands that change something (`open`, `back`, `forward`, `reload`, `click`, `fill`, `type`, `press`, `select`, `scroll`, `eval`, `resize`, and `tabs new` and `tabs close`) answer `userControl`, in every tab, with words that tell it to wait or to ask you. `status`, `snapshot`, `find`, `text`, `wait`, `console`, `network`, `screenshot`, `show`, and the tab list and `tabs select` still work. Picking a tab in the strip, and a ⌘-click or middle-click that opens a tab, do not take the browser over: such a click waits half a second, and takes it over only when no tab came of it. **Hand Back** returns it.
 
 A page that a program in the chat opens through `BROWSER` (an `open` whose client is `shellstar-open`) is not the agent's step, and opens even while the person has the browser. Pointing at an element does not make the browser the person's: the page never sees those moves and clicks.
+
+### Tabs
+
+A chat's browser has up to eight tabs (`BrowserTabGroup` in `Sources/BrowserHub+Tabs.swift`), each a `WKWebView` of its own, in the project's store. The limit keeps the web processes, of 50 to 150 MB each, in bounds.
+
+- **Names.** Tabs are `t1`, `t2` and so on, in the order they were made, and a name is never used again in the chat. The strip above the address shows from the second tab on, in the order the tabs were opened: a tab a page or a link opened comes right after its opener and that opener's other tabs.
+- **The front tab and the agent's tab.** The front tab is the one the pane shows. The agent's tab is where its commands go when they name no tab. A changing command in a tab makes that tab the agent's; a read never moves it. The pane follows the agent's tab while it follows: the person picking another tab stops that, and **Show** in the strip above, or **Hand Back**, starts it again.
+- **Which tab a command goes to.** The tab it names, else its ref's, else the agent's. Refs of every tab but `t1` carry the tab's name, `t2:e5`, in snapshots, found elements and replies; a plain ref is `t1`'s, and `t1` takes `t1:e5` as well. A plain ref with a `tab` is that tab's. A ref of one tab with another tab is refused rather than guessed.
+- **What the agent hears.** With two tabs or more, a reply begins with `Tab t2.`, and then, once, what happened to the tabs since the last reply, five lines at most: `The person opened t3 (localhost:5173/stats).`, `The person closed t2. Your tab is t1 now.`, `The person shows t1 beside the chat. Your tab is still t2.`, `Your click opened t2 (accounts.example.com), which is your tab now. t1 stays open.`, `The page in t1 opened t3 (localhost:5173/help).`, `t2 closed itself. Your tab is t1 again.` and `A program in the chat opened localhost:5173 in t3.` `console` adds a line for another tab's unread errors. A harness started again in the same row keeps the tabs, begins on the front one, and hears nothing of what came before.
+- **New windows.** A window the page opens is a tab of its own with its opener, so a sign-in popup can send its answer back. During the agent's changing command it is the agent's new tab; right after the person's click it comes to the front; at any other time it waits in the background. A tab a page opened may close itself.
+- **The person's tabs.** **+**, ⌘T and ⇧⌘T (the last tab closed, with its history) come to the front. A ⌘-click or a middle-click on a link opens it in the background, ⇧⌘-click at the front; such a click does not take the browser over. Closing the front tab shows its opener while the person never left it, else the tab to its right, else the one to its left.
+- **One lane per chat.** A chat's commands run one after another, whichever tab they are for. `status`, `show` and the tab list do not wait.
+- **Questions per tab.** A site question belongs to the tab that asked, and the strip marks that tab. **Take Over** is for the whole browser: the person and the agent do not work in two tabs at once.
 
 The agent's pointer is a view over the page that never takes a click. It glides in 80 to 250 ms, eased at both ends, presses for 50 ms, shows a ripple when it presses and a mark while it types, and fades after about three seconds without a command. With **Reduce Motion** on it moves in one step and only fades. The pane's **Steps** keep the last 50 commands of each chat.
 
@@ -339,19 +357,21 @@ Codex's sandbox keeps the commands Codex runs away from the socket (see above), 
 
 An address in any other line, such as `curl http://localhost:3000/api` or a file shown, is only ever offered. Each address is taken once per chat, compared without a trailing `/`. Only the rows that changed are read, a line only up to a limit, and a chat remembers a limited number of addresses. An address on oMLX's port is passed over: harnesses show the model server they talk to in their own banners, as Claude Code's `API Base URL: http://127.0.0.1:8000` does, and that is no page a program started. oMLX's port is read from its settings when an address is found. Then the app decides by what the chat's tab shows:
 
-| The chat's tab | What happens |
+| The chat's tabs | What happens |
 | --- | --- |
-| No page yet, nothing loading or asked about, and a line that announces a server | The address opens there and the pane shows. The keyboard stays in the terminal. A site the page then goes on to beyond this Mac is asked about, as for the agent's pages |
-| A page of the same server (`localhost`, `127.0.0.1` and `[::1]` on one port count as one) | Nothing |
-| Another page, the person has the browser, or a line that announces no server | A bar under the address row offers it: `localhost:5173 is ready.`, with **Open** and ✕ |
+| A tab shows a page of the same server (`localhost`, `127.0.0.1` and `[::1]` on one port count as one) | Nothing |
+| The agent's tab has no page yet, nothing loading or asked about, and a line that announces a server | The address opens there and the pane shows. The keyboard stays in the terminal. A site the page then goes on to beyond this Mac is asked about, as for the agent's pages |
+| Anything else, the person has the browser, or a line that announces no server | A bar under the address row offers it: `localhost:5173 is ready.`, with **Open**, or **Open in New Tab** while the front tab has a page, and ✕ |
 
-**Open** loads it as a printed page that opens by itself does, with sites it goes on to beyond this Mac asked about, and closes the bar, and ✕ only closes it. An offer also goes when its address opens in the tab anyway, and when the tab closes.
+**Open** loads it as a printed page that opens by itself does, with sites it goes on to beyond this Mac asked about, in a new front tab, or in the front tab when that has no page or the browser has eight tabs, and closes the bar; ✕ only closes it. An offer also goes when its address opens in a tab anyway, and when the chat's browser closes.
+
+A program's `open` goes to the tab that has its page already, else to the agent's tab while it has no page, else to a new tab, which is the agent's only when the chat had none: it does not go over the agent's page. At eight tabs, or while the person has the browser, it is offered instead. A ⌘-clicked link in the terminal opens in the tab that has it, else in the front tab when that is empty, else in a new front tab.
 
 With the setting off, links open in the default browser, printed addresses are left alone, and new chats get no `BROWSER`. A chat that still has one gets `blocked` from the app, so the helper hands the page to the person's browser.
 
 ### Website data
 
-Each project folder has a persistent `WKWebsiteDataStore(forIdentifier:)`. The identifier is a UUID made from the SHA-256 of the folder's standardized path, so a folder always gets the same store, across chats and launches. A worktree is a folder of its own and has a store of its own. The chats of one project share its store, and each has its own tab and history. Safari and the other browsers keep their data apart.
+Each project folder has a persistent `WKWebsiteDataStore(forIdentifier:)`. The identifier is a UUID made from the SHA-256 of the folder's standardized path, so a folder always gets the same store, across chats and launches. A worktree is a folder of its own and has a store of its own. The chats of one project share its store, and each has its own tabs, and all of them share the project's store. Safari and the other browsers keep their data apart.
 
 The web view can be inspected: with Safari's Develop menu turned on, the pane's page is listed there under the Mac's name, for Web Inspector. Its user agent ends in `Shellstar`.
 
@@ -383,7 +403,8 @@ Whatever comes from the page (snapshots, found elements, text, console lines, re
 - Download: a download is cancelled.
 - Read a cross-origin frame or act in it by ref.
 - Run Playwright, Puppeteer or WebDriver suites. The pane is not a browser they can connect to: run them as usual, with their own browsers.
-- More than one tab in a chat.
+- Keep tabs when the app quits: a chat starts again with no tab.
+- Let the person and the agent work in two tabs at once: Take Over is for the whole browser.
 - Emulate a device. A page size is a viewport's width and height: no other user agent, no touch events.
 - Chats in Terminal.app and from the Terminal menu, and the harnesses Hermes, OpenClaw, Qwen Code, Oh My Pi and Goose.
 

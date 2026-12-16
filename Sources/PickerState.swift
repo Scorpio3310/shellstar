@@ -2177,6 +2177,8 @@ final class PickerState {
         if let replacing, replacing.over || replacing.trouble != nil, terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
+            // The tabs stay, and the new run's agent starts on the one the pane shows.
+            browsers.restarted(replacing.id)
             return replacing
         } else {
             return terminals.open(launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
@@ -2419,6 +2421,10 @@ final class PickerState {
         case .nextChat, .previousChat: return terminals.chats.count > (chat == nil ? 0 : 1)
         // An ended chat has nothing running to stay awake for.
         case .keepAwake: return chat.map { !$0.over } == true
+        // The browser beside the chat shown.
+        case .newTab: return canToggleBrowser && chat.map { browsers.roomForTab($0.id) } == true
+        case .reopenTab: return canToggleBrowser && chat.map { browsers.canReopen($0.id) } == true
+        case .previousTab, .nextTab: return canToggleBrowser && chat.map { browsers.records($0.id).count > 1 } == true
         }
     }
     /// Whether the menu shows a checkmark beside a command.
@@ -2437,6 +2443,7 @@ final class PickerState {
         case .editor: editor.map { "Open in " + Editor.name($0) } ?? command.title
         case .sidebar where columns == .detailOnly: "Show Sidebar"
         case .statusBar where !statusBar: "Show Status Bar"
+        case .close where closesTab: "Close Tab"
         case .close where terminals.shown != nil: "Close Chat"
         case .updateHarness where selected != nil: "Update \(harness.name)…"
         default: command.title
@@ -2471,6 +2478,7 @@ final class PickerState {
         case .statusBar: setStatusBar(!statusBar)
         case .reload: reload(); Task { await refresh() }; Task { await survey() }
         case .settings: openSettings()
+        case .close where closesTab: if let chat, let front = browsers.groups[chat.id]?.front { browsers.closeTab(chat.id, front) }
         case .close: if let chat { requestClose(chat) } else { closeWindow() }
         case .biggerText: setFontSize(terminals.fontSize + 1)
         case .smallerText: setFontSize(terminals.fontSize - 1)
@@ -2478,7 +2486,22 @@ final class PickerState {
         case .nextChat: stepChat(1)
         case .previousChat: stepChat(-1)
         case .keepAwake: if let chat { terminals.keepAwake(chat, !chat.keepsAwake) }
+        case .newTab: if let chat { browsers.newTab(chat) }
+        case .reopenTab: if let chat { browsers.reopenClosedTab(chat) }
+        case .previousTab: if let chat { switchTab(chat, by: -1) }
+        case .nextTab: if let chat { switchTab(chat, by: 1) }
         }
+    }
+    /// ⌘W closes the browser's front tab while the keyboard is in the browser and the chat has two tabs or more;
+    /// otherwise it closes the chat, as ever.
+    var closesTab: Bool {
+        guard let chat = terminals.shown, browserShown, browsers.records(chat.id).count > 1 else { return false }
+        return BrowserPane.keepsKeys(NSApp?.keyWindow?.firstResponder)
+    }
+    /// Another tab comes to the front. The keyboard goes with it only if it was in the browser.
+    private func switchTab(_ chat: OpenChat, by offset: Int) {
+        browsers.shown.insert(chat.id)
+        browsers.stepTab(chat.id, by: offset)
     }
     private func stepChat(_ offset: Int) {
         let chats = terminals.chats

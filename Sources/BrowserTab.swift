@@ -50,10 +50,34 @@ final class BrowserWebView: WKWebView {
     fileprivate var sending = 0
     /// The tab's own window, which nobody sees: there the web view may have the focus whenever WebKit asks.
     fileprivate weak var home: NSWindow?
+    /// When the person last pressed a key or a button in the page: a window the page opens right after is theirs.
+    fileprivate(set) var lastPersonEvent: ContinuousClock.Instant?
+    /// A ⌘-click or a middle-click, held back for a moment: one that opens a tab does not take the browser over.
+    private var held: Task<Void, Never>?
+    /// How long a ⌘-click or a middle-click waits for the tab it may open.
+    static let holdBack = Duration.milliseconds(500)
 
     private func noticed(_ event: NSEvent) {
         guard sending == 0, !SyntheticInput.made(event) else { return }
-        personActed?()
+        lastPersonEvent = .now
+        let opening = event.type == .otherMouseDown
+            || event.type == .leftMouseDown && event.modifierFlags.intersection([.command, .control, .option]) == .command
+        guard opening else {
+            personActed?()
+            return
+        }
+        held?.cancel()
+        held = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.holdBack)
+            guard !Task.isCancelled else { return }
+            self?.held = nil
+            self?.personActed?()
+        }
+    }
+    /// The held click opened a tab: it was no step in this page.
+    fileprivate func openedTab() {
+        held?.cancel()
+        held = nil
     }
     override func mouseDown(with event: NSEvent) { noticed(event); super.mouseDown(with: event) }
     override func rightMouseDown(with event: NSEvent) { noticed(event); super.rightMouseDown(with: event) }
@@ -65,9 +89,9 @@ final class BrowserWebView: WKWebView {
     }
     override func keyDown(with event: NSEvent) { noticed(event); super.keyDown(with: event) }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Point at Element's shortcut is the menu's, and pointing is no step in the page: the agent keeps the browser.
+        // Point at Element's shortcut and the tabs' are the menu's, and none is a step in the page: the agent keeps the browser.
         // When the menu has no use for it, it is a key like any other.
-        if event.type == .keyDown, BrowserPickMenu.matches(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
+        if event.type == .keyDown, BrowserMenus.first(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
         // The window offers every shortcut to every view. Only one typed into the page is the person's doing.
         if event.type == .keyDown, window?.firstResponder === self { noticed(event) }
         return super.performKeyEquivalent(with: event)
@@ -309,10 +333,12 @@ private struct Unchecked: @unchecked Sendable {
     }
 }
 
-/// One chat's tab: a web view with its own history, in its project's website data store.
+/// One of a chat's tabs: a web view with its own history, in its project's website data store.
 @MainActor final class BrowserTab: NSObject {
     let chat: UUID
     let project: String
+    /// `t1`, `t2`, …: the name the person and the agent know the tab by.
+    let name: String
     let webView: WKWebView
     weak var pointer: BrowserPointer?
     /// Called after the URL, title or loading state changes.
@@ -321,6 +347,19 @@ private struct Unchecked: @unchecked Sendable {
     var admit: ((URL) async -> Bool)?
     /// The person clicked, scrolled or typed in the page: the hub hands the browser to them.
     var userActed: (() -> Void)?
+    /// The page opens a window (a link to a new window, `window.open`): the web view of the tab made for it, made
+    /// from WebKit's configuration, or nil when there is no room for another tab.
+    var opening: ((WKWebViewConfiguration, WKNavigationAction) -> WKWebView?)?
+    /// The person's ⌘-click (in front with Shift) or middle-click on a link: true when a tab opened for it.
+    var newTab: ((URL, Bool) -> Bool)?
+    /// A window the page's script opened asked to close.
+    var closing: (() -> Void)?
+    /// The tab a page opened this one from. Such a tab may close itself.
+    private(set) var openedByPage = false
+    /// The history and scroll position, kept by `close` for Reopen Closed Tab.
+    private(set) var kept: Any?
+    /// The person pressed a key or a button in the page a moment ago.
+    var personLately: Bool { surface.lastPersonEvent.map { ContinuousClock.now - $0 < .seconds(1) } ?? false }
     private(set) var url: URL?
     private(set) var title = ""
     private(set) var loading = false
@@ -404,15 +443,28 @@ private struct Unchecked: @unchecked Sendable {
     private var lastCrash: ContinuousClock.Instant?
     private var acceptedCertificates: Set<String> = []
 
-    init(chat: UUID, project: String, store: WKWebsiteDataStore) {
-        self.chat = chat
-        self.project = project
+    convenience init(chat: UUID, project: String, store: WKWebsiteDataStore, name: String = "t1") {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
+        self.init(chat: chat, project: project, name: name, configuration: configuration, page: false)
+    }
+    /// A tab for a window a page opens, from the configuration WebKit hands over: it keeps the opener's data store
+    /// and the link to the opener that `window.opener` and `postMessage` need.
+    convenience init(chat: UUID, project: String, name: String, opened configuration: WKWebViewConfiguration) {
+        self.init(chat: chat, project: project, name: name, configuration: configuration, page: true)
+    }
+    private init(chat: UUID, project: String, name: String, configuration: WKWebViewConfiguration, page: Bool) {
+        self.chat = chat
+        self.project = project
+        self.name = name
+        openedByPage = page
         configuration.applicationNameForUserAgent = "Shellstar"
         // A page in a hidden pane must not start making sound. A trusted click still counts as the person's gesture.
         configuration.mediaTypesRequiringUserActionForPlayback = .all
-        let scripts = configuration.userContentController
+        // A controller of its own: the one WebKit hands over for a new window is the opener's, and closing this tab
+        // would take the opener's scripts and handlers with it.
+        let scripts = WKUserContentController()
+        configuration.userContentController = scripts
         if !PageScripts.library.isEmpty {
             scripts.addUserScript(WKUserScript(source: PageScripts.library, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: PageScripts.world))
         }
@@ -760,6 +812,7 @@ private struct Unchecked: @unchecked Sendable {
     func close() {
         guard !closed else { return }
         closed = true
+        kept = webView.interactionState
         webView.stopLoading()
         observations.removeAll()
         surface.navigationDelegate = nil
@@ -769,6 +822,9 @@ private struct Unchecked: @unchecked Sendable {
         traffic.clear()
         refused.removeAll()
         surface.personActed = nil
+        opening = nil
+        newTab = nil
+        closing = nil
         let scripts = webView.configuration.userContentController
         scripts.removeAllScriptMessageHandlers()
         scripts.removeAllUserScripts()
@@ -1052,6 +1108,11 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             refuseDownload(url.lastPathComponent, main: action.targetFrame?.isMainFrame ?? true)
             return .cancel
         }
+        // The person's ⌘-click or middle-click on a link opens it in a new tab, which asks about the page itself.
+        if let newTab, let front = Self.opensTab(action.navigationType, action.modifierFlags, button: action.buttonNumber, url) {
+            if newTab(url, front) { surface.openedTab() }
+            return .cancel
+        }
         // A link that opens a new window comes here without a frame, then to `createWebViewWith`.
         let main = action.targetFrame?.isMainFrame ?? true
         let scheme = url.scheme?.lowercased() ?? ""
@@ -1067,6 +1128,16 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         guard !closed else { return .cancel }
         if !allowed { for watch in watches { watch.refusal = "Not allowed to open \(Self.short(url))." } }
         return allowed ? .allow : .cancel
+    }
+
+    /// Whether a navigation is the person's ⌘-click (⇧⌘ to bring the tab to the front) or middle-click on a link to a
+    /// page: nil if not, else whether the new tab comes to the front. WebKit gives the middle button as 4, since its
+    /// number is a mask. The agent's clicks carry no modifiers.
+    nonisolated static func opensTab(_ type: WKNavigationType, _ modifiers: NSEvent.ModifierFlags, button: Int, _ url: URL) -> Bool? {
+        let flags = modifiers.intersection([.command, .shift, .option, .control])
+        guard type == .linkActivated, flags == .command || flags == [.command, .shift] || button == 4 && flags.subtracting(.shift).isEmpty,
+              ["http", "https", "file"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return flags.contains(.shift)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
@@ -1182,8 +1253,11 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
-        // One tab per chat: a link to a new window, or `window.open`, opens here.
+        guard !closed else { return nil }
+        // A new tab, which keeps its opener. At the most tabs the window opens here instead.
+        if let made = opening?(configuration, action) { return made }
         if let url = action.request.url, url.absoluteString != "about:blank", !url.absoluteString.isEmpty {
+            if opening != nil { record("dialog", "A new tab was not opened: the chat has \(BrowserHub.mostTabs) tabs. The page opened here instead.") }
             webView.load(action.request)
         }
         return nil
@@ -1210,6 +1284,11 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewDidClose(_ webView: WKWebView) {
+        // A window a script opened may close itself, as in any browser. Another one stays.
+        if openedByPage, let closing {
+            closing()
+            return
+        }
         record("dialog", "The page asked to close its window: it stays open.")
     }
 

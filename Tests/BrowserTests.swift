@@ -19,6 +19,7 @@ extension Tests {
         try await browserPick(root)
         try await browserViewport(root)
         try await browserDevServers(root)
+        try await browserTabs(root)
         try await browserTogether(root)
     }
 }

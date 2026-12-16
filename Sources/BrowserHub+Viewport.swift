@@ -3,13 +3,13 @@ import Foundation
 // The size a chat's page is laid out at, as the agent asks for it.
 extension BrowserHub {
     /// `resize`: a device by name, a width and height, or `fit`. Works before any page is open.
-    func resize(_ arguments: BrowserArguments, _ chat: OpenChat, _ say: Speech) async throws -> Outcome {
+    func resize(_ arguments: BrowserArguments, _ chat: OpenChat, _ record: Record?, _ say: Speech) async throws -> Outcome {
         let wanted = try Self.viewport(arguments)
-        let fresh = tabs[chat.id] == nil
-        let tab = tab(for: chat)
+        let fresh = groups[chat.id]?.order.isEmpty ?? true
+        let record = record ?? agentTab(chat)
+        let tab = record.tab, page = record.page
         // The person sees the agent's browser from its first step on, as with a first page.
         if fresh { shown.insert(chat.id) }
-        guard let page = pages[chat.id] else { throw Stop(.failed, "The browser is not ready. Try again in a moment.") }
         let summary = wanted.size == nil ? "Fitted the page to the pane" : "Resized to \(wanted.label)"
         // Fit is the pane's size while it shows; while it is hidden, that of the tab's own window, which is not the one the person will see.
         let hidden = !shown.contains(chat.id)
@@ -17,22 +17,23 @@ extension BrowserHub {
             let already = tab.layout == wanted
             tab.resize(wanted)
             return Outcome("\(Self.laidOut(wanted, page, already: already, hidden: hidden)) No page is open yet: open one with \(say.tool(.open)).",
-                           step: already ? nil : summary)
+                           step: already ? nil : summary, record: record)
         }
         guard tab.layout != wanted else {
-            return Outcome(Self.laidOut(wanted, page, already: true, hidden: hidden))
+            return Outcome(Self.laidOut(wanted, page, already: true, hidden: hidden), record: record)
         }
-        let mark = mark(chat.id, page)
+        let mark = mark(record)
         tab.resize(wanted)
         // The page lays itself out again, and may change what it shows: give its own code a moment.
-        let text = await finish(chat.id, page, mark, settle: Self.short,
+        let text = await finish(record, mark, settle: Self.short,
                                 done: Self.laidOut(wanted, page, already: false, hidden: hidden), say: say)
-        return Outcome(text, step: summary)
+        return Outcome(text, step: summary, record: record)
     }
 
     /// The line `status` adds about the page's size. Nil while it fits the pane.
-    func viewportLine(_ chat: OpenChat) -> String? {
-        guard let layout = tabs[chat.id]?.layout, layout.size != nil else { return nil }
+    func viewportLine(_ record: Record) -> String? {
+        let layout = record.tab.layout
+        guard layout.size != nil else { return nil }
         return "The page is laid out at \(layout.label), not the pane's size."
     }
 

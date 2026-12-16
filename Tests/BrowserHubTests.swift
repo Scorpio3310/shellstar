@@ -188,6 +188,8 @@ import WebKit
     var verdicts: [String: BrowserVerdict] = ["localhost:5173": .allow, "127.0.0.1:8080": .allow]
     /// What each new page finds at which address.
     var sites = ["http://localhost:5173": "Shop"]
+    /// Where each new page's server sends an address on to.
+    var redirects: [String: URL] = [:]
     /// The chats in the window, for a hub that was started.
     var listed: [OpenChat] = []
     private var serial = 0
@@ -198,6 +200,7 @@ import WebKit
         hub.makePage = { [unowned self] tab in
             let page = HubTestPage(tab)
             page.sites = sites
+            page.redirects = redirects
             pages.append(page)
             return page
         }
@@ -210,9 +213,11 @@ import WebKit
             }
         }
     }
-    func send(_ command: BrowserCommand, _ arguments: BrowserArguments = BrowserArguments(), client: String? = "Codex",
+    func send(_ command: BrowserCommand, _ arguments: BrowserArguments = BrowserArguments(), tab: String? = nil, client: String? = "Codex",
               version: Int = BrowserWire.version, for other: OpenChat? = nil) async -> BrowserReply {
         serial += 1
+        var arguments = arguments
+        if let tab { arguments.tab = tab }
         let request = BrowserRequest(version: version, id: serial, command: command, arguments: arguments, client: client)
         return await hub.perform(request, for: other ?? chat)
     }
@@ -221,6 +226,10 @@ import WebKit
         _ = await send(.open, BrowserArguments(url: "localhost:5173"))
     }
     var steps: [String] { (hub.steps[chat.id] ?? []).map(\.summary) }
+    /// The page of a tab of the chat, such as `t2`.
+    func page(_ name: String) -> HubTestPage? {
+        (hub.groups[chat.id]?.record(name)?.page as? BrowserHub.NamedPage)?.inner as? HubTestPage
+    }
     func wrapped(_ text: String) -> String { BrowserPolicy.untrusted(text, source: BrowserHub.display(page.url)) }
 }
 

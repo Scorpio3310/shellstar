@@ -245,8 +245,8 @@ extension Tests {
         check(await until { typed.lines.count == 1 }, "A click types one line into the chat")
         check(typed.lines.first == "[Browser: button \"Sign In\" [e1] · #signin · localhost:5173/login] ",
               "The line names the button with the page's first ref, its selector and the page")
-        let held = hub.pages[chat.id]
-        check(hub.picking.isEmpty && !layer.active && held.flatMap { hub.recalled(chat.id, $0, "e1") }?.name == "Sign In",
+        let held = hub.groups[chat.id]?.frontRecord
+        check(hub.picking.isEmpty && !layer.active && held.flatMap { hub.recalled($0, "e1") }?.name == "Sign In",
               "Pointing is over, and the hub knows the ref as if a snapshot had given it")
         let later = try await PageScripts.snapshot(tab)
         check(later.elements.first { $0.name == "Sign In" }?.ref == "e1", "A later snapshot gives the button the same ref")
@@ -270,7 +270,7 @@ extension Tests {
         func mode(_ path: String?) -> Int { path.flatMap { (try? fm.attributesOfItem(atPath: $0))?[.posixPermissions] as? NSNumber }?.intValue ?? -1 }
         check(mode(path) == 0o600 && mode(folder?.path) == 0o700, "The picture is the person's alone, in a folder that is theirs alone")
         let picture = path.flatMap { CGImageSourceCreateWithURL(URL(fileURLWithPath: $0) as CFURL, nil) }.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-        let box = held.flatMap { hub.recalled(chat.id, $0, "e2") }
+        let box: PageElement? = held.flatMap { hub.recalled($0, "e2") }
         check(picture != nil && box.map { abs(Double(picture!.width) - ($0.width + 16)) <= 2 && abs(Double(picture!.height) - ($0.height + 16)) <= 2 } == true,
               "It shows the link with a margin of 8 CSS pixels")
 
@@ -382,7 +382,7 @@ extension Tests {
         defer { bare.close() }
         let page = HubTestPage(bare)
         page.url = URL(string: "http://localhost:5173/login")
-        state.browsers.pages[chat.id] = page
+        state.browsers.adopt(chat.id, bare, page: page)
         check(offered() && item.state == .off, "With a page, Point at Element is offered")
         choose()
         check(state.browsers.picking == [chat.id] && state.browsers.shown.contains(chat.id) && state.pointing && offered() && item.state == .on,
@@ -397,7 +397,7 @@ extension Tests {
         state.browsers.policy.enabled = false
         check(!offered(), "With the browser off in Settings there is nothing to point at")
         state.browsers.policy.enabled = true
-        state.browsers.pages[chat.id] = nil
+        state.browsers.groups[chat.id] = nil
     }
 }
 

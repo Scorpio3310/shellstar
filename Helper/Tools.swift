@@ -122,6 +122,8 @@ extension BrowserTool {
 
     /// `fill <ref> <text>`, `snapshot [scope] [--all] [--amount n]`: the command as the command line takes it.
     var usage: String {
+        // Its second word is a page or a tab, by the first.
+        if command == .tabs { return "tabs [list | new [<url>] | select <tab> | close [<tab>]]" }
         var words = [command.rawValue]
         for name in positional {
             words.append(parameter(name)?.required == true ? "<\(name)>" : "[\(name)]")

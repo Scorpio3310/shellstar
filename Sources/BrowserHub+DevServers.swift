@@ -10,9 +10,9 @@ import AppKit
 // person's say over other sites; and while the person has the browser it never goes over their page, but is
 // offered in the pane. The keyboard stays where it was.
 extension BrowserHub {
-    /// Addresses on their way into a chat's tab from here, until they have opened or failed: what is printed
+    /// Addresses on their way into a tab from here, by chat and tab, until they have opened or failed: what is printed
     /// meanwhile is compared with them, not with the page that is still there.
-    private static var arriving: [UUID: URL] = [:]
+    private static var arriving: [String: URL] = [:]
     /// How long a program waits for its page before it is told that it did not open, and goes on to the
     /// person's own browser. The helper waits about 30 seconds.
     static let programPatience: Duration = .seconds(25)
@@ -30,16 +30,21 @@ extension BrowserHub {
         case .printed, .mentioned:
             // The model server's address in a harness's own banner, not a page a program started.
             if let port = modelPort(), DevServerWatch.port(of: url) == port { return false }
-            if let there = present(id), DevServerWatch.server(there) == DevServerWatch.server(url) {
-                // Its server's page is open already, or on its way.
-            } else if source == .printed, present(id) == nil, !busy(id), owner(of: id) == .agent {
-                bring(chat, url)
+            if serving(id, url) != nil {
+                // Its server's page is open already in a tab, or on its way.
+            } else if source == .printed, owner(of: id) == .agent, let empty = emptyAgentTab(chat), !busy(empty) {
+                bring(chat, url, into: empty)
             } else {
                 // Not over a page that is open, or one the person uses, nor an address in any other text: they choose.
                 offers[id] = url
             }
         case .program:
-            bring(chat, url)
+            if let there = programTab(chat, url) {
+                if there.page.url == nil || DevServerWatch.key(present(there) ?? url) != DevServerWatch.key(url) { bring(chat, url, into: there) }
+            } else {
+                offers[id] = url
+                reveal(id)
+            }
         }
         return true
     }
@@ -60,10 +65,11 @@ extension BrowserHub {
         let id = chat.id, page = Self.display(url)
         withdraw(id)
         // Its page is open, or its server's and the program asks for no page of its own: a dev server that opens
-        // itself again on each restart does not take the tab back to its first page.
-        if let there = present(id), DevServerWatch.key(there) == DevServerWatch.key(url)
-            || DevServerWatch.server(there) == DevServerWatch.server(url) && ["", "/"].contains(url.path(percentEncoded: true)) && url.query == nil {
-            reveal(id)
+        // itself again on each restart does not take a tab back to its first page.
+        if let there = opened(id, url) {
+            // The same address comes to the front; the server's first page asked for again changes nothing.
+            if owner(of: id) == .agent, let shown = present(there), DevServerWatch.key(shown) == DevServerWatch.key(url) { bringForward(there) }
+            if owner(of: id) == .agent || groups[id]?.front == there.name { reveal(id) }
             return Outcome("\(page) is open beside the chat already.")
         }
         // The person has the browser: the page does not go over theirs, and they choose whether to open it.
@@ -76,15 +82,26 @@ extension BrowserHub {
         guard left > .seconds(2) else {
             throw Stop(.timeout, "\(page) did not open beside the chat: the browser was busy for \(Self.span(Self.programPatience)).", logged: true)
         }
+        let had = records(id).count
+        guard let record = programTab(chat, url) else {
+            offers[id] = url
+            reveal(id)
+            return Outcome("The browser beside the chat has \(Self.mostTabs) tabs, so \(page) is offered there for the person to open.")
+        }
+        let made = records(id).count > had
         let hidden = !shown.contains(id)
         // The helper gives up when its own patience ends, and the page then must not open here as well.
-        let opening = bring(chat, url, timeout: left)
+        let opening = bring(chat, url, into: record, timeout: left)
         let failed = await withTaskCancellationHandler { await opening.value } onCancel: { opening.cancel() }
         guard let error = failed else {
+            if made && had > 0 { tell(id, "A program in the chat opened \(page) in \(record.name).") }
             return Outcome("Opened \(page) beside the chat.")
         }
         // Nothing came: the pane goes back to how it was, and the person's own browser gets the page.
-        if hidden, pages[id]?.url == nil { shown.remove(id) }
+        if record.page.url == nil {
+            if made && had > 0 { closeTab(record, by: .program) }
+            if hidden { shown.remove(id) }
+        }
         if error is CancellationError { throw error }
         switch error as? BrowserError {
         case .timeout?:
@@ -98,55 +115,93 @@ extension BrowserHub {
 
     // MARK: Offers
 
-    /// The page offered in the chat's pane, unless its server's page is open in the tab by now.
+    /// The page offered in the chat's pane, unless its server's page is open in a tab by now.
     func offered(_ chat: UUID) -> URL? {
         guard let offer = offers[chat] else { return nil }
-        if let there = present(chat), DevServerWatch.server(there) == DevServerWatch.server(offer) { return nil }
+        if serving(chat, offer) != nil { return nil }
         return offer
     }
-    /// The offer's Open: the page opens in the tab, and the offer goes. A program chose the address, so where its
-    /// page goes on to is asked about, as when it opens by itself.
+    /// What the offer's button says: a new tab while the front tab has a page and there is room for one.
+    func offerOpensTab(_ chat: UUID) -> Bool {
+        groups[chat]?.frontRecord?.page.url != nil && roomForTab(chat)
+    }
+    /// The offer's Open: the page opens in a new front tab, or in the front tab when that is empty or there is no
+    /// room, and the offer goes. A program chose the address, so where its page goes on to is asked about, as when
+    /// it opens by itself.
     func openOffer(_ chat: OpenChat) {
         guard let url = offered(chat.id) else { return }
         offers[chat.id] = nil
-        bring(chat, url)
+        let record = offerOpensTab(chat.id) ? make(chat.id, project: chat.folder, by: .person) : front(chat)
+        bring(chat, url, into: record)
     }
     /// The offer's close button.
     func dismissOffer(_ chat: UUID) { offers[chat] = nil }
-    /// An offer goes once its server's page is open in the tab anyway, whoever opened it.
+    /// An offer goes once its server's page is open in a tab anyway.
     func withdraw(_ chat: UUID) {
         if offers[chat] != nil, offered(chat) == nil { offers[chat] = nil }
     }
 
     // MARK: Opening
 
-    /// What the tab shows, or the address on its way into it from here.
-    private func present(_ chat: UUID) -> URL? { Self.arriving[chat] ?? pages[chat]?.url }
-    /// The tab is getting somewhere of its own: a page loads, or the person is asked about a site.
-    private func busy(_ chat: UUID) -> Bool { pages[chat]?.loading == true || approvals[chat] != nil }
+    private static func key(_ record: Record) -> String { record.chat.uuidString + "/" + record.name }
+    /// What a tab shows, or the address on its way into it from here.
+    private func present(_ record: Record) -> URL? { Self.arriving[Self.key(record)] ?? record.page.url }
+    /// The tab that shows the page's server, or will.
+    private func serving(_ chat: UUID, _ url: URL) -> Record? {
+        records(chat).first { record in present(record).map { DevServerWatch.server($0) == DevServerWatch.server(url) } ?? false }
+    }
+    /// The tab with the page open already: that address, or its server's when the program asks for no page of its own.
+    private func opened(_ chat: UUID, _ url: URL) -> Record? {
+        let root = ["", "/"].contains(url.path(percentEncoded: true)) && url.query == nil
+        return records(chat).first { record in
+            guard let there = present(record) else { return false }
+            return DevServerWatch.key(there) == DevServerWatch.key(url) || root && DevServerWatch.server(there) == DevServerWatch.server(url)
+        }
+    }
+    /// The agent's tab while it has no page, or a first tab for a chat that has none.
+    private func emptyAgentTab(_ chat: OpenChat) -> Record? {
+        guard let group = groups[chat.id], !group.order.isEmpty else { return agentTab(chat) }
+        return group.agentRecord.flatMap { present($0) == nil ? $0 : nil }
+    }
+    /// Where a program's page opens: the tab that has it already, else an empty agent's tab, else a new tab, which
+    /// is the agent's only when the chat had none. Nil at the most tabs.
+    private func programTab(_ chat: OpenChat, _ url: URL) -> Record? {
+        if let there = opened(chat.id, url) { return there }
+        if let empty = emptyAgentTab(chat) { return empty }
+        guard roomForTab(chat.id) else { return nil }
+        return make(chat.id, project: chat.folder, by: .program, background: owner(of: chat.id) == .user)
+    }
+    /// A tab gets somewhere of its own: a page loads, or the person is asked about a site.
+    private func busy(_ record: Record) -> Bool { record.page.loading || question(record) != nil }
     private func reveal(_ chat: UUID) { shown.insert(chat) }
 
-    /// Opens what the person chose, as their own step, beside the chat.
+    /// Opens what the person chose, as their own step, beside the chat: in the tab that has it, else in an empty
+    /// front tab, else in a new front tab, else at the most tabs in the front tab.
     private func choose(_ chat: OpenChat, _ url: URL) {
         let id = chat.id
-        _ = tab(for: chat)
         reveal(id)
-        Self.arriving[id] = url
+        if let there = records(id).first(where: { present($0).map { DevServerWatch.key($0) == DevServerWatch.key(url) } ?? false }) {
+            bringForward(there)
+            return
+        }
+        let front = front(chat)
+        let record = present(front) == nil || !roomForTab(id) ? front : make(id, project: chat.folder, by: .person)
+        Self.arriving[Self.key(record)] = url
         Task {
-            _ = await navigate(chat, to: url.absoluteString)
-            if Self.arriving[id] == url { Self.arriving[id] = nil }
+            _ = await navigate(record, to: url.absoluteString)
+            if Self.arriving[Self.key(record)] == url { Self.arriving[Self.key(record)] = nil }
             withdraw(id)
         }
     }
     /// Opens what a program started, beside the chat, without taking the keyboard from the terminal. The task's
     /// value is the error that stopped it, or nil once the page has opened.
     @discardableResult
-    private func bring(_ chat: OpenChat, _ url: URL, timeout: Duration = .seconds(30)) -> Task<Error?, Never> {
+    private func bring(_ chat: OpenChat, _ url: URL, into record: Record, timeout: Duration = .seconds(30)) -> Task<Error?, Never> {
         let id = chat.id
-        _ = tab(for: chat)
         let keys = KeyboardPlace(chat)
         reveal(id)
-        Self.arriving[id] = url
+        let key = Self.key(record)
+        Self.arriving[key] = url
         // The pane comes in over the next moments: if a view of it takes the keyboard on its way in, it goes back.
         // Later, the person may have clicked into the page, and the keyboard stays there.
         Task {
@@ -156,12 +211,12 @@ extension BrowserHub {
         }
         return Task {
             var failure: Error?
-            if let page = pages[id] {
-                do { try await page.open(url, timeout: timeout) } catch { failure = error }
+            if isOpen(record) {
+                do { try await record.page.open(url, timeout: timeout) } catch { failure = error }
             } else {
                 failure = BrowserError.navigation("The chat's browser closed.")
             }
-            if Self.arriving[id] == url { Self.arriving[id] = nil }
+            if Self.arriving[key] == url { Self.arriving[key] = nil }
             withdraw(id)
             return failure
         }

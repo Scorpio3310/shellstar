@@ -15,26 +15,35 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     let id = UUID()
     let time: Date
     let command: BrowserCommand
-    /// `Clicked "Save"`, `Opened localhost:5173/cart`, `Blocked example.com`.
+    /// `Clicked "Save"`, `Opened localhost:5173/cart`, `Blocked example.com`. With two tabs or more it starts with
+    /// its tab: `t2 · Clicked "Save"`.
     let summary: String
     let ok: Bool
+    /// The tab it was about, or empty.
+    var tab = ""
 }
 
-/// The browsers of the window's chats: one tab per chat, made the first time the agent or the person
-/// asks for it, in its project's website data store, and gone when the chat is closed.
+/// The browsers of the window's chats: up to eight tabs per chat, the first made the first time the agent or the
+/// person asks for one, all of them in their project's website data store, and gone when the chat is closed.
 @MainActor @Observable final class BrowserHub {
-    private(set) var tabs: [UUID: BrowserTab] = [:]
+    /// Each chat's tabs, and which of them the pane shows and the agent uses.
+    var groups: [UUID: BrowserTabGroup] = [:]
     /// The chats whose browser pane shows.
     var shown: Set<UUID> = []
     private(set) var owners: [UUID: BrowserOwner] = [:]
     /// The latest steps per chat, newest last, a few dozen at most.
     private(set) var steps: [UUID: [BrowserStep]] = [:]
-    /// A site the agent wants to open that the person has to allow first, per chat.
-    private(set) var approvals: [UUID: BrowserApproval] = [:]
+    /// The sites the agent or a page wants to open that the person has to allow first, per chat: at most one per
+    /// tab, the oldest first.
+    private(set) var questions: [UUID: [BrowserApproval]] = [:]
+    /// What the pane says about tabs it could not open, per chat, such as at the most tabs. The pane clears it.
+    var tabProblems: [UUID: String] = [:]
+    /// Raised when the person opens a tab, so that the pane puts the keyboard into the address field.
+    var addressFocus: [UUID: Int] = [:]
     /// What may be opened, and whether the browser is on at all. Loaded by `start`.
     var policy = BrowserPolicy()
     /// The chat that currently gets a URL, title or loading change: the pane reads `tabs` through this.
-    private(set) var revision = 0
+    var revision = 0
     /// Why the control socket could not start, when it could not. New chats are then not told of the browser.
     private(set) var problem: String?
     /// A page on this Mac that a chat's program started, offered in the pane because another page is open there.
@@ -68,28 +77,20 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     @ObservationIgnored private var madeFolder: URL?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stores: [String: WKWebsiteDataStore] = [:]
-    /// What the hub works through for each chat's tab. The feature files beside this one use it too.
-    @ObservationIgnored var pages: [UUID: any Page] = [:]
     /// The commands of each chat, the running one first. Each waits for the one before: one browser does one thing at a time.
     @ObservationIgnored private var lanes: [UUID: [Lane]] = [:]
-    @ObservationIgnored private var waiters: [UUID: [CheckedContinuation<(BrowserApproval.Answer, Refusal.Reason), Never>]] = [:]
-    @ObservationIgnored private var expiry: [UUID: Task<Void, Never>] = [:]
-    /// A site allowed once, per chat: it stays allowed while the tab stays on it.
-    @ObservationIgnored private var visits: [UUID: String] = [:]
-    /// Navigations the person started from the address field, per chat, still on their way.
-    @ObservationIgnored private var personal: [UUID: Int] = [:]
-    @ObservationIgnored private var refusals: [UUID: [Refusal]] = [:]
-    @ObservationIgnored private var serial = 0
-    @ObservationIgnored private var consoles: [UUID: Console] = [:]
-    @ObservationIgnored private var networks: [UUID: Network] = [:]
-    @ObservationIgnored private var known: [UUID: Known] = [:]
-    /// The agent's last view of each chat's page: what the replies to actions tell the changes against.
-    @ObservationIgnored private var views: [UUID: View] = [:]
+    @ObservationIgnored var refusals: [UUID: [Refusal]] = [:]
+    @ObservationIgnored var serial = 0
     /// Each chat's last command and whether it failed, so that the same failed call sent again is told so.
     @ObservationIgnored private var calls: [UUID: Call] = [:]
 
     /// Commands that change the page or what is in it. They wait while the person has the browser.
     static let changing: Set<BrowserCommand> = [.open, .back, .forward, .reload, .click, .fill, .type, .press, .select, .scroll, .eval, .resize]
+    /// Whether a request changes something: a changing command, or opening or closing a tab. Selecting one does not.
+    static func changes(_ request: BrowserRequest) -> Bool {
+        if request.command == .tabs { return ["new", "close"].contains(tabAction(request.arguments.action) ?? "") }
+        return changing.contains(request.command)
+    }
     static let mostSteps = 50
     static let mostConsole = 500
     nonisolated static let mostRequests = 500
@@ -137,7 +138,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         control?.stop()
         control = nil
         if started { BrowserWiring.activate(nil) }
-        for id in Set(tabs.keys).union(approvals.keys) { close(id) }
+        for id in Set(groups.keys).union(questions.keys) { close(id) }
         for lane in lanes.values.joined() { lane.task.cancel() }
         lanes = [:]
         if let madeFolder { try? fm.removeItem(at: madeFolder) }
@@ -194,68 +195,66 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
 
     // MARK: Tabs
 
-    /// The chat's tab, made if it has none.
-    func tab(for chat: OpenChat) -> BrowserTab {
-        if let tab = tabs[chat.id] { return tab }
-        let id = chat.id, project = chat.folder
-        let tab = BrowserTab(chat: id, project: project, store: store(for: project))
-        tab.admit = { [weak self] url in await self?.admit(url, chat: id, project: project) ?? false }
-        tab.userActed = { [weak self] in self?.takeOver(id) }
-        // An offer goes once its server's page is open in the tab anyway.
-        tab.changed = { [weak self] in
-            self?.revision += 1
-            self?.withdraw(id)
-        }
-        tabs[id] = tab
-        pages[id] = makePage(tab)
-        return tab
-    }
-    /// Closes the chat's tab, if it has one, and forgets its steps.
+    /// The chat's front tab, made as its first if it has none.
+    func tab(for chat: OpenChat) -> BrowserTab { front(chat).tab }
+    /// The tabs the panes show, one per chat that has one.
+    var tabs: [UUID: BrowserTab] { groups.compactMapValues { $0.frontRecord?.tab } }
+    /// What the hub works through for each chat's front tab. The feature files beside this one use it too.
+    var pages: [UUID: any Page] { groups.compactMapValues { $0.frontRecord?.page } }
+    /// The oldest open question of each chat, which the pane asks.
+    var approvals: [UUID: BrowserApproval] { questions.compactMapValues(\.first) }
+
+    /// Closes the chat's tabs, if it has any, and forgets its steps.
     func close(_ chat: UUID) {
         for lane in lanes.removeValue(forKey: chat) ?? [] { lane.task.cancel() }
-        conclude(chat, .deny, .closed)
-        tabs.removeValue(forKey: chat)?.close()
-        pages[chat] = nil
+        let records = groups[chat]?.order ?? []
+        for record in records { conclude(record, .deny, .closed) }
+        for record in records { record.end() }
+        groups[chat] = nil
+        questions[chat] = nil
         steps[chat] = nil
         owners[chat] = nil
         shown.remove(chat)
         offers[chat] = nil
         picking.remove(chat)
-        visits[chat] = nil
-        personal[chat] = nil
         refusals[chat] = nil
-        consoles[chat] = nil
-        networks[chat] = nil
-        known[chat] = nil
-        views[chat] = nil
         calls[chat] = nil
+        tabProblems[chat] = nil
+        addressFocus[chat] = nil
     }
     /// Tabs of chats that left the window without `close`, such as all of them when the window went.
-    private func prune() {
+    func prune() {
         guard let chats else { return }
         let alive = Set(chats().map(\.id))
-        for id in tabs.keys where !alive.contains(id) { close(id) }
+        for id in groups.keys where !alive.contains(id) { close(id) }
     }
     func owner(of chat: UUID) -> BrowserOwner { owners[chat] ?? .agent }
     func takeOver(_ chat: UUID) {
         guard owner(of: chat) == .agent else { return }
         owners[chat] = .user
         // What the agent was changing stops: its keys must not mix with the person's. Reading goes on.
-        for lane in lanes[chat] ?? [] where Self.changing.contains(lane.command) { lane.task.cancel() }
+        for lane in lanes[chat] ?? [] where lane.changing { lane.task.cancel() }
     }
-    func handBack(_ chat: UUID) { owners[chat] = nil }
+    /// The agent gets the browser back, and the pane follows its tab again.
+    func handBack(_ chat: UUID) {
+        owners[chat] = nil
+        follow(chat)
+    }
 
-    /// The person typed an address into the pane. It opens without a question: the person chose it.
+    /// The person typed an address into the pane. It opens in the front tab without a question: the person chose it.
     /// Returns why it did not open, in a sentence for the pane, or nil.
     @discardableResult
     func navigate(_ chat: OpenChat, to address: String) async -> String? {
         prune()
-        _ = tab(for: chat)
-        guard let page = pages[chat.id] else { return "The browser is not ready." }
+        return await navigate(front(chat), to: address)
+    }
+    /// The same in a given tab.
+    func navigate(_ record: Record, to address: String) async -> String? {
+        let page = record.page
         guard let url = Self.address(address, relativeTo: page.url) else { return "Type an address such as localhost:5173 or example.com." }
         guard Self.openable(url) else { return "Only web pages and files can be opened here." }
-        personal[chat.id, default: 0] += 1
-        defer { personal[chat.id] = max(0, (personal[chat.id] ?? 1) - 1) }
+        record.personal += 1
+        defer { record.personal = max(0, record.personal - 1) }
         do {
             try await page.open(url, timeout: .seconds(30))
             return nil
@@ -264,14 +263,14 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
     }
 
-    /// The person's own step from the pane: an address they typed, Back, Forward or Reload. Like `navigate`, it
-    /// opens without a question, and so does wherever the page sends them on the way, such as a sign-in.
+    /// The person's own step from the pane: an address they typed, Back, Forward or Reload, in the front tab. Like
+    /// `navigate`, it opens without a question, and so does wherever the page sends them on the way, such as a sign-in.
     func steer(_ chat: OpenChat, _ step: @MainActor (BrowserTab) async throws -> Void) async throws {
         prune()
-        let tab = tab(for: chat)
-        personal[chat.id, default: 0] += 1
-        defer { personal[chat.id] = max(0, (personal[chat.id] ?? 1) - 1) }
-        try await step(tab)
+        let record = front(chat)
+        record.personal += 1
+        defer { record.personal = max(0, record.personal - 1) }
+        try await step(record.tab)
     }
 
     /// Saves a changed policy (Settings) and tells new chats whether there is a browser.
@@ -280,98 +279,121 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if let config {
             do { try policy.save(to: config) } catch { problem = "The browser's settings could not be saved: \(error.localizedDescription)" }
         }
-        if !policy.enabled { for chat in Array(approvals.keys) { conclude(chat, .deny, .off) } }
+        if !policy.enabled {
+            for (chat, open) in questions {
+                for approval in open { if let record = groups[chat]?.record(approval.tab) { conclude(record, .deny, .off) } }
+            }
+        }
         wire()
     }
 
     // MARK: Approvals
 
-    /// The person's answer to an approval.
-    func decide(_ chat: UUID, _ answer: BrowserApproval.Answer) { conclude(chat, answer, .person) }
+    /// The person's answer to the question the pane shows: the chat's oldest.
+    func decide(_ chat: UUID, _ answer: BrowserApproval.Answer) {
+        guard let tab = approvals[chat]?.tab else { return }
+        decide(chat, tab, answer)
+    }
+    /// The person's answer to a tab's question.
+    func decide(_ chat: UUID, _ tab: String, _ answer: BrowserApproval.Answer) {
+        guard let record = groups[chat]?.record(tab) else { return }
+        conclude(record, answer, .person)
+    }
+    /// The tab's open question, if it has one.
+    func question(_ record: Record) -> BrowserApproval? {
+        questions[record.chat]?.first { $0.tab == record.name }
+    }
 
     private func verdict(_ url: URL, _ project: String) -> BrowserVerdict {
         judge?(url, project) ?? policy.verdict(for: url, project: project)
     }
-    /// Asked by the tab before every main-frame navigation, the page's own ones too.
-    private func admit(_ url: URL, chat: UUID, project: String) async -> Bool {
+    /// Asked by a tab before every main-frame navigation, the page's own ones too.
+    func admit(_ url: URL, _ record: Record) async -> Bool {
+        let project = record.tab.project
         // The person drives: what they open is their choice.
-        if owner(of: chat) == .user || personal[chat, default: 0] > 0 { return true }
+        if owner(of: record.chat) == .user || record.personal > 0 { return true }
         let site = Self.site(url)
-        if Self.web(url), visits[chat] == site { return true }
+        if Self.web(url), record.visit == site { return true }
         switch verdict(url, project) {
         case .allow:
-            if Self.web(url) { visits[chat] = nil }
+            if Self.web(url) { record.visit = nil }
             return true
         case .deny:
-            refuse(chat, url, .policy, project: project)
+            refuse(record, url, .policy)
             return false
         case .ask:
-            let (answer, reason) = await ask(chat, url)
+            let (answer, reason) = await ask(record, url)
             switch answer {
-            case .once: visits[chat] = site; return true
+            case .once: record.visit = site; return true
             case .always: return true
-            case .deny: refuse(chat, url, reason, project: project); return false
+            case .deny: refuse(record, url, reason); return false
             }
         }
     }
-    /// Shows the question in the chat's pane and waits for the answer. A question about another site takes
-    /// the place of one that is still open, which then counts as Don't Allow.
-    private func ask(_ chat: UUID, _ url: URL) async -> (BrowserApproval.Answer, Refusal.Reason) {
-        let site = Self.site(url)
-        if let open = approvals[chat], open.site != site { conclude(chat, .deny, .superseded) }
-        if approvals[chat] == nil {
-            let approval = BrowserApproval(url: url, site: site)
-            approvals[chat] = approval
+    /// Shows the question in the chat's pane and waits for the answer. A question about another site in the same tab
+    /// takes the place of one that is still open, which then counts as Don't Allow. Other tabs keep theirs.
+    private func ask(_ record: Record, _ url: URL) async -> (BrowserApproval.Answer, Refusal.Reason) {
+        let site = Self.site(url), chat = record.chat
+        if let open = question(record), open.site != site { conclude(record, .deny, .superseded) }
+        if question(record) == nil {
+            let approval = BrowserApproval(url: url, site: site, tab: record.name)
+            questions[chat, default: []].append(approval)
             shown.insert(chat)
             let patience = patience
-            expiry[chat] = Task { [weak self] in
+            record.expiry = Task { [weak self, weak record] in
                 try? await Task.sleep(for: patience)
-                guard !Task.isCancelled, let self, self.approvals[chat]?.id == approval.id else { return }
-                self.conclude(chat, .deny, .unanswered)
+                guard !Task.isCancelled, let self, let record, self.question(record)?.id == approval.id else { return }
+                self.conclude(record, .deny, .unanswered)
             }
         }
-        return await withCheckedContinuation { waiters[chat, default: []].append($0) }
+        return await withCheckedContinuation { record.waiters.append($0) }
     }
-    private func conclude(_ chat: UUID, _ answer: BrowserApproval.Answer, _ reason: Refusal.Reason) {
-        expiry.removeValue(forKey: chat)?.cancel()
-        guard let approval = approvals.removeValue(forKey: chat) else { return }
-        if answer == .always, let project = tabs[chat]?.project {
+    func conclude(_ record: Record, _ answer: BrowserApproval.Answer, _ reason: Refusal.Reason) {
+        record.expiry?.cancel()
+        record.expiry = nil
+        let chat = record.chat
+        guard let index = questions[chat]?.firstIndex(where: { $0.tab == record.name }) else { return }
+        let approval = questions[chat]!.remove(at: index)
+        if questions[chat]?.isEmpty == true { questions[chat] = nil }
+        if answer == .always {
             var next = policy
-            next.allow(approval.url, project: project)
+            next.allow(approval.url, project: record.tab.project)
             update(next)
         }
-        for waiter in waiters.removeValue(forKey: chat) ?? [] { waiter.resume(returning: (answer, reason)) }
+        let waiters = record.waiters
+        record.waiters = []
+        for waiter in waiters { waiter.resume(returning: (answer, reason)) }
     }
     /// The agent's own `open`: a site that has to be asked about is asked about before the tab navigates,
     /// so that the person's time to answer does not count against the page's time to load.
-    private func clear(_ url: URL, _ chat: OpenChat, _ say: Speech) async throws {
-        let id = chat.id
+    private func clear(_ url: URL, _ record: Record, _ say: Speech) async throws {
         let site = Self.site(url)
-        if Self.web(url), visits[id] == site { return }
-        switch verdict(url, chat.folder) {
+        if Self.web(url), record.visit == site { return }
+        switch verdict(url, record.tab.project) {
         case .allow: return
         case .deny:
-            throw Stop(.blocked, refuse(id, url, .policy, project: chat.folder).words(say, own: true), logged: true)
+            throw Stop(.blocked, refuse(record, url, .policy).words(say, own: true), logged: true)
         case .ask:
-            let (answer, reason) = await ask(id, url)
+            let (answer, reason) = await ask(record, url)
             switch answer {
             // Always too: what the tab asks next is answered here, whatever the policy makes of the site meanwhile.
-            case .once, .always: visits[id] = site
-            case .deny: throw Stop(.blocked, refuse(id, url, reason, project: chat.folder).words(say, own: true), logged: true)
+            case .once, .always: record.visit = site
+            case .deny: throw Stop(.blocked, refuse(record, url, reason).words(say, own: true), logged: true)
             }
         }
     }
     @discardableResult
-    private func refuse(_ chat: UUID, _ url: URL, _ reason: Refusal.Reason, project: String) -> Refusal {
+    private func refuse(_ record: Record, _ url: URL, _ reason: Refusal.Reason) -> Refusal {
         serial += 1
+        let chat = record.chat
         let refusal = Refusal(serial: serial, url: url, site: Self.web(url) ? Self.site(url) : Self.display(url), reason: reason,
-                              project: project, patience: patience)
+                              project: record.tab.project, patience: patience, tab: record.name)
         // A closed chat keeps nothing.
         guard reason != .closed else { return refusal }
         var list = refusals[chat] ?? []
         list.append(refusal)
         refusals[chat] = Array(list.suffix(10))
-        if ![.closed, .off].contains(reason) { step(chat, .open, "Blocked \(Self.clip(refusal.site, 60))", ok: false) }
+        if ![.closed, .off].contains(reason) { step(chat, .open, "Blocked \(Self.clip(refusal.site, 60))", ok: false, tab: record.name) }
         return refusal
     }
 
@@ -386,14 +408,16 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         prune()
         // Questions about the browser itself never wait for a command that runs, such as a site the person is asked about.
-        if request.command == .status || request.command == .show { return await run(request, chat) }
+        if [.status, .show].contains(request.command) || request.command == .tabs && Self.tabAction(request.arguments.action) == "list" {
+            return await run(request, chat)
+        }
         let previous = lanes[chat.id]?.last?.task, arrived = ContinuousClock.now
         let work = Task { @MainActor [weak self] () -> BrowserReply in
             _ = await previous?.value
             guard let self else { return .failure(request.id, .off, "Shellstar's browser has stopped. Go on without it.") }
             return await self.run(request, chat, since: arrived)
         }
-        lanes[chat.id, default: []].append(Lane(task: work, command: request.command))
+        lanes[chat.id, default: []].append(Lane(task: work, changing: Self.changes(request)))
         let reply = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         lanes[chat.id]?.removeAll { $0.task == work }
         if lanes[chat.id]?.isEmpty == true { lanes[chat.id] = nil }
@@ -401,41 +425,66 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     }
     /// `since`: when the request came, before it waited in the chat's lane.
     private func run(_ given: BrowserRequest, _ chat: OpenChat, since: ContinuousClock.Instant = .now) async -> BrowserReply {
-        let (request, ignored) = Self.forgiving(given)
-        let say = Speech(request.client)
-        guard policy.enabled else { return .failure(request.id, .off, say.off) }
+        let (forgiven, ignored) = Self.forgiving(given)
+        let say = Speech(forgiven.client)
+        guard policy.enabled else { return .failure(forgiven.id, .off, say.off) }
         // A program opening its page while the person has the browser is not the agent: the dev-server part decides.
         // Only `open`: any other command is the agent's, whatever client it says it comes from.
-        let opener = request.command == .open && request.client == BrowserWire.openerClient
-        if Self.changing.contains(request.command), owner(of: chat.id) == .user, !opener {
-            return .failure(request.id, .userControl, say.userControl)
+        let opener = forgiven.command == .open && forgiven.client == BrowserWire.openerClient
+        let changing = Self.changes(forgiven)
+        if changing, owner(of: chat.id) == .user, !opener {
+            return .failure(forgiven.id, .userControl, reply(chat.id, nil, ignored + [say.userControl]))
         }
-        if Task.isCancelled { return .failure(request.id, .failed, "The command was stopped before it began. Try it again.") }
-        let page = pages[chat.id]
+        if Task.isCancelled { return .failure(forgiven.id, .failed, "The command was stopped before it began. Try it again.") }
+        // The tab it is about: the one it names, else its ref's, else the agent's.
+        let request: BrowserRequest, record: Record?
         do {
-            let outcome = try await execute(request, chat, say, since: since)
+            (request, record) = try route(forgiven, chat, say)
+        } catch {
+            let (failure, text) = explain(error, forgiven, say)
+            return .failure(forgiven.id, failure, reply(chat.id, nil, ignored + [text]))
+        }
+        // Acting in a tab makes it the agent's, as it makes a tab a person's own.
+        if changing, let record, !opener, request.command != .tabs { claim(record) }
+        record?.acting += changing ? 1 : 0
+        defer { record?.acting -= changing ? 1 : 0 }
+        do {
+            let outcome = try await execute(request, chat, record, say, since: since)
+            let ran = outcome.record ?? record
             // The person took over while it ran: it may not have done all it was asked.
-            if Task.isCancelled, Self.changing.contains(request.command), owner(of: chat.id) == .user {
-                return .failure(request.id, .userControl, say.takenDuring)
+            if Task.isCancelled, changing, owner(of: chat.id) == .user {
+                return .failure(request.id, .userControl, reply(chat.id, ran, ignored + [say.takenDuring]), tab: ran?.name)
             }
-            if let summary = outcome.step, isOpen(chat.id, page ?? pages[chat.id]) { step(chat.id, request.command, summary, ok: true) }
-            if request.command != .status { calls[chat.id] = Call(signature: Self.signature(request), failed: false) }
-            return .success(request.id, (ignored + [outcome.text]).joined(separator: "\n"), image: outcome.image)
+            if let record, let words = closedUnder(record, request) {
+                return .failure(request.id, .failed, reply(chat.id, record, ignored + [words]), tab: record.name)
+            }
+            if let summary = outcome.step, let ran, isOpen(ran) || request.command == .tabs {
+                step(chat.id, request.command, summary, ok: true, tab: ran.name)
+            }
+            if ![.status, .tabs].contains(request.command) { calls[chat.id] = Call(signature: Self.signature(request), failed: false) }
+            // A program's own `open` is answered to the program: the agent's news waits for the agent.
+            if opener { return .success(request.id, (ignored + [outcome.text]).joined(separator: "\n")) }
+            return .success(request.id, reply(chat.id, ran, ignored + [outcome.text], status: request.command == .status), image: outcome.image,
+                            tab: ran?.name ?? groups[chat.id]?.agentRecord?.name)
         } catch {
             if owner(of: chat.id) == .user, error is CancellationError || Task.isCancelled {
-                return .failure(request.id, .userControl, say.takenDuring)
+                return .failure(request.id, .userControl, reply(chat.id, record, ignored + [say.takenDuring]), tab: record?.name)
+            }
+            if let record, let words = closedUnder(record, request) {
+                return .failure(request.id, .failed, reply(chat.id, record, ignored + [words]), tab: record.name)
             }
             // A ref the page no longer has, or a page that took too long: the reply shows the page as it is now,
             // so that the next call can use it without a snapshot first.
             var sight: String?
-            if let lost = error as? BrowserError, Self.showing(lost), let now = pages[chat.id], isOpen(chat.id, page ?? now) {
-                sight = await self.sight(chat.id, now)
+            if let lost = error as? BrowserError, Self.showing(lost), let record, isOpen(record) {
+                sight = await self.sight(record)
             }
             var (failure, text) = explain(error, request, say, sight: sight)
             // A program's own `open` that did not happen is not the agent's step: the helper hands it on.
-            let logged = (error as? Stop)?.logged ?? false || opener
-            if !logged, isOpen(chat.id, page ?? pages[chat.id]), let summary = attempt(request, chat.id) {
-                step(chat.id, request.command, summary, ok: false)
+            if opener { return .failure(request.id, failure, (ignored + [text]).joined(separator: "\n")) }
+            let logged = (error as? Stop)?.logged ?? false
+            if !logged, let record, isOpen(record), let summary = attempt(request, record) {
+                step(chat.id, request.command, summary, ok: false, tab: record.name)
             }
             // The same call that failed just before fails again: a small model otherwise sends it over and over.
             let signature = Self.signature(request)
@@ -443,8 +492,16 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
                 if calls[chat.id] == Call(signature: signature, failed: true) { text = "This exact call failed before. Change it:\n" + text }
                 calls[chat.id] = Call(signature: signature, failed: true)
             }
-            return .failure(request.id, failure, (ignored + [text]).joined(separator: "\n"))
+            return .failure(request.id, failure, reply(chat.id, record, ignored + [text]), tab: record?.name)
         }
+    }
+    /// The reply's text: with two tabs or more, the tab it is about first, then what the agent has not heard yet of
+    /// the tabs, then the lines.
+    private func reply(_ chat: UUID, _ record: Record?, _ lines: [String], status: Bool = false) -> String {
+        var head: [String] = []
+        if !status, let record, (groups[chat]?.order.count ?? 0) >= 2 { head.append("Tab \(record.name).") }
+        head += news(chat)
+        return (head + lines).joined(separator: "\n")
     }
     /// What a call is, to tell the same one sent again.
     nonisolated static func signature(_ request: BrowserRequest) -> String {
@@ -483,51 +540,60 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         default: false
         }
     }
-    private func isOpen(_ chat: UUID, _ page: (any Page)?) -> Bool {
-        guard let page, let now = pages[chat] else { return false }
-        return now === page
+    /// Whether the tab is still one of its chat's.
+    func isOpen(_ record: Record) -> Bool {
+        groups[record.chat]?.order.contains { $0 === record } == true
     }
-    private func execute(_ request: BrowserRequest, _ chat: OpenChat, _ say: Speech, since: ContinuousClock.Instant) async throws -> Outcome {
+    private func execute(_ request: BrowserRequest, _ chat: OpenChat, _ record: Record?, _ say: Speech,
+                         since: ContinuousClock.Instant) async throws -> Outcome {
         let arguments = request.arguments
         switch request.command {
         case .status: return status(chat, say)
+        case .tabs: return try await tabCommand(arguments, chat, say)
         case .show:
-            _ = tab(for: chat)
+            // A tab named comes to the front. Without one, the pane shows what it showed.
+            let showing = Self.word(arguments.tab) != nil ? record : nil
+            let shownRecord = showing ?? front(chat)
+            if let showing { bringForward(showing) }
             shown.insert(chat.id)
-            return Outcome("The browser shows beside the chat now. The person can watch, and take it over.")
+            let words = (groups[chat.id]?.order.count ?? 0) >= 2 ? "The browser shows \(shownRecord.name) beside the chat now." : "The browser shows beside the chat now."
+            return Outcome(words + " The person can watch, and take it over.", record: shownRecord)
         // A program in the chat opening its page, as it would open a web browser: not the agent's step.
         case .open where request.client == BrowserWire.openerClient: return try await openForProgram(arguments, chat, say, since: since)
-        case .open: return try await openPage(arguments, chat, say)
+        case .open: return try await openPage(arguments, chat, record, say)
         // Before a page too: the agent may choose the size first.
-        case .resize: return try await resize(arguments, chat, say)
+        case .resize: return try await resize(arguments, chat, record, say)
         case .wait where arguments.text == nil && arguments.element == nil && arguments.url == nil:
             return try await pause(arguments)
         default: break
         }
-        guard let page = pages[chat.id], page.url != nil else { throw Stop(.failed, say.noPage) }
+        guard let tab = record, tab.page.url != nil else { throw Stop(.failed, say.noPage) }
         switch request.command {
-        case .back, .forward, .reload: return try await history(request.command, arguments, chat, page, say)
-        case .snapshot: return try await snapshot(arguments, chat, page, say)
-        case .find: return try await look(arguments, chat, page, say)
-        case .click: return try await click(arguments, chat, page, say)
-        case .fill: return try await fill(arguments, chat, page, say)
-        case .type: return try await typeText(arguments, chat, page, say)
-        case .press: return try await press(arguments, chat, page, say)
-        case .select: return try await choose(arguments, chat, page, say)
-        case .scroll: return try await scroll(arguments, chat, page, say)
-        case .wait: return try await waitFor(arguments, chat, page, say)
-        case .text: return try await readText(arguments, page, say)
-        case .console: return readConsole(chat.id, page)
-        case .network: return readNetwork(arguments, chat.id, page, say)
-        case .screenshot: return try await screenshot(arguments, page)
-        case .eval: return try await runScript(arguments, chat, page, say)
-        case .status, .show, .open, .resize: throw Stop(.failed, "That command was handled already.")
+        case .back, .forward, .reload: return try await history(request.command, arguments, chat, tab, say)
+        case .snapshot: return try await snapshot(arguments, chat, tab, say)
+        case .find: return try await look(arguments, chat, tab, say)
+        case .click: return try await click(arguments, chat, tab, say)
+        case .fill: return try await fill(arguments, chat, tab, say)
+        case .type: return try await typeText(arguments, chat, tab, say)
+        case .press: return try await press(arguments, chat, tab, say)
+        case .select: return try await choose(arguments, chat, tab, say)
+        case .scroll: return try await scroll(arguments, chat, tab, say)
+        case .wait: return try await waitFor(arguments, chat, tab, say)
+        case .text: return try await readText(arguments, tab.page, say)
+        case .console: return readConsole(tab, say)
+        case .network: return readNetwork(arguments, tab, say)
+        case .screenshot: return try await screenshot(arguments, tab.page)
+        case .eval: return try await runScript(arguments, chat, tab, say)
+        case .status, .show, .open, .resize, .tabs: throw Stop(.failed, "That command was handled already.")
         }
     }
 
     private func status(_ chat: OpenChat, _ say: Speech) -> Outcome {
         var lines: [String] = []
-        if let page = pages[chat.id], let url = page.url {
+        let group = groups[chat.id], agent = group?.agentRecord
+        if let group, group.order.count >= 2 {
+            lines.append(tabList(group, say))
+        } else if let page = agent?.page, let url = page.url {
             lines.append(BrowserPolicy.untrusted(Self.pageLine(title: page.title, url: url), source: Self.display(url)))
             if page.loading { lines.append("It is still loading.") }
         } else {
@@ -536,42 +602,50 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         lines.append(owner(of: chat.id) == .user
                      ? "The person has the browser now: wait until they hand it back, or ask them in the chat."
                      : "You have the browser. The person can watch, and take it over.")
-        if let line = viewportLine(chat) { lines.append(line) }
+        if let agent, let line = viewportLine(agent) { lines.append(line) }
         lines.append(shown.contains(chat.id) ? "The browser shows beside the chat." : "The browser is hidden: \(say.tool(.show)) shows it to the person.")
-        if let approval = approvals[chat.id] { lines.append("Waiting for the person to allow \(approval.site).") }
+        let several = (group?.order.count ?? 0) >= 2
+        for approval in questions[chat.id] ?? [] {
+            lines.append("Waiting for the person to allow \(approval.site)" + (several ? " in \(approval.tab)." : "."))
+        }
         return Outcome(lines.joined(separator: "\n"))
     }
 
-    private func openPage(_ arguments: BrowserArguments, _ chat: OpenChat, _ say: Speech) async throws -> Outcome {
+    private func openPage(_ arguments: BrowserArguments, _ chat: OpenChat, _ record: Record?, _ say: Speech) async throws -> Outcome {
         guard let raw = arguments.url?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             throw Stop(.badRequest, "\(say.tool(.open)) needs a url, for example http://localhost:5173.")
         }
-        guard let url = Self.address(raw, relativeTo: pages[chat.id]?.url) else {
+        guard let url = Self.address(raw, relativeTo: record?.page.url) else {
             throw Stop(.badRequest, "\"\(Self.clip(Self.line(raw), 80))\" is not an address the browser can open. Give one like http://localhost:5173 or https://example.com.")
         }
-        let fresh = tabs[chat.id] == nil
-        _ = tab(for: chat)
-        guard let page = pages[chat.id] else { throw Stop(.failed, "The browser is not ready. Try again in a moment.") }
+        let fresh = groups[chat.id]?.order.isEmpty ?? true
+        let tab = record ?? agentTab(chat)
         // The person sees the agent's browser from its first page on.
         if fresh { shown.insert(chat.id) }
-        try await clear(url, chat, say)
-        let mark = mark(chat.id, page)
+        let text = try await load(url, in: tab, arguments, say)
+        return Outcome(text, step: "Opened \(Self.clip(Self.display(tab.page.url ?? url), 80))", record: tab)
+    }
+    /// The agent's page in a tab, asked about first where the policy says so. The reply lists the page.
+    func load(_ url: URL, in tab: Record, _ arguments: BrowserArguments, _ say: Speech, done: String? = nil) async throws -> String {
+        let page = tab.page
+        try await clear(url, tab, say)
+        let mark = mark(tab)
         let limit = Self.seconds(arguments.timeout, standard: 20, ceiling: 60)
         do {
             try await page.open(url, timeout: .seconds(limit))
         } catch {
-            if let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: url, say) }
+            if let refusal = refused(tab, since: mark) { throw blocked(refusal, asked: url, say) }
             let late = (error as? BrowserError).map { if case .timeout = $0 { true } else { false } } ?? false
-            throw Self.opening(error, url, seconds: limit, say, sight: late && page.url != nil ? await sight(chat.id, page) : nil)
+            throw Self.opening(error, url, seconds: limit, say, sight: late && page.url != nil ? await sight(tab) : nil)
         }
         // Once a page has come, a site it went on to that was refused is the page's doing, and `finish` says so.
-        if page.generation == mark.generation, let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: url, say) }
-        let text = await finish(chat.id, page, mark, settle: nil, done: "Opened \(Self.display(url)).", whole: true, say: say)
-        return Outcome(text, step: "Opened \(Self.clip(Self.display(page.url ?? url), 80))")
+        if page.generation == mark.generation, let refusal = refused(tab, since: mark) { throw blocked(refusal, asked: url, say) }
+        return await finish(tab, mark, settle: nil, done: done ?? "Opened \(Self.display(url)).", whole: true, say: say)
     }
-    private func history(_ command: BrowserCommand, _ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page,
+    private func history(_ command: BrowserCommand, _ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record,
                          _ say: Speech) async throws -> Outcome {
-        let mark = mark(chat.id, page)
+        let page = tab.page
+        let mark = mark(tab)
         let limit = Self.seconds(arguments.timeout, standard: command == .reload ? 20 : 10, ceiling: 60)
         do {
             switch command {
@@ -580,34 +654,36 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             default: try await page.reload(timeout: .seconds(limit))
             }
         } catch {
-            if let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: nil, say) }
+            if let refusal = refused(tab, since: mark) { throw blocked(refusal, asked: nil, say) }
             throw error
         }
-        if page.generation == mark.generation, let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: nil, say) }
+        if page.generation == mark.generation, let refusal = refused(tab, since: mark) { throw blocked(refusal, asked: nil, say) }
         let moved = page.generation != mark.generation || page.url != mark.url
         let (done, summary): (String, String) = switch command {
         case .back: (moved ? "Went back." : "Nothing changed: there is no earlier page to go back to.", "Went back")
         case .forward: (moved ? "Went forward." : "Nothing changed: there is no later page to go forward to.", "Went forward")
         default: ("Reloaded the page.", "Reloaded")
         }
-        let text = await finish(chat.id, page, mark, settle: nil, done: done, whole: moved || command == .reload, say: say)
+        let text = await finish(tab, mark, settle: nil, done: done, whole: moved || command == .reload, say: say)
         return Outcome(text, step: summary)
     }
 
-    private func snapshot(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+    private func snapshot(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
         let scope = try Self.ref(arguments.scope, say)
         let limit = Self.clamp(arguments.amount, standard: 200, 1 ... 1000)
         let snapshot = try await page.snapshot(scope: scope, all: arguments.all ?? false, limit: limit)
-        remember(chat.id, page, snapshot.elements)
+        remember(tab, snapshot.elements)
         // The whole list is what the agent now knows of the page: the next action's changes are against it.
-        if scope == nil { views[chat.id] = View(snapshot, generation: page.generation, said: views[chat.id]?.said ?? []) }
+        if scope == nil { tab.view = View(snapshot, generation: page.generation, said: tab.view?.said ?? []) }
         var text = BrowserPolicy.untrusted(snapshot.render(), source: Self.display(page.url))
         if snapshot.elements.isEmpty {
             text += "\nNo controls were found\(scope == nil ? "" : " in \(scope!)"). Read the page with \(say.tool(.text)), or wait for it to load with \(say.tool(.wait))."
         }
         return Outcome(text, step: scope.map { "Read the controls in \($0)" } ?? "Read the page's controls")
     }
-    private func look(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+    private func look(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
         let role = Self.word(arguments.role), name = Self.word(arguments.name), text = Self.word(arguments.text)
         guard role != nil || name != nil || text != nil else {
             throw Stop(.badRequest, "Say what to find: a role (button, link, textbox…), a name, or a text, for example role button and name Save.")
@@ -616,31 +692,32 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let found = try await page.find(role: role, name: name, text: text, limit: limit)
         let what = Self.sought(role: role, name: name, text: text)
         guard !found.isEmpty else {
-            if let sight = await sight(chat.id, page) {
+            if let sight = await sight(tab) {
                 throw Stop(.noElement, "Nothing on the page matches \(what). If it comes later, wait for it with \(say.tool(.wait)). The page as it is now:\n" + sight)
             }
             throw Stop(.noElement, "Nothing on the page matches \(what). Take a snapshot to see what is there, or wait for it with \(say.tool(.wait)).")
         }
-        remember(chat.id, page, found)
+        remember(tab, found)
         let lines = PageSnapshot(url: page.url?.absoluteString ?? "", title: page.title, elements: found).render()
         return Outcome(BrowserPolicy.untrusted(lines, source: Self.display(page.url)), step: "Looked for \(Self.clip(what, 60))")
     }
 
-    private func click(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
-        let mark = mark(chat.id, page)
+    private func click(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
+        let mark = mark(tab)
         if let ref = try Self.ref(arguments.ref, say) {
             let target = try await page.target(ref)
-            try await obstacle(target, ref, chat.id, page, say, acting: "clicked")
+            try await obstacle(target, ref, tab, say, acting: "clicked")
             // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.
-            let name = target.name.isEmpty ? recalled(chat.id, page, ref)?.name ?? "" : target.name
-            let role = target.role.isEmpty ? recalled(chat.id, page, ref)?.role ?? "" : target.role
+            let name = target.name.isEmpty ? recalled(tab, ref)?.name ?? "" : target.name
+            let role = target.role.isEmpty ? recalled(tab, ref)?.role ?? "" : target.role
             await page.click(at: CGPoint(x: target.x, y: target.y))
             // One line says what was done: with the element's name, it goes between the markers, which the name needs.
             let named = !name.isEmpty && !role.isEmpty
-            let text = await finish(chat.id, page, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).",
+            let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).",
                                     facts: named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [],
                                     awaiting: Self.word(arguments.waitFor), acted: ref, say: say)
-            return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(chat.id, page, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
+            return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
         guard let x = arguments.x, let y = arguments.y else {
             throw Stop(.badRequest, "Say what to click: a ref from the latest snapshot (like e3), or x and y.")
@@ -654,12 +731,13 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         await page.click(at: CGPoint(x: x, y: y))
         let point = "\(Self.number(x)), \(Self.number(y))"
-        let text = await finish(chat.id, page, mark, settle: Self.long, done: "Clicked at \(point).", awaiting: Self.word(arguments.waitFor), say: say)
+        let text = await finish(tab, mark, settle: Self.long, done: "Clicked at \(point).", awaiting: Self.word(arguments.waitFor), say: say)
         return Outcome(text, step: "Clicked at \(point)")
     }
     /// Why an element cannot be acted on as a person would, or nothing.
-    private func obstacle(_ target: PageTarget, _ ref: String, _ chat: UUID, _ page: any Page, _ say: Speech, acting: String,
+    private func obstacle(_ target: PageTarget, _ ref: String, _ tab: Record, _ say: Speech, acting: String,
                           covering: Bool = true) async throws {
+        let page = tab.page
         guard target.visible else {
             throw Stop(.failed, "\(ref) is on the page but not visible, so it cannot be \(acting). It may be in a closed menu, tab or dialog: open that first, then take a new snapshot.")
         }
@@ -675,18 +753,19 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         throw Stop(.failed, text)
     }
 
-    private func fill(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+    private func fill(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
         guard let ref = try Self.ref(arguments.ref, say) else {
             throw Stop(.badRequest, "\(say.tool(.fill)) needs the ref of a field from the latest snapshot (like e4) and the text to put in it.")
         }
         guard let text = arguments.text else {
             throw Stop(.badRequest, "\(say.tool(.fill)) needs the text to put in \(ref). Give an empty text to clear the field.")
         }
-        let mark = mark(chat.id, page)
+        let mark = mark(tab)
         let target = try await page.target(ref)
-        try await obstacle(target, ref, chat.id, page, say, acting: "filled", covering: false)
+        try await obstacle(target, ref, tab, say, acting: "filled", covering: false)
         let point = CGPoint(x: target.x, y: target.y)
-        let element = recalled(chat.id, page, ref)
+        let element = recalled(tab, ref)
         var kind = ""
         if target.tag.lowercased() == "input" { kind = await probe(page, at: point)?.type ?? "" }
         switch kind {
@@ -697,7 +776,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         case "submit", "button", "reset", "image":
             throw Stop(.failed, "\(ref) is a button, not a text field. Click it with \(say.tool(.click)), or fill a textbox from the snapshot.")
         case _ where Self.keyless[kind] != nil:
-            return try await setting(kind, ref, text, point, chat.id, page, mark, element, say)
+            return try await setting(kind, ref, text, point, tab, mark, element, say)
         default: break
         }
         if target.tag.lowercased() == "select" {
@@ -707,7 +786,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             if element?.states.contains("readonly") == true { throw Stop(.failed, "\(ref) is read-only: the page does not let it be changed.") }
             throw Stop(.failed, "\(ref) is not a field that takes text. Pick a textbox or another field from the snapshot.")
         }
-        try await obstacle(target, ref, chat.id, page, say, acting: "filled")
+        try await obstacle(target, ref, tab, say, acting: "filled")
         let tag = target.tag.lowercased()
         // A one-line field keeps no line breaks, and typing one would press Enter, which may send the form.
         let wanted = tag == "input" ? text.filter { !$0.isNewline } : text
@@ -732,12 +811,13 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             facts.append("Value now: " + Self.quoted(current, 200))
         case nil: done = wanted.isEmpty ? "Cleared \(ref)." : "Filled \(ref)."
         }
-        let reply = await finish(chat.id, page, mark, settle: Self.short, done: done, facts: facts, say: say)
+        let reply = await finish(tab, mark, settle: Self.short, done: done, facts: facts, say: say)
         return Outcome(reply, step: (wanted.isEmpty ? "Cleared " : "Filled ") + Self.called(element, ref))
     }
     /// A field keys cannot fill, such as a date: the page library sets its value instead.
-    private func setting(_ kind: String, _ ref: String, _ text: String, _ point: CGPoint, _ chat: UUID, _ page: any Page, _ mark: Mark,
+    private func setting(_ kind: String, _ ref: String, _ text: String, _ point: CGPoint, _ tab: Record, _ mark: Mark,
                          _ element: PageElement?, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
         await page.point(at: point)
         try await page.setValue(ref, text: text)
         let now = await value(of: ref, page)
@@ -753,7 +833,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         } else {
             done = text.isEmpty ? "Cleared \(ref), a \(kind) field." : "Set \(ref), a \(kind) field, to \(Self.quoted(text))."
         }
-        let reply = await finish(chat, page, mark, settle: Self.short, done: done, facts: facts, say: say)
+        let reply = await finish(tab, mark, settle: Self.short, done: done, facts: facts, say: say)
         return Outcome(reply, step: "Filled " + Self.called(element, ref))
     }
     /// The value a field holds now: the focused element's, else what a snapshot of it says.
@@ -765,17 +845,18 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         return nil
     }
 
-    private func typeText(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+    private func typeText(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
         guard let text = arguments.text, !text.isEmpty else {
             throw Stop(.badRequest, "\(say.tool(.type)) needs the text to type. To press a single key such as Enter, use \(say.tool(.press)).")
         }
-        let mark = mark(chat.id, page)
+        let mark = mark(tab)
         var place = ""
         var element: PageElement?
         if let ref = try Self.ref(arguments.ref, say) {
             let target = try await page.target(ref)
-            try await obstacle(target, ref, chat.id, page, say, acting: "typed into")
-            element = recalled(chat.id, page, ref)
+            try await obstacle(target, ref, tab, say, acting: "typed into")
+            element = recalled(tab, ref)
             await page.click(at: CGPoint(x: target.x, y: target.y))
             place = " into \(ref)"
         }
@@ -790,28 +871,30 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             warning = "Nothing on the page had the focus, so the keys may have gone nowhere. Click a field first, or use \(say.tool(.fill))."
         }
         let count = text.count == 1 ? "1 character" : "\(text.count) characters"
-        var reply = await finish(chat.id, page, mark, settle: Self.short, done: "Typed \(count)\(place).", facts: facts, say: say)
+        var reply = await finish(tab, mark, settle: Self.short, done: "Typed \(count)\(place).", facts: facts, say: say)
         if let warning { reply += "\n" + warning }
         return Outcome(reply, step: "Typed \(count)" + (element.map { " into " + Self.called($0, $0.ref) } ?? ""))
     }
-    private func press(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+    private func press(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
         guard let key = Self.word(arguments.key), key.count <= 40, printable(key) else {
             throw Stop(.badRequest, "\(say.tool(.press)) needs a key such as Enter, Tab, Escape or ArrowDown, or a combination such as Meta+a or Shift+Tab.")
         }
-        let mark = mark(chat.id, page)
+        let mark = mark(tab)
         do {
             try await page.press(key)
         } catch BrowserError.unsupported {
             throw Stop(.badRequest, "The browser does not know the key \(Self.quoted(key)). Use names such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown or F5, and combinations such as Meta+a or Shift+Tab.")
         }
-        let text = await finish(chat.id, page, mark, settle: Self.long, done: "Pressed \(key).", awaiting: Self.word(arguments.waitFor), say: say)
+        let text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", awaiting: Self.word(arguments.waitFor), say: say)
         return Outcome(text, step: "Pressed \(key)")
     }
-    private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+    private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
         guard let ref = try Self.ref(arguments.ref, say), let value = arguments.value, !value.isEmpty else {
             throw Stop(.badRequest, "\(say.tool(.select)) needs the ref of a select from the latest snapshot and the value or label of the option to choose.")
         }
-        let mark = mark(chat.id, page)
+        let mark = mark(tab)
         let target = try await page.target(ref)
         guard target.enabled else {
             throw Stop(.failed, "\(ref) is disabled. The page may want something else first: take a new snapshot to see.")
@@ -826,22 +909,23 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         } catch BrowserError.noElement {
             throw Stop(.noElement, "\(ref) has no option with the value or label \(Self.quoted(value)). See its options with \(say.tool(.text)) and scope \(ref).")
         }
-        let element = recalled(chat.id, page, ref)
+        let element = recalled(tab, ref)
         let same = label.lowercased() == value.lowercased()
-        let text = await finish(chat.id, page, mark, settle: Self.long, done: same ? "Chose \(Self.quoted(value)) in \(ref)." : "Chose an option in \(ref).",
+        let text = await finish(tab, mark, settle: Self.long, done: same ? "Chose \(Self.quoted(value)) in \(ref)." : "Chose an option in \(ref).",
                                 facts: same ? [] : ["Chosen: " + Self.quoted(label, 120)], say: say)
         return Outcome(text, step: "Chose \(Self.quoted(Self.clip(label, 40)))" + (element.map { " in " + Self.called($0, $0.ref) } ?? ""))
     }
-    private func scroll(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
-        let mark = mark(chat.id, page)
+    private func scroll(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
+        let mark = mark(tab)
         if let ref = try Self.ref(arguments.ref, say) {
             let target = try await page.target(ref)
             guard target.visible else {
                 throw Stop(.failed, "\(ref) is on the page but not visible, so it cannot be scrolled to. It may be in a closed menu, tab or dialog.")
             }
-            let element = recalled(chat.id, page, ref)
+            let element = recalled(tab, ref)
             await page.point(at: CGPoint(x: target.x, y: target.y))
-            let text = await finish(chat.id, page, mark, settle: Self.short, done: "Scrolled \(ref) into view.", say: say)
+            let text = await finish(tab, mark, settle: Self.short, done: "Scrolled \(ref) into view.", say: say)
             return Outcome(text, step: "Scrolled to " + Self.called(element, ref))
         }
         let direction = Self.word(arguments.direction)?.lowercased() ?? "down"
@@ -871,7 +955,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
                 done += " " + after.place
             }
         }
-        let text = await finish(chat.id, page, mark, settle: Self.short, done: done, say: say)
+        let text = await finish(tab, mark, settle: Self.short, done: done, say: say)
         return Outcome(text, step: "Scrolled \(direction)")
     }
 
@@ -888,7 +972,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let words = "Waited \(Self.span(.seconds(limit)))"
         return Outcome(words + ".", step: words)
     }
-    private func waitFor(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+    private func waitFor(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
         let text = arguments.text.flatMap { $0.isEmpty ? nil : $0 }
         let ref = try Self.ref(arguments.ref, say)
         let part = Self.word(arguments.url)
@@ -898,11 +983,11 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let limit = Self.seconds(arguments.timeout, standard: 10, ceiling: 60)
         let what = [text.map { "the text \(Self.quoted($0, 60))" }, ref, part.map { "a URL with \(Self.quoted($0, 60))" }]
             .compactMap { $0 }.joined(separator: " and ")
-        let mark = mark(chat.id, page)
+        let mark = mark(tab)
         let clock = ContinuousClock(), begun = clock.now, deadline = begun + .seconds(limit)
         while true {
             try Task.checkCancellation()
-            guard isOpen(chat.id, page) else { throw Stop(.failed, "The chat's browser closed while waiting.") }
+            guard isOpen(tab) else { throw Stop(.failed, "The chat's browser closed while waiting.") }
             var met = true
             if let text { met = (try? await page.contains(text)) ?? false }
             if met, let ref {
@@ -913,7 +998,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             let now = clock.now
             guard now < deadline else {
                 let waited = "Waited \(Self.span(.seconds(limit))), and the page does not show \(what) yet."
-                if let sight = await sight(chat.id, page) {
+                if let sight = await sight(tab) {
                     throw Stop(.timeout, waited + " Wait longer with a timeout of up to 60 seconds, or go on from the page as it is now:\n" + sight)
                 }
                 throw Stop(.timeout, waited + " Take a snapshot to see what it shows, or wait longer with a timeout of up to 60 seconds.")
@@ -922,7 +1007,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         let took = (clock.now - begun) / .milliseconds(100)
         let done = "The page shows \(what) (after \(Self.number((took).rounded() / 10)) s)."
-        let reply = await finish(chat.id, page, mark, settle: nil, done: done, say: say)
+        let reply = await finish(tab, mark, settle: nil, done: done, say: say)
         return Outcome(reply, step: "Waited for \(Self.clip(what, 60))")
     }
     private func readText(_ arguments: BrowserArguments, _ page: any Page, _ say: Speech) async throws -> Outcome {
@@ -935,13 +1020,15 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         return Outcome(BrowserPolicy.untrusted(text, source: Self.display(page.url)), step: "Read the text")
     }
-    private func readConsole(_ chat: UUID, _ page: any Page) -> Outcome {
-        absorb(chat, page)
-        let box = consoles[chat] ?? Console()
-        consoles[chat] = Console()
+    private func readConsole(_ tab: Record, _ say: Speech) -> Outcome {
+        let page = tab.page
+        absorb(tab)
+        let box = tab.console
+        tab.console = Console()
         guard !box.lines.isEmpty else {
-            return Outcome(box.dropped > 0 ? "\(box.dropped) console lines came in, too many to keep. Reload to see new ones from the start."
-                                           : "No console messages or page errors since the last time.", step: "Read the console")
+            let text = box.dropped > 0 ? "\(box.dropped) console lines came in, too many to keep. Reload to see new ones from the start."
+                                       : "No console messages or page errors since the last time."
+            return Outcome(text + (unread(besides: tab, say).map { "\n" + $0 } ?? ""), step: "Read the console")
         }
         let shown = box.lines.suffix(50)
         let older = box.lines.count - shown.count + box.dropped
@@ -953,24 +1040,26 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         var text = errors == 0 ? "No errors." : errors == 1 ? "1 error." : "\(errors) errors."
         text += "\n" + BrowserPolicy.untrusted(lines.joined(separator: "\n"), source: Self.display(page.url))
         if hidden > 0 { text += "\n\(hidden) older line\(hidden == 1 ? " is" : "s are") not shown." }
+        if let elsewhere = unread(besides: tab, say) { text += "\n" + elsewhere }
         return Outcome(text, step: "Read the console")
     }
     /// The requests since the last call, or every one kept. Those still under way are shown each time, until done.
-    private func readNetwork(_ arguments: BrowserArguments, _ chat: UUID, _ page: any Page, _ say: Speech) -> Outcome {
+    private func readNetwork(_ arguments: BrowserArguments, _ tab: Record, _ say: Speech) -> Outcome {
+        let page = tab.page
         let step = "Read the requests"
         let taken = page.takeRequests()
         guard taken.watching else {
             return Outcome("This Mac's WebKit does not tell Shellstar about a page's requests, so there are none to list. Failed loads that the page itself notices are in \(say.tool(.console)).",
                            step: step)
         }
-        var box = networks[chat] ?? Network()
+        var box = tab.network
         box.add(taken.done, dropped: taken.dropped)
         let every = arguments.all == true
         let dropped = box.dropped
         var list = (every ? box.lines : Array(box.lines[box.seen...])) + taken.pending
         box.seen = box.lines.count
         box.dropped = 0
-        networks[chat] = box
+        tab.network = box
         list.sort { $0.begun < $1.begun }
         let part = arguments.url.map { Self.line($0).lowercased() }.flatMap { $0.isEmpty ? nil : $0 }
         if let part { list = list.filter { $0.url.lowercased().contains(part) || $0.moved?.lowercased().contains(part) == true } }
@@ -1012,14 +1101,15 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let size = Self.pixels(data).map { " (\($0.width)×\($0.height) pixels)" } ?? ""
         return Outcome("A picture of \(whole ? "the whole page" : "the visible part of the page")\(size).", image: file.path, step: "Took a screenshot")
     }
-    private func runScript(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
+    private func runScript(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page
         guard policy.scripts else {
             throw Stop(.blocked, "Running JavaScript in pages is switched off. The person can allow it in Shellstar's Settings › Browser for Agents › Allow Scripts in Pages; until then use snapshot, click, fill and text.")
         }
         guard let expression = arguments.expression, !expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw Stop(.badRequest, "\(say.tool(.eval)) needs a JavaScript expression, such as document.title.")
         }
-        let mark = mark(chat.id, page)
+        let mark = mark(tab)
         let result: Any?
         do {
             do {
@@ -1037,7 +1127,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         var json = (result as? String) ?? (result == nil ? "undefined" : String(describing: result!))
         if json.count > 4000 { json = String(json.prefix(4000)) + " … (cut at 4,000 characters)" }
-        let text = await finish(chat.id, page, mark, settle: Self.short, done: "The expression returned:", facts: [json], report: false, say: say)
+        let text = await finish(tab, mark, settle: Self.short, done: "The expression returned:", facts: [json], report: false, say: say)
         return Outcome(text, step: "Ran a script")
     }
 
@@ -1047,16 +1137,17 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     static let long: Duration = .seconds(3)
     static let short: Duration = .milliseconds(1500)
 
-    func mark(_ chat: UUID, _ page: any Page) -> Mark {
-        Mark(generation: page.generation, url: page.url, title: page.title, time: Date(), serial: serial)
+    func mark(_ tab: Record) -> Mark {
+        Mark(generation: tab.page.generation, url: tab.page.url, title: tab.page.title, time: Date(), serial: serial)
     }
     /// The one short reply after a changing command: what was done, then between the markers what the page shows
     /// now. That is the controls that changed since the agent's last view of it, or the whole page when another one
     /// loaded (`whole`), with what the page says and its new console errors, so that the agent need not take a
     /// snapshot to see what its action did. `awaiting`: text to wait for first. `acted`: the ref that was clicked,
     /// to tell when it is still busy. Without `report`, it only says that the page changed.
-    func finish(_ chat: UUID, _ page: any Page, _ mark: Mark, settle: Duration?, done: String?, facts: [String] = [],
+    func finish(_ tab: Record, _ mark: Mark, settle: Duration?, done: String?, facts: [String] = [],
                 whole: Bool = false, report: Bool = true, awaiting: String? = nil, acted: String? = nil, say: Speech) async -> String {
+        let page = tab.page
         if let settle { await page.settle(timeout: settle) }
         var after: [String] = []
         var came = false
@@ -1069,12 +1160,12 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         page.rest()
         var facts = facts
-        let seen = report ? await survey(chat, page, whole: whole) : nil
+        let seen = report ? await survey(tab, whole: whole) : nil
         if let url = page.url, seen?.whole != true, url != mark.url || page.title != mark.title {
             facts.append(Self.pageLine(title: page.title, url: url))
         }
         if let seen { facts += seen.lines }
-        let faults = absorb(chat, page).filter { $0.fault && $0.time >= mark.time }
+        let faults = absorb(tab).filter { $0.fault && $0.time >= mark.time }
         for fault in faults.prefix(2) { facts.append("Console \(fault.level): " + Self.clip(Self.line(fault.text), 200)) }
         // Still working at the end of the settle: the clicked control went disabled, or the page says it is busy.
         var busy: [String] = []
@@ -1086,8 +1177,10 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         var lines = done.map { [$0] } ?? []
         if !facts.isEmpty { lines.append(BrowserPolicy.untrusted(facts.joined(separator: "\n"), source: Self.display(page.url ?? mark.url))) }
         lines += after
-        for refusal in refusals[chat] ?? [] where refusal.serial > mark.serial { lines.append(refusal.words(say, own: false)) }
-        if let approval = approvals[chat] {
+        for refusal in refusals[tab.chat] ?? [] where refusal.serial > mark.serial && refusal.tab == tab.name {
+            lines.append(refusal.words(say, own: false))
+        }
+        if let approval = question(tab) {
             lines.append("The page wants to open \(approval.site), which the person has to allow first. Wait a moment, then take a snapshot.")
         } else if seen == nil, page.generation != mark.generation {
             lines.append("The page changed: take a new snapshot.")
@@ -1119,13 +1212,14 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     /// that went, or the whole page when another document loaded, there was no view yet, `whole` asks for it, or
     /// most of it changed. Then what the page says that the last view did not: live regions, a field's error, a
     /// dialog. It becomes the agent's view. Nil when the page cannot be read.
-    func survey(_ chat: UUID, _ page: any Page, whole forced: Bool) async -> Survey? {
+    func survey(_ tab: Record, whole forced: Bool) async -> Survey? {
+        let page = tab.page
         guard page.url != nil, let snapshot = try? await page.snapshot(scope: nil, all: true, limit: 200) else { return nil }
         let notices = (try? await page.notices()) ?? PageNotices()
-        remember(chat, page, snapshot.elements)
-        let old = views[chat].flatMap { $0.generation == page.generation ? $0 : nil }
+        remember(tab, snapshot.elements)
+        let old = tab.view.flatMap { $0.generation == page.generation ? $0 : nil }
         let now = View(snapshot, generation: page.generation, said: Set(notices.said))
-        views[chat] = now
+        tab.view = now
         var elements: [String: PageElement] = [:]
         for element in snapshot.elements { elements[element.ref] = element }
         var lines: [String] = []
@@ -1180,46 +1274,48 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     }
     /// The whole page as it is now, between the markers, for a failure that would otherwise send the agent to take
     /// a snapshot. It becomes the agent's view.
-    func sight(_ chat: UUID, _ page: any Page) async -> String? {
-        guard let seen = await survey(chat, page, whole: true), !seen.lines.isEmpty else { return nil }
-        return BrowserPolicy.untrusted(seen.lines.joined(separator: "\n"), source: Self.display(page.url))
+    func sight(_ tab: Record) async -> String? {
+        guard let seen = await survey(tab, whole: true), !seen.lines.isEmpty else { return nil }
+        return BrowserPolicy.untrusted(seen.lines.joined(separator: "\n"), source: Self.display(tab.page.url))
     }
-    /// Moves the page's new console lines into the chat's own list, which `console` reads, and returns them.
+    /// Moves the page's new console lines into the tab's own list, which `console` reads, and returns them.
     @discardableResult
-    private func absorb(_ chat: UUID, _ page: any Page) -> [BrowserConsoleLine] {
-        let fresh = page.takeConsole()
+    func absorb(_ tab: Record) -> [BrowserConsoleLine] {
+        let fresh = tab.page.takeConsole()
         guard !fresh.isEmpty else { return [] }
-        var box = consoles[chat] ?? Console()
+        var box = tab.console
         box.lines += fresh
         if box.lines.count > Self.mostConsole {
             box.dropped += box.lines.count - Self.mostConsole
             box.lines.removeFirst(box.lines.count - Self.mostConsole)
         }
-        consoles[chat] = box
+        tab.console = box
         return fresh
     }
-    private func refused(_ chat: UUID, since mark: Mark) -> Refusal? {
-        refusals[chat]?.last { $0.serial > mark.serial }
+    private func refused(_ tab: Record, since mark: Mark) -> Refusal? {
+        refusals[tab.chat]?.last { $0.serial > mark.serial && $0.tab == tab.name }
     }
     /// A navigation the agent asked for that did not happen: its own site, or one the page went on to.
     private func blocked(_ refusal: Refusal, asked url: URL?, _ say: Speech) -> Stop {
         let own = url.map { Self.site($0) == Self.site(refusal.url) } ?? true
         return Stop(.blocked, refusal.words(say, own: own), logged: true)
     }
-    func step(_ chat: UUID, _ command: BrowserCommand, _ summary: String, ok: Bool) {
+    /// A step in the pane's list. With two tabs or more it says its tab first.
+    func step(_ chat: UUID, _ command: BrowserCommand, _ summary: String, ok: Bool, tab: String = "") {
         var list = steps[chat] ?? []
-        list.append(BrowserStep(time: Date(), command: command, summary: summary, ok: ok))
+        let several = (groups[chat]?.order.count ?? 0) >= 2 && !tab.isEmpty
+        list.append(BrowserStep(time: Date(), command: command, summary: several ? "\(tab) · " + summary : summary, ok: ok, tab: tab))
         if list.count > Self.mostSteps { list.removeFirst(list.count - Self.mostSteps) }
         steps[chat] = list
     }
     /// The step for a command that failed: what it tried.
-    private func attempt(_ request: BrowserRequest, _ chat: UUID) -> String? {
+    private func attempt(_ request: BrowserRequest, _ tab: Record) -> String? {
         let arguments = request.arguments
         let ref = arguments.element.map { Self.clip(Self.line($0), 20) }
-        let page = pages[chat]
-        let name = ref.flatMap { ref in page.flatMap { recalled(chat, $0, ref) }.map { Self.called($0, ref) } } ?? ref
+        let name = ref.flatMap { ref in recalled(tab, ref).map { Self.called($0, ref) } } ?? ref
         switch request.command {
         case .status, .show: return nil
+        case .tabs: return "Could not \(Self.tabAction(arguments.action) ?? "use") a tab"
         case .open: return "Could not open " + Self.clip(Self.line(arguments.url ?? "a page"), 60)
         case .back: return "Could not go back"
         case .forward: return "Could not go forward"
@@ -1295,14 +1391,15 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
 
     // MARK: Page helpers
 
-    func remember(_ chat: UUID, _ page: any Page, _ elements: [PageElement]) {
-        var list = known[chat].flatMap { $0.generation == page.generation ? $0 : nil } ?? Known(generation: page.generation)
+    func remember(_ tab: Record, _ elements: [PageElement]) {
+        let generation = tab.page.generation
+        var list = tab.known.flatMap { $0.generation == generation ? $0 : nil } ?? Known(generation: generation)
         for element in elements { list.elements[element.ref] = element }
-        known[chat] = list
+        tab.known = list
     }
     /// What the latest snapshot or find said of a ref, while the page is still the one it came from.
-    func recalled(_ chat: UUID, _ page: any Page, _ ref: String) -> PageElement? {
-        guard let list = known[chat], list.generation == page.generation else { return nil }
+    func recalled(_ tab: Record, _ ref: String) -> PageElement? {
+        guard let list = tab.known, list.generation == tab.page.generation else { return nil }
         return list.elements[ref]
     }
     /// What is at a point of the page, through shadow roots and same-origin frames.
@@ -1445,16 +1542,20 @@ extension BrowserHub {
     /// A command waiting for its chat's browser, or running in it.
     struct Lane {
         let task: Task<BrowserReply, Never>
-        let command: BrowserCommand
+        /// It changes something, and stops when the person takes over.
+        let changing: Bool
     }
     struct Outcome {
         var text: String
         var image: String?
         var step: String?
-        init(_ text: String, image: String? = nil, step: String? = nil) {
+        /// The tab it ran in, when that was made or chosen while it ran.
+        var record: Record?
+        init(_ text: String, image: String? = nil, step: String? = nil, record: Record? = nil) {
             self.text = text
             self.image = image
             self.step = step
+            self.record = record
         }
     }
     /// The page before a command, to tell what the command changed.
@@ -1476,6 +1577,8 @@ extension BrowserHub {
         let reason: Reason
         let project: String
         let patience: Duration
+        /// The tab it happened in.
+        var tab = ""
 
         /// For the agent: `own` when it asked for the page itself, else the page went there on its own.
         func words(_ say: Speech, own: Bool) -> String {
@@ -1845,7 +1948,7 @@ extension BrowserHub {
     """#
 }
 
-private extension BrowserConsoleLine {
+extension BrowserConsoleLine {
     /// Counts as an error: `error` lines and uncaught exceptions.
     var fault: Bool { level == "error" || level == "exception" }
 }

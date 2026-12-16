@@ -45,8 +45,17 @@ Each command prints a short reply. A reply to an action says what changed on the
 | `eval "expression"` | JavaScript in the page. Off unless the person allowed it |
 | `resize <device>` | Lay the page out at another size: `phone`, `tablet`, `laptop`, `desktop`…, or `resize --width 390 --height 700`. `resize fit` goes back |
 | `show` | Show the browser to the person |
+| `tabs [new <url> \| select <tab> \| close [<tab>]]` | The browser's tabs: list them, open one (it becomes yours), switch to one, close one |
+| `--tab <tab>` on any command but `status` and `tabs` | Read or act in another tab without switching to it |
 
 Put text with spaces in quotes.
+
+## Tabs
+
+- The browser has up to 8 tabs: `t1`, `t2` and so on. Your commands go to your tab unless you give `--tab`, or a ref from another tab.
+- Refs from tabs other than t1 look like `t2:e5`. Use them as they are.
+- A reply that starts with `Tab t2.` is about t2. Replies say once what the person did with the tabs, such as `The person opened t3 (localhost:5173/stats).`
+- Close the tabs you opened when you are done with them: `tabs close t2`.
 
 ## A whole loop
 
@@ -91,6 +100,13 @@ Console error: TypeError: user is undefined
 ```
 
 If a reply shows an error, fix the code, then `reload`: its reply lists the page again. Refs from before the reload no longer work.
+
+To check another page while you keep this one, open it in a second tab and read it there:
+
+```bash
+"$SHELLSTAR_BROWSER_HELPER" tabs new http://localhost:5173/stats
+"$SHELLSTAR_BROWSER_HELPER" text --tab t2
+```
 
 ## Tools
 

@@ -305,7 +305,8 @@ extension Tests {
 
         let help = await run(["help"]), dashed = await run(["--help"]), brief = await run(["-h"])
         let helpLines = help.out.components(separatedBy: "\n")
-        let described = BrowserTool.all.allSatisfy { tool in
+        // tabs has a usage line of its own, which names its actions.
+        let described = BrowserTool.all.filter { $0.command != .tabs }.allSatisfy { tool in
             let name = "  " + tool.command.rawValue
             guard let at = helpLines.firstIndex(where: { $0 == name || $0.hasPrefix(name + " ") }), at + 1 < helpLines.count,
                   helpLines[at + 1] == "      " + tool.summary else { return false }
@@ -318,17 +319,19 @@ extension Tests {
               && ["--json", "--socket <path>", "--mcp", "--version", BrowserWire.socketVariable, "Exit status",
                   "  shellstar-browser --browser <url> [--socket <path>]\n", "$" + BrowserWiring.fallbackVariable].allSatisfy(help.out.contains),
               "help, --help and -h print every command with its words and summary, the options, and --browser with its fallback")
-        check(["  fill <ref> <text>\n", "  snapshot [scope] [--all] [--amount n]\n", "  wait [text] [--ref <ref>] [--url <url>] [--timeout n]\n",
-               "  status\n", "  click [ref] [--x n] [--y n] [--wait_for <wait_for>]\n", "  resize [device] [--width n] [--height n]\n"].allSatisfy(help.out.contains),
+        check(["  fill <ref> <text> [--tab <tab>]\n", "  snapshot [scope] [--all] [--amount n] [--tab <tab>]\n",
+               "  wait [text] [--ref <ref>] [--url <url>] [--timeout n] [--tab <tab>]\n",
+               "  status\n", "  click [ref] [--x n] [--y n] [--wait_for <wait_for>] [--tab <tab>]\n", "  resize [device] [--width n] [--height n] [--tab <tab>]\n",
+               "  tabs [list | new [<url>] | select <tab> | close [<tab>]]\n"].allSatisfy(help.out.contains),
               "Usage lines come from the table: required words in angle brackets, optional ones in square brackets, then the options")
         let fillHelp = await run(["help", "fill"]), fillDashed = await run(["fill", "--help"])
-        check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: shellstar-browser fill <ref> <text>\n\nReplace a field's text.\n")
+        check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: shellstar-browser fill <ref> <text> [--tab <tab>]\n\nReplace a field's text.\n")
               && fillHelp.out.contains("--ref <ref>") && fillHelp.out.contains("field ref (required, or the first word)")
               && fillHelp.out.contains("browser_fill") && fillDashed.out == fillHelp.out,
               "help fill and fill --help describe one command and its options")
         let resizeHelp = await run(["help", "resize"]), resizeTool = BrowserTool.all.first { $0.command == .resize }
         check(resizeHelp.status == 0 && resizeTool != nil
-              && resizeHelp.out.hasPrefix("Usage: shellstar-browser resize [device] [--width n] [--height n]\n\n\(resizeTool?.summary ?? "-")\n")
+              && resizeHelp.out.hasPrefix("Usage: shellstar-browser resize [device] [--width n] [--height n] [--tab <tab>]\n\n\(resizeTool?.summary ?? "-")\n")
               && ["--device <device>", "(or the first word)", "--width n", "--height n", "CSS pixels", "browser_resize"].allSatisfy(resizeHelp.out.contains),
               "help resize names the devices, the width and height in CSS pixels, and the MCP tool")
         let bare = await run([])
@@ -341,7 +344,9 @@ extension Tests {
             (["frobnicate"], "There is no command \"frobnicate\""),
             (["open"], "open needs <url>: http(s) URL."),
             (["snapshot", "--amount", "many"], "--amount must be a whole number."),
-            (["click", "--element", "e3"], "click has no option --element. Its options: --ref, --x, --y, --wait_for."),
+            (["click", "--element", "e3"], "click has no option --element. Its options: --ref, --x, --y, --wait_for, --tab."),
+            (["tabs", "--ref", "e3"], "tabs has no option --ref."),
+            (["status", "--tab", "t2"], "status takes no options."),
             (["status", "--ref", "e3"], "status takes no options."),
             (["scroll", "down", "3"], "scroll takes 1 word (direction), not 2."),
             (["back", "now"], "back takes no words, not 1."),
@@ -398,6 +403,16 @@ extension Tests {
             (["resize", "tablet-landscape"], BrowserArguments(device: "tablet-landscape")),
             (["resize", "fit"], BrowserArguments(device: "fit")),
             (["resize", "--width", "390", "--height", "700"], BrowserArguments(width: 390, height: 700)),
+            (["tabs"], BrowserArguments()),
+            (["tabs", "list"], BrowserArguments(action: "list")),
+            (["tabs", "new"], BrowserArguments(action: "new")),
+            (["tabs", "new", "localhost:5173/stats"], BrowserArguments(url: "localhost:5173/stats", action: "new")),
+            (["tabs", "select", "t2"], BrowserArguments(tab: "t2", action: "select")),
+            (["tabs", "close"], BrowserArguments(action: "close")),
+            (["tabs", "close", "t3"], BrowserArguments(tab: "t3", action: "close")),
+            (["click", "t2:e5"], BrowserArguments(ref: "t2:e5")),
+            (["text", "--tab", "t2"], BrowserArguments(tab: "t2")),
+            (["snapshot", "--tab", "t1", "--amount", "50"], BrowserArguments(amount: 50, tab: "t1")),
             (["resize", "--width=1280", "--height", "800"], BrowserArguments(width: 1280, height: 800)),
             (["browser_resize", "--device", "laptop"], BrowserArguments(device: "laptop")),
         ] {
@@ -746,7 +761,7 @@ extension Tests {
         let mistyped = await call(9, "browser_text", #"{"amount":"many"}"#)
         let flagged = await call(10, "browser_snapshot", #"{"all":3}"#)
         let noArguments = await call(11, "browser_status", #"{"verbose":true}"#)
-        check(unknown.isError == true && unknown.text == #"browser_click has no argument "element". It takes: ref, x, y, wait_for."#
+        check(unknown.isError == true && unknown.text == #"browser_click has no argument "element". It takes: ref, x, y, wait_for, tab."#
               && absent.isError == true && absent.text == #"browser_open needs "url": http(s) URL."#
               && mistyped.isError == true && mistyped.text == #""amount" of browser_text must be a whole number."#
               && flagged.isError == true && flagged.text.contains("true or false")
@@ -793,6 +808,19 @@ extension Tests {
               && resizeProperties?["height"]?["type"] as? String == "integer" && (resizeEntry?["inputSchema"] as? [String: Any])?["required"] == nil
               && (resizeEntry?["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == false,
               "tools/list has browser_resize with a device, an integer width and height, none of them required, and it is not read-only")
+        // The tabs: one tool for the list and the changes, and a tab for every page tool.
+        let tabsEntry = listed.first { $0["name"] as? String == "browser_tabs" }
+        let tabsProperties = (tabsEntry?["inputSchema"] as? [String: Any])?["properties"] as? [String: [String: Any]]
+        check(tabsEntry != nil && Set(tabsProperties?.keys.map { $0 } ?? []) == ["action", "tab", "url"]
+              && (tabsEntry?["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == false,
+              "tools/list has browser_tabs with an action, a tab and a url, and it is not read-only")
+        let tabbed = listed.filter { (($0["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])?["tab"] != nil }.compactMap { $0["name"] as? String }
+        check(Set(tabbed) == Set(BrowserTool.all.filter { ![.status, .tabs].contains($0.command) }.map { $0.command.toolName } + ["browser_tabs"]),
+              "Every page tool takes an optional tab, and status does not")
+        _ = await call(143, "browser_tabs", #"{"action":"select","tab":"t2"}"#)
+        check(app.last?.command == .tabs && app.last?.arguments == BrowserArguments(tab: "t2", action: "select"), "browser_tabs sends its action and tab")
+        _ = await call(144, "browser_text", #"{"tab":"t2"}"#)
+        check(app.last?.command == .text && app.last?.arguments == BrowserArguments(tab: "t2"), "A page tool sends the tab it is given")
         let phone = await call(40, "browser_resize", #"{"device":"phone"}"#)
         let phoneAsked = app.last
         let sized = await call(41, "browser_resize", #"{"width":390,"height":700}"#)
@@ -809,7 +837,7 @@ extension Tests {
         let stranger = await call(45, "browser_resize", #"{"size":"390x700"}"#)
         check(fraction.isError == true && fraction.text == #""width" of browser_resize must be a whole number."#
               && worded.isError == true && worded.text.contains("whole number")
-              && stranger.isError == true && stranger.text == #"browser_resize has no argument "size". It takes: device, width, height."#
+              && stranger.isError == true && stranger.text == #"browser_resize has no argument "size". It takes: device, width, height, tab."#
               && app.count == resizeAsked,
               "A width that is not a whole number, or an argument resize does not have, is the tool's error and sends nothing")
         app.respond { .reply(.failure($0.id, .badRequest, "Name a device (phone, tablet…), or a width and height from 200 to 4000.")) }

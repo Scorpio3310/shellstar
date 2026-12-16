@@ -301,16 +301,19 @@ extension Tests {
               && hub.offered(id)?.absoluteString == "http://localhost:3000/", "Another server's page is offered while a page is open")
         check(hub.devServer(chat, url: url("http://localhost:4000"), source: .printed) && hub.offered(id)?.absoluteString == "http://localhost:4000",
               "A newer address takes the offer's place")
+        check(hub.offerOpensTab(id), "With a page in the front tab, the offer opens a new tab")
         hub.openOffer(chat)
         check(hub.offers[id] == nil, "Open takes the offer away")
-        check(await until { page.url?.absoluteString == "http://localhost:4000" } && bench.steps.isEmpty, "Open opens the offered page, which is no step of the agent's")
+        check(await until { bench.page("t2")?.url?.absoluteString == "http://localhost:4000" } && hub.groups[id]?.front == "t2"
+              && page.url?.absoluteString == "http://localhost:5173/" && bench.steps.isEmpty,
+              "Open opens the offered page in a new tab at the front, which is no step of the agent's")
         _ = hub.devServer(chat, url: url("http://localhost:3000/"), source: .printed)
         hub.dismissOffer(id)
-        check(hub.offers[id] == nil && page.url?.absoluteString == "http://localhost:4000", "The close button takes the offer away and opens nothing")
+        check(hub.offers[id] == nil && hub.records(id).count == 2, "The close button takes the offer away and opens nothing")
 
         _ = hub.devServer(chat, url: url("http://localhost:3000/"), source: .printed)
         _ = await bench.send(.open, BrowserArguments(url: "http://localhost:3000/"))
-        check(hub.offered(id) == nil && page.url?.absoluteString == "http://localhost:3000/", "An offer is not shown once its page is open anyway")
+        check(hub.offered(id) == nil && page.url?.absoluteString == "http://localhost:3000/", "An offer is not shown once its page is open anyway, in the agent's tab")
         hub.withdraw(id)
         check(hub.offers[id] == nil, "And it goes")
 
@@ -319,8 +322,10 @@ extension Tests {
               && page.url?.absoluteString == "http://localhost:3000/", "While the person has the browser, a printed page is offered, not opened")
         check(hub.devServer(chat, url: url("http://localhost:5173/cart"), source: .link) && hub.owner(of: id) == .user,
               "A link the person clicks opens while they have the browser: it is their own step")
-        check(await until { page.url?.absoluteString == "http://localhost:5173/cart" && hub.offers[id] == nil },
-              "And the offer of that server goes")
+        check(await until { bench.page("t3")?.url?.absoluteString == "http://localhost:5173/cart" && hub.offers[id] == nil } && hub.groups[id]?.front == "t3",
+              "In a new tab at the front, since the front tab has a page, and the offer of that server goes")
+        check(hub.devServer(chat, url: url("http://localhost:5173/cart"), source: .link) && hub.records(id).count == 3,
+              "A link to an address a tab has brings that tab to the front")
         hub.handBack(id)
         _ = hub.devServer(chat, url: url("http://localhost:4000"), source: .printed)
         hub.close(id)
@@ -330,13 +335,13 @@ extension Tests {
         let other = HubBench(project)
         other.sites["http://localhost:5173/"] = "Shop"
         other.sites["https://elsewhere.example/"] = "Elsewhere"
+        other.redirects["http://localhost:5173/away"] = url("https://elsewhere.example/")
         let away = other.hub
         check(away.devServer(other.chat, url: url("http://localhost:5173/"), source: .link), "A link opens")
         check(await until { other.page.url?.absoluteString == "http://localhost:5173/" } && away.approvals[other.chat.id] == nil,
               "Clicked, it opens without a question")
-        other.page.redirects["http://localhost:5173/away"] = url("https://elsewhere.example/")
         _ = away.devServer(other.chat, url: url("http://localhost:5173/away"), source: .link)
-        check(await until { other.page.url?.absoluteString == "https://elsewhere.example/" } && away.approvals[other.chat.id] == nil,
+        check(await until { other.page("t2")?.url?.absoluteString == "https://elsewhere.example/" } && away.approvals[other.chat.id] == nil,
               "A clicked link goes where its server sends it, as an address the person types does")
         let third = HubBench(project)
         third.sites["https://elsewhere.example/"] = "Elsewhere"
@@ -418,9 +423,14 @@ extension Tests {
               "The page that is open is not opened again")
         reply = await program("http://localhost:5173/cart")
         check(reply.ok && bench.page.url?.absoluteString == "http://localhost:5173/cart", "Another page of the server opens")
+        check(hub.records(id).map(\.name) == ["t1", "t2"] && bench.page("t1")?.url?.absoluteString == "http://localhost:5173/"
+              && hub.groups[id]?.agent == "t1" && hub.groups[id]?.front == "t2", "In a new tab, not over the agent's page, and the agent keeps its tab")
         reply = await program("http://127.0.0.1:5173/")
-        check(reply.ok && reply.text.hasSuffix("is open beside the chat already.") && bench.page.url?.absoluteString == "http://localhost:5173/cart"
-              && bench.page.opened.count == 3, "A dev server that opens its first page again, as on a restart, does not take the tab back to it")
+        check(reply.ok && reply.text.hasSuffix("is open beside the chat already.") && bench.page("t2")?.url?.absoluteString == "http://localhost:5173/cart"
+              && bench.page("t1")?.opened.count == 2 && hub.records(id).count == 2,
+              "A dev server that opens its first page again, as on a restart, takes no tab back to it and opens none")
+        reply = await program("http://localhost:5173/")
+        check(reply.ok && hub.groups[id]?.front == "t1" && hub.records(id).count == 2, "A page that is open in a tab brings that tab to the front")
         hub.takeOver(id)
         reply = await program("http://localhost:3000/")
         check(reply.ok && reply.text.contains("offered beside the chat") && bench.page.url?.absoluteString == "http://localhost:5173/cart"
@@ -447,8 +457,9 @@ extension Tests {
         hub.policy.enabled = true
         check(bench.steps.isEmpty, "None of it is in the agent's step list")
         reply = await bench.send(.open, BrowserArguments(url: "http://localhost:5173/"))
-        check(reply.ok && reply.text.hasPrefix("Opened localhost:5173.") && bench.steps == ["Opened localhost:5173"],
-              "The agent's own open is as it was")
+        check(reply.ok && reply.text.hasPrefix("Tab t1.\n") && reply.text.contains("A program in the chat opened localhost:5173/cart in t2.")
+              && reply.text.contains("\nOpened localhost:5173.") && bench.steps == ["t1 · Opened localhost:5173"],
+              "The agent's own open goes to its tab, and its reply tells what the programs opened: \(reply.text)")
     }
 
     /// The offer under the address row, and its two buttons.
@@ -491,13 +502,13 @@ extension Tests {
         try await settleDevServer(window)
         let found = devServerElements(window)
         check(found.contains { $0.text == "localhost:3000 is ready." }, "The bar names the offered page")
-        check(found.first { $0.role == "AXButton" && $0.text == "Open" }?.press() == true, "Open can be pressed")
-        check(await until { bench.page.url?.absoluteString == "http://localhost:3000/" } && bench.hub.offers[bench.chat.id] == nil,
-              "Open in the bar opens the offered page and takes the offer away")
-        _ = bench.hub.devServer(bench.chat, url: URL(string: "http://localhost:5173/")!, source: .printed)
+        check(found.first { $0.role == "AXButton" && $0.text == "Open in New Tab" }?.press() == true, "Open in New Tab can be pressed")
+        check(await until { bench.page("t2")?.url?.absoluteString == "http://localhost:3000/" } && bench.hub.offers[bench.chat.id] == nil,
+              "Open in the bar opens the offered page in a new tab and takes the offer away")
+        _ = bench.hub.devServer(bench.chat, url: URL(string: "http://localhost:4000/")!, source: .printed)
         try await settleDevServer(window)
         check(devServerElements(window).first { $0.role == "AXButton" && $0.text == "Close" }?.press() == true
-              && bench.hub.offers[bench.chat.id] == nil && bench.page.url?.absoluteString == "http://localhost:3000/",
+              && bench.hub.offers[bench.chat.id] == nil && bench.hub.records(bench.chat.id).count == 2,
               "Close in the bar takes the offer away")
     }
 
@@ -519,7 +530,7 @@ extension Tests {
         let reply = await hub.perform(BrowserRequest(version: BrowserWire.version, id: 1, command: .open,
                                                      arguments: BrowserArguments(url: server.url("/other").absoluteString),
                                                      client: BrowserWire.openerClient), for: chat)
-        check(reply.ok && reply.text == "Opened 127.0.0.1:\(server.port)/other beside the chat." && hub.tabs[chat.id]?.title == "Other Page"
+        check(reply.ok && reply.text == "Opened 127.0.0.1:\(server.port)/other beside the chat." && hub.frontTab(chat.id)?.title == "Other Page"
               && (hub.steps[chat.id] ?? []).isEmpty, "A program's page opens in the real tab, and the reply says so")
     }
 

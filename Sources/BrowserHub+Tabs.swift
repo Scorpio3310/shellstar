@@ -1,0 +1,613 @@
+import AppKit
+import WebKit
+
+/// A chat's tabs: their order in the strip, the one the pane shows, the agent's, and what the agent has not been
+/// told yet. Tab names (`t1`, `t2`, …) are never used twice in a chat.
+@MainActor @Observable final class BrowserTabGroup {
+    /// The tabs in the strip's order.
+    fileprivate(set) var order: [BrowserHub.Record] = []
+    /// The tab the pane shows, or the one it will show while it is hidden.
+    fileprivate(set) var front = ""
+    /// Where the agent's commands go without a tab or a ref from another tab.
+    fileprivate(set) var agent = ""
+    /// The pane shows the agent's tab whenever that changes, until the person picks another tab.
+    fileprivate(set) var following = true
+    @ObservationIgnored fileprivate var nextNumber = 1
+    /// Closed tabs, the newest last, for Reopen Closed Tab.
+    @ObservationIgnored fileprivate(set) var closed: [BrowserHub.ClosedTab] = []
+    /// What happened to the tabs that the agent has not been told yet.
+    @ObservationIgnored fileprivate var news: [String] = []
+
+    func record(_ name: String) -> BrowserHub.Record? { order.first { $0.name == name } }
+    var frontRecord: BrowserHub.Record? { record(front) }
+    var agentRecord: BrowserHub.Record? { record(agent) }
+    var names: [String] { order.map(\.name) }
+    /// Whether a tab of that name was made in the chat and is gone.
+    func wasClosed(_ name: String) -> Bool {
+        guard let number = Int(name.dropFirst()) else { return false }
+        return number < nextNumber && record(name) == nil
+    }
+}
+
+extension BrowserHub {
+    /// The most tabs a chat's browser has: each is a web process of its own, of 50 to 150 MB.
+    nonisolated static let mostTabs = 8
+    /// The closed tabs Reopen Closed Tab can bring back, per chat.
+    nonisolated static let mostClosed = 10
+
+    /// Who opened, chose or closed a tab: what the agent is told, and whether the pane follows.
+    enum Actor: Sendable { case person, agent, page, program }
+
+    /// One tab of a chat and what the hub keeps of it: its page, the agent's view of it, its console and requests,
+    /// and its question about a site.
+    @MainActor final class Record {
+        let chat: UUID
+        /// `t1`, `t2`, …
+        let name: String
+        let tab: BrowserTab
+        /// The page the hub works through. Refs of every tab but t1 carry the tab's name: `t2:e5`.
+        let page: any Page
+        /// The tab a page opened this one from.
+        var opener: String?
+        /// Who closed it, once it is closed.
+        var closedBy: Actor?
+        /// The agent's changing commands running in it.
+        var acting = 0
+        var console = Console()
+        var network = Network()
+        var known: Known?
+        /// The agent's last view of the page: what the replies to actions tell the changes against.
+        var view: View?
+        /// A site allowed once: it stays allowed while the tab stays on it.
+        var visit: String?
+        /// Navigations the person started, still on their way.
+        var personal = 0
+        /// The address a tab the person opened is on its way to, before its page has one: what Reopen Closed Tab
+        /// brings back when it closes at once.
+        var going: URL?
+        var waiters: [CheckedContinuation<(BrowserApproval.Answer, Refusal.Reason), Never>] = []
+        var expiry: Task<Void, Never>?
+
+        init(chat: UUID, name: String, tab: BrowserTab, page: any Page) {
+            self.chat = chat
+            self.name = name
+            self.tab = tab
+            self.page = page
+        }
+        /// How a ref of this tab is written: `e5` in t1, `t2:e5` in the others.
+        func shown(_ ref: String) -> String { name == "t1" ? ref : name + ":" + ref }
+        /// Closes the tab. The hub has let it go.
+        func end() {
+            expiry?.cancel()
+            expiry = nil
+            tab.close()
+        }
+    }
+
+    /// What Reopen Closed Tab brings back.
+    struct ClosedTab {
+        let url: URL?
+        let title: String
+        let layout: BrowserViewport
+        let opener: String?
+        /// The web view's history and scroll position, from `WKWebView.interactionState`.
+        let state: Any?
+        /// Its place in the strip.
+        let index: Int
+    }
+
+    /// A tab's page as the agent sees it: the refs of every tab but t1 carry the tab's name, and a ref given with it
+    /// reaches the page without it.
+    @MainActor final class NamedPage: Page {
+        let inner: any Page
+        /// `t2:`, or nothing for t1.
+        let prefix: String
+        init(_ inner: any Page, name: String) {
+            self.inner = inner
+            prefix = name == "t1" ? "" : name + ":"
+        }
+        /// The ref as the page library knows it.
+        func own(_ ref: String) -> String { BrowserHub.split(ref).ref }
+        func named(_ element: PageElement) -> PageElement {
+            var element = element
+            if !element.ref.isEmpty { element.ref = prefix + element.ref }
+            return element
+        }
+        var url: URL? { inner.url }
+        var title: String { inner.title }
+        var loading: Bool { inner.loading }
+        var generation: Int { inner.generation }
+        var viewport: CGSize { inner.viewport }
+        func open(_ url: URL, timeout: Duration) async throws { try await inner.open(url, timeout: timeout) }
+        func back(timeout: Duration) async throws { try await inner.back(timeout: timeout) }
+        func forward(timeout: Duration) async throws { try await inner.forward(timeout: timeout) }
+        func reload(timeout: Duration) async throws { try await inner.reload(timeout: timeout) }
+        func settle(timeout: Duration) async { await inner.settle(timeout: timeout) }
+        func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
+            try await inner.evaluate(body, arguments: arguments, in: world)
+        }
+        func click(at point: CGPoint) async { await inner.click(at: point) }
+        func type(_ text: String) async { await inner.type(text) }
+        func press(_ key: String) async throws { try await inner.press(key) }
+        func scroll(by delta: CGVector, at point: CGPoint?) async { await inner.scroll(by: delta, at: point) }
+        func screenshot(full: Bool) async throws -> Data { try await inner.screenshot(full: full) }
+        func takeConsole() -> [BrowserConsoleLine] { inner.takeConsole() }
+        func takeRequests() -> BrowserTraffic.Taken { inner.takeRequests() }
+        func point(at point: CGPoint) async { await inner.point(at: point) }
+        func rest() { inner.rest() }
+        func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
+            var snapshot = try await inner.snapshot(scope: scope.map(own), all: all, limit: limit)
+            snapshot.elements = snapshot.elements.map(named)
+            return snapshot
+        }
+        func find(role: String?, name: String?, text: String?, limit: Int) async throws -> [PageElement] {
+            try await inner.find(role: role, name: name, text: text, limit: limit).map(named)
+        }
+        func target(_ ref: String) async throws -> PageTarget { try await inner.target(own(ref)) }
+        func setValue(_ ref: String, text: String) async throws { try await inner.setValue(own(ref), text: text) }
+        func select(_ ref: String, value: String) async throws -> String { try await inner.select(own(ref), value: value) }
+        func text(scope: String?, limit: Int) async throws -> String { try await inner.text(scope: scope.map(own), limit: limit) }
+        func contains(_ text: String) async throws -> Bool { try await inner.contains(text) }
+        func focused() async throws -> PageElement? { try await inner.focused().map(named) }
+        func notices() async throws -> PageNotices { try await inner.notices() }
+    }
+
+    // MARK: The chat's tabs
+
+    /// The chat's tabs in the strip's order.
+    func records(_ chat: UUID) -> [Record] { groups[chat]?.order ?? [] }
+    /// The front tab's record, made as the chat's first tab if it has none.
+    func front(_ chat: OpenChat) -> Record {
+        if let record = groups[chat.id]?.frontRecord { return record }
+        return make(chat.id, project: chat.folder, by: .agent)
+    }
+    func frontTab(_ chat: UUID) -> BrowserTab? { groups[chat]?.frontRecord?.tab }
+    /// The agent's tab, made if the chat has none.
+    func agentTab(_ chat: OpenChat) -> Record {
+        if let record = groups[chat.id]?.agentRecord { return record }
+        return make(chat.id, project: chat.folder, by: .agent)
+    }
+
+    /// A new tab: at the end, or right after its opener and the opener's earlier tabs. The agent's becomes the
+    /// agent's tab; the person's comes to the front unless `background`. The chat's first tab is both.
+    @discardableResult
+    func make(_ chat: UUID, project: String, by actor: Actor, opener: Record? = nil, configuration: WKWebViewConfiguration? = nil,
+              background: Bool = false) -> Record {
+        let group = groups[chat] ?? BrowserTabGroup()
+        groups[chat] = group
+        let name = "t\(group.nextNumber)"
+        group.nextNumber += 1
+        let tab = configuration.map { BrowserTab(chat: chat, project: project, name: name, opened: $0) }
+            ?? BrowserTab(chat: chat, project: project, store: store(for: project), name: name)
+        let record = Record(chat: chat, name: name, tab: tab, page: NamedPage(makePage(tab), name: name))
+        record.opener = opener?.name
+        tab.admit = { [weak self, weak record] url in
+            guard let self, let record else { return false }
+            return await self.admit(url, record)
+        }
+        tab.userActed = { [weak self] in self?.takeOver(chat) }
+        // An offer goes once its server's page is open in a tab anyway.
+        tab.changed = { [weak self] in
+            self?.revision += 1
+            self?.withdraw(chat)
+        }
+        tab.opening = { [weak self, weak record] configuration, action in
+            guard let self, let record else { return nil }
+            return self.popup(record, configuration, action)
+        }
+        tab.newTab = { [weak self, weak record] url, front in
+            guard let self, let record else { return false }
+            return self.linked(record, url, front: front)
+        }
+        tab.closing = { [weak self, weak record] in
+            guard let self, let record else { return }
+            self.closeTab(record, by: .page)
+        }
+        var index = group.order.endIndex
+        if let opener, let at = group.order.firstIndex(where: { $0 === opener }) {
+            index = at + 1
+            while index < group.order.count, group.order[index].opener == opener.name { index += 1 }
+        }
+        let first = group.order.isEmpty
+        group.order.insert(record, at: index)
+        if first {
+            group.front = name
+            group.agent = name
+            group.following = true
+        } else if actor == .agent {
+            group.agent = name
+            if group.following && owner(of: chat) == .agent { setFront(group, chat, name) }
+        } else if !background {
+            setFront(group, chat, name)
+            group.following = name == group.agent
+        }
+        return record
+    }
+
+    #if TESTING
+    /// A tab made elsewhere, as the chat's next tab: for checks whose page stands in for a real one.
+    @discardableResult
+    func adopt(_ chat: UUID, _ tab: BrowserTab, page: any Page) -> Record {
+        let group = groups[chat] ?? BrowserTabGroup()
+        groups[chat] = group
+        let record = Record(chat: chat, name: "t\(group.nextNumber)", tab: tab, page: NamedPage(page, name: "t\(group.nextNumber)"))
+        group.nextNumber += 1
+        group.order.append(record)
+        if group.order.count == 1 { (group.front, group.agent) = (record.name, record.name) }
+        return record
+    }
+    #endif
+
+    /// The front tab changes: pointing at an element ends, as on a navigation.
+    private func setFront(_ group: BrowserTabGroup, _ chat: UUID, _ name: String) {
+        guard group.front != name else { return }
+        group.front = name
+        picking.remove(chat)
+        tabProblems[chat] = nil
+    }
+    /// A tab the agent acts in becomes its tab, and the pane follows it there while it follows.
+    func claim(_ record: Record) {
+        guard let group = groups[record.chat], group.agent != record.name else { return }
+        group.agent = record.name
+        if group.following && owner(of: record.chat) == .agent { setFront(group, record.chat, record.name) }
+    }
+    /// The pane shows the tab. Following is on while it is the agent's.
+    func bringForward(_ record: Record) {
+        guard let group = groups[record.chat] else { return }
+        setFront(group, record.chat, record.name)
+        group.following = record.name == group.agent
+    }
+    /// The pane shows the agent's tab again and follows it: Show in the control strip, and Hand Back.
+    func follow(_ chat: UUID) {
+        guard let group = groups[chat] else { return }
+        group.following = true
+        if group.agentRecord != nil { setFront(group, chat, group.agent) }
+    }
+    /// The person picks a tab in the strip, or with ⌥⌘← and ⌥⌘→. It is no step in a page: the agent keeps the browser.
+    func select(_ chat: UUID, _ name: String) {
+        guard let group = groups[chat], let record = group.record(name), group.front != name else { return }
+        bringForward(record)
+        if !group.following { tell(chat, "The person shows \(name) beside the chat. Your tab is still \(group.agent).", replacing: "The person shows ") }
+    }
+    /// The tab before or after the front one, round the strip.
+    func stepTab(_ chat: UUID, by offset: Int) {
+        guard let group = groups[chat], group.order.count > 1, let at = group.order.firstIndex(where: { $0.name == group.front }) else { return }
+        select(chat, group.order[(at + offset + group.order.count) % group.order.count].name)
+    }
+    /// The person's new tab: + or ⌘T. It comes to the front, empty, and the address field gets the keyboard.
+    @discardableResult
+    func newTab(_ chat: OpenChat) -> Record? {
+        prune()
+        guard records(chat.id).count < Self.mostTabs else {
+            tabProblems[chat.id] = Self.limitWords
+            return nil
+        }
+        let had = !records(chat.id).isEmpty
+        let record = make(chat.id, project: chat.folder, by: .person)
+        if had { tell(chat.id, "The person opened \(record.name), an empty tab.") }
+        shown.insert(chat.id)
+        addressFocus[chat.id, default: 0] += 1
+        return record
+    }
+    nonisolated static let limitWords = "A chat's browser has at most \(mostTabs) tabs. Close one first."
+    /// Whether the chat has room for another tab.
+    func roomForTab(_ chat: UUID) -> Bool { records(chat).count < Self.mostTabs }
+
+    /// The person's ⌘-click or middle-click on a link: a tab after the one it was in, in the background unless
+    /// Shift was down. It opens as the person's step.
+    private func linked(_ opener: Record, _ url: URL, front: Bool) -> Bool {
+        guard roomForTab(opener.chat) else {
+            tabProblems[opener.chat] = "\(Self.display(url)) did not open in a new tab: " + Self.limitWords
+            return false
+        }
+        let record = make(opener.chat, project: opener.tab.project, by: .person, opener: opener, background: !front)
+        record.tab.resize(opener.tab.layout)
+        tell(opener.chat, "The person opened \(record.name) (\(Self.clip(Self.display(url), 80))).")
+        record.going = url
+        Task { _ = await navigate(record, to: url.absoluteString) }
+        return true
+    }
+
+    /// A window the page opens: a tab of its own after its opener, with the opener's page size. During the agent's
+    /// changing command in the opener it is the agent's new tab; after the person's click it comes to the front;
+    /// opened by the page's script at another time it waits in the background. Nil at the most tabs.
+    private func popup(_ opener: Record, _ configuration: WKWebViewConfiguration, _ action: WKNavigationAction) -> WKWebView? {
+        let chat = opener.chat
+        guard roomForTab(chat) else { return nil }
+        let agents = opener.acting > 0 && owner(of: chat) == .agent
+        let persons = !agents && opener.tab.personLately
+        let record = make(chat, project: opener.tab.project, by: agents ? .agent : .page, opener: opener, configuration: configuration,
+                          background: !persons)
+        record.tab.resize(opener.tab.layout)
+        let address = action.request.url.map { " (\(Self.clip(Self.display($0), 80)))" } ?? ""
+        if agents {
+            tell(chat, "Your click opened \(record.name)\(address), which is your tab now. \(opener.name) stays open.")
+        } else if persons {
+            tell(chat, "The person opened \(record.name)\(address) from \(opener.name).")
+        } else {
+            tell(chat, "The page in \(opener.name) opened \(record.name)\(address).")
+        }
+        return record.tab.webView
+    }
+
+    /// Closes one tab. The pane brings forward the tab it was opened from, if the person never left it, else its
+    /// neighbour; the agent goes back to its opener, else to the front tab if that has a page, else to a tab with one.
+    func closeTab(_ record: Record, by actor: Actor) {
+        guard let group = groups[record.chat], let index = group.order.firstIndex(where: { $0 === record }) else { return }
+        let chat = record.chat, name = record.name
+        record.closedBy = actor
+        conclude(record, .deny, .closed)
+        let tab = record.tab
+        let wasFront = group.front == name, wasAgents = group.agent == name
+        group.order.remove(at: index)
+        let opener = record.opener.flatMap(group.record)
+        if wasFront {
+            let next = opener ?? (index < group.order.count ? group.order[index] : group.order.last)
+            if let next { setFront(group, chat, next.name) } else { group.front = "" }
+        }
+        if wasAgents {
+            let front = group.frontRecord.flatMap { $0.page.url == nil ? nil : $0 }
+            group.agent = (opener ?? front ?? group.order.last { $0.page.url != nil } ?? group.frontRecord)?.name ?? ""
+        }
+        if group.frontRecord == nil, let first = group.order.first { setFront(group, chat, first.name) }
+        group.following = group.following || group.front == group.agent
+        record.end()
+        group.closed.append(ClosedTab(url: record.page.url ?? tab.url ?? record.going, title: record.page.title, layout: tab.layout, opener: record.opener,
+                                      state: tab.kept, index: index))
+        if group.closed.count > Self.mostClosed { group.closed.removeFirst(group.closed.count - Self.mostClosed) }
+        let now = group.agent.isEmpty ? "The browser has no tab now." : "Your tab is \(group.agent) now."
+        switch actor {
+        case .person: tell(chat, "The person closed \(name)." + (wasAgents ? " " + now : ""))
+        case .page: tell(chat, "\(name) closed itself." + (wasAgents ? " " + now : ""))
+        case .agent, .program: break
+        }
+        revision += 1
+    }
+    /// The person's ⇧⌘T: the last closed tab's page comes back, with its history, under a new name.
+    @discardableResult
+    func reopenClosedTab(_ chat: OpenChat) -> Record? {
+        guard let group = groups[chat.id], let last = group.closed.last else { return nil }
+        guard roomForTab(chat.id) else {
+            tabProblems[chat.id] = Self.limitWords
+            return nil
+        }
+        group.closed.removeLast()
+        let opener = last.opener.flatMap(group.record)
+        let record = make(chat.id, project: chat.folder, by: .person, opener: opener)
+        // Back at its old place in the strip.
+        if let at = group.order.firstIndex(where: { $0 === record }) {
+            group.order.remove(at: at)
+            group.order.insert(record, at: min(last.index, group.order.count))
+        }
+        record.tab.resize(last.layout)
+        shown.insert(chat.id)
+        if group.order.count > 1 {
+            tell(chat.id, "The person opened \(record.name)" + (last.url.map { " (\(Self.clip(Self.display($0), 80)))" } ?? "") + ".")
+        }
+        if let state = last.state, (record.page as? NamedPage)?.inner is TabPage {
+            record.personal += 1
+            record.tab.webView.interactionState = state
+            Task { [weak record] in
+                await record?.tab.settle(timeout: .seconds(10))
+                if let record { record.personal = max(0, record.personal - 1) }
+            }
+        } else if let url = last.url {
+            record.going = url
+            Task { _ = await navigate(record, to: url.absoluteString) }
+        }
+        return record
+    }
+    /// Whether Reopen Closed Tab has a tab to bring back.
+    func canReopen(_ chat: UUID) -> Bool { !(groups[chat]?.closed.isEmpty ?? true) && roomForTab(chat) }
+    /// The person's close button in the strip, or ⌘W in the browser.
+    func closeTab(_ chat: UUID, _ name: String) {
+        guard let record = groups[chat]?.record(name) else { return }
+        closeTab(record, by: .person)
+    }
+    /// The harness started again in the same row: the tabs stay, the agent starts on the front tab, and what it was
+    /// not told yet is forgotten.
+    func restarted(_ chat: UUID) {
+        guard let group = groups[chat] else { return }
+        group.news = []
+        group.agent = group.front
+        group.following = true
+    }
+
+    // MARK: What the agent hears
+
+    /// Something the agent is told once, in its next reply. `replacing`: an earlier line that starts so goes.
+    func tell(_ chat: UUID, _ line: String, replacing start: String? = nil) {
+        guard let group = groups[chat] else { return }
+        if let start { group.news.removeAll { $0.hasPrefix(start) } }
+        group.news.append(line)
+    }
+    /// The news for a reply, at most five lines, and then none until something else happens.
+    func news(_ chat: UUID) -> [String] {
+        guard let group = groups[chat], !group.news.isEmpty else { return [] }
+        var lines = group.news
+        group.news = []
+        // Showing a tab the agent is on after all is no news.
+        lines.removeAll { $0.hasPrefix("The person shows ") && group.front == group.agent }
+        if lines.count > 5 { lines = Array(lines.prefix(5)) + ["…and \(lines.count - 5) more: see \(BrowserCommand.tabs.toolName)."] }
+        return lines
+    }
+    /// The words when the person closed the tab a command ran in. Nil when it is open, or the agent closed it.
+    func closedUnder(_ record: Record, _ request: BrowserRequest) -> String? {
+        guard record.closedBy == .person || record.closedBy == .page, request.command != .tabs else { return nil }
+        let group = groups[record.chat], agent = group?.agent ?? ""
+        // Said here, so not again in the news.
+        group?.news.removeAll { $0.hasPrefix("The person closed \(record.name).") || $0.hasPrefix("\(record.name) closed itself.") }
+        let now = agent.isEmpty ? "The browser has no tab now." : "Your tab is \(agent) now."
+        return record.closedBy == .person ? "The person closed \(record.name) while this ran. \(now)" : "\(record.name) closed itself while this ran. \(now)"
+    }
+    /// A line for `console` about the other tabs' errors that nobody has read.
+    func unread(besides record: Record, _ say: Speech) -> String? {
+        var lines: [String] = []
+        for other in records(record.chat) where other !== record {
+            absorb(other)
+            let errors = other.console.lines.filter(\.fault).count
+            if errors > 0 { lines.append("\(other.name) has \(errors) unread console error\(errors == 1 ? "" : "s"): \(say.tool(.console)) tab \(other.name).") }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    // MARK: Which tab a command is about
+
+    /// The tab a command goes to: the one it names, else its ref's (`t2:e5` is t2's, `e5` t1's), else the agent's.
+    /// Its refs come back as that tab writes them. Nil while the chat has no tab and none is named.
+    func route(_ request: BrowserRequest, _ chat: OpenChat, _ say: Speech) throws -> (BrowserRequest, Record?) {
+        var request = request
+        guard ![.status, .tabs].contains(request.command) else { return (request, nil) }
+        let group = groups[chat.id]
+        let named = try Self.word(request.arguments.tab).map { try self.named($0, chat.id) }
+        var owner: Record?
+        for path in [\BrowserArguments.ref, \.scope] {
+            guard let given = Self.word(request.arguments[keyPath: path]) else { continue }
+            let (tab, bare) = Self.split(given)
+            let record: Record
+            if let tab {
+                if let named, named.name != tab {
+                    throw Stop(.badRequest, "\(tab):\(bare) is in \(tab), not \(named.name). Leave out tab, or take a ref from \(named.name)'s snapshot.")
+                }
+                guard let found = group?.record(tab) else {
+                    if group?.wasClosed(tab) == true {
+                        throw Stop(.staleRef, "\(tab) is closed, so \(tab):\(bare) is gone. \(yourTab(chat.id)): take a new snapshot.")
+                    }
+                    throw Stop(.badRequest, "There is no tab \(tab). \(Self.listing(group?.names ?? []))")
+                }
+                record = found
+            } else if let named {
+                // A ref without its tab, with the tab given: the agent means that tab's.
+                record = named
+            } else if let first = group?.record("t1") {
+                record = first
+            } else if let group, group.wasClosed("t1") {
+                throw Stop(.staleRef, "t1 is closed, so \(bare) is gone. \(yourTab(chat.id)): take a new snapshot.")
+            } else {
+                continue
+            }
+            request.arguments[keyPath: path] = record.shown(bare)
+            owner = owner ?? record
+        }
+        return (request, named ?? owner ?? group?.agentRecord)
+    }
+    private func yourTab(_ chat: UUID) -> String {
+        let agent = groups[chat]?.agent ?? ""
+        return agent.isEmpty ? "The browser has no tab now" : "Your tab is \(agent)"
+    }
+    /// The tab the agent named, or a refusal that lists the tabs.
+    private func named(_ given: String, _ chat: UUID) throws -> Record {
+        let names = groups[chat]?.names ?? []
+        guard let name = Self.tabName(given), let record = groups[chat]?.record(name) else {
+            throw Stop(.badRequest, "There is no tab \(Self.quoted(given, 20)). \(Self.listing(names))")
+        }
+        return record
+    }
+    /// `t2`, `T2`, ` t2 ` and `2` are all `t2`.
+    nonisolated static func tabName(_ given: String) -> String? {
+        var text = given.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if text.hasPrefix("t") { text.removeFirst() }
+        guard let number = Int(text), number > 0, text.allSatisfy(\.isNumber) else { return nil }
+        return "t\(number)"
+    }
+    /// A ref with its tab taken off: `t2:e5` is t2's `e5`. A plain ref has no tab.
+    nonisolated static func split(_ given: String) -> (tab: String?, ref: String) {
+        var text = given.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("@") { text.removeFirst() }
+        if text.hasPrefix("[") && text.hasSuffix("]") { text = String(text.dropFirst().dropLast()) }
+        guard let colon = text.firstIndex(of: ":"), let tab = tabName(String(text[..<colon])), text[..<colon].first?.lowercased() == "t" else {
+            return (nil, text)
+        }
+        return (tab, String(text[text.index(after: colon)...]))
+    }
+    /// "The tabs are t1 and t2."
+    nonisolated static func listing(_ names: [String]) -> String {
+        switch names.count {
+        case 0: "The browser has no tab yet."
+        case 1: "The only tab is \(names[0])."
+        default: "The tabs are \(names.dropLast().joined(separator: ", ")) and \(names.last!)."
+        }
+    }
+    /// The action of `tabs`: list when none is given, nil for one it does not know.
+    nonisolated static func tabAction(_ given: String?) -> String? {
+        guard let word = word(given)?.lowercased() else { return "list" }
+        return ["list", "new", "select", "close"].contains(word) ? word : nil
+    }
+
+    // MARK: browser_tabs
+
+    /// `tabs`: list the tabs, or open, select or close one.
+    func tabCommand(_ arguments: BrowserArguments, _ chat: OpenChat, _ say: Speech) async throws -> Outcome {
+        guard let action = Self.tabAction(arguments.action) else {
+            throw Stop(.badRequest, "action is list, new, select or close, not \(Self.quoted(arguments.action ?? "", 20)).")
+        }
+        let id = chat.id
+        switch action {
+        case "new":
+            guard roomForTab(id) else {
+                throw Stop(.failed, "The browser has \(Self.mostTabs) tabs, the most it can have. Close one first with \(say.tool(.tabs)) close.")
+            }
+            let fresh = records(id).isEmpty
+            let record = make(id, project: chat.folder, by: .agent)
+            if fresh { shown.insert(id) }
+            guard let raw = Self.word(arguments.url) else {
+                return Outcome("Opened \(record.name), an empty tab. It is your tab now: open a page in it with \(say.tool(.open)).",
+                               step: "Opened \(record.name)", record: record)
+            }
+            guard let url = Self.address(raw) else {
+                throw Stop(.badRequest, "\(Self.quoted(raw)) is not an address the browser can open. \(record.name) is open, empty, and it is your tab now.")
+            }
+            let text = try await load(url, in: record, arguments, say,
+                                      done: "Opened \(record.name) at \(Self.display(url)). It is your tab now.")
+            return Outcome(text, step: "Opened \(record.name) at \(Self.clip(Self.display(record.page.url ?? url), 60))", record: record)
+        case "select":
+            guard let given = Self.word(arguments.tab) else {
+                throw Stop(.badRequest, "Say which tab, such as t2. \(Self.listing(records(id).map(\.name)))")
+            }
+            let record = try named(given, id)
+            let group = groups[id]
+            group?.agent = record.name
+            if group?.following == true, owner(of: id) == .agent, let group { setFront(group, id, record.name) }
+            var text = "Your tab is \(record.name) now."
+            if let url = record.page.url {
+                text += "\n" + BrowserPolicy.untrusted(Self.pageLine(title: record.page.title, url: url), source: Self.display(url))
+            } else {
+                text += " It has no page yet: open one with \(say.tool(.open))."
+            }
+            return Outcome(text, step: "Switched to \(record.name)", record: record)
+        case "close":
+            let record = try Self.word(arguments.tab).map { try named($0, id) } ?? groups[id]?.agentRecord
+            guard let record else { throw Stop(.failed, "The browser has no tab to close.") }
+            closeTab(record, by: .agent)
+            let agent = groups[id]?.agent ?? ""
+            let text = "Closed \(record.name). " + (agent.isEmpty ? "The browser has no tab now: open a page with \(say.tool(.open))." : "Your tab is \(agent) now.")
+            return Outcome(text, step: "Closed \(record.name)", record: groups[id]?.agentRecord)
+        default:
+            guard let group = groups[id], !group.order.isEmpty else {
+                return Outcome("The browser has no tab yet. Open a page with \(say.tool(.open)).")
+            }
+            return Outcome(tabList(group, say))
+        }
+    }
+    /// The tabs, one per line, with their pages between the untrusted markers.
+    func tabList(_ group: BrowserTabGroup, _ say: Speech) -> String {
+        let count = group.order.count
+        let lines = group.order.map { record -> String in
+            let page = record.page
+            var line = "- \(record.name) "
+            if let url = page.url {
+                line += Self.quoted(page.title.isEmpty ? "(untitled)" : page.title, 60) + " " + Self.clip(Self.display(url), 80)
+            } else {
+                line += "(no page)"
+            }
+            var marks: [String] = []
+            if record.name == group.front && shown.contains(record.chat) { marks.append("beside the chat") }
+            if record.name == group.agent { marks.append("yours") }
+            if question(record) != nil { marks.append("asks the person about a site") }
+            return line + (marks.isEmpty ? "" : " · " + marks.joined(separator: ", "))
+        }
+        return "\(count) tab\(count == 1 ? "" : "s"), at most \(Self.mostTabs):\n"
+            + BrowserPolicy.untrusted(lines.joined(separator: "\n"), source: "tabs")
+            + "\nCommands go to your tab unless you give tab, or a ref from another tab."
+    }
+}

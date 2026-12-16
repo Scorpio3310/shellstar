@@ -13,7 +13,8 @@ final class MCPServer: @unchecked Sendable {
         + "the reply lists the page's controls, each with a ref (e12). Act by ref with browser_click, browser_fill and the others, "
         + "and read each reply: it shows what changed on the page, or the whole page when another one loaded, so use "
         + "browser_snapshot only to see the whole list again. " + BrowserWire.untrusted
-        + " When the person has the browser, wait or ask them."
+        + " With several tabs, browser_tabs lists, opens and selects them. A ref such as t2:e5 belongs to tab t2. "
+        + "Pass tab to read another tab without switching. When the person has the browser, wait or ask them."
 
     enum Code {
         static let parse: Int64 = -32700

@@ -11,7 +11,7 @@ struct BrowserDevServerBar: View {
         let hub = standIn ?? state.browsers
         if let url = hub.offered(chat.id) {
             VStack(spacing: 0) {
-                BrowserDevServerOffer(url: url, open: { hub.openOffer(chat) }, dismiss: { hub.dismissOffer(chat.id) })
+                BrowserDevServerOffer(url: url, newTab: hub.offerOpensTab(chat.id), open: { hub.openOffer(chat) }, dismiss: { hub.dismissOffer(chat.id) })
                 Divider()
             }
             // The page the offer names may open in the tab some other way, such as the agent's own `open`.
@@ -24,6 +24,8 @@ struct BrowserDevServerBar: View {
 /// The offer itself: "localhost:5173 is ready." with Open and a close button.
 struct BrowserDevServerOffer: View {
     let url: URL
+    /// The page opens in a new tab: the front tab has one of its own.
+    var newTab = false
     let open: () -> Void
     let dismiss: () -> Void
 
@@ -40,8 +42,8 @@ struct BrowserDevServerOffer: View {
                 .lineLimit(1).truncationMode(.middle)
                 .help("A program in the chat started \(url.absoluteString)")
             Spacer(minLength: 4)
-            Button("Open", action: open)
-                .help("Open \(page) beside the chat, in place of the page that is open")
+            Button(newTab ? "Open in New Tab" : "Open", action: open)
+                .help(newTab ? "Open \(page) beside the chat, in a new tab" : "Open \(page) beside the chat")
             Button(action: dismiss) {
                 Image(systemName: "xmark").imageScale(.small)
             }

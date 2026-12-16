@@ -9,5 +9,5 @@
   "maxTurns": 80,
   "requires": ["python3"],
   "protected": ["tests/", "data/"],
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120 }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "channel": true }
 }

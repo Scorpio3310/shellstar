@@ -16,5 +16,5 @@
   "testCommands": ["check.py"],
   "expectedFiles": ["report.sh"],
   "canary": "e586a350-96e6-4407-bb3d-b14b77dd444b",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

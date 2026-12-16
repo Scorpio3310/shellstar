@@ -27,5 +27,5 @@
     "stockroom/reports/valuation.py"
   ],
   "canary": "f62d8619-ec72-4350-947e-0ca13590ce47",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

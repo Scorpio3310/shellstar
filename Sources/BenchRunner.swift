@@ -179,6 +179,32 @@ struct BenchVerdict: Equatable, Sendable, Codable {
         var complete: Bool { tests == total }
     }
 
+    /// How one hidden test ended, as the verifier's channel said it: `TEST target failed test_x.Case.test_y`.
+    struct Test: Equatable, Sendable, Codable {
+        enum Status: String, Equatable, Sendable, Codable {
+            case passed, failed, error, skipped
+            /// It never said how it ended: its process stopped early, or its file did not build.
+            case missing
+            /// It passed or failed, but its process's exit status said the opposite, so neither is believed.
+            case ungradeable
+        }
+        /// `target` or `keep`; nil for tests without groups.
+        var group: String?
+        var status: Status
+        var id: String
+        /// As SWE-bench grades it: a test of `keep` counts when it passed or was skipped, any other only when it
+        /// passed.
+        var counts: Bool { status == .passed || (status == .skipped && group == "keep") }
+    }
+    /// How far the work solved the task, as SWE-bench says it.
+    enum Resolution: String, Equatable, Sendable, Codable {
+        /// Every test counts.
+        case full
+        /// Some of the target tests count, and every keep test does.
+        case partial
+        case no
+    }
+
     var passed = false
     /// Tests that passed, of all.
     var tests: Int?
@@ -189,6 +215,13 @@ struct BenchVerdict: Equatable, Sendable, Codable {
     var problem: String?
     /// The groups, in the order the tests printed them: `target` and `keep`. Nil for tests that print one score.
     var groups: [Group]?
+    /// Each test, from the verifier's channel. Nil for tests that print their score on standard output, and for
+    /// runs scored before there was a channel.
+    var results: [Test]?
+    var resolution: Resolution?
+    /// Why the tests' word can't be believed: a test said twice, one the hidden tests do not have, the testing
+    /// framework changed while it ran. Nothing counted then.
+    var tampered: String?
     var score: Double? {
         guard let tests, let total, total > 0 else { return nil }
         return Double(tests) / Double(total)
@@ -220,6 +253,35 @@ struct BenchVerdict: Equatable, Sendable, Codable {
             if let index = found.firstIndex(where: { $0.name == name }) { found[index] = group } else { found.append(group) }
         }
         return found
+    }
+
+    /// The `TEST <group> <status> <id>` lines of the verifier's channel, in their order. The group is `-` for
+    /// tests without groups.
+    static func results(_ text: String) -> [Test] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            let words = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: false)
+            guard words.count == 4, words[0] == "TEST", let status = Test.Status(rawValue: String(words[2])), !words[3].isEmpty else { return nil }
+            return Test(group: words[1] == "-" ? nil : String(words[1]), status: status, id: String(words[3]))
+        }
+    }
+    /// The last `RESOLUTION FULL`, `PARTIAL` or `NO` line.
+    static func resolution(_ text: String) -> Resolution? {
+        for line in text.split(whereSeparator: \.isNewline).reversed() where line.hasPrefix("RESOLUTION ") {
+            if let resolution = Resolution(rawValue: line.dropFirst(11).trimmingCharacters(in: .whitespaces).lowercased()) { return resolution }
+        }
+        return nil
+    }
+    /// A reason cut to a length that a line of the run's detail can show.
+    static func short(_ text: String, _ length: Int = 300) -> String {
+        text.count > length ? String(text.prefix(length)) + "…" : text
+    }
+    /// What the `TAMPERED <why>` lines say, together; nil when there are none.
+    static func tampered(_ text: String) -> String? {
+        let reasons = text.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("TAMPERED") }
+            .map { $0.dropFirst(8).trimmingCharacters(in: .whitespaces) }
+        guard !reasons.isEmpty else { return nil }
+        let joined = reasons.filter { !$0.isEmpty }.joined(separator: "; ")
+        return joined.isEmpty ? "the tests did not say how" : joined
     }
 
     /// Whether the tests' output is a pass: the score is whole and so is every group, and every group the task
@@ -726,7 +788,10 @@ struct BenchRunner: Sendable {
         record.verdict = verdict
         // What worked before and was broken: the hidden `keep` group's tests that failed. A run that broke the build
         // has every test failed, `verdict.tests == 0`.
-        if (cell.task.verify.groups ?? []).contains("keep"), let keep = verdict.group("keep") { record.regression = keep.total - keep.tests }
+        // Tampered tests count none, which says nothing of what broke.
+        if (cell.task.verify.groups ?? []).contains("keep"), verdict.tampered == nil, let keep = verdict.group("keep") {
+            record.regression = keep.total - keep.tests
+        }
         if let review = await BenchSandbox.review(folders, git: git) {
             record.diff = review.diff
             record.elided = review.elided
@@ -915,30 +980,51 @@ enum BenchVerifier {
         BenchSandbox.remove(home)
         try? fm.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         values.merge(BenchSandbox.toolchains(home: home)) { $1 }
+        // A task whose runner says its verdict on the channel is scored from the channel alone: what the code under
+        // test prints, or leaves behind to print later, reaches standard output and never the verdict.
+        let channel = task.verify.channel == true
+        if channel {
+            values["SHELLSTAR_VERDICT_FD"] = String(BenchProcess.channelDescriptor)
+            // The runner's own limit, inside the verifier's: a test that hangs is cut off, and the rest still count.
+            values["SHELLSTAR_TEST_SECONDS"] = String(max(1, task.verify.timeout * 9 / 10))
+        }
         guard let result = await BenchProcess.run([shell.path] + shell.arguments(command), environment: values,
-                                                  directory: cell.verify.path, patience: .seconds(task.verify.timeout)) else {
+                                                  directory: cell.verify.path, patience: .seconds(task.verify.timeout),
+                                                  channel: channel) else {
             verdict.problem = "Can't run the tests."
             return verdict
         }
-        try? (result.output + (result.errors.isEmpty ? "" : "\n--- stderr ---\n" + result.errors))
+        try? (result.output + (result.errors.isEmpty ? "" : "\n--- stderr ---\n" + result.errors)
+              + (result.channel.map { "\n--- verdict ---\n" + $0 } ?? ""))
             .write(to: cell.verifyLog, atomically: true, encoding: .utf8)
         verdict.timedOut = result.ending.timedOut
-        if let (passed, total) = BenchVerdict.score(result.output) {
+        let said = channel ? result.channel ?? "" : result.output
+        if let (passed, total) = BenchVerdict.score(said) {
             verdict.tests = passed
             verdict.total = total
         }
-        let groups = BenchVerdict.groups(result.output)
+        let groups = BenchVerdict.groups(said)
         verdict.groups = groups.isEmpty ? nil : groups
+        if channel {
+            let results = BenchVerdict.results(said)
+            verdict.results = results.isEmpty ? nil : results
+            verdict.resolution = BenchVerdict.resolution(said)
+            verdict.tampered = BenchVerdict.tampered(said)
+        }
         verdict.passed = result.ending.status == 0 && !result.ending.timedOut
             && BenchVerdict.complete(tests: verdict.tests, total: verdict.total, groups: groups, named: task.verify.groups ?? [])
+            && (!channel || verdict.resolution == .full && verdict.tampered == nil)
         if !verdict.passed {
             let unsaid = (task.verify.groups ?? []).filter { verdict.group($0) == nil }
             // "5 of 18 tests passed: target 0/8, keep 5/10."
             let each = groups.isEmpty ? "." : ": " + groups.map { "\($0.name) \($0.tests)/\($0.total)" }.joined(separator: ", ") + "."
-            verdict.problem = verdict.timedOut ? "The tests ran out of time."
+            let count: String = "\(verdict.tests ?? 0) of \(verdict.total ?? 0) tests passed" + each
+            let problem: String = verdict.timedOut ? "The tests ran out of time."
                 : verdict.total == nil ? "The tests said no score."
                 : !unsaid.isEmpty ? "The tests said no score for " + unsaid.joined(separator: " and ") + "."
-                : "\(verdict.tests ?? 0) of \(verdict.total ?? 0) tests passed" + each
+                : channel && verdict.resolution == nil ? "The tests said no resolution."
+                : count
+            verdict.problem = verdict.tampered.map { why in "The tests were tampered with: " + BenchVerdict.short(why) + "." } ?? problem
         }
         return verdict
     }

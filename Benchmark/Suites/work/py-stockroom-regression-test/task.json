@@ -18,5 +18,5 @@
     "tests/test_issue_212_moves_inside_a_warehouse.py"
   ],
   "canary": "fe95270d-510d-40f3-965b-66e8bae74147",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 180, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 180, "groups": ["target", "keep"], "channel": true }
 }

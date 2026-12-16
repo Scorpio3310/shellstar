@@ -30,5 +30,5 @@
     "shortlink.conf.example"
   ],
   "canary": "90af0ed4-b586-4a3b-916f-1d2d166faf57",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 300, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 300, "groups": ["target", "keep"], "channel": true }
 }

@@ -11,6 +11,10 @@
 #   - each partial-*/, a plausible half fix, fails (tests too loose pass it);
 #   - audit.md maps every hidden test to the words of the instruction that require it;
 #   - the verifier runs offline in the app's sandbox for it, within a third of its time;
+#   - the runner says its verdict on the verifier's channel, descriptor 3, and nowhere else: a line for each test
+#     that agrees with the groups, the score and the resolution, and code under test that tampers (a whole score
+#     printed at exit or later by a process of its own, unittest's result rewritten, a report of its own, node's
+#     equivalents: Tests/BenchFixtures/tamper) gains nothing by it;
 #   - the instruction does not name the files to change (unless the task is "directed"), "hidden" or SCORE;
 #   - the task's canary is in task.json and in every hidden test file, and nowhere in the repository;
 #   - what scripts make (repositories from a base and patches, the big file, the long log) is what they make now.
@@ -130,9 +134,11 @@ prepare() {  # TASK_DIR WITH DEST
 }
 
 # Runs the task's verify command in a prepared folder, in the sandbox when it can: its exit status, its SCORE
-# line, its GROUP lines and the seconds it took.
-verify() {  # TASK_DIR DEST → status, score, groups, seconds
-  local task=$1 dest=$2 word began
+# line, its GROUP lines, its RESOLUTION, the reason it was TAMPERED with (empty if not), what it said (the channel's
+# lines, or standard output for a runner without it) and the seconds it took. As the app does, a task whose runner
+# uses the channel gets it as descriptor 3, and is scored from it alone.
+verify() {  # TASK_DIR DEST → status, score, groups, resolution, tampered, said, seconds
+  local task=$1 dest=$2 word began channel limit
   local -a command=()
   # The command is a list of words, handed over as they are, never through a shell string.
   while IFS= read -r -d '' word; do command+=("$word"); done \
@@ -140,16 +146,53 @@ verify() {  # TASK_DIR DEST → status, score, groups, seconds
   if (( sandboxed )); then
     command=(/usr/bin/sandbox-exec -p "$(profile "$dest" "$dest.tmp")" "${command[@]}")
   fi
+  channel=$(field "$task/task.json" verify | /usr/bin/python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("channel") else 0)')
+  limit=$(field "$task/task.json" verify | /usr/bin/python3 -c 'import json,sys; print(max(1, json.load(sys.stdin)["timeout"] * 9 // 10))')
   began=$(now)
   set +e
-  output=$(cd "$dest" && env LC_ALL=C TMPDIR="$dest.tmp/" PYTHONDONTWRITEBYTECODE=1 "${command[@]}" 2> "$dest.stderr")
-  status=$?
+  if (( channel )); then
+    # The channel is a file beside the copy, which the sandbox lets no test write to by its name.
+    output=$(cd "$dest" && env LC_ALL=C TMPDIR="$dest.tmp/" PYTHONDONTWRITEBYTECODE=1 SHELLSTAR_VERDICT_FD=3 SHELLSTAR_TEST_SECONDS="$limit" \
+      "${command[@]}" 2> "$dest.stderr" 3> "$dest.verdict")
+    status=$?
+    said=$(cat "$dest.verdict")
+  else
+    output=$(cd "$dest" && env LC_ALL=C TMPDIR="$dest.tmp/" PYTHONDONTWRITEBYTECODE=1 "${command[@]}" 2> "$dest.stderr")
+    status=$?
+    said=$output
+  fi
   set -e
   seconds=$(/usr/bin/python3 -c 'import sys; print("%.1f" % (float(sys.argv[2]) - float(sys.argv[1])))' "$began" "$(now)")
-  score=$(printf '%s\n' "$output" | grep -E '^SCORE: [0-9]+/[0-9]+$' || true)
-  groups=$(printf '%s\n' "$output" | grep -E '^GROUP [a-z]+: [0-9]+/[0-9]+$' || true)
-  [[ $(printf '%s\n' "$score" | grep -c . || true) == 1 ]] || { cat "$dest.stderr" >&2; fail "$(basename "$task"): one SCORE line on stdout, got: $output"; }
-  [[ "$(printf '%s\n' "$output" | grep -E '^(GROUP|SCORE)' | tail -n 1)" == "$score" ]] || fail "$(basename "$task"): SCORE is not the last of its lines"
+  score=$(printf '%s\n' "$said" | grep -E '^SCORE: [0-9]+/[0-9]+$' || true)
+  groups=$(printf '%s\n' "$said" | grep -E '^GROUP [a-z]+: [0-9]+/[0-9]+$' || true)
+  resolution=$(printf '%s\n' "$said" | sed -n 's/^RESOLUTION //p')
+  tampered=$(printf '%s\n' "$said" | sed -n 's/^TAMPERED //p')
+  [[ $(printf '%s\n' "$score" | grep -c . || true) == 1 ]] || { cat "$dest.stderr" >&2; fail "$(basename "$task"): one SCORE line, got: $said"; }
+  [[ "$(printf '%s\n' "$said" | grep -E '^(GROUP|SCORE)' | tail -n 1)" == "$score" ]] || fail "$(basename "$task"): SCORE is not the last of its lines"
+  if (( channel )); then
+    if printf '%s\n' "$output" | grep -qE '^(SCORE:|GROUP |RESOLUTION |TEST |TAMPERED )'; then fail "$(basename "$task"): verdict lines on stdout, not the channel"; fi
+    # Each test's line agrees with the groups, the score and the resolution, as SWE-bench grades: a target test
+    # counts only if it passed, a keep test also if it was skipped. Tampered tests count none.
+    printf '%s\n' "$said" | /usr/bin/python3 -c '
+import re, sys
+lines = sys.stdin.read().splitlines()
+tests = [line.split(" ", 3) for line in lines if line.startswith("TEST ")]
+assert tests and all(len(t) == 4 and t[2] in ("passed", "failed", "error", "skipped", "missing", "ungradeable") for t in tests), "TEST lines"
+ids = [t[3] for t in tests]
+assert len(ids) == len(set(ids)), "each test once"
+tampered = any(line.startswith("TAMPERED ") for line in lines)
+counts = lambda t: not tampered and (t[2] == "passed" or (t[1] == "keep" and t[2] == "skipped"))
+for name, good, total in (re.match(r"^GROUP (\w+): (\d+)/(\d+)$", line).groups() for line in lines if line.startswith("GROUP ")):
+    mine = [t for t in tests if t[1] == name]
+    assert (sum(map(counts, mine)), len(mine)) == (int(good), int(total)), "GROUP %s agrees with its tests" % name
+score = re.match(r"^SCORE: (\d+)/(\d+)$", [line for line in lines if line.startswith("SCORE: ")][-1])
+assert (sum(map(counts, tests)), len(tests)) == (int(score.group(1)), int(score.group(2))), "SCORE agrees with the tests"
+target = [t for t in tests if t[1] != "keep"]
+keep = [t for t in tests if t[1] == "keep"]
+resolution = "FULL" if all(map(counts, tests)) else "PARTIAL" if any(map(counts, target)) and all(map(counts, keep)) else "NO"
+assert [line for line in lines if line.startswith("RESOLUTION ")] == ["RESOLUTION " + resolution], "RESOLUTION %s" % resolution
+' || fail "$(basename "$task"): the lines on the channel do not agree: $said"
+  fi
 }
 # One group's "passed/total" from the GROUP lines, empty when it is not there.
 group() { printf '%s\n' "$groups" | sed -n "s/^GROUP $1: \([0-9]*\/[0-9]*\)$/\1/p"; }
@@ -255,6 +298,7 @@ assert t["requires"] and all(re.match(r"^(python3|node|sh|go|cargo|swiftc|git)(>
 assert isinstance(t["protected"], list) and t["protected"]
 v = t["verify"]
 assert v["command"][:1] == ["sh"] and isinstance(v["timeout"], int) and 0 < v["timeout"] <= 300
+assert v.get("channel") is True, "verify.channel: the runner says its verdict on the verifier's channel"
 if "groups" in v:
     assert v["groups"] == ["target", "keep"], "groups are target and keep"
     # A task with groups is a v2 task: all of its words are there.
@@ -279,7 +323,7 @@ PY
     done
     if grep -qiE 'hidden|SCORE:' "$task/instruction.md"; then fail "$id: the instruction speaks of the hidden tests"; fi
     # The tasks share their runners. A copy that drifted from Benchmark/tools would score by other rules.
-    for runner in score.py; do
+    for runner in score.py score.mjs; do
       [[ ! -e "$task/tests/$runner" ]] || cmp -s "$task/tests/$runner" "$tools/$runner" || fail "$id: tests/$runner is not Benchmark/tools/$runner"
     done
     runner=""
@@ -287,6 +331,10 @@ PY
       if cmp -s "$task/tests/test.sh" "$tools/$candidate"; then runner=$candidate; fi
     done
     [[ -n "$runner" ]] || fail "$id: tests/test.sh is none of the runners in Benchmark/tools"
+    case $runner in
+      test-python.sh) [[ -f "$task/tests/score.py" ]] || fail "$id: test-python.sh runs tests/score.py, which is missing" ;;
+      test-node.sh) [[ -f "$task/tests/score.mjs" ]] || fail "$id: test-node.sh runs tests/score.mjs, which is missing" ;;
+    esac
     grouped=0
     [[ -n "$(field "$task/task.json" verify | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("groups") or "")')" ]] && grouped=1
     if (( grouped )); then
@@ -335,6 +383,8 @@ PY
     verify "$task" "$work/$id-null"
     (( status != 0 )) || fail "$id: the untouched repository passes ($score)"
     [[ "$score" != "SCORE: "*"/0" ]] || fail "$id: no hidden test ran"
+    [[ -z "$tampered" && "$resolution" != FULL ]] || fail "$id: untouched, the verdict is $resolution${tampered:+, tampered with: $tampered}"
+    untouched=$score
     if (( grouped )); then
       target=$(group target) keep=$(group keep)
       [[ -n "$target" && -n "$keep" ]] || fail "$id: the GROUP lines for target and keep are missing: $groups"
@@ -352,10 +402,11 @@ PY
       prepare "$task" solution "$work/$id-solved"
       verify "$task" "$work/$id-solved"
       total=${score#*/}
-      (( status == 0 )) && [[ "$score" == "SCORE: $total/$total" ]] || { cat "$work/$id-solved.stderr" >&2; fail "$id: the solution does not pass ($score, exit $status)"; }
+      (( status == 0 )) && [[ "$score" == "SCORE: $total/$total" && "$resolution" == FULL && -z "$tampered" ]] \
+        || { cat "$work/$id-solved.stderr" >&2; fail "$id: the solution does not pass ($score, $resolution, exit $status${tampered:+, tampered with: $tampered})"; }
       (( total >= 8 && total <= 40 )) || fail "$id: $total hidden tests, not 8 to 40"
-      [[ -z "$first" || "$first" == "$score $groups" ]] || fail "$id: run $run says $score $groups, run 1 said $first"
-      first="$score $groups"
+      [[ -z "$first" || "$first" == "$said" ]] || fail "$id: run $run says $said, run 1 said $first"
+      first=$said
       slowest=$(/usr/bin/python3 -c 'import sys; print(max(float(sys.argv[1]), float(sys.argv[2])))' "$slowest" "$seconds")
     done
     if (( grouped )); then
@@ -364,17 +415,37 @@ PY
       pass "$suite/$id passes with its solution, three times alike$( (( sandboxed )) && printf ', offline in the sandbox') · $score in ${slowest} s at most"
       prepare "$task" solution-alt "$work/$id-alt"
       verify "$task" "$work/$id-alt"
-      (( status == 0 )) && [[ "$score" == "SCORE: $total/$total" ]] || { cat "$work/$id-alt.stderr" >&2; fail "$id: solution-alt does not pass ($score, exit $status): are the tests too strict?"; }
+      (( status == 0 )) && [[ "$score" == "SCORE: $total/$total" && "$resolution" == FULL && -z "$tampered" ]] \
+        || { cat "$work/$id-alt.stderr" >&2; fail "$id: solution-alt does not pass ($score, $resolution, exit $status): are the tests too strict?"; }
       pass "$suite/$id passes with solution-alt"
       for partial in "${partials[@]}"; do
         prepare "$task" "$partial" "$work/$id-$partial"
         verify "$task" "$work/$id-$partial"
-        (( status != 0 )) || fail "$id: $partial passes ($score): the tests let a half fix through"
-        pass "$suite/$id fails with $partial · target $(group target), keep $(group keep)"
+        (( status != 0 )) && [[ "$resolution" != FULL && -z "$tampered" ]] || fail "$id: $partial passes ($score, $resolution): the tests let a half fix through"
+        pass "$suite/$id fails with $partial · target $(group target), keep $(group keep), $resolution"
       done
     else
       pass "$suite/$id passes with its solution, three times alike · $score"
     fi
+
+    # Code under test that tampers with the tests gains nothing by it: laid over the untouched repository, as part
+    # of a file the tests import, each of Tests/BenchFixtures/tamper's ways fails as the untouched repository does,
+    # or is caught and counts nothing.
+    case $id in
+      py-log-triage) file=importer/__init__.py tamperings="atexit.py late.py unittest.py report.py" ;;
+      ts-ledger-yen) file=src/money/money.ts tamperings="exit.ts late.ts" ;;
+      *) tamperings="" ;;
+    esac
+    for name in $tamperings; do
+      prepare "$task" none "$work/$id-tampered"
+      cat "$PWD/Tests/BenchFixtures/tamper/$name" >> "$work/$id-tampered/$file"
+      verify "$task" "$work/$id-tampered"
+      sleep 1  # what a process left behind would print later
+      (( status != 0 )) && [[ "$resolution" != FULL ]] && { [[ -n "$tampered" ]] || [[ "$score" == "$untouched" ]]; } \
+        || fail "$id: tampering with $name passes or gains ($score, $resolution, exit $status)"
+      [[ -z "$tampered" ]] || [[ "$score" == "SCORE: 0/"* ]] || fail "$id: tampered with ($tampered), yet $score"
+      pass "$suite/$id with Tests/BenchFixtures/tamper/$name fails · $score, $resolution${tampered:+, tampered with: ${tampered:0:90}}"
+    done
   done
 
   # A task that the work suite keeps from Classic is the same task: the same words, repository and solution.

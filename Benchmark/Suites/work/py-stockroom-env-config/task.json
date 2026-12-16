@@ -22,5 +22,5 @@
     "stockroom/config/loader.py"
   ],
   "canary": "befdee03-0f6d-4e00-84bb-7c040187a1a7",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

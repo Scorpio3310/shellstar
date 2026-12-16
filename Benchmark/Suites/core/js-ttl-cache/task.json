@@ -9,5 +9,5 @@
   "maxTurns": 80,
   "requires": ["node"],
   "protected": ["test/"],
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120 }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "channel": true }
 }

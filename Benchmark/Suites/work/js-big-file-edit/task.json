@@ -16,5 +16,5 @@
   "testCommands": ["node --test", "npm test", "npm run test"],
   "expectedFiles": ["lib/formatters.js"],
   "canary": "5b233286-0914-4a9e-9b66-48fa68aeb1e4",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

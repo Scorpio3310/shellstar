@@ -848,7 +848,9 @@ struct BenchCellMark: View {
     /// A run's outcome with its tests' groups, or its score: "Failed · target 3/8, keep 10/10".
     static func detail(_ run: BenchRun) -> String {
         var text = run.outcome.title
-        if let groups = run.verdict.groups, !groups.isEmpty {
+        if run.verdict.tampered != nil {
+            text += " · its tests were tampered with"
+        } else if let groups = run.verdict.groups, !groups.isEmpty {
             text += " · " + groups.map { "\($0.name) \($0.tests)/\($0.total)" }.joined(separator: ", ")
         } else if let tests = run.verdict.tests, let total = run.verdict.total, run.outcome != .passed {
             text += " · \(tests) of \(total) tests"
@@ -1710,6 +1712,9 @@ struct BenchRunDetail: View {
     /// The hidden tests' score, by group where they print groups: "Target 3 of 8, keep 10 of 10 passed".
     private var tests: String {
         let edited = run.verdict.editedTests ? ", its tests were edited" : ""
+        if let tampered = run.verdict.tampered {
+            return "None counted: they were tampered with, " + BenchVerdict.short(tampered)
+        }
         if let groups = run.verdict.groups, !groups.isEmpty {
             let text = groups.map { "\($0.name) \($0.tests) of \($0.total)" }.joined(separator: ", ")
             return text.prefix(1).uppercased() + text.dropFirst() + " passed" + edited

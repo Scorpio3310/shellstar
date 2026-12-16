@@ -20,5 +20,5 @@
     "src/money/money.ts"
   ],
   "canary": "323ee740-adfd-4b3f-bf1c-44dd4aaa1c1c",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

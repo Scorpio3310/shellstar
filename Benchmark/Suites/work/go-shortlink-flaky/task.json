@@ -20,5 +20,5 @@
     "internal/store/memory.go"
   ],
   "canary": "15ec9e1d-c658-4fb8-b44a-514f20160100",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 300, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 300, "groups": ["target", "keep"], "channel": true }
 }

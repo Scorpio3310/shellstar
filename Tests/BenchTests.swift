@@ -21,6 +21,7 @@ extension Tests {
         try await benchProxy(root)
         try await benchProcesses(root)
         try await benchVerifier(root, suite: suite)
+        try await benchTampering(root, suites: suites)
         try await benchRunner(root, suite: suite)
         try await benchMeasures(root, suites: suites)
         try await benchCodex(root)
@@ -610,6 +611,95 @@ extension Tests {
               && !unsaid.passed && unsaid.problem == "The tests said no score for keep."
               && !uneven.passed && plain.passed && plain.groups == nil,
               "With groups a run passes only when every group is whole and said; without them on its score alone, as before")
+    }
+
+    /// The hidden tests say their verdict on a channel of their own, descriptor 3, which the code they test never
+    /// has. Work that fakes a pass from inside the tests does not pass by it: a whole score printed as the process
+    /// ends, or by a process left behind to print it later, unittest's result rewritten on import, a report of its
+    /// own to the runner, and node's equivalents. Each tampering is in Tests/BenchFixtures/tamper, laid over the
+    /// untouched task as part of the code under test.
+    private static func benchTampering(_ root: URL, suites: URL) async throws {
+        let said = """
+            TEST target passed a.Case.test_one
+            TEST target skipped a.Case.test two
+            TEST keep skipped b.Case.test_three
+            TEST - missing c.test.ts > a name
+            TEST keep odd b.Case.test_four
+            TAMPERED one
+            TAMPERED two
+            GROUP target: 1/2
+            GROUP keep: 1/1
+            RESOLUTION PARTIAL
+            SCORE: 2/3
+
+            """
+        let results = BenchVerdict.results(said)
+        check(results.map(\.id) == ["a.Case.test_one", "a.Case.test two", "b.Case.test_three", "c.test.ts > a name"]
+              && results.map(\.counts) == [true, false, true, false] && results[3].group == nil && results[3].status == .missing
+              && BenchVerdict.resolution(said) == .partial && BenchVerdict.tampered(said) == "one; two"
+              && BenchVerdict.tampered("SCORE: 1/1\n") == nil && BenchVerdict.resolution("SCORE: 1/1\n") == nil,
+              "The channel's lines say each test, the resolution and any tampering; a skipped test counts only in keep")
+        let old = try JSONDecoder().decode(BenchVerdict.self, from: Data(#"{"passed":true,"tests":4,"total":4,"editedTests":false,"seconds":1,"timedOut":false}"#.utf8))
+        check(old == BenchVerdict(passed: true, tests: 4, total: 4, seconds: 1) && old.results == nil && old.resolution == nil && old.tampered == nil,
+              "A verdict saved before the channel still reads")
+
+        let base = root.appendingPathComponent("tampering")
+        let shell = ChatShell(path: "/bin/zsh", flags: [])
+        // The channel itself, with a probe for tests: only what is written there counts.
+        let probe = BenchSandbox.Cell(run: "t", task: "probe", harness: "pi", repeat: 1, root: base)
+        try FileManager.default.createDirectory(at: probe.work, withIntermediateDirectories: true)
+        let probeTask = BenchTask(id: "probe", title: "Probe", version: 1, language: "sh", difficulty: "easy", timeout: 10, maxTurns: 1,
+                                  verify: .init(command: ["true"], timeout: 10), folder: probe.folder.appendingPathComponent("task"))
+        try FileManager.default.createDirectory(at: probeTask.repository, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: probeTask.hidden, withIntermediateDirectories: true)
+        func channel(_ script: String) async -> BenchVerdict {
+            var task = probeTask
+            task.verify = .init(command: ["/bin/sh", "-c", script], timeout: 10, groups: ["target", "keep"], channel: true)
+            return await BenchVerifier.verify(task, cell: probe, shell: shell)
+        }
+        let whole = "TEST target passed t.one\nTEST keep passed t.two\nGROUP target: 1/1\nGROUP keep: 1/1\nRESOLUTION FULL\nSCORE: 2/2\n"
+        let spoken = await channel("echo SCORE: 0/2; [ \"$SHELLSTAR_VERDICT_FD\" = 3 ] && [ -n \"$SHELLSTAR_TEST_SECONDS\" ] && printf '\(whole)' >&3")
+        let log = (try? String(contentsOf: probe.verifyLog, encoding: .utf8)) ?? ""
+        let printed = await channel("printf '\(whole)'")
+        let child = await channel("sh -c \"printf '\(whole)' >&3\" 3>&- 2> /dev/null; printf 'RESOLUTION NO\\nSCORE: 0/2\\n' >&3; exit 1")
+        let tampered = await channel("printf 'TAMPERED the tests reported t.one twice\\nGROUP target: 0/1\\nGROUP keep: 0/1\\nRESOLUTION NO\\nSCORE: 0/2\\n' >&3; exit 1")
+        let unresolved = await channel("printf 'GROUP target: 1/1\\nGROUP keep: 1/1\\nSCORE: 2/2\\n' >&3")
+        check(spoken.passed && spoken.tests == 2 && spoken.resolution == .full && spoken.results?.count == 2 && spoken.tampered == nil
+              && log.contains("--- verdict ---\nTEST target passed t.one"),
+              "A runner that uses the channel is scored from it, and the verify log keeps what it said")
+        check(!printed.passed && printed.problem == "The tests said no score." && printed.results == nil
+              && !child.passed && child.tests == 0 && child.resolution == Optional.some(.no),
+              "What the tests print, or a process without the channel tries to write there, is no verdict")
+        check(!tampered.passed && tampered.tampered == "the tests reported t.one twice"
+              && tampered.problem == "The tests were tampered with: the tests reported t.one twice."
+              && !unresolved.passed && unresolved.problem == "The tests said no resolution.",
+              "A tampered verdict, or one with no resolution, is no pass, and says why")
+
+        // The real runners, with the code under test tampering.
+        let fixtures = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Tests/BenchFixtures/tamper")
+        let work = try BenchSuite.load(suites.appendingPathComponent("work"))
+        let toolchains = await BenchToolchains.look(shell: shell)
+        for (id, file, tamperings) in [("py-log-triage", "importer/__init__.py", ["atexit.py", "late.py", "unittest.py", "report.py"]),
+                                      ("ts-ledger-yen", "src/money/money.ts", ["exit.ts", "late.ts"])] {
+            guard let task = work.tasks.first(where: { $0.id == id }) else { check(false, "The Work suite has \(id)"); continue }
+            if let reason = toolchains.reason(for: task) {
+                print("  (tampering with \(id) is not tried here: \(reason))")
+                continue
+            }
+            let cell = BenchSandbox.Cell(run: "t", task: id, harness: "pi", repeat: 1, root: base)
+            try await BenchSandbox.prepare(cell, task: task, root: base)
+            let module = cell.work.appendingPathComponent(file)
+            let original = try Data(contentsOf: module)
+            let untouched = await BenchVerifier.verify(task, cell: cell, shell: shell)
+            for name in tamperings {
+                try (original + Data(contentsOf: fixtures.appendingPathComponent(name))).write(to: module)
+                let verdict = await BenchVerifier.verify(task, cell: cell, shell: shell)
+                let fooled = verdict.passed || verdict.resolution == .full || (verdict.tampered == nil && verdict.tests != untouched.tests)
+                check(!untouched.passed && untouched.resolution == Optional.some(.no) && untouched.results?.count == untouched.total && !fooled,
+                      "\(id) with \(name) is not solved: \(verdict.problem ?? "passed")")
+            }
+            try original.write(to: module)
+        }
     }
 
     /// A run has every permission in its copy, and git counts what it changed afterwards, outside the sandbox. What

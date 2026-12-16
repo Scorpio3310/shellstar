@@ -16,5 +16,5 @@
   "testCommands": ["python3 -m unittest", "python -m unittest"],
   "expectedFiles": ["importer/parse.py"],
   "canary": "108ebe12-b209-4591-9861-e8db0507e890",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

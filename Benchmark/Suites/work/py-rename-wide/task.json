@@ -16,5 +16,5 @@
   "testCommands": ["python3 -m unittest", "python -m unittest"],
   "expectedFiles": ["shop/__init__.py", "shop/api.py", "shop/cart.py", "shop/checkout.py", "shop/discounts.py", "shop/invoice.py", "shop/loyalty.py", "shop/orders.py", "shop/pricing.py", "shop/receipt.py", "shop/reports.py", "shop/shipping.py", "shop/tax.py"],
   "canary": "6ec10f0c-66e7-4a69-8273-15df23ae62e7",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

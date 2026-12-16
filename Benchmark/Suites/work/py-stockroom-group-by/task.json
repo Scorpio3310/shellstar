@@ -19,5 +19,5 @@
     "stockroom/reports/levels.py"
   ],
   "canary": "ea0834c2-4403-4be7-b3d4-4b60337d85dc",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

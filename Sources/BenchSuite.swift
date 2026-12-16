@@ -13,6 +13,11 @@ struct BenchTask: Identifiable, Equatable, Sendable, Codable {
         /// `target` fails before the change and passes after it; `keep` passes before and after. Nil for a task
         /// whose tests report one score.
         var groups: [String]?
+        /// The tests say their verdict on the verifier's channel, descriptor 3 as `SHELLSTAR_VERDICT_FD` names it,
+        /// which the code they test never has, and only there: a line for each test, `TEST <group> <status> <id>`,
+        /// then the groups, `RESOLUTION FULL`, `PARTIAL` or `NO`, and the score, and `TAMPERED <why>` when the run
+        /// was. Nil for tests that print their score on standard output, as the benchmark's first tasks did.
+        var channel: Bool?
     }
     /// What kind of work the task is.
     enum Kind: String, Equatable, Sendable, Codable, CaseIterable {

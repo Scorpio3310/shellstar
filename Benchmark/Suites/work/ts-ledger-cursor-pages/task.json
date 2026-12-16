@@ -22,5 +22,5 @@
     "test/api/invoices-list.test.ts"
   ],
   "canary": "2cd6dd2c-3a7e-4f76-854b-e55c0211a510",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

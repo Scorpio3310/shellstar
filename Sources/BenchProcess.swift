@@ -42,10 +42,14 @@ enum BenchProcess {
         }
     }
 
+    /// The descriptor a verifier's channel has in the program (see `run`).
+    static let channelDescriptor: Int32 = 3
+
     /// Starts a program with standard input from /dev/null and its output to the descriptors given, which stay
-    /// the caller's to close. Nothing else of the app's is inherited, and every signal is as a new program has it.
+    /// the caller's to close, and `channel`, when given, as `channelDescriptor`. Nothing else of the app's is
+    /// inherited, and every signal is as a new program has it.
     static func spawn(_ command: [String], environment: [String: String], directory: String,
-                      output: Int32, errors: Int32) throws -> Started {
+                      output: Int32, errors: Int32, channel: Int32? = nil) throws -> Started {
         guard let program = command.first, program.hasPrefix("/") else { throw Fault.spawn(command.first ?? "", ENOENT) }
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
@@ -63,6 +67,7 @@ enum BenchProcess {
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, output, 1)
         posix_spawn_file_actions_adddup2(&actions, errors, 2)
+        if let channel { posix_spawn_file_actions_adddup2(&actions, channel, channelDescriptor) }
         posix_spawn_file_actions_addchdir(&actions, directory)
         // The mark's file: the app's own descriptor closes on exec, so that nothing else it starts inherits it, and
         // the program gets its copy as `markDescriptor`.
@@ -207,26 +212,46 @@ enum BenchProcess {
     }
 
     /// The same, with how it ended and what it said on standard error. Nil when it could not start.
+    ///
+    /// With `channel`, the program also gets a channel as `channelDescriptor`, a file of its own that has no name
+    /// from before it starts, so that only what inherits the descriptor can write to it, and `channel` is what was
+    /// written there; else nil. A verifier's test runner says its verdict there, and keeps the descriptor from the
+    /// code it tests.
     @concurrent static func run(_ command: [String], environment: [String: String], directory: String = "/",
-                                patience: Duration = .seconds(10), limit: Int = 1 << 20) async -> (ending: Ending, output: String, errors: String)? {
+                                patience: Duration = .seconds(10), limit: Int = 1 << 20,
+                                channel: Bool = false) async -> (ending: Ending, output: String, errors: String, channel: String?)? {
         let base = fm.temporaryDirectory.appendingPathComponent("Shellstar-bench-\(UUID().uuidString)")
         let out = open(base.path + ".out", O_CREAT | O_RDWR | O_TRUNC | O_CLOEXEC, 0o600)
         let err = open(base.path + ".err", O_CREAT | O_RDWR | O_TRUNC | O_CLOEXEC, 0o600)
+        let said = channel ? open(base.path + ".said", O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o600) : -1
+        unlink(base.path + ".said")
         defer {
             if out >= 0 { close(out) }
             if err >= 0 { close(err) }
+            if said >= 0 { close(said) }
             unlink(base.path + ".out")
             unlink(base.path + ".err")
         }
-        guard out >= 0, err >= 0,
-              let started = try? spawn(command, environment: environment, directory: directory, output: out, errors: err) else { return nil }
+        guard out >= 0, err >= 0, !channel || said >= 0,
+              let started = try? spawn(command, environment: environment, directory: directory, output: out, errors: err,
+                                       channel: channel ? said : nil) else { return nil }
         let ending = await wait(started, limit: patience)
         func read(_ path: String) -> String {
             guard let handle = FileHandle(forReadingAtPath: path) else { return "" }
             defer { try? handle.close() }
             return String(decoding: (try? handle.read(upToCount: limit)) ?? Data(), as: UTF8.self)
         }
-        return (ending, read(base.path + ".out"), read(base.path + ".err"))
+        var text: String?
+        if channel {
+            var bytes = [UInt8](repeating: 0, count: limit), count = 0
+            while count < limit {
+                let got = bytes.withUnsafeMutableBytes { pread(said, $0.baseAddress! + count, limit - count, off_t(count)) }
+                if got <= 0 { break }
+                count += got
+            }
+            text = String(decoding: bytes[..<count], as: UTF8.self)
+        }
+        return (ending, read(base.path + ".out"), read(base.path + ".err"), text)
     }
 
     // MARK: Memory

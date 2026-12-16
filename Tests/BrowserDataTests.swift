@@ -379,6 +379,15 @@ extension Tests {
         check(BrowserSiteButton.help(URL(string: "http://localhost:5173")) == "What this project's browser keeps for localhost, and Clear Website Data…"
               && BrowserSiteButton.help(nil) == "What this project's browser keeps for this project, and Clear Website Data…",
               "The site button says what it is for")
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: code == 53 ? "\u{1b}" : "a", charactersIgnoringModifiers: code == 53 ? "\u{1b}" : "a",
+                             isARepeat: false, keyCode: code)!
+        }
+        check(BrowserPopoverEscape.Watcher.escape(key(53)) && BrowserPopoverEscape.Watcher.escape(key(53, .capsLock))
+              && !BrowserPopoverEscape.Watcher.escape(key(53, .command)) && !BrowserPopoverEscape.Watcher.escape(key(53, .option))
+              && !BrowserPopoverEscape.Watcher.escape(key(0)),
+              "Escape alone closes the popover; with a modifier, or another key, it does not")
         let question = BrowserClearQuestionView(question: BrowserClearQuestion(sites: ["github.com"], kinds: [.cookies, .storage]),
                                                 harness: "Codex") { _ in }
         check(question.line == "Codex wants to clear the cookies and storage of github.com in this project."

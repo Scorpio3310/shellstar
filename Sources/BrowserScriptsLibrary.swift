@@ -899,6 +899,31 @@ extension PageScripts {
         const el = resolve(a.ref);
         return shows(el) && !blocked(el, true);
       }
+      // Where an element is now, as target has it but without scrolling to it: for the outline round what the agent
+      // clicked, when the click moved it. Null when it is gone or hidden.
+      function placed(a) {
+        let el;
+        try { el = resolve(a.ref); } catch (e) { return null; }
+        const control = controlOf(el);
+        let aim = el;
+        if (aim === control && !visibleControl(control) && control.labels) {
+          const label = Array.from(control.labels).find(visibleControl);
+          if (label) aim = label;
+        }
+        const style = styleOf(aim);
+        if (!style || style.visibility !== 'visible' || !shows(aim)) return null;
+        const [dx, dy] = offsetOf(aim), width = innerWidth, height = innerHeight;
+        let rect = null;
+        for (const r of aim.getClientRects()) {
+          if (r.width <= 1 || r.height <= 1) continue;
+          if (!rect) rect = r;
+          const x = r.left + r.width / 2 + dx, y = r.top + r.height / 2 + dy;
+          if (x >= 0 && y >= 0 && x < width && y < height) { rect = r; break; }
+        }
+        rect = rect || boxOf(aim);
+        if (!rect) return null;
+        return { x: round(rect.left + rect.width / 2 + dx), y: round(rect.top + rect.height / 2 + dy), width: round(rect.width), height: round(rect.height) };
+      }
 
       // What the page tells the person without a control, for the replies to actions: live regions (status, alert,
       // log, aria-live), the message tied to an invalid field, an open dialog's text without its controls. And what
@@ -1116,7 +1141,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, inspect, notices };
+      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, placed, inspect, notices };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       function call(request) {
         let r;

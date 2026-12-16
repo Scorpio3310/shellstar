@@ -148,6 +148,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func element(_ tab: BrowserTab, ref: String) async throws -> PageElement { try await element(evaluator(tab), ref: ref) }
     /// Whether the element is on the page and visible now, without scrolling to it: for `wait`.
     static func shows(_ tab: BrowserTab, ref: String) async throws -> Bool { try await shows(evaluator(tab), ref: ref) }
+    /// Where the element is now, without scrolling to it, or nil when it is gone or hidden: for the outline.
+    static func placed(_ tab: BrowserTab, ref: String) async throws -> PageTarget? { try await placed(evaluator(tab), ref: ref) }
     /// What the page tells the person without a control, and what says it is still busy: for the replies to actions.
     static func notices(_ tab: BrowserTab) async throws -> PageNotices { try await notices(evaluator(tab)) }
 
@@ -196,6 +198,9 @@ struct PageTarget: Codable, Sendable, Equatable {
     }
     static func element(_ evaluate: Evaluate, ref: String) async throws -> PageElement {
         try await call(evaluate, "element", Arguments(ref: ref), as: PageElement.self)
+    }
+    static func placed(_ evaluate: Evaluate, ref: String) async throws -> PageTarget? {
+        try await answer(evaluate, "placed", Arguments(ref: ref), as: PageTarget.self)
     }
     static func shows(_ evaluate: Evaluate, ref: String) async throws -> Bool {
         try await call(evaluate, "showing", Arguments(ref: ref), as: Bool.self)

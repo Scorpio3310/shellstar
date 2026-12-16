@@ -343,6 +343,20 @@ extension Tests {
         check(cursorDistance(corner, tint) > 0.2, "It is rounded as the element is, plus its gap")
         await cursor.glide(to: CGPoint(x: box.maxX - 4, y: box.minY + 2))
         check(cursor.marked == box, "Moving within the element keeps the outline")
+        // A click that puts a message above the element moves it down: the outline goes with it, the pointer stays.
+        let tip = cursor.pointer.position, lower = box.offsetBy(dx: 0, dy: 40)
+        cursor.follow(lower)
+        check(cursor.marked == lower && cursor.outline.opacity == 1 && cursor.pointer.position == tip
+              && cursor.outline.path?.boundingBoxOfPath == lower.insetBy(dx: -AgentCursorView.outlineGap, dy: -AgentCursorView.outlineGap)
+              && cursor.outline.animation(forKey: "follow") != nil,
+              "When the element moves the outline glides to its new box, and the pointer stays where it pressed")
+        cursor.follow(lower.offsetBy(dx: 0.2, dy: 0))
+        check(cursor.marked == lower, "Less than half a point is no move")
+        cursor.follow(nil)
+        check(cursor.marked == nil && cursor.outline.opacity == 0, "When the element is gone the outline goes")
+        cursor.follow(box)
+        check(cursor.marked == nil, "With no outline there is nothing to follow")
+        cursor.mark(box, corner: 8)
         await cursor.glide(to: CGPoint(x: 400, y: 280))
         check(cursor.marked == nil && cursor.outline.opacity == 0, "Gliding away from the element takes it away")
         cursor.mark(box, corner: nil)

@@ -292,6 +292,30 @@ final class AgentCursorView: NSView, BrowserPointer {
         }
     }
 
+    /// The outlined element moved, as one does when a click puts a message above it: the outline goes there too. Nil:
+    /// the element is gone or hidden, and the outline goes. The pointer stays where it pressed, as a mouse would.
+    func follow(_ box: CGRect?) {
+        guard let marked else { return }
+        guard let box, box.width > 0, box.height > 0, box.minX.isFinite, box.minY.isFinite else {
+            unmark(over: 0.2)
+            return
+        }
+        let moved = max(abs(box.minX - marked.minX), abs(box.minY - marked.minY), abs(box.width - marked.width), abs(box.height - marked.height))
+        guard moved > 0.5 else { return }
+        self.marked = box
+        quietly {
+            let path = outline.presentation()?.path ?? outline.path, shadow = outline.presentation()?.shadowPath ?? outline.shadowPath
+            reoutline()
+            guard !reduceMotion() else { return }
+            let move = Self.basic("path", from: path, to: outline.path, duration: 0.22)
+            move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            outline.add(move, forKey: "follow")
+            let glow = Self.basic("shadowPath", from: shadow, to: outline.shadowPath, duration: 0.22)
+            glow.timingFunction = move.timingFunction
+            outline.add(glow, forKey: "followGlow")
+        }
+    }
+
     /// Goes at once, with its outline: the person took the browser over.
     func hide() { vanish(over: 0.15) }
 

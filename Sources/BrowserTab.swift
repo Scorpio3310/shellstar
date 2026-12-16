@@ -27,6 +27,10 @@ enum BrowserError: Error, Equatable {
     /// Outlines the element the agent acts on: its box in the points `glide` takes, and its corner radius when the page
     /// says it. Nil takes the outline away.
     func mark(_ box: CGRect?, corner: CGFloat?)
+    /// The outlined element's box, while there is one.
+    var marked: CGRect? { get }
+    /// The outlined element moved, or went when nil: the outline goes with it.
+    func follow(_ box: CGRect?)
     /// Goes at once, words, outline and all: the person took the browser over.
     func hide()
 }

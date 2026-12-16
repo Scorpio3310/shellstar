@@ -338,6 +338,24 @@ extension Tests {
         for element in secrets where (try? await PageScripts.target(evaluate, ref: element.ref))?.secret == true { hidden += 1 }
         check(secrets.count == 3 && hidden == 3, "A one-time code's field, a card's and a masked one are secret: \(hidden) of \(secrets.count)")
         try await bench.page("['otp','card','masked'].forEach(id => document.getElementById(id).remove())")
+        // Where an element is now, for the outline that follows what a click moved: without scrolling to it.
+        try await bench.page("scrollTo(0, 0)")
+        let placedBefore = try await PageScripts.placed(evaluate, ref: email.ref)
+        try await bench.page("""
+            const spacer = Object.assign(document.createElement('div'), { id: 'spacer' });
+            spacer.style.height = '3000px';
+            document.body.prepend(spacer);
+            """)
+        let placedAfter = try await PageScripts.placed(evaluate, ref: email.ref)
+        let stayed = try await bench.page("return scrollY") as? Double
+        check(placedBefore != nil && placedAfter != nil && abs((placedAfter?.y ?? 0) - (placedBefore?.y ?? 0) - 3000) < 1
+              && placedAfter?.width == placedBefore?.width && placedAfter?.height == placedBefore?.height && stayed == 0,
+              "placed says where an element moved to, without scrolling to it: \(String(describing: placedBefore?.y)) to \(String(describing: placedAfter?.y))")
+        try await bench.page("document.getElementById('spacer').remove(); for (const el of [document.getElementById('email'), document.querySelector('label[for=email]')]) el.style.display = 'none'")
+        let placedHidden = try await PageScripts.placed(evaluate, ref: email.ref)
+        let placedMadeUp = try await PageScripts.placed(evaluate, ref: "e999")
+        check(placedHidden == nil && placedMadeUp == nil, "A hidden element, its label hidden too, is nowhere, nor one the page never gave")
+        try await bench.page("for (const el of [document.getElementById('email'), document.querySelector('label[for=email]')]) el.style.display = ''")
         await expect(.noElement(#""Save" is not a ref: refs look like e12, from a snapshot or find."#), "A word that is not a ref is refused") {
             _ = try await PageScripts.target(evaluate, ref: "Save")
         }

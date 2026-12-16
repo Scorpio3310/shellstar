@@ -154,6 +154,7 @@ extension BrowserHub {
         func say(_ words: String?) { inner.say(words) }
         // An outline found after the person took over, or while they are asked, would stay on their page: none then.
         func mark(_ target: PageTarget?) { if target == nil || Turn.free { inner.mark(target) } }
+        func follow(_ ref: String) async { if Turn.free { await inner.follow(ref) } }
         func hide() { inner.hide() }
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
             var snapshot = try await inner.snapshot(scope: scope.map(own), all: all, limit: limit)
@@ -594,14 +595,14 @@ extension BrowserHub {
             if fresh { shown.insert(id) }
             guard let raw = Self.word(arguments.url) else {
                 return Outcome("Opened \(record.name), an empty tab. It is your tab now: open a page in it with \(say.tool(.open)).",
-                               step: "Opened \(record.name)", record: record)
+                               step: "Opened a new tab", record: record)
             }
             guard let url = Self.address(raw) else {
                 throw Stop(.badRequest, "\(Self.quoted(raw)) is not an address the browser can open. \(record.name) is open, empty, and it is your tab now.")
             }
             let text = try await load(url, in: record, arguments, say,
                                       done: "Opened \(record.name) at \(Self.display(url)). It is your tab now.")
-            return Outcome(text, step: "Opened \(record.name) at \(Self.clip(Self.display(record.page.url ?? url), 60))", record: record)
+            return Outcome(text, step: "Opened a new tab at \(Self.clip(Self.display(record.page.url ?? url), 60))", record: record)
         case "select":
             guard let given = Self.word(arguments.tab) else {
                 throw Stop(.badRequest, "Say which tab, such as t2. \(Self.listing(records(id).map(\.name)))")
@@ -616,14 +617,16 @@ extension BrowserHub {
             } else {
                 text += " It has no page yet: open one with \(say.tool(.open))."
             }
-            return Outcome(text, step: "Switched to \(record.name)", record: record)
+            return Outcome(text, step: "Switched to this tab", record: record)
         case "close":
             let record = try Self.word(arguments.tab).flatMap { try named($0, id) } ?? groups[id]?.agentRecord
             guard let record else { throw Stop(.failed, "The browser has no tab to close.") }
+            // The Steps row names it as its tab showed it: the person never sees t2.
+            let shown = title(id, record.name)
             closeTab(record, by: .agent)
             let agent = groups[id]?.agent ?? ""
             let text = "Closed \(record.name). " + (agent.isEmpty ? "The browser has no tab now: open a page with \(say.tool(.open))." : "Your tab is \(agent) now.")
-            return Outcome(text, step: "Closed \(record.name)", record: groups[id]?.agentRecord)
+            return Outcome(text, step: "Closed \(Self.quoted(shown))", record: groups[id]?.agentRecord)
         default:
             guard let group = groups[id], !group.order.isEmpty else {
                 return Outcome("The browser has no tab yet. Open a page with \(say.tool(.open)).")

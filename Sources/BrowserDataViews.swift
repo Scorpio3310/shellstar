@@ -33,6 +33,7 @@ struct BrowserSiteButton: View {
                 open = false
                 if let words { done(words) }
             }
+            .background(BrowserPopoverEscape { open = false })
         }
         // View › Clear Website Data… opens the same popover.
         .onChange(of: hub.clearAsked.contains(chat.id), initial: true) { _, asked in
@@ -394,6 +395,45 @@ struct WebsiteDataSheet: View {
                     await hub.removeStore(id)
                 }
             }
+        }
+    }
+}
+
+/// Escape closes the popover it is in. Its window does not take the keys, which stay with the window under it, as
+/// macOS keeps them for a popover with no field to type in: Escape went to the page there, which then asked the person
+/// whether to take over, and the popover stayed.
+struct BrowserPopoverEscape: NSViewRepresentable {
+    let close: () -> Void
+    func makeNSView(context: Context) -> Watcher { Watcher(close) }
+    func updateNSView(_ view: Watcher, context: Context) { view.close = close }
+
+    final class Watcher: NSView {
+        var close: () -> Void
+        private var monitor: Any?
+        init(_ close: @escaping () -> Void) {
+            self.close = close
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        /// Watches the keys while the popover is up, and stops when it goes.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.closes(event) ?? false } ? nil : event
+            }
+        }
+        private func closes(_ event: NSEvent) -> Bool {
+            guard window?.isVisible == true, Self.escape(event) else { return false }
+            close()
+            return true
+        }
+        /// Escape alone: with a modifier it is someone else's.
+        static func escape(_ event: NSEvent) -> Bool {
+            event.keyCode == 53 && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         }
     }
 }

@@ -58,6 +58,8 @@ import WebKit
     /// What the pointer was told to say beside the name, and the boxes it outlined, nil for none.
     var captions: [String?] = []
     var marks: [CGRect?] = []
+    /// The refs whose outline the hub asked to follow, after a click.
+    var follows: [String] = []
     var hides = 0
     var log: [String] = []
     var worlds: [WKContentWorld] = []
@@ -145,6 +147,7 @@ import WebKit
     func rest() { rests += 1 }
     func say(_ words: String?) { captions.append(words) }
     func mark(_ target: PageTarget?) { marks.append(target?.box) }
+    func follow(_ ref: String) async { follows.append(ref) }
     func hide() { hides += 1 }
     func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
         if let scope, stale.contains(scope) { throw BrowserError.staleRef(scope) }
@@ -1123,6 +1126,7 @@ extension Tests {
         check(page.captions.first == "Clicking “Place Order”" && page.captions.last == .some(nil)
               && page.marks.last == .some(CGRect(x: 80, y: 328, width: 80, height: 24)),
               "The pointer says it beside the name, outlines the element's box, and has only the name again afterwards")
+        check(page.follows == ["e1", "e1"], "After the click the outline goes where the element is, at once and after the settle: \(page.follows)")
         page.targets["e2"] = PageTarget(x: 100, y: 100, visible: true, enabled: true, editable: true, covered: false, tag: "input", role: "textbox",
                                         name: "Address", width: 200, height: 30)
         page.targets["e3"] = PageTarget(x: 100, y: 160, visible: true, enabled: true, editable: true, covered: false, tag: "input", type: "password",
@@ -1157,8 +1161,9 @@ extension Tests {
         bench.sites["http://localhost:5173/stats"] = "Stats"
         _ = await bench.send(.tabs, BrowserArguments(url: "localhost:5173/stats", action: "new"))
         let opened = hub.steps[id]?.last
-        check(opened?.summary == "t2 · Opened t2 at localhost:5173/stats" && opened?.title == "Stats" && opened?.line == "Stats · Opened t2 at localhost:5173/stats",
-              "With two tabs, a step keeps its tab's title for the row")
+        check(opened?.summary == "t2 · Opened a new tab at localhost:5173/stats" && opened?.title == "Stats"
+              && opened?.line == "Stats · Opened a new tab at localhost:5173/stats",
+              "With two tabs, a step keeps its tab's title for the row, and never calls a tab by its name, which the pane does not show")
     }
 
     static func hubLifetime(_ project: URL, _ root: URL) async throws {

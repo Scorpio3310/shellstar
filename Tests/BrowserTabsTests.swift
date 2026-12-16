@@ -79,7 +79,7 @@ extension Tests {
               "tabs new opens a tab at the address, which is the agent's now, and lists its page: \(reply.text)")
         check(hub.records(id).map(\.name) == ["t1", "t2"] && hub.groups[id]?.agent == "t2" && hub.groups[id]?.front == "t2",
               "The pane follows the agent to its new tab")
-        check(bench.steps.suffix(1) == ["t2 · Opened t2 at localhost:5173/stats"], "Steps name their tab once there are two: \(bench.steps)")
+        check(bench.steps.suffix(1) == ["t2 · Opened a new tab at localhost:5173/stats"], "Steps name their tab once there are two: \(bench.steps)")
         let second = bench.page("t2")!
         second.elements = [PageElement(ref: "e1", role: "link", name: "Totals")]
         second.targets["e1"] = PageTarget(x: 30, y: 30, visible: true, enabled: true, editable: false, covered: false, tag: "a")
@@ -123,6 +123,8 @@ extension Tests {
         // The list, select and close.
         reply = await bench.send(.tabs, BrowserArguments(tab: "t2", action: "select"))
         check(reply.ok && reply.text.hasPrefix("Tab t2.\nYour tab is t2 now.\n") && hub.groups[id]?.agent == "t2", "select makes a tab the agent's")
+        check(hub.steps[id]?.last?.line == "Stats · Switched to this tab",
+              "The Steps row names the tab by its title, never t2: \(hub.steps[id]?.last?.line ?? "")")
         hub.shown.insert(id)
         reply = await bench.send(.tabs)
         check(reply.ok && reply.text.hasPrefix("2 tabs, at most 8:\n<untrusted-content source=\"tabs\">\n")
@@ -134,12 +136,14 @@ extension Tests {
         reply = await bench.send(.tabs, BrowserArguments(action: "close"))
         check(reply.ok && reply.text.hasSuffix("Closed t2. Your tab is t1 now.") && hub.records(id).map(\.name) == ["t1"]
               && hub.groups[id]?.agent == "t1" && hub.groups[id]?.front == "t1", "close without a tab closes the agent's, and the agent is back in t1")
+        check(hub.steps[id]?.last?.line == "Closed “Stats”", "Its step names the closed tab by its title: \(hub.steps[id]?.last?.line ?? "")")
         reply = await bench.send(.click, BrowserArguments(ref: "t2:e1"))
         check(reply.error == .staleRef && reply.text.hasSuffix("t2 is closed, so t2:e1 is gone. Your tab is t1: take a new snapshot."),
               "A ref of a closed tab is gone, and the reply says where the agent is: \(reply.text)")
         reply = await bench.send(.tabs, BrowserArguments(action: "new"))
         check(reply.ok && reply.text.contains("Opened t3, an empty tab.") && hub.records(id).map(\.name) == ["t1", "t3"],
               "Names are never used twice in a chat")
+        check(hub.steps[id]?.last?.line == "New Tab · Opened a new tab", "So does the step of a new tab: \(hub.steps[id]?.last?.line ?? "")")
         reply = await bench.send(.snapshot)
         check(reply.error == .failed && reply.tab == "t3", "An empty tab has no page to read")
         reply = await bench.send(.open, BrowserArguments(url: "localhost:5173/help"))

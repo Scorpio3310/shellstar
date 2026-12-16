@@ -834,11 +834,14 @@ struct BrowserDoing: Sendable, Equatable {
             page.mark(target)
             let awaiting = await expectable(arguments.waitFor, page)
             await page.click(at: CGPoint(x: target.x, y: target.y))
+            // The click may move what it clicked, with a message put above it: the outline goes with it, at once and
+            // again once the page settles.
+            await page.follow(ref)
             // One line says what was done: with the element's name, it goes between the markers, which the name needs.
             let named = !name.isEmpty && !role.isEmpty
             let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).",
                                     facts: named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [],
-                                    awaiting: awaiting.text, shownBefore: awaiting.shown, acted: ref, say: say)
+                                    awaiting: awaiting.text, shownBefore: awaiting.shown, acted: ref, follow: true, say: say)
             return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
         guard let x = arguments.x, let y = arguments.y else {
@@ -1282,7 +1285,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// to tell when it is still busy. Without `report`, it only says that the page changed.
     func finish(_ tab: Record, _ mark: Mark, settle: Duration?, done: String?, facts: [String] = [],
                 whole: Bool = false, report: Bool = true, awaiting: String? = nil, shownBefore: Bool = false, acted: String? = nil,
-                say: Speech) async -> String {
+                follow: Bool = false, say: Speech) async -> String {
         let page = tab.page
         if let settle { await page.settle(timeout: settle) }
         var after: [String] = []
@@ -1299,6 +1302,7 @@ struct BrowserDoing: Sendable, Equatable {
                          ? "The page shows the text \(Self.quoted(awaiting, 60)) (after \(Self.number((waited.took * 10).rounded() / 10)) s)."
                          : "Waited \(Self.span(expecting)), and the page does not show the text \(Self.quoted(awaiting, 60)) yet. Wait longer with \(say.tool(.wait)), or go on from what the page shows.")
         }
+        if follow, let acted { await page.follow(acted) }
         page.rest()
         var facts = facts
         let seen = report ? await survey(tab, whole: whole) : nil
@@ -1716,6 +1720,8 @@ extension BrowserHub {
         func say(_ words: String?)
         /// The element the agent acts on, outlined round its box. Nil takes the outline away.
         func mark(_ target: PageTarget?)
+        /// The outline goes to where its element is now, or away when it is gone: a click may move what it clicked.
+        func follow(_ ref: String) async
         /// The pointer goes at once: the person took over.
         func hide()
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot
@@ -1757,6 +1763,11 @@ extension BrowserHub {
         func rest() { tab.pointer?.rest() }
         func say(_ words: String?) { tab.pointer?.say(words) }
         func mark(_ target: PageTarget?) { tab.pointer?.mark(target?.box, corner: target?.radius.map { CGFloat($0) }) }
+        func follow(_ ref: String) async {
+            guard tab.pointer?.marked != nil else { return }
+            let now = try? await PageScripts.placed(tab, ref: ref)
+            tab.pointer?.follow(now?.box)
+        }
         func hide() { tab.pointer?.hide() }
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
             try await PageScripts.snapshot(tab, scope: scope, all: all, limit: limit)

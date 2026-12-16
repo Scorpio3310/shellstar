@@ -79,7 +79,15 @@ final class EngineServer: Sendable {
     func typing() { events.append("typing") }
     func rest() { events.append("rest") }
     func say(_ words: String?) { events.append("say " + (words ?? "nothing")) }
-    func mark(_ box: CGRect?, corner: CGFloat?) { events.append(box.map { "mark \(Int($0.width))x\(Int($0.height))" } ?? "mark nothing") }
+    func mark(_ box: CGRect?, corner: CGFloat?) {
+        marked = box
+        events.append(box.map { "mark \(Int($0.width))x\(Int($0.height))" } ?? "mark nothing")
+    }
+    var marked: CGRect?
+    func follow(_ box: CGRect?) {
+        if marked != nil { marked = box }
+        events.append(box.map { "follow \(Int($0.minX)),\(Int($0.minY))" } ?? "follow nothing")
+    }
     func hide() { events.append("hide") }
 }
 

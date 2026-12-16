@@ -174,9 +174,11 @@ extension Tests {
               "Nothing is drawn above the tip or to its left, where the arrow does not reach")
         let onWhite = cursorContrast(drawn, tip: first, page: white)
         check(onWhite.darker > 0.45, "On a white page the pointer has a dark outline that stands out")
-        let badge = CGPoint(x: first.x + AgentCursorView.badgeOffset.x + 3.5, y: first.y + AgentCursorView.badgeOffset.y + 9)
+        // The top of the mark's circle, above its dart.
+        let badge = CGPoint(x: first.x + AgentCursorView.badgeOffset.x + AgentCursorView.emblemInset + AgentCursorView.emblemSize / 2,
+                            y: first.y + AgentCursorView.badgeOffset.y + 5.5)
         check(cursorDistance(drawn(badge), paint) < 0.04 && cursor.badge.bounds.width > 40 && !cursor.badge.isHidden,
-              "The harness's name is beside the pointer, below and to its right, on the agent's colour")
+              "The harness's name is beside the pointer, below and to its right, after the agent's mark in its colour")
 
         // A glide while it is up, and the durations.
         let second = CGPoint(x: 300, y: 200)
@@ -212,9 +214,10 @@ extension Tests {
         cursor.typing()
         check(cursor.keying && cursor.keys.opacity == 1 && cursor.keys.sublayers?.allSatisfy { $0.animation(forKey: "wave") != nil } == true,
               "Typing shows three dots by the name, in a wave")
-        let marked = cursorPixels(page)
-        check(cursorDistance(marked(CGPoint(x: second.x + cursor.keys.position.x - 9, y: second.y + cursor.keys.position.y)), paint) < 0.04,
-              "The typing mark is drawn beside the name")
+        let marked = cursorPixels(page), capsule = cursorSwatches(page, [AgentCursorView.capsuleFill])[0], dots = cursorTint(cursor)
+        check(cursorDistance(marked(CGPoint(x: second.x + cursor.keys.position.x - 9, y: second.y + cursor.keys.position.y)), capsule) < 0.04
+              && cursor.keys.sublayers?.allSatisfy { $0.backgroundColor.flatMap(NSColor.init(cgColor:)).map { cursorDistance($0, dots) < 0.01 } ?? false } == true,
+              "The typing mark is drawn beside the name: a dark capsule with dots in the agent's colour")
         check(await until(.seconds(3)) { !cursor.keying } && cursor.keys.opacity == 0
               && cursor.keys.sublayers?.allSatisfy { $0.animationKeys() == nil } == true && cursor.showing,
               "The dots go a moment after the last keys, and their wave stops with them, while the pointer stays")
@@ -307,13 +310,25 @@ extension Tests {
         check(cursor.caption == "Clicking “Place Order”" && cursor.badge.bounds.width > named + 80
               && cursor.badge.bounds.height == AgentCursorView.badgeHeight && (grow?.duration ?? 0) > 0.1,
               "What the agent does goes after its name, and the badge grows to it")
-        let swatches = cursorSwatches(page, [cursorTint(cursor).cgColor, CGColor(gray: 0.14, alpha: 0.94)])
+        let swatches = cursorSwatches(page, [cursorTint(cursor).cgColor, AgentCursorView.capsuleFill])
         let drawn = cursorPixels(page)
-        let action = drawn(CGPoint(x: 60 + AgentCursorView.badgeOffset.x + named + 3, y: 50 + AgentCursorView.badgeOffset.y + 4))
-        let name = drawn(CGPoint(x: 60 + AgentCursorView.badgeOffset.x + 4, y: 50 + AgentCursorView.badgeOffset.y + 10))
-        check(cursorDistance(action, swatches[1]) < 0.05 && cursorDistance(name, swatches[0]) < 0.05 && cursor.badge.borderWidth == 1.25
-              && cursor.badge.borderColor?.alpha ?? 0 > 0.9,
-              "The name is on the agent's colour and the action on near black, in one capsule with a white rim")
+        let corner = CGPoint(x: 60 + AgentCursorView.badgeOffset.x, y: 50 + AgentCursorView.badgeOffset.y)
+        // Above the words, where only the capsule is: by the name, and past the thin line by the action.
+        let action = drawn(CGPoint(x: corner.x + named + 3, y: corner.y + 3))
+        let name = drawn(CGPoint(x: corner.x + AgentCursorView.nameInset.0 - 2, y: corner.y + 3))
+        let emblem = drawn(CGPoint(x: corner.x + AgentCursorView.emblemInset + AgentCursorView.emblemSize / 2, y: corner.y + 5.5))
+        check(cursorDistance(action, swatches[1]) < 0.05 && cursorDistance(name, swatches[1]) < 0.05 && cursorDistance(emblem, swatches[0]) < 0.05
+              && cursor.badge.borderWidth == 0.5 && (cursor.badge.borderColor?.alpha ?? 1) < 0.3,
+              "The name and the action are in one dark capsule with a hairline, after the agent's mark in its colour")
+        let quoted = AgentCursorView.styled("Clicking “Place Order”"), plain = AgentCursorView.styled("Reading the page")
+        func font(_ text: NSAttributedString, _ at: Int) -> NSFont? { text.attribute(.font, at: at, effectiveRange: nil) as? NSFont }
+        func alpha(_ text: NSAttributedString, _ at: Int) -> CGFloat {
+            (text.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor)?.alphaComponent ?? 0
+        }
+        check(quoted.string == "Clicking Place Order" && font(quoted, 0) == AgentCursorView.quietFont && alpha(quoted, 0) < 0.7
+              && font(quoted, 9) == AgentCursorView.font && alpha(quoted, 9) == 1
+              && plain.string == "Reading the page" && font(plain, 0) == AgentCursorView.quietFont && alpha(plain, 0) == 1,
+              "The badge shows the verb quieter and the element in bold without its quotes, and words with nothing quoted whole")
         let wide = cursor.badge.bounds.width
         cursor.say("Clicking “Place Order”")
         check(cursor.badge.bounds.width == wide && cursor.caption == "Clicking “Place Order”", "The same words again change nothing")

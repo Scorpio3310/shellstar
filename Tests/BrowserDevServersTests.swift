@@ -464,7 +464,7 @@ extension Tests {
               "The agent's own open goes to its tab, and its reply tells what the programs opened: \(reply.text)")
     }
 
-    /// The offer under the address row, and its two buttons.
+    /// The offer under the toolbar, and its two buttons.
     static func devServerBar(_ project: URL, _ root: URL) async throws {
         let enhanced = "AXEnhancedUserInterface"
         _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: true), with: enhanced)

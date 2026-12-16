@@ -17,6 +17,7 @@ extension Tests {
         tabsStrip(project)
         tabsMenus()
         try await tabsEngine(project)
+        try await tabsIcons(project)
     }
 
     /// Names, refs and the tool's words.
@@ -339,6 +340,153 @@ extension Tests {
               && items.map(\.agents) == [true, false] && items.map(\.live) == [true, false],
               "Each tab shows its title, the front one, the agent's and whether the agent is at work there")
         check(items[1].help == "t2 · New Tab", "Its help names the tab")
+
+        // The agent's mark: a rim in front, a well behind, a dot while it acts, a pause while the person has the browser.
+        check(items.map(\.mark) == [.well(dot: true), .none] && items.map(\.paused) == [false, false],
+              "Behind the person's tab, the agent's tab is a well of its colour with a dot while it acts, and the person's has no mark")
+        let quiet = BrowserTabStrip.items(group: group, approvals: [], steps: [step], now: Date().addingTimeInterval(BrowserControlStrip.lively + 1))
+        check(quiet.map(\.mark) == [.well(dot: false), .none] && quiet.map(\.live) == [false, false],
+              "A moment after its last step the dot goes, and the well stays")
+        hub.select(chat.id, "t1")
+        let front = BrowserTabStrip.items(group: hub.groups[chat.id]!, approvals: [], steps: [step])
+        let still = BrowserTabStrip.items(group: hub.groups[chat.id]!, approvals: [], steps: [], now: Date())
+        check(front.map(\.mark) == [.rim(glowing: true), .none] && still.map(\.mark) == [.rim(glowing: false), .none],
+              "In front, the agent's tab has a rim of its colour, which glows while the agent acts")
+        let held = BrowserTabStrip.items(group: hub.groups[chat.id]!, approvals: [], steps: [step], owner: .user)
+        check(held.map(\.mark) == [.paused, .none] && held.map(\.paused) == [true, false],
+              "While the person has the browser, the agent's tab has only a pause, and no rim, tint or dot")
+        let asked = BrowserTabStrip.items(group: hub.groups[chat.id]!, approvals: [], steps: [step], waiting: true)
+        check(asked.map(\.mark) == [.paused, .none],
+              "While the person is asked whether to take over, the agent's tab has the pause too")
+
+        // The tile of a page without an icon: a letter on a colour of its site.
+        let pages = hub.groups[chat.id]!.order.compactMap { ($0.page as? BrowserHub.NamedPage)?.inner as? HubTestPage }
+        guard pages.count == 2 else { return check(false, "The strip's pages are the checks' own") }
+        pages[0].url = URL(string: "http://localhost:5173/stats")
+        pages[0].title = "Stats"
+        pages[1].url = URL(string: "https://www.github.com/shellstar")
+        pages[1].title = "Shellstar"
+        let sites = BrowserTabStrip.items(group: hub.groups[chat.id]!, approvals: [], steps: [])
+        check(sites.map(\.site) == ["localhost:5173", "www.github.com"] && sites.map(\.letter) == ["S", "G"] && sites.allSatisfy { $0.icon == nil },
+              "A tile says the site's first letter, without www., and a page on this Mac its title's: \(sites.map(\.letter))")
+        pages[0].title = ""
+        let untitled = BrowserTabStrip.items(group: hub.groups[chat.id]!, approvals: [], steps: [])
+        check(untitled[0].title == "localhost" && untitled[0].letter == "L", "Without a title, a page on this Mac has its host's letter")
+        pages[1].url = URL(string: "https://www.github.com/other")
+        let again = BrowserTabStrip.items(group: hub.groups[chat.id]!, approvals: [], steps: [])
+        check(again[1].hue == sites[1].hue && sites[0].hue != sites[1].hue && sites.allSatisfy { (0 ..< 1).contains($0.hue) },
+              "Each site has its colour, the same on every page of it")
+        let file = BrowserTabStrip.Item(name: "t3", title: "Index", address: "/tmp/index.html", site: "index.html", front: false, agents: false,
+                                        asking: false, live: false, paused: false, loading: false, icon: nil)
+        let blank = BrowserTabStrip.Item(name: "t4", title: "New Tab", address: "", site: "", front: false, agents: false,
+                                         asking: false, live: false, paused: false, loading: false, icon: nil)
+        check(file.letter == "I" && blank.site.isEmpty, "A file's tile has its name's letter, and a tab without a page has a globe")
+    }
+
+    /// A page's icon for its tab: read from the page's own origin by the engine's world, small, and not one of the
+    /// page's requests or console lines.
+    static func tabsIcons(_ project: URL) async throws {
+        func png(_ colour: NSColor, side: Int = 32) -> String {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            colour.setFill()
+            NSRect(x: 0, y: 0, width: side, height: side).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            return "data:image/png;base64," + rep.representation(using: .png, properties: [:])!.base64EncodedString()
+        }
+        func colour(_ image: NSImage?) -> NSColor? {
+            guard let rep = image?.representations.first as? NSBitmapImageRep else { return nil }
+            return rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
+        }
+        let blue = png(.blue)
+        func data(_ text: String) -> String { "data:;base64," + Data(text.utf8).base64EncodedString() }
+        let red = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" fill="red"/></svg>"#
+        check(BrowserTab.icon(from: blue)?.size == NSSize(width: 16, height: 16) && colour(BrowserTab.icon(from: blue))?.blueComponent ?? 0 > 0.9
+              && colour(BrowserTab.icon(from: data(red)))?.redComponent ?? 0 > 0.9 && BrowserTab.icon(from: png(.red, side: 300)) != nil,
+              "An icon is drawn at 16 points from a picture of the page's, PNG, SVG or another kind, larger ones made small")
+        check(BrowserTab.icon(from: png(.red, side: 2000)) == nil && BrowserTab.icon(from: data("<!doctype html><title>Not Found</title>")) == nil
+              && BrowserTab.icon(from: data(#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaa">]><svg xmlns="http://www.w3.org/2000/svg">&a;</svg>"#)) == nil
+              && BrowserTab.icon(from: "http://localhost:5173/favicon.ico") == nil && BrowserTab.icon(from: "data:;base64,AAAA") == nil,
+              "A picture larger than 1024 pixels a side, a page, an SVG with entities of its own, an address or bytes of no picture are no icon")
+        check(BrowserTab.origin(URL(string: "http://LOCALHOST:5173/cart?x=1")) == "http://localhost:5173"
+              && BrowserTab.origin(URL(string: "https://example.com/a")) == "https://example.com"
+              && BrowserTab.origin(URL(string: "http://[::1]:3000/")) == "http://[::1]:3000"
+              && BrowserTab.origin(URL(string: "about:blank")) == nil && BrowserTab.origin(URL(fileURLWithPath: "/tmp/a.html")) == nil,
+              "An icon belongs to an origin: a scheme, a host and a port of the web")
+
+        let server = try EngineServer(), other = try EngineServer()
+        keptTabServers += [server, other]
+        defer { server.stop(); other.stop() }
+        let square = #"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="red"/></svg>"#
+        server.put("/icon.svg", EngineServer.Page(type: "image/svg+xml", body: square))
+        other.put("/x.svg", EngineServer.Page(type: "image/svg+xml", body: square))
+        server.put("/plain", title: "Plain", "<h1>No icon</h1>")
+        server.put("/svg", EngineServer.Page(body: #"<!doctype html><title>Icon</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><h1>Icon</h1>"#))
+        server.put("/inline", EngineServer.Page(body: #"<!doctype html><title>Inline</title><link rel="shortcut icon" href="\#(blue)">"#))
+        server.put("/cross", EngineServer.Page(body: #"<!doctype html><title>Cross</title><link rel="icon" href="\#(other.url("/x.svg").absoluteString)">"#))
+        server.put("/moved.svg", EngineServer.Page(status: 302, headers: ["Location": "/elsewhere.svg"]))
+        server.put("/elsewhere.svg", EngineServer.Page(type: "image/svg+xml", body: square))
+        server.put("/redirected", EngineServer.Page(body: #"<!doctype html><title>Moved</title><link rel="icon" href="/moved.svg">"#))
+        server.put("/strict", EngineServer.Page(body: """
+            <!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'">
+            <title>Strict</title><link rel="icon" href="/icon.svg">
+            """))
+        other.put("/", title: "Other", "<h1>Another site</h1>")
+        let tab = BrowserTab(chat: UUID(), project: project.path, store: .nonPersistent())
+        defer { tab.close() }
+        @MainActor final class Changes { var count = 0 }
+        let changes = Changes()
+        tab.changed = { changes.count += 1 }
+        func clean(_ what: String) -> Bool {
+            let lines = tab.takeConsole(), taken = tab.takeRequests(), requests = taken.done + taken.pending
+            let quiet = !lines.contains { $0.text.contains("favicon") || $0.text.contains(".svg") }
+                && !requests.contains { $0.url.hasSuffix("favicon.ico") || $0.url.hasSuffix(".svg") }
+            if !quiet { print("  \(what): \(lines.map(\.text)) \(requests.map(\.url))") }
+            return quiet
+        }
+
+        try await tab.open(server.url("/plain"))
+        check(await until(.seconds(5)) { server.asked("/favicon.ico") }, "A page without an icon link is asked for its /favicon.ico")
+        await tab.settle()
+        try await Task.sleep(for: .milliseconds(200))
+        check(tab.icon == nil && clean("plain"), "Its 404 is no icon, and neither its request nor a console line is the page's")
+        try await tab.open(server.url("/svg"))
+        check(await until(.seconds(5)) { tab.icon != nil }, "A page's own icon link gives its tab an icon")
+        check(colour(tab.icon).map { $0.redComponent > 0.9 && $0.greenComponent < 0.1 } == true && tab.icon?.size == NSSize(width: 16, height: 16)
+              && changes.count > 0 && clean("svg"),
+              "The icon is the page's picture, drawn small, the tab says it changed, and the read is none of the page's requests")
+        let before = changes.count
+        try await tab.open(other.url("/"))
+        check(tab.icon == nil, "Another site's page has no icon from the site before it, from its commit on")
+        check(await until(.seconds(5)) { other.asked("/favicon.ico") } && changes.count > before, "And asks its own origin")
+        try await tab.back()
+        check(tab.icon != nil, "Back on a site it knows, the tab shows the site's icon at once")
+        try await tab.open(server.url("/inline"))
+        check(await until(.seconds(5)) { colour(tab.icon).map { $0.blueComponent > 0.9 && $0.redComponent < 0.1 } == true },
+              "An icon inline in the page, as a data URL, is read without a request")
+        try await tab.open(server.url("/cross"))
+        check(await until(.seconds(5)) { tab.icon == nil }, "An icon link to another origin is not followed")
+        await tab.settle()
+        check(!other.asked("/x.svg") && clean("cross"), "Nothing is asked of the other origin")
+        try await tab.open(server.url("/redirected"))
+        check(await until(.seconds(5)) { server.asked("/moved.svg") }, "An icon link that redirects is asked")
+        await tab.settle()
+        try await Task.sleep(for: .milliseconds(300))
+        check(!server.asked("/elsewhere.svg") && tab.icon == nil && clean("redirected"), "But its redirect is not followed")
+        _ = tab.takeConsole()
+        try await tab.open(server.url("/strict"))
+        check(await until(.seconds(5)) { tab.icon != nil }, "A page whose own policy is strict still has its icon read")
+        await tab.settle()
+        check(clean("strict") && !tab.takeConsole().contains { $0.level == "error" }, "With no refusal in its console")
+
+        // A page made from a string is asked nothing.
+        tab.webView.loadHTMLString(#"<title>String</title><link rel="icon" href="/string.svg">"#, baseURL: other.url("/string"))
+        check(await until(.seconds(5)) { tab.url == other.url("/string") && !tab.loading }, "A page made from a string loads")
+        await tab.settle()
+        try await Task.sleep(for: .milliseconds(300))
+        check(!other.asked("/string.svg"), "A page made from a string is not asked for its icon")
     }
 
     /// The menus' tab commands.

@@ -184,16 +184,17 @@ struct BrowserRoom: NSViewRepresentable {
 
 // MARK: The pane
 
-/// The browser beside a chat's terminal: its control strip, an address field, the page with the agent's
-/// pointer over it, any approval, and the agent's latest steps.
+/// The browser beside a chat's terminal: its control strip, the toolbar with the address, the tabs, the page with
+/// the agent's pointer over it as a rounded card, any approval, and the agent's latest steps.
 struct BrowserPane: View {
     let state: PickerState
     let chat: OpenChat
     @Environment(\.browserHub) private var standIn
+    @Environment(\.colorScheme) private var scheme
     /// Folded at first: the newest step in one line leaves the page its room.
     @AppStorage("browserStepsShown") private var stepsShown = false
     @State private var page = BrowserPageWatch()
-    /// Why what the person last asked for from the address row did not happen.
+    /// Why what the person last asked for from the toolbar did not happen.
     @State private var problem: String?
     /// What the person's last clear removed, for a few seconds.
     @State private var notice: String?
@@ -219,6 +220,8 @@ struct BrowserPane: View {
     }
     /// The step list's length. The agent's whole history is in its own transcript.
     static let latest = 5
+    /// The room round the page's card, on the pane's surface.
+    static let cardMargin: CGFloat = 8
 
     static func parts(tab: BrowserTab?, started: Bool, approval: BrowserApproval?, steps: [BrowserStep], tabs: Int = 1) -> Parts {
         Parts(bar: tab != nil, strip: tabs > 1, page: tab != nil && started, approval: approval != nil, steps: Array(steps.suffix(latest)))
@@ -232,59 +235,67 @@ struct BrowserPane: View {
         VStack(spacing: 0) {
             // The strip draws its own edge under it, in the agent's colour while the agent has the browser.
             BrowserControlBar(state: state, chat: chat)
-            if parts.strip {
-                BrowserTabStrip(hub: hub, chat: chat)
-                Divider()
-            }
-            HStack(spacing: 0) {
-                BrowserAddressRow(page: page, focus: hub.addressFocus[chat.id] ?? 0, chat: chat.id,
-                                  site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: page.url) { notice = $0 }),
-                                  go: { go($0, hub: hub) }, submit: { open($0, hub: hub) })
-                BrowserNewTabButton(state: state, chat: chat)
-                BrowserPickButton(state: state, chat: chat)
-                BrowserViewportMenu(state: state, chat: chat)
-            }
-            // The loading bar runs the width of the whole row.
-            .overlay(alignment: .bottom) { BrowserLoadingBar(page: page) }
-            Divider()
-            BrowserDevServerBar(state: state, chat: chat)
-            if let problem = problem ?? hub.tabProblems[chat.id] {
-                BrowserProblem(text: problem) {
-                    self.problem = nil
-                    hub.tabProblems[chat.id] = nil
+            // Under the control strip, one surface without lines: the toolbar, the tabs, the page as a card on it,
+            // and the rows under the page.
+            VStack(spacing: 0) {
+                BrowserToolbar(state: state, chat: chat, page: page, focus: hub.addressFocus[chat.id] ?? 0,
+                               site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: page.url) { notice = $0 }),
+                               go: { go($0, hub: hub) }, submit: { open($0, hub: hub) })
+                    .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 8)
+                if parts.strip {
+                    // The strip's room for shadows and glows reaches into the margins round it.
+                    BrowserTabStrip(hub: hub, chat: chat)
+                        .padding(.top, -BrowserTabStrip.bleed).padding(.bottom, 8 - BrowserTabStrip.bleed)
                 }
-                Divider()
-            } else if let notice {
-                BrowserNotice(text: notice) { self.notice = nil }
-                Divider()
-            }
-            Group {
-                if parts.page, let tab {
-                    BrowserPage(tab: tab, chat: chat, hub: hub, label: chat.harness.name, focus: pageFocus)
-                } else {
-                    ContentUnavailableView {
-                        Label("No Page Open", systemImage: "globe")
-                    } description: {
+                BrowserDevServerBar(state: state, chat: chat)
+                if let problem = problem ?? hub.tabProblems[chat.id] {
+                    BrowserProblem(text: problem) {
+                        self.problem = nil
+                        hub.tabProblems[chat.id] = nil
+                    }
+                    .modifier(BrowserBannerPlace())
+                } else if let notice {
+                    BrowserNotice(text: notice) { self.notice = nil }
+                        .modifier(BrowserBannerPlace())
+                }
+                Group {
+                    if parts.page, let tab {
+                        BrowserPage(tab: tab, chat: chat, hub: hub, label: chat.harness.name, focus: pageFocus)
+                    } else {
                         // A tab the person opened beside others waits for their address.
-                        Text(parts.strip ? "Type an address above." : Self.emptyLine(chat.harness))
+                        BrowserEmpty(line: parts.strip ? "Type an address above." : Self.emptyLine(chat.harness))
+                            .background(Color(nsColor: .textBackgroundColor))
+                            .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous)
+                                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+                            }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // While the agent is paused at the person's click, the question whether to take over shows over the page.
+                .overlay {
+                    BrowserTakeOverQuestion(hub: hub, chat: chat)
+                        .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
+                }
+                .background {
+                    // The card's shadow: the page rounds and edges itself.
+                    RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous)
+                        .fill(Color(nsColor: .textBackgroundColor))
+                        .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.09), radius: 2.5, y: 1)
+                }
+                .padding(.horizontal, BrowserPane.cardMargin).padding(.bottom, BrowserPane.cardMargin)
+                if parts.approval {
+                    BrowserApprovalBar(state: state, chat: chat)
+                }
+                if hub.clearQuestions[chat.id] != nil {
+                    BrowserClearBar(state: state, chat: chat)
+                }
+                if !parts.steps.isEmpty {
+                    BrowserSteps(steps: parts.steps, expanded: $stepsShown)
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // While the agent is paused at the person's click, the question whether to take over shows over the page.
-            .overlay { BrowserTakeOverQuestion(hub: hub, chat: chat) }
-            if parts.approval {
-                Divider()
-                BrowserApprovalBar(state: state, chat: chat)
-            }
-            if hub.clearQuestions[chat.id] != nil {
-                Divider()
-                BrowserClearBar(state: state, chat: chat)
-            }
-            if !parts.steps.isEmpty {
-                Divider()
-                BrowserSteps(steps: parts.steps, expanded: $stepsShown)
-            }
+            .background(BrowserSurface.colour)
         }
         .onChange(of: tab.map(ObjectIdentifier.init), initial: true) {
             page.follow(tab?.webView)
@@ -297,8 +308,8 @@ struct BrowserPane: View {
         .accessibilityLabel("Browser")
     }
 
-    /// The person's step from the address row. It is allowed whatever the policy says: the person asked for it.
-    private func go(_ step: BrowserAddressRow.Step, hub: BrowserHub) {
+    /// The person's step from the toolbar. It is allowed whatever the policy says: the person asked for it.
+    private func go(_ step: BrowserToolbar.Step, hub: BrowserHub) {
         problem = nil
         if step == .stop {
             hub.frontTab(chat.id)?.webView.stopLoading()
@@ -418,217 +429,78 @@ struct BrowserPane: View {
     }
 }
 
-// MARK: The tabs
+// MARK: The address field
 
-/// The chat's tabs above the address row, from the second tab on. Each shows its page's title, the agent's tab
-/// has the agent's mark, and a tab that asks the person about a site has a dot.
-struct BrowserTabStrip: View {
-    let hub: BrowserHub
-    let chat: OpenChat
-    /// A tab is never narrower: past that, the strip scrolls.
-    static let narrowest: CGFloat = 96
-
-    struct Item: Equatable, Identifiable {
-        let name: String
-        /// The page's title, else its host, else "New Tab".
-        let title: String
-        let address: String
-        let front: Bool
-        /// The agent's tab.
-        let agents: Bool
-        /// It asks the person about a site.
-        let asking: Bool
-        /// The agent acted in it a moment ago.
-        let live: Bool
-        let loading: Bool
-        var id: String { name }
-        /// `t2 · Stats — localhost:5173/stats`
-        var help: String { "\(name) · \(title)" + (address.isEmpty ? "" : " — " + address) }
-    }
-
-    /// What the strip shows, apart from drawing it.
-    static func items(group: BrowserTabGroup, approvals: [BrowserApproval], steps: [BrowserStep], now: Date = .now) -> [Item] {
-        group.order.map { record in
-            let page = record.page
-            let host = page.url.flatMap { $0.isFileURL ? $0.lastPathComponent : $0.host(percentEncoded: false) } ?? ""
-            let title = page.title.isEmpty ? (host.isEmpty ? "New Tab" : host) : page.title
-            let latest = steps.last { $0.tab == record.name }?.time
-            return Item(name: record.name, title: title, address: BrowserPane.display(page.url), front: record.name == group.front,
-                        agents: record.name == group.agent, asking: approvals.contains { $0.tab == record.name },
-                        live: BrowserControlStrip.live(since: latest, now: now), loading: page.loading)
-        }
-    }
-
-    var body: some View {
-        // A title or an address that changes shows at once.
-        let _ = hub.revision
-        if let group = hub.groups[chat.id], group.order.count > 1 {
-            let items = Self.items(group: group, approvals: hub.questions[chat.id] ?? [], steps: hub.steps[chat.id] ?? [])
-            GeometryReader { geometry in
-                let width = max(Self.narrowest, geometry.size.width / CGFloat(max(1, items.count)))
-                ScrollViewReader { scroller in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 0) {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                BrowserTabButton(item: item, place: index + 1, count: items.count,
-                                                 select: { hub.select(chat.id, item.name) },
-                                                 close: { hub.closeTab(chat.id, item.name) },
-                                                 closeOthers: { for other in items where other.name != item.name { hub.closeTab(chat.id, other.name) } },
-                                                 reload: { hub.groups[chat.id]?.record(item.name)?.tab.webView.reload() })
-                                    .frame(width: width)
-                                    .id(item.name)
-                            }
-                        }
-                    }
-                    .onChange(of: group.front, initial: true) { scroller.scrollTo(group.front) }
-                }
-            }
-            .frame(height: 28)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Tabs")
-        }
-    }
-}
-
-/// One tab in the strip: a click shows it, its close button closes it.
-struct BrowserTabButton: View {
-    let item: BrowserTabStrip.Item
-    let place: Int
-    let count: Int
-    let select: () -> Void
-    let close: () -> Void
-    let closeOthers: () -> Void
-    let reload: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        HStack(spacing: 5) {
-            if item.agents {
-                AgentMarkShape().fill(.tint).frame(width: 8, height: 10)
-                    .opacity(item.live ? 1 : 0.6)
-                    .help("The agent's tab")
-            }
-            Text(item.title)
-                .lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(item.loading ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if item.asking {
-                Circle().fill(.orange).frame(width: 6, height: 6).help("Asks you about a site")
-            }
-            Button(action: close) {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
-                    .frame(width: 16, height: 16).contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .opacity(item.front || hovered ? 1 : 0)
-            .help("Close \(item.name)")
-            .accessibilityLabel("Close \(item.name)")
-        }
-        .font(.callout)
-        .padding(.leading, 8).padding(.trailing, 4)
-        .frame(maxHeight: .infinity)
-        // The tab beside the chat is as light as the page; the others are a shade darker, with a line between them.
-        .background(item.front ? AnyShapeStyle(.background) : AnyShapeStyle(.primary.opacity(0.06)))
-        .overlay(alignment: .trailing) {
-            if !item.front { Rectangle().fill(.separator).frame(width: 1).padding(.vertical, 6) }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: select)
-        .onHover { hovered = $0 }
-        .help(item.help)
-        .contextMenu {
-            Button("Close Tab", action: close)
-            Button("Close Other Tabs", action: closeOthers).disabled(count < 2)
-            Button("Reload", action: reload)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.name), \(item.title), tab \(place) of \(count)" + (item.agents ? ", the agent's tab" : ""))
-        .accessibilityAddTraits(item.front ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(named: "Close Tab", close)
-    }
-}
-
-/// The address row's + : a new tab, at the front, for an address of the person's.
-struct BrowserNewTabButton: View {
-    let state: PickerState
-    let chat: OpenChat
-    @Environment(\.browserHub) private var standIn
-
-    var body: some View {
-        let hub = standIn ?? state.browsers
-        let room = hub.roomForTab(chat.id)
-        Button { hub.newTab(chat) } label: {
-            Label("New Tab", systemImage: "plus").labelStyle(.iconOnly)
-                .frame(width: 28, height: 24).contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless).imageScale(.large)
-        .disabled(!room)
-        .help(room ? "Open a new tab (⌘T)" : BrowserHub.limitWords)
-    }
-}
-
-// MARK: The address row
-
-/// Back, Forward, Reload or Stop, and the address, with a thin line under them while a page loads.
-struct BrowserAddressRow: View {
-    enum Step { case back, forward, reload, stop }
-    let page: BrowserPageWatch
-    /// Raised when the person opens a tab: the address field takes the keyboard.
-    var focus = 0
-    var chat: UUID?
-    /// The site button at the start of the field: what the project's browser keeps, and Clear Website Data….
-    var site: AnyView? = nil
-    let go: (Step) -> Void
-    let submit: (String) -> Void
-
-    var body: some View {
-        HStack(spacing: 0) {
-            button("Back", "chevron.backward", "Show the previous page", .back).disabled(!page.back)
-            button("Forward", "chevron.forward", "Show the next page", .forward).disabled(!page.forward)
-            // One place for both, so that the field does not move when a page starts or stops loading.
-            if page.loading {
-                button("Stop Loading", "xmark", "Stop loading this page", .stop)
-            } else {
-                button("Reload Page", "arrow.clockwise", "Reload this page", .reload).disabled(page.url == nil)
-            }
-            if let site { site.padding(.leading, 4) }
-            BrowserAddress(shown: BrowserPane.display(page.url), full: page.url?.absoluteString ?? "", focus: focus, chat: chat, submit: submit)
-                .padding(.leading, site == nil ? 6 : 2)
-        }
-        .buttonStyle(.borderless).imageScale(.large)
-        .padding(.horizontal, 6).padding(.vertical, 6)
-    }
-
-    /// A button as wide as a toolbar's, which takes a click anywhere in it, not only on its symbol.
-    private func button(_ title: String, _ symbol: String, _ help: String, _ step: Step) -> some View {
-        Button { go(step) } label: {
-            Label(title, systemImage: symbol).labelStyle(.iconOnly)
-                .frame(width: 28, height: 24).contentShape(Rectangle())
-        }
-        .help(help)
-    }
-}
-
-/// The address field. An AppKit field of its own, so that the window can tell its keys are the field's.
+/// The address field. An AppKit field of its own, so that the window can tell its keys are the field's. It has no
+/// bezel: the capsule round it is its frame. Not being edited, it shows the address in the middle, its host in the
+/// label's colour and the rest dimmer, shortened in the middle when it is long. Being edited, it has the whole
+/// address from the start, as Safari does.
 final class BrowserAddressField: NSTextField {
     /// The address while the field is not being edited.
     var shown = "" {
-        didSet { if currentEditor() == nil, stringValue != shown { stringValue = shown } }
+        didSet { if currentEditor() == nil, shown != oldValue || stringValue != shown { present() } }
     }
     /// The whole address, to edit.
     var full = ""
+    /// Told when editing starts and when it ends.
+    var editing: ((Bool) -> Void)?
     /// The field took the keyboard in this turn of the run loop. The window makes a field the first responder before
     /// it hands it the click, so a first click finds the field already being edited.
     private var justFocused = false
 
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBezeled = false
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
+        font = .systemFont(ofSize: NSFont.systemFontSize)
+        present()
+    }
+    required init?(coder: NSCoder) { nil }
+
+    /// The host and the rest: `localhost:5173` and `/cart?id=3`. A path on this Mac, or `about:blank`, is all host.
+    static func parts(_ shown: String) -> (host: Substring, rest: Substring) {
+        guard !shown.hasPrefix("/"), !shown.lowercased().hasPrefix("about:"), let end = shown.firstIndex(where: { "/?#".contains($0) })
+        else { return (shown[...], "") }
+        return (shown[..<end], shown[end...])
+    }
+
+    /// The address as it shows while it is not being edited.
+    private func present() {
+        let parts = Self.parts(shown)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingMiddle
+        let font = font ?? .systemFont(ofSize: NSFont.systemFontSize)
+        let styled = NSMutableAttributedString(string: String(parts.host),
+                                               attributes: [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
+        styled.append(NSAttributedString(string: String(parts.rest),
+                                         attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph]))
+        alignment = .center
+        // An address is cut in its middle, where it says least; the words that ask for one, at their end.
+        lineBreakMode = shown.isEmpty ? .byTruncatingTail : .byTruncatingMiddle
+        cell?.isScrollable = false
+        attributedStringValue = styled
+    }
+
     override func becomeFirstResponder() -> Bool {
-        guard super.becomeFirstResponder() else { return false }
+        // Edited, the address starts at the left, in one colour, and scrolls as it is typed.
+        alignment = .left
+        lineBreakMode = .byTruncatingTail
+        cell?.isScrollable = true
+        stringValue = shown
+        guard super.becomeFirstResponder() else {
+            present()
+            return false
+        }
         if let editor = currentEditor() {
             editor.string = full
             editor.selectAll(nil)
         }
         justFocused = true
         Task { @MainActor [weak self] in self?.justFocused = false }
+        editing?(true)
         return true
     }
     override func mouseDown(with event: NSEvent) {
@@ -640,7 +512,8 @@ final class BrowserAddressField: NSTextField {
     }
     override func textDidEndEditing(_ notification: Notification) {
         super.textDidEndEditing(notification)
-        stringValue = shown
+        present()
+        editing?(false)
     }
 }
 
@@ -649,6 +522,8 @@ struct BrowserAddress: NSViewRepresentable {
     let full: String
     var focus = 0
     var chat: UUID?
+    /// Told when editing starts and when it ends.
+    var editing: (Bool) -> Void = { _ in }
     let submit: (String) -> Void
     /// The requests for the keyboard already met, per chat: a pane built again does not take it again.
     @MainActor static var handled: [UUID: Int] = [:]
@@ -678,11 +553,8 @@ struct BrowserAddress: NSViewRepresentable {
     func makeNSView(context: Context) -> BrowserAddressField {
         let field = BrowserAddressField()
         field.delegate = context.coordinator
-        field.bezelStyle = .roundedBezel
         field.placeholderString = "Type an address, such as localhost:3000"
         field.usesSingleLineMode = true
-        field.lineBreakMode = .byTruncatingTail
-        field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -691,6 +563,7 @@ struct BrowserAddress: NSViewRepresentable {
     }
     func updateNSView(_ field: BrowserAddressField, context: Context) {
         context.coordinator.submit = submit
+        field.editing = editing
         field.full = full
         field.shown = shown
         if let chat, focus > 0, Self.handled[chat] != focus {
@@ -704,25 +577,7 @@ struct BrowserAddress: NSViewRepresentable {
     }
 }
 
-/// A line under the address row about what the person asked for that did not happen.
-struct BrowserProblem: View {
-    let text: String
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
-            Text(text).lineLimit(3).help(text)
-            Spacer(minLength: 4)
-            Button("Dismiss", systemImage: "xmark", action: dismiss)
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
-        }
-        .font(.callout).foregroundStyle(.secondary)
-        .padding(.horizontal, 12).padding(.vertical, 7)
-    }
-}
-
-/// What the address row shows of the web view: its page, whether it loads and how far, and whether there is
+/// What the toolbar shows of the web view: its page, whether it loads and how far, and whether there is
 /// a page before or after. The web view says each with key-value observing.
 @MainActor @Observable final class BrowserPageWatch {
     private(set) var url: URL?
@@ -803,8 +658,13 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        // A large page made smaller must not spill over the address row while the pane is being laid out.
+        // A large page made smaller must not spill over the toolbar while the pane is being laid out.
         clipsToBounds = true
+        // A card with round corners, as Safari's page: the layer clips the page to them, and its border, drawn
+        // over what it holds, is the card's hairline edge.
+        layer?.cornerRadius = Self.corner
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
         stage.autoresizesSubviews = false
         edge.isHidden = true
         caption.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -824,11 +684,22 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
         super.viewDidChangeEffectiveAppearance()
         paint()
     }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        paint()
+    }
     /// The backdrop shows only around a page of a size of its own. Fitting the pane, the page is all there is.
+    /// The edge is one pixel of the separator's colour.
     private func paint() {
-        var colour: CGColor?
-        if tab?.layout.size != nil { effectiveAppearance.performAsCurrentDrawingAppearance { colour = NSColor.underPageBackgroundColor.cgColor } }
+        var colour: CGColor?, edgeColour: CGColor?
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if tab?.layout.size != nil { colour = NSColor.underPageBackgroundColor.cgColor }
+            edgeColour = NSColor.separatorColor.cgColor
+        }
         if layer?.backgroundColor != colour { layer?.backgroundColor = colour }
+        if layer?.borderColor != edgeColour { layer?.borderColor = edgeColour }
+        let hairline = 1 / max(1, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+        if layer?.borderWidth != hairline { layer?.borderWidth = hairline }
     }
 
     /// `chat` and `hub` give the page its layer for pointing at elements. The checks of the container alone leave them out.
@@ -952,26 +823,6 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
         guard request != focusHandled, let hosted, let window, hosted.window === window else { return }
         focusHandled = request
         if window.firstResponder === window { window.makeFirstResponder(hosted) }
-    }
-}
-
-/// How far the page has come, under the address row while it loads.
-struct BrowserLoadingBar: View {
-    let page: BrowserPageWatch
-    var body: some View {
-        Group {
-            if page.loading {
-                GeometryReader { geometry in
-                    Rectangle().fill(.tint)
-                        .frame(width: geometry.size.width * max(0.08, min(1, page.progress)), height: 2)
-                        .animation(.easeOut(duration: 0.25), value: page.progress)
-                }
-                .frame(height: 2)
-                .transition(.opacity)
-                .accessibilityHidden(true)
-            }
-        }
-        .animation(.easeOut(duration: 0.2), value: page.loading)
     }
 }
 
@@ -1137,7 +988,7 @@ struct BrowserStepRow: View {
 
 // MARK: The page's size
 
-/// The address row's menu of sizes to lay the page out at: Fit to Pane, the devices, a size of the person's own,
+/// The toolbar's menu of sizes to lay the page out at: Fit to Pane, the devices, a size of the person's own,
 /// and Rotate while a size is set. The choice is the chat's tab's, the same one the agent changes with `resize`.
 struct BrowserViewportMenu: View {
     let state: PickerState
@@ -1211,11 +1062,9 @@ struct BrowserViewportMenu: View {
             }
         } label: {
             Label("Page Size", systemImage: layout.size == nil ? "aspectratio" : "aspectratio.fill").labelStyle(.iconOnly)
-                .frame(width: 28, height: 24).contentShape(Rectangle())
+                .frame(width: BrowserToolbar.button.width, height: BrowserToolbar.button.height).contentShape(Rectangle())
         }
-        .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize()
-        .imageScale(.large)
-        .padding(.trailing, 6)
+        .menuStyle(.button).buttonStyle(BrowserChromeButtonStyle()).menuIndicator(.hidden).fixedSize()
         .help(layout.size == nil ? "Lay the page out at the size of a phone, a tablet or a computer"
                                  : "The page is laid out at \(layout.label). Choose another size, or Fit to Pane")
         .accessibilityLabel("Page Size")

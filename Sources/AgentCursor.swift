@@ -25,8 +25,9 @@ enum AgentMark {
     }
 }
 
-/// The agent's pointer, drawn over the web view: it glides to where the agent clicks, shows the press,
-/// and carries the harness's name. It never takes a click or a key; the person's own pointer is untouched.
+/// The agent's pointer, drawn over the web view: it glides to where the agent clicks, shows the press, outlines the
+/// element it acts on, and carries the harness's name with what the agent does now. It never takes a click or a key;
+/// the person's own pointer is untouched. All of it is in the agent's colour, `AgentTint`, apart from the person's blue.
 ///
 /// Everything is Core Animation: the layers are made once and the render server moves them, so nothing is
 /// redrawn while the pointer glides, and nothing runs at all while it rests.
@@ -37,6 +38,9 @@ final class AgentCursorView: NSView, BrowserPointer {
     var idle: Duration = .seconds(3)
     /// How long the typing mark stays after the last keys.
     var linger: Duration = .milliseconds(1400)
+    /// How long the words of a command that ended stay, so that the next command's take their place without the
+    /// badge closing and opening again in between.
+    var afterwords: Duration = .milliseconds(500)
     /// Whether to leave movement out, as the system's Reduce Motion asks. The checks set it.
     var reduceMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -44,30 +48,41 @@ final class AgentCursorView: NSView, BrowserPointer {
     private(set) var spot: CGPoint?
     /// Whether the pointer is up, or on its way up.
     private(set) var showing = false
-    /// Whether the typing mark is up.
+    /// Whether keys are being typed.
     private(set) var keying = false
     /// How many presses were shown.
     private(set) var presses = 0
+    /// What the badge says after the name: what the agent does now. Empty: the name alone.
+    private(set) var caption = ""
+    /// The element outlined, in the view's points, while it is.
+    private(set) var marked: CGRect?
 
-    /// What moves with the tip: the arrow, the name and the typing mark.
+    /// What moves with the tip: the arrow, the badge and the typing mark.
     let pointer = CALayer()
     /// The arrow alone, which a press squeezes towards its tip.
     let arrow = CALayer()
-    /// The name, in the accent colour.
+    /// The name and what the agent does, in one capsule with a white rim: the name on the agent's colour, the action
+    /// on near-black. Its width follows the words.
     let badge = CALayer()
-    /// Three dots by the name while keys are typed.
+    /// Three dots by the name while keys are typed, when the badge does not say what is typed.
     let keys = CALayer()
-    /// The ring a press leaves where it happened, in the accent colour with a white halo. It stays there when
+    /// The ring a press leaves where it happened, in the agent's colour with a white halo. It stays there when
     /// the pointer moves on.
     let ring = CALayer()
+    /// The outline set a little apart round the element the agent acts on, with a soft glow. It fades with the pointer.
+    let outline = CAShapeLayer()
     private let edge = CAShapeLayer(), rim = CAShapeLayer(), core = CAShapeLayer(), splash = CAShapeLayer()
     private let line = CAShapeLayer(), halo = CAShapeLayer()
-    private let words = CATextLayer()
+    /// The badge's two parts inside its rounded clip: the name's colour and the action's dark.
+    private let clip = CALayer(), nameFill = CALayer(), actionFill = CALayer()
+    private let words = CATextLayer(), action = CATextLayer()
     private let dots = (0 ..< 3).map { _ in CALayer() }
-    private var fading: Task<Void, Never>?, quieting: Task<Void, Never>?
+    private var fading: Task<Void, Never>?, quieting: Task<Void, Never>?, closing: Task<Void, Never>?
+    /// The name's part of the badge, and the element's own corner radius as the page said it.
+    private var nameWidth: CGFloat = 0, corner: CGFloat?
 
     /// How much larger than the view's own points the pointer is drawn: a page shown smaller than its size scales
-    /// this view with it, and the pointer, its name and its ring keep their size on screen.
+    /// this view with it, and the pointer, its name, its ring and the outline keep their size on screen.
     var magnify: CGFloat = 1 {
         didSet {
             if !magnify.isFinite || magnify <= 0 { magnify = 1 }
@@ -76,10 +91,17 @@ final class AgentCursorView: NSView, BrowserPointer {
     }
 
     static let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-    /// Where the name starts, from the tip: below the arrow and to its right.
-    static let badgeOffset = CGPoint(x: 10, y: 16)
-    static let badgeHeight: CGFloat = 18, badgePadding: CGFloat = 7, badgeWidest: CGFloat = 180
+    /// Where the badge starts, from the tip: below the arrow and to its right.
+    static let badgeOffset = CGPoint(x: 10, y: 17)
+    static let badgeHeight: CGFloat = 20
+    /// The name's room before and after it, and the action's.
+    static let nameInset: (CGFloat, CGFloat) = (8, 7), actionInset: (CGFloat, CGFloat) = (6, 8)
+    /// The widest the name's part and the action's part get. Longer words end in an ellipsis.
+    static let badgeWidest: CGFloat = 180, captionWidest: CGFloat = 240
     static let keysSize = CGSize(width: 26, height: 14)
+    /// The outline's line and its gap from the element, apart from the page's own focus ring, and the corner of an
+    /// element whose rounding the page did not say.
+    static let outlineWidth: CGFloat = 2, outlineGap: CGFloat = 4, outlineCorner: CGFloat = 6
     /// A pointer's pace: quick off the mark, gentle at the end.
     static let glideTiming = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.2, 1)
 
@@ -103,13 +125,15 @@ final class AgentCursorView: NSView, BrowserPointer {
     // MARK: The pointer's commands
 
     /// Glides from where the pointer is, along a slight curve, and returns once it is there. A pointer that is
-    /// not up fades in on the way: from where it rested, or from a little way off the first time.
+    /// not up fades in on the way: from where it rested, or from a little way off the first time. A glide away from
+    /// the outlined element takes the outline away.
     func glide(to point: CGPoint) async {
         fading?.cancel()
         let reduce = reduceMotion(), shown = showing
         let from = start(toward: point)
         let distance = hypot(point.x - from.x, point.y - from.y)
         let duration = reduce || distance < 1 ? 0 : Self.duration(for: distance)
+        if let marked, !marked.insetBy(dx: -Self.outlineGap * magnify, dy: -Self.outlineGap * magnify).contains(point) { unmark(over: 0.2) }
         quietly {
             pointer.position = point
             if duration > 0 {
@@ -173,7 +197,8 @@ final class AgentCursorView: NSView, BrowserPointer {
         countdown()
     }
 
-    /// Three dots by the name while keys are typed. Each call keeps them a little longer.
+    /// Keys are being typed. While the badge says nothing else, three dots by the name show it; each call keeps them
+    /// a little longer. A badge that says what is typed says enough.
     func typing() {
         // Before any click there is no place where keys would go to show them at.
         guard spot != nil else { return }
@@ -181,7 +206,7 @@ final class AgentCursorView: NSView, BrowserPointer {
         let reduce = reduceMotion()
         quietly {
             if !showing { appear(over: 0.15) }
-            if !keying {
+            if !keying, caption.isEmpty {
                 let now = keys.presentation()?.opacity ?? keys.opacity
                 keys.opacity = 1
                 if reduce {
@@ -225,20 +250,50 @@ final class AgentCursorView: NSView, BrowserPointer {
         countdown()
     }
 
-    /// Fades the pointer out now, as the idle time does.
-    func hide() {
-        fading?.cancel()
-        stopTyping()
-        guard showing else { return }
-        showing = false
+    /// What the agent does now goes beside the name, and the badge grows to it. Nil: the command ended, and after a
+    /// moment the badge is the name alone again, unless the next command's words come first.
+    func say(_ given: String?) {
+        let text = given.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces) } ?? ""
+        closing?.cancel()
+        guard !text.isEmpty else {
+            guard !caption.isEmpty else { return }
+            let wait = afterwords
+            closing = Task { [weak self] in
+                try? await Task.sleep(for: wait)
+                guard !Task.isCancelled, let self else { return }
+                self.caption = ""
+                self.resize(animated: self.showing && !self.reduceMotion())
+            }
+            return
+        }
+        guard text != caption else { return }
+        caption = text
+        // The words say what is typed: the dots would say it twice.
+        if keying { quietly { fadeKeys() } }
+        resize(animated: showing && !reduceMotion())
+    }
+
+    /// Outlines the element the agent acts on: a line in the agent's colour a little apart from its box, rounded as the
+    /// element is, with a soft glow. It fades in at once, with the glide that follows, and goes with the pointer.
+    func mark(_ box: CGRect?, corner: CGFloat?) {
+        guard let box, box.width > 0, box.height > 0, box.minX.isFinite, box.minY.isFinite else {
+            unmark(over: 0.2)
+            return
+        }
+        let fresh = marked == nil
+        marked = box
+        self.corner = corner.map { max(0, $0) }
         quietly {
-            let now = pointer.presentation()?.opacity ?? pointer.opacity
-            pointer.opacity = 0
-            let fade = Self.basic("opacity", from: now, to: 0, duration: 0.45)
-            fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            pointer.add(fade, forKey: "fade")
+            reoutline()
+            let now = outline.presentation()?.opacity ?? outline.opacity
+            outline.opacity = 1
+            // A new element after another one shows as new: the outline comes up again where it moved to.
+            outline.add(Self.basic("opacity", from: fresh ? now : 0.25, to: 1, duration: 0.18), forKey: "fade")
         }
     }
+
+    /// Goes at once, with its outline: the person took the browser over.
+    func hide() { vanish(over: 0.15) }
 
     // MARK: How it moves
 
@@ -280,17 +335,46 @@ final class AgentCursorView: NSView, BrowserPointer {
         showing = true
     }
 
+    /// Fades the pointer and its outline out, after a while without commands or at once.
+    private func vanish(over duration: TimeInterval) {
+        fading?.cancel()
+        stopTyping()
+        unmark(over: duration)
+        guard showing else { return }
+        showing = false
+        quietly {
+            let now = pointer.presentation()?.opacity ?? pointer.opacity
+            pointer.opacity = 0
+            let fade = Self.basic("opacity", from: now, to: 0, duration: duration)
+            fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            pointer.add(fade, forKey: "fade")
+        }
+    }
+
+    private func unmark(over duration: TimeInterval) {
+        guard marked != nil else { return }
+        marked = nil
+        quietly {
+            let now = outline.presentation()?.opacity ?? outline.opacity
+            outline.opacity = 0
+            outline.add(Self.basic("opacity", from: now, to: 0, duration: duration), forKey: "fade")
+        }
+    }
+
     private func stopTyping() {
         quieting?.cancel()
         guard keying else { return }
         keying = false
-        quietly {
-            let now = keys.presentation()?.opacity ?? keys.opacity
-            keys.opacity = 0
-            keys.add(Self.basic("opacity", from: now, to: 0, duration: 0.25), forKey: "fade")
-            // The dots' endless wave stops with the mark, so that nothing runs while it is not seen.
-            for dot in dots { dot.removeAllAnimations() }
-        }
+        quietly { fadeKeys() }
+    }
+
+    private func fadeKeys() {
+        let now = keys.presentation()?.opacity ?? keys.opacity
+        guard now > 0 || keys.opacity > 0 else { return }
+        keys.opacity = 0
+        keys.add(Self.basic("opacity", from: now, to: 0, duration: 0.25), forKey: "fade")
+        // The dots' endless wave stops with the mark, so that nothing runs while it is not seen.
+        for dot in dots { dot.removeAllAnimations() }
     }
 
     private func countdown() {
@@ -299,11 +383,11 @@ final class AgentCursorView: NSView, BrowserPointer {
         fading = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            self?.hide()
+            self?.vanish(over: 0.45)
         }
     }
 
-    /// Puts the name and the typing mark beside the tip, on the side where they fit in the view.
+    /// Puts the badge and the typing mark beside the tip, on the side where they fit in the view.
     private func place(for tip: CGPoint, over duration: TimeInterval) {
         let named = !badge.isHidden, width = named ? badge.bounds.width : 0, gap: CGFloat = 3
         let room = width + (named ? gap : 0) + Self.keysSize.width
@@ -334,7 +418,7 @@ final class AgentCursorView: NSView, BrowserPointer {
         guard let root = layer else { return }
         quietly {
             let dart = AgentMark.dart()
-            // A dark hairline outside a white rim around the accent colour: one of the three stands out on any page.
+            // A dark hairline outside a white rim around the agent's colour: one of the three stands out on any page.
             let outline = dart.copy(strokingWithWidth: 3.8, lineCap: .round, lineJoin: .round, miterLimit: 4).union(dart)
             for (shape, width) in [(edge, 3.8), (rim, 2.6), (core, 0.0)] {
                 shape.path = dart
@@ -353,12 +437,21 @@ final class AgentCursorView: NSView, BrowserPointer {
             badge.cornerRadius = Self.badgeHeight / 2
             badge.borderColor = CGColor(gray: 1, alpha: 0.95)
             badge.borderWidth = 1.25
-            words.font = Self.font
-            words.fontSize = Self.font.pointSize
+            clip.anchorPoint = .zero
+            clip.cornerRadius = Self.badgeHeight / 2
+            clip.masksToBounds = true
+            actionFill.backgroundColor = CGColor(gray: 0.14, alpha: 0.94)
+            for text in [words, action] {
+                text.font = Self.font
+                text.fontSize = Self.font.pointSize
+                text.foregroundColor = .white
+                text.truncationMode = .end
+                text.isWrapped = false
+            }
             words.alignmentMode = .center
-            words.truncationMode = .end
-            words.isWrapped = false
-            badge.addSublayer(words)
+            action.alignmentMode = .left
+            for part in [nameFill, actionFill, words, action] { clip.addSublayer(part) }
+            badge.addSublayer(clip)
 
             keys.bounds = CGRect(origin: .zero, size: Self.keysSize)
             keys.cornerRadius = Self.keysSize.height / 2
@@ -370,11 +463,12 @@ final class AgentCursorView: NSView, BrowserPointer {
                 dot.bounds = CGRect(x: 0, y: 0, width: 3.2, height: 3.2)
                 dot.cornerRadius = 1.6
                 dot.position = CGPoint(x: Self.keysSize.width / 2 + CGFloat(index - 1) * 5.5, y: Self.keysSize.height / 2)
+                dot.backgroundColor = .white
                 keys.addSublayer(dot)
             }
 
             let circle = CGPath(ellipseIn: CGRect(x: -16, y: -16, width: 32, height: 32), transform: nil)
-            // The halo is what shows the ring on a page in the accent colour.
+            // The halo is what shows the ring on a page in the agent's colour.
             for (shape, width) in [(halo, 4.5), (line, 2.5)] {
                 shape.path = circle
                 shape.lineWidth = width
@@ -387,10 +481,17 @@ final class AgentCursorView: NSView, BrowserPointer {
             splash.strokeColor = nil
             splash.opacity = 0
 
+            self.outline.fillColor = nil
+            self.outline.lineJoin = .round
+            self.outline.shadowOpacity = 0.75
+            self.outline.shadowOffset = .zero
+            self.outline.opacity = 0
+
             pointer.addSublayer(arrow)
             pointer.addSublayer(badge)
             pointer.addSublayer(keys)
             pointer.opacity = 0
+            root.addSublayer(self.outline)
             root.addSublayer(splash)
             root.addSublayer(ring)
             root.addSublayer(pointer)
@@ -406,56 +507,98 @@ final class AgentCursorView: NSView, BrowserPointer {
             pointer.transform = scale
             ring.transform = scale
             splash.transform = scale
+            reoutline()
             if let spot { place(for: spot, over: 0) }
         }
     }
 
+    /// The outline's path round the marked box: its gap, line and glow are points of the screen, whatever the scale.
+    private func reoutline() {
+        guard let marked else { return }
+        let m = magnify, gap = Self.outlineGap * m
+        let frame = marked.insetBy(dx: -gap, dy: -gap)
+        let radius = min((corner ?? Self.outlineCorner) + gap, min(frame.width, frame.height) / 2)
+        let path = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        outline.path = path
+        outline.lineWidth = Self.outlineWidth * m
+        outline.shadowRadius = 4 * m
+        outline.shadowPath = path.copy(strokingWithWidth: outline.lineWidth * 2, lineCap: .round, lineJoin: .round, miterLimit: 4)
+    }
+
     private func relabel() {
         let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let measured = (text as NSString).size(withAttributes: [.font: Self.font]).width
-        let width = text.isEmpty ? 0 : min(Self.badgeWidest, ceil(measured) + Self.badgePadding * 2)
-        let height = Self.badgeHeight, line = ceil(Self.font.ascender - Self.font.descender + Self.font.leading)
+        let inset = Self.nameInset.0 + Self.nameInset.1
+        nameWidth = text.isEmpty ? 0 : min(Self.badgeWidest, ceil(Self.measure(text)) + inset)
         quietly {
             words.string = text
             badge.isHidden = text.isEmpty
-            badge.bounds = CGRect(x: 0, y: 0, width: width, height: height)
-            words.frame = CGRect(x: Self.badgePadding, y: (height - line) / 2, width: max(0, width - Self.badgePadding * 2), height: line)
-            Self.shade(badge, CGPath(roundedRect: badge.bounds, cornerWidth: height / 2, cornerHeight: height / 2, transform: nil))
-            place(for: spot ?? .zero, over: 0)
         }
+        resize(animated: false)
     }
 
-    /// The accent colour of the system, and ink for the name that reads on it.
-    private func recolour() {
-        var accent = NSColor.systemBlue
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
-        }
-        let paint = accent.cgColor, ink = Self.ink(on: accent)
+    /// The badge's width for the name and the words after it. Growing, the action's part opens to the right over its
+    /// words; closing, it shuts over the words it had, which go once it is shut.
+    private func resize(animated: Bool) {
+        let height = Self.badgeHeight, line = ceil(Self.font.ascender - Self.font.descender + Self.font.leading)
+        let extra = caption.isEmpty ? 0 : min(Self.captionWidest, ceil(Self.measure(caption)) + Self.actionInset.0 + Self.actionInset.1)
+        let width = nameWidth + extra, size = CGRect(x: 0, y: 0, width: width, height: height)
+        let shown = badge.presentation()?.bounds ?? badge.bounds
         quietly {
-            core.fillColor = paint
-            badge.backgroundColor = paint
-            keys.backgroundColor = paint
-            line.strokeColor = paint
-            splash.fillColor = paint.copy(alpha: 0.5)
-            words.foregroundColor = ink
-            for dot in dots { dot.backgroundColor = ink }
+            if !caption.isEmpty { action.string = caption }
+            nameFill.frame = CGRect(x: 0, y: 0, width: nameWidth, height: height)
+            words.frame = CGRect(x: Self.nameInset.0, y: (height - line) / 2, width: max(0, nameWidth - Self.nameInset.0 - Self.nameInset.1), height: line)
+            // The action's part and its words are as wide as they can get; the clip shows as much of them as the badge is wide.
+            actionFill.frame = CGRect(x: nameWidth, y: 0, width: Self.captionWidest, height: height)
+            action.frame = CGRect(x: nameWidth + Self.actionInset.0, y: (height - line) / 2,
+                                  width: max(0, (extra > 0 ? extra : Self.captionWidest) - Self.actionInset.0 - Self.actionInset.1), height: line)
+            let capsule = CGPath(roundedRect: size, cornerWidth: height / 2, cornerHeight: height / 2, transform: nil)
+            let before = badge.presentation()?.shadowPath ?? badge.shadowPath
+            badge.bounds = size
+            clip.bounds = size
+            Self.shade(badge, capsule)
+            if animated, abs(shown.width - width) >= 0.5 {
+                let timing = CAMediaTimingFunction(controlPoints: 0.3, 0.8, 0.3, 1)
+                for layer in [badge, clip] {
+                    let grow = Self.basic("bounds", from: NSValue(rect: shown), to: NSValue(rect: size), duration: 0.24)
+                    grow.timingFunction = timing
+                    layer.add(grow, forKey: "grow")
+                }
+                let shade = Self.basic("shadowPath", from: before, to: capsule, duration: 0.24)
+                shade.timingFunction = timing
+                badge.add(shade, forKey: "shade")
+            } else {
+                for layer in [badge, clip] { layer.removeAnimation(forKey: "grow") }
+                badge.removeAnimation(forKey: "shade")
+            }
+            place(for: spot ?? .zero, over: animated ? 0.24 : 0)
         }
     }
 
-    /// White on most accent colours, and nearly black on the light ones (yellow), whichever reads better.
-    nonisolated static func ink(on colour: NSColor) -> CGColor {
-        let rgb = colour.usingColorSpace(.sRGB) ?? colour
-        func linear(_ value: CGFloat) -> CGFloat { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
-        let luminance = 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
-        return luminance > 0.45 ? CGColor(gray: 0.1, alpha: 1) : .white
+    private static func measure(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+
+    /// The agent's colour as the appearance has it, for every part of the pointer that carries it. The words on it are white.
+    private func recolour() {
+        var tint = CGColor(srgbRed: 0.86, green: 0.39, blue: 0.24, alpha: 1)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            tint = (AgentTint.ns.usingColorSpace(.sRGB) ?? AgentTint.ns).cgColor
+        }
+        quietly {
+            core.fillColor = tint
+            nameFill.backgroundColor = tint
+            keys.backgroundColor = tint
+            line.strokeColor = tint
+            splash.fillColor = tint.copy(alpha: 0.5)
+            outline.strokeColor = tint
+            outline.shadowColor = tint
+        }
     }
 
     private func rescale() {
         // Magnified as much as the page is made smaller, a layer's point is still one of the screen's.
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         quietly {
-            for layer in [pointer, arrow, edge, rim, core, badge, words, keys, ring, line, halo, splash] + dots { layer.contentsScale = scale }
+            for layer in [pointer, arrow, edge, rim, core, badge, clip, nameFill, actionFill, words, action, keys, ring, line, halo, splash, outline]
+                + dots { layer.contentsScale = scale }
         }
     }
 
@@ -531,8 +674,8 @@ struct AgentMarkShape: Shape {
     }
 }
 
-/// The strip above the page that says who has the browser: "Codex is using the browser · Take Over",
-/// or "You have the browser · Hand Back".
+/// The strip above the page that says who has the browser and what the agent does in it: "Codex is driving this
+/// tab · Take Over", or "You have the browser · Hand Back".
 struct BrowserControlBar: View {
     let state: PickerState
     let chat: OpenChat
@@ -551,18 +694,64 @@ struct BrowserControlStrip: View {
     /// When the agent's latest step came. Nil reads the hub's steps; the pictures set it.
     var stepped: Date? = nil
     @State private var live = false
+    @State private var narrow = false
     @Environment(\.accessibilityReduceMotion) private var still
 
-    /// How long after a step the dot says the agent is at work.
+    /// How long after a step the strip says the agent is at work.
     static let lively: TimeInterval = 2
+    static let height: CGFloat = 36
+    /// Under this width the Show button is its symbol alone, after the sentence has given what it can.
+    nonisolated static let narrowest: CGFloat = 560
 
-    /// What the bar says, and its button, for whoever has the browser.
-    static func words(_ owner: BrowserOwner, _ harness: String) -> (text: String, button: String, help: String) {
-        switch owner {
-        case .agent: ("\(harness) is using the browser", "Take Over",
-                      "Use the page yourself. \(harness) can still read it, but acts in it only after you hand it back.")
-        case .user: ("You have the browser. \(harness) waits.", "Hand Back", "Let \(harness) use the browser again")
+    /// What the strip says.
+    enum Mode: Equatable {
+        /// The agent acts in the tab the pane shows.
+        case driving
+        /// The agent has the browser and waits for its next step.
+        case waiting
+        /// The agent's tab is not the one the pane shows: what it does there in a word or two, and the tab by its
+        /// title and its name.
+        case away(verb: String?, title: String, tab: String)
+        /// The person clicked in the page while the agent had it, and the agent waits for their choice.
+        case paused
+        /// The person took over.
+        case person
+
+        var owner: BrowserOwner { self == .person ? .user : .agent }
+    }
+
+    /// What the strip is about now: whoever has the browser, and what the agent does.
+    static func mode(_ hub: BrowserHub, _ chat: UUID, live: Bool) -> Mode {
+        if hub.owner(of: chat) == .user { return .person }
+        if hub.paused.contains(chat) { return .paused }
+        let doing = hub.doing[chat]
+        if let tab = elsewhere(hub, chat) {
+            return .away(verb: doing.flatMap { $0.tab == tab ? $0.verb : nil }, title: hub.title(chat, tab), tab: tab)
         }
+        return doing != nil || live ? .driving : .waiting
+    }
+
+    /// What the strip says in a mode: its sentence, what follows it in grey, its button and the button's help.
+    static func words(_ mode: Mode, _ harness: String) -> (text: String, aside: String, button: String, help: String) {
+        let takeOver = "Use the page yourself. \(harness) can still read it, but acts in it only after you hand it back."
+        switch mode {
+        case .driving: return ("\(harness) is driving this tab", "", "Take Over", takeOver)
+        case .waiting: return ("\(harness) has the browser", "waiting for its next step", "Take Over", takeOver)
+        case .away(let verb, let title, _): return ("\(harness) is \(verb ?? "working") in \(title)", "", "Take Over", takeOver)
+        case .paused: return ("\(harness) paused", "until you choose", "Take Over", takeOver)
+        case .person: return ("You have the browser", "\(harness) waits", "Hand Back", "Let \(harness) use the browser again")
+        }
+    }
+    /// The sentence as VoiceOver reads it and its help shows it, with the agent's tab by its name too.
+    static func spoken(_ mode: Mode, _ harness: String) -> String {
+        let words = words(mode, harness)
+        let sentence = words.aside.isEmpty ? words.text : "\(words.text), \(words.aside)"
+        if case .away(_, _, let tab) = mode { return "\(sentence), tab \(tab)" }
+        return sentence
+    }
+    /// What VoiceOver says when the browser changes hands.
+    static func announcement(_ owner: BrowserOwner, _ harness: String) -> String {
+        owner == .user ? "You have the browser" : "\(harness) has the browser"
     }
     /// What the button drawn for an owner does. It is the owner it was drawn for that counts, not the one at the
     /// time of the click: a Take Over that the person clicks just after clicking into the page must not hand back.
@@ -585,60 +774,93 @@ struct BrowserControlStrip: View {
     }
 
     var body: some View {
+        // A title that changes in the agent's tab shows at once.
+        let _ = hub.revision
         if hub.frontTab(chat) != nil {
-            let owner = hub.owner(of: chat), away = owner == .agent ? Self.elsewhere(hub, chat) : nil
-            let words = Self.words(owner, harness)
-            let text = away.map { "\(harness) is using \($0)" } ?? words.text
-            let latest = stepped ?? hub.steps[chat]?.last?.time
-            HStack(spacing: 7) {
+            let mode = Self.mode(hub, chat, live: live), owner = mode.owner
+            let words = Self.words(mode, harness), latest = stepped ?? hub.steps[chat]?.last?.time
+            let busy = mode == .driving || { if case .away = mode { true } else { false } }()
+            HStack(spacing: 9) {
                 Group {
                     if owner == .agent {
-                        AgentMarkShape().fill(.tint).frame(width: 11, height: 13)
+                        AgentOrb(working: busy, paused: mode == .paused, turning: !still)
+                            .opacity(busy || mode == .paused ? 1 : 0.85)
                     } else {
-                        Image(systemName: "hand.point.up.left.fill").foregroundStyle(.secondary)
+                        PersonOrb()
                     }
                 }
-                .frame(width: 16).accessibilityHidden(true)
-                Text(Self.emphasis(text, harness)).lineLimit(1).truncationMode(.tail)
-                if owner == .agent {
-                    Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.tint)
-                        .symbolEffect(.pulse, options: .repeat(.continuous), isActive: live && !still)
-                        .opacity(live ? 1 : 0)
-                        .help("\(harness) is at work in the page")
-                        .accessibilityLabel("At work")
-                        .accessibilityHidden(!live)
-                }
+                .accessibilityElement()
+                .accessibilityLabel("At work")
+                .accessibilityHidden(!busy)
+                Text(Self.styled(mode, harness))
+                    .lineLimit(1).truncationMode(.tail)
+                    .help(Self.spoken(mode, harness))
+                    .accessibilityLabel(Self.spoken(mode, harness))
                 Spacer(minLength: 8)
-                if let away {
-                    Button("Show") { hub.follow(chat) }.help("Show \(away), where \(harness) is, and follow it from tab to tab")
+                GlassEffectContainer(spacing: 6) {
+                    HStack(spacing: 6) {
+                        if case .away(_, let title, let tab) = mode {
+                            StripButton(title: "Show", symbol: "arrow.up.right.square", iconOnly: narrow) { hub.follow(chat) }
+                                .help("Show \(title) (\(tab)), where \(harness) is, and follow it from tab to tab")
+                        }
+                        // While the person has the browser the agent waits, so giving it back is the thing to do next.
+                        StripButton(title: words.button, symbol: owner == .agent ? "hand.raised" : "arrow.uturn.left", prominent: owner == .user) {
+                            Self.act(owner, hub, chat)
+                        }
+                        .help(words.help)
+                    }
                 }
-                if owner == .agent {
-                    Button(words.button) { Self.act(owner, hub, chat) }.help(words.help)
-                } else {
-                    // While the person has the browser the agent waits, so giving it back is the thing to do next.
-                    Button(words.button) { Self.act(owner, hub, chat) }.buttonStyle(.borderedProminent).help(words.help)
-                }
+                .fixedSize()
             }
-            .controlSize(.small)
-            .font(.callout)
-            .padding(.leading, 8).padding(.trailing, 6)
-            .frame(maxWidth: .infinity, minHeight: 30)
-            .background(owner == .agent ? AnyShapeStyle(.tint.opacity(0.09)) : AnyShapeStyle(.clear))
-            .animation(.easeOut(duration: 0.2), value: owner)
+            .font(.system(size: 12))
+            .padding(.leading, 10).padding(.trailing, 7)
+            .frame(maxWidth: .infinity, minHeight: Self.height, maxHeight: Self.height)
+            .background { Self.wash(mode) }
+            .overlay(alignment: .bottom) {
+                // The strip's own edge: the agent's colour while it has the browser, a hairline while the person has it.
+                Rectangle().fill(owner == .agent ? AnyShapeStyle(AgentTint.color.opacity(0.35)) : AnyShapeStyle(.separator))
+                    .frame(height: 0.5)
+            }
+            .onGeometryChange(for: Bool.self) { $0.size.width < Self.narrowest } action: { narrow = $0 }
+            .animation(.easeOut(duration: 0.2), value: mode)
+            .onChange(of: owner) { _, now in AccessibilityNotification.Announcement(Self.announcement(now, harness)).post() }
             .task(id: latest) { await follow(latest) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Browser control")
         }
     }
 
-    /// The harness's name stands out in the sentence.
-    private static func emphasis(_ text: String, _ harness: String) -> AttributedString {
-        var styled = AttributedString(text)
-        if !harness.isEmpty, let range = styled.range(of: harness) { styled[range].inlinePresentationIntent = .stronglyEmphasized }
-        return styled
+    /// The agent's colour, strong at the start and almost gone at the end; fainter while it waits. Nothing while the
+    /// person has the browser.
+    @ViewBuilder static func wash(_ mode: Mode) -> some View {
+        if mode != .person {
+            let strong = mode == .waiting || mode == .paused ? 0.10 : 0.17
+            LinearGradient(colors: [AgentTint.color.opacity(strong), AgentTint.color.opacity(0.03)], startPoint: .leading, endPoint: .trailing)
+        }
     }
 
-    /// The dot comes with a step and goes two seconds after the last one: one wait per step, no timer that ticks.
+    /// The sentence with the harness's name, the tab's title and the person's own part in semibold, and the aside
+    /// after it in grey.
+    static func styled(_ mode: Mode, _ harness: String) -> AttributedString {
+        let words = words(mode, harness)
+        var text = AttributedString(words.text)
+        let strong: [String] = switch mode {
+        case .person: [words.text]
+        case .away(_, let title, _): [harness, title]
+        default: [harness]
+        }
+        for part in strong where !part.isEmpty {
+            if let range = text.range(of: part, options: part == harness ? [] : .backwards) { text[range].font = .system(size: 12, weight: .semibold) }
+        }
+        if !words.aside.isEmpty {
+            var aside = AttributedString("  ·  " + words.aside)
+            aside.foregroundColor = .secondary
+            text += aside
+        }
+        return text
+    }
+
+    /// The ring comes with a step and goes two seconds after the last one: one wait per step, no timer that ticks.
     private func follow(_ latest: Date?) async {
         let left = latest.map { Self.lively - Date.now.timeIntervalSince($0) } ?? 0
         withAnimation(.easeOut(duration: 0.15)) { live = left > 0 }
@@ -646,5 +868,95 @@ struct BrowserControlStrip: View {
         try? await Task.sleep(for: .seconds(left))
         guard !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.4)) { live = false }
+    }
+}
+
+/// The agent's round mark at the start of the strip: its dart in white on its colour. While it works a ring turns
+/// slowly round it, and while it waits for the person's choice it shows a pause sign.
+struct AgentOrb: View {
+    var size: CGFloat = 20
+    var working = false
+    var paused = false
+    /// Whether the ring turns, unless Reduce Motion asks for stillness.
+    var turning = true
+
+    var body: some View {
+        let tint = AgentTint.color
+        ZStack {
+            Circle().fill(LinearGradient(colors: [tint.mix(with: .white, by: 0.18), tint], startPoint: .top, endPoint: .bottom))
+            if paused {
+                Image(systemName: "pause.fill").font(.system(size: size * 0.42, weight: .bold)).foregroundStyle(.white)
+            } else {
+                AgentMarkShape().fill(.white).frame(width: size * 0.42, height: size * 0.5).offset(x: size * 0.02, y: size * 0.01)
+            }
+        }
+        .frame(width: size, height: size)
+        .overlay {
+            if working { TurningRing(width: max(1.25, size * 0.06), turning: turning).padding(-max(2.5, size * 0.12)) }
+        }
+        .shadow(color: tint.opacity(working ? 0.5 : 0), radius: 4)
+    }
+
+    /// Three quarters of a ring, once round in three seconds.
+    private struct TurningRing: View {
+        let width: CGFloat
+        let turning: Bool
+        @State private var turned = false
+        var body: some View {
+            Circle().trim(from: 0, to: 0.72)
+                .stroke(AgentTint.color, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .rotationEffect(.degrees(turned ? 270 : -90))
+                .animation(turning ? .linear(duration: 3).repeatForever(autoreverses: false) : nil, value: turned)
+                .onAppear { if turning { turned = true } }
+                .onChange(of: turning) { _, now in turned = now }
+        }
+    }
+}
+
+/// The person's round mark at the start of the strip while they have the browser: a raised hand on grey.
+struct PersonOrb: View {
+    var size: CGFloat = 20
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        ZStack {
+            Circle().fill(Color(white: scheme == .dark ? 1 : 0, opacity: scheme == .dark ? 0.14 : 0.08))
+            Image(systemName: "hand.raised.fill").font(.system(size: size * 0.48)).foregroundStyle(.primary.opacity(0.8))
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// A button of the strip: a symbol and a word on Liquid Glass. The prominent one is filled with the agent's deeper colour.
+struct StripButton: View {
+    let title: String
+    let symbol: String
+    var prominent = false
+    /// The symbol alone, in a narrow pane. VoiceOver still says the word.
+    var iconOnly = false
+    let action: () -> Void
+
+    var body: some View {
+        let deep = AgentTint.deep
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
+                if !iconOnly { Text(title).font(.system(size: 12, weight: .medium)) }
+            }
+            .padding(.horizontal, iconOnly ? 7 : 11)
+            .frame(height: 24)
+            // The label's own colours: glass otherwise makes them vibrant, which it can only work out on screen.
+            .foregroundStyle(prominent ? Color.white : Color(nsColor: .labelColor))
+            .background {
+                if prominent {
+                    Capsule().fill(LinearGradient(colors: [deep.mix(with: .white, by: 0.12), deep], startPoint: .top, endPoint: .bottom))
+                        .shadow(color: deep.opacity(0.35), radius: 3, y: 1)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        // The prominent one's colour is its fill: a tinted glass draws nothing at all off screen, in the checks' pictures.
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityLabel(title)
     }
 }

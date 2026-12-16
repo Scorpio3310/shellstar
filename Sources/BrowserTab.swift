@@ -22,6 +22,13 @@ enum BrowserError: Error, Equatable {
     func typing()
     /// Lets the pointer fade after a while without commands.
     func rest()
+    /// Says beside the harness's name what the agent does now, such as `Clicking “Place Order”`. Nil: only the name.
+    func say(_ words: String?)
+    /// Outlines the element the agent acts on: its box in the points `glide` takes, and its corner radius when the page
+    /// says it. Nil takes the outline away.
+    func mark(_ box: CGRect?, corner: CGFloat?)
+    /// Goes at once, words, outline and all: the person took the browser over.
+    func hide()
 }
 
 /// The pane's view that holds the tab's web view. The tab tells it when the page is to be laid out at another size.

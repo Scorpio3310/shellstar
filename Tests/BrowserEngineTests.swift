@@ -78,6 +78,9 @@ final class EngineServer: Sendable {
     func press() async { events.append("press") }
     func typing() { events.append("typing") }
     func rest() { events.append("rest") }
+    func say(_ words: String?) { events.append("say " + (words ?? "nothing")) }
+    func mark(_ box: CGRect?, corner: CGFloat?) { events.append(box.map { "mark \(Int($0.width))x\(Int($0.height))" } ?? "mark nothing") }
+    func hide() { events.append("hide") }
 }
 
 /// What the tab told the hub, in place of a hub.

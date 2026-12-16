@@ -230,8 +230,8 @@ struct BrowserPane: View {
         let parts = Self.parts(tab: tab, started: page.started, approval: hub.approvals[chat.id], steps: hub.steps[chat.id] ?? [],
                                tabs: hub.records(chat.id).count)
         VStack(spacing: 0) {
+            // The strip draws its own edge under it, in the agent's colour while the agent has the browser.
             BrowserControlBar(state: state, chat: chat)
-            if parts.bar { Divider() }
             if parts.strip {
                 BrowserTabStrip(hub: hub, chat: chat)
                 Divider()
@@ -778,6 +778,8 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
     let stage = BrowserStage(frame: .zero)
     /// The soft edge behind a page shown at a size of its own.
     private let edge = BrowserStageEdge(frame: .zero)
+    /// The agent's light round the page while it drives it.
+    let glow = BrowserGlowView(frame: .zero)
     /// What the page is laid out at and how much smaller it shows, under it: `Phone · 390 × 844 · 74 %`.
     let caption = NSTextField(labelWithString: "")
     /// How much smaller than its CSS pixels the page shows: 1 when it fits the pane, or when the pane has room.
@@ -811,7 +813,7 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
         caption.stringValue = "Phone · 390 × 844"
         line = ceil(caption.fittingSize.height)
         caption.stringValue = ""
-        for part in [edge, stage, caption] as [NSView] { addSubview(part) }
+        for part in [edge, stage, glow, caption] as [NSView] { addSubview(part) }
         arrange()
     }
     required init?(coder: NSCoder) { nil }
@@ -856,6 +858,7 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
                 pickLayer = pick
             }
             pickLayer?.attach(tab: tab, chat: chat, hub: hub)
+            glow.follow(tab, chat: chat.id, hub: hub)
         }
         arrange()
     }
@@ -867,6 +870,7 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
         cursor = nil
         pickLayer?.removeFromSuperview()
         pickLayer = nil
+        glow.follow(nil, chat: nil, hub: nil)
         if let hosted, hosted.superview === stage {
             hosted.removeFromSuperview()
             hosted.autoresizingMask = mask
@@ -911,6 +915,8 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
         // The container is not flipped: its origin is at the bottom, the placement's at the top.
         let frame = CGRect(x: place.minX, y: bounds.height - place.maxY, width: place.width, height: place.height)
         if stage.frame != frame { stage.frame = frame }
+        if glow.frame != frame { glow.frame = frame }
+        glow.corner = fixed ? 2 : Self.corner
         let page = CGRect(origin: .zero, size: CGSize(width: layout.size?.width ?? frame.width, height: layout.size?.height ?? frame.height))
         // AppKit keeps the bounds as a scale of the frame, which can read back a hair off: that is the same bounds.
         let now = stage.bounds
@@ -1056,7 +1062,8 @@ struct BrowserSteps: View {
                         if !last.ok {
                             Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityLabel("Failed")
                         }
-                        Text(last.summary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        Text(last.line).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                            .accessibilityLabel(last.summary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -1113,7 +1120,9 @@ struct BrowserStepRow: View {
                 .foregroundStyle(step.ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
                 .frame(width: 18)
                 .accessibilityHidden(true)
-            Text(step.summary).lineLimit(1).truncationMode(.middle)
+            // The tab by its title, as its tab shows it. Help and VoiceOver name it as the agent does, `t2`.
+            Text(step.line).lineLimit(1).truncationMode(.middle)
+                .accessibilityLabel(step.summary)
             Spacer(minLength: 8)
             Text(step.time, format: .dateTime.hour().minute().second())
                 .monospacedDigit().foregroundStyle(.tertiary).lineLimit(1).fixedSize()

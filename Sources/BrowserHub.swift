@@ -21,6 +21,36 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     let ok: Bool
     /// The tab it was about, or empty.
     var tab = ""
+    /// With two tabs or more, the tab's page title when the step was taken, for the Steps row. Empty: the tab's name.
+    var title = ""
+
+    /// The step as the Steps row shows it: its tab by title, `Checkout · Clicked “Place Order”`, with quotes as type sets
+    /// them. `summary`, with the tab's name, is for help and VoiceOver.
+    var line: String {
+        var text = summary
+        if !tab.isEmpty, !title.isEmpty, text.hasPrefix(tab + " · ") { text = title + " · " + text.dropFirst(tab.count + 3) }
+        return Self.curled(text)
+    }
+    /// Straight double quotes as opening and closing ones: opening at the start and after a space or a bracket.
+    nonisolated static func curled(_ text: String) -> String {
+        var result = "", previous: Character = " "
+        for character in text {
+            result.append(character == "\"" ? (" ([".contains(previous) ? "“" : "”") : character)
+            previous = character
+        }
+        return result
+    }
+}
+
+/// What a chat's agent does in the browser right now, in the present tense, for the control strip and the pointer.
+/// Set when a command starts and cleared when it ends.
+struct BrowserDoing: Sendable, Equatable {
+    /// `Clicking “Place Order”`, `Typing in “Address”`, `Opening localhost:5173/cart`, `Reading the page`.
+    var words: String
+    /// The same in a word or two, for a sentence about a tab the pane does not show: `typing`, `clicking`.
+    var verb: String
+    /// The tab it is in, or empty before the chat has one.
+    var tab: String
 }
 
 /// The browsers of the window's chats: up to eight tabs per chat, the first made the first time the agent or the
@@ -36,6 +66,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     var paused: Set<UUID> = []
     /// The latest steps per chat, newest last, a few dozen at most.
     private(set) var steps: [UUID: [BrowserStep]] = [:]
+    /// What each chat's agent does now, while one of its commands runs.
+    private(set) var doing: [UUID: BrowserDoing] = [:]
     /// The sites the agent or a page wants to open that the person has to allow first, per chat: at most one per
     /// tab, the oldest first.
     private(set) var questions: [UUID: [BrowserApproval]] = [:]
@@ -233,6 +265,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         groups[chat] = nil
         questions[chat] = nil
         steps[chat] = nil
+        doing[chat] = nil
         owners[chat] = nil
         shown.remove(chat)
         offers[chat] = nil
@@ -255,6 +288,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     func takeOver(_ chat: UUID) {
         guard owner(of: chat) == .agent else { return }
         owners[chat] = .user
+        // The agent's pointer goes at once: the page is the person's to look at.
+        for record in records(chat) { record.page.hide() }
         // What the agent was changing stops: its keys must not mix with the person's. Reading goes on.
         for lane in lanes[chat] ?? [] where lane.changing { lane.task.cancel() }
     }
@@ -472,6 +507,11 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if changing, let record, !opener, request.command != .tabs { claim(record) }
         record?.acting += changing ? 1 : 0
         defer { record?.acting -= changing ? 1 : 0 }
+        // What it does now, for the strip and the pointer. A program's own `open` is not the agent's doing.
+        let now = opener ? nil : Self.doing(request, request.arguments.element.flatMap { ref in record.flatMap { recalled($0, ref) } },
+                                            tab: record?.name ?? "")
+        if let now { begin(now, chat.id, record, request.command) }
+        defer { if now != nil { end(chat.id, record) } }
         do {
             let outcome = try await execute(request, chat, record, say, since: since)
             let ran = outcome.record ?? record
@@ -745,6 +785,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.
             let name = target.name.isEmpty ? recalled(tab, ref)?.name ?? "" : target.name
             let role = target.role.isEmpty ? recalled(tab, ref)?.role ?? "" : target.role
+            if !name.isEmpty { refine("Clicking " + Self.curly(name, 40), tab) }
+            page.mark(target)
             let awaiting = await expectable(arguments.waitFor, page)
             await page.click(at: CGPoint(x: target.x, y: target.y))
             // One line says what was done: with the element's name, it goes between the markers, which the name needs.
@@ -764,6 +806,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if size.width > 0, size.height > 0, x > size.width || y > size.height {
             throw Stop(.badRequest, "\(Self.number(x)), \(Self.number(y)) is outside the visible part of the page, which is \(Self.number(size.width))×\(Self.number(size.height)). Scroll first, or click by ref.")
         }
+        page.mark(nil)
         let awaiting = await expectable(arguments.waitFor, page)
         await page.click(at: CGPoint(x: x, y: y))
         let point = "\(Self.number(x)), \(Self.number(y))"
@@ -800,6 +843,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let mark = mark(tab)
         let target = try await page.target(ref)
         try await obstacle(target, ref, tab, say, acting: "filled", covering: false)
+        page.mark(target)
         let point = CGPoint(x: target.x, y: target.y)
         let element = recalled(tab, ref)
         var kind = ""
@@ -823,6 +867,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             throw Stop(.failed, "\(ref) is not a field that takes text. Pick a textbox or another field from the snapshot.")
         }
         try await obstacle(target, ref, tab, say, acting: "filled")
+        refine(target.name.isEmpty ? nil : "Typing in " + Self.curly(target.name, 40), caption: Self.typing(text, into: target), tab)
         let tag = target.tag.lowercased()
         // A one-line field keeps no line breaks, and typing one would press Enter, which may send the form.
         let wanted = tag == "input" ? text.filter { !$0.isNewline } : text
@@ -893,6 +938,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             let target = try await page.target(ref)
             try await obstacle(target, ref, tab, say, acting: "typed into")
             element = recalled(tab, ref)
+            page.mark(target)
+            refine(target.name.isEmpty ? nil : "Typing in " + Self.curly(target.name, 40), caption: Self.typing(text, into: target), tab)
             await page.click(at: CGPoint(x: target.x, y: target.y))
             place = " into \(ref)"
         }
@@ -939,6 +986,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         guard target.tag.lowercased() == "select" else {
             throw Stop(.failed, "\(ref) is not a select element. If it is a list that opens, click it, take a snapshot, then click the option you want.")
         }
+        page.mark(target)
         await page.point(at: CGPoint(x: target.x, y: target.y))
         let label: String
         do {
@@ -1365,10 +1413,95 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     func step(_ chat: UUID, _ command: BrowserCommand, _ summary: String, ok: Bool, tab: String = "") {
         var list = steps[chat] ?? []
         let several = (groups[chat]?.order.count ?? 0) >= 2 && !tab.isEmpty
-        list.append(BrowserStep(time: Date(), command: command, summary: several ? "\(tab) · " + summary : summary, ok: ok, tab: tab))
+        list.append(BrowserStep(time: Date(), command: command, summary: several ? "\(tab) · " + summary : summary, ok: ok, tab: tab,
+                                title: several ? title(chat, tab) : ""))
         if list.count > Self.mostSteps { list.removeFirst(list.count - Self.mostSteps) }
         steps[chat] = list
     }
+    /// A tab as the person knows it, as its tab shows it: its page's title, else its host, else New Tab. A tab that is
+    /// gone by its name.
+    func title(_ chat: UUID, _ tab: String) -> String {
+        guard let page = groups[chat]?.record(tab)?.page else { return tab }
+        let host = page.url.flatMap { $0.isFileURL ? $0.lastPathComponent : $0.host(percentEncoded: false) } ?? ""
+        let title = Self.clip(Self.line(page.title), 30)
+        return title.isEmpty ? (host.isEmpty ? "New Tab" : Self.clip(host, 30)) : title
+    }
+
+    // MARK: What the agent does now
+
+    /// What a command is about to do, in the present tense, with elements named as the steps name them. Nil for what
+    /// the person has nothing to watch of: `status`, `show` and the tab list.
+    nonisolated static func doing(_ request: BrowserRequest, _ element: PageElement?, tab: String) -> BrowserDoing? {
+        let arguments = request.arguments
+        let name = arguments.element.map { named(element, clip(line($0), 20)) }
+        func be(_ words: String, _ verb: String) -> BrowserDoing { BrowserDoing(words: words, verb: verb, tab: tab) }
+        switch request.command {
+        case .status, .show: return nil
+        case .tabs:
+            switch tabAction(arguments.action) {
+            case "new": return be("Opening a tab", "opening a tab")
+            case "close": return be("Closing a tab", "closing a tab")
+            case "select": return be("Switching tabs", "switching tabs")
+            default: return nil
+            }
+        case .open:
+            let raw = line(arguments.url ?? "")
+            return be("Opening " + clip(address(raw).map { display($0) } ?? (raw.isEmpty ? "a page" : raw), 60), "opening a page")
+        case .back: return be("Going back", "going back")
+        case .forward: return be("Going forward", "going forward")
+        case .reload: return be("Reloading the page", "reloading")
+        case .snapshot, .find, .text: return be("Reading the page", "reading the page")
+        case .click:
+            if let name { return be("Clicking " + name, "clicking") }
+            guard let x = arguments.x, let y = arguments.y else { return be("Clicking", "clicking") }
+            return be("Clicking at \(number(x)), \(number(y))", "clicking")
+        case .fill, .type: return be(name.map { "Typing in " + $0 } ?? "Typing", "typing")
+        case .press: return be("Pressing " + clip(line(word(arguments.key) ?? "a key"), 30), "pressing keys")
+        case .select:
+            let value = word(arguments.value).map { " " + curly($0, 30) } ?? ""
+            return be("Choosing" + value + (name.map { " in " + $0 } ?? ""), "choosing")
+        case .scroll: return be(name.map { "Scrolling to " + $0 } ?? "Scrolling " + (word(arguments.direction)?.lowercased() ?? "down"), "scrolling")
+        case .wait:
+            let what = word(arguments.text).map { curly($0, 40) } ?? name ?? word(arguments.url).map { clip(line($0), 40) }
+            return be(what.map { "Waiting for " + $0 } ?? "Waiting", "waiting")
+        case .console: return be("Reading the console", "reading the console")
+        case .network: return be("Reading the requests", "reading the requests")
+        case .screenshot: return be("Taking a screenshot", "taking a screenshot")
+        case .eval: return be("Running a script", "running a script")
+        case .resize: return be("Changing the page's size", "resizing the page")
+        case .clearData: return be("Clearing website data", "clearing website data")
+        }
+    }
+    /// An element for the live words: its name in quotes as type sets them, else its ref and role.
+    nonisolated static func named(_ element: PageElement?, _ ref: String) -> String {
+        guard let element else { return ref }
+        let name = clip(line(element.name), 40)
+        return name.isEmpty ? "\(ref) (\(clip(line(element.role), 20)))" : curly(name, 40)
+    }
+    nonisolated static func curly(_ text: String, _ most: Int) -> String { "“" + clip(line(text), most) + "”" }
+    /// What the pointer says while keys go into a field: the text itself, cut short. Not a password's.
+    nonisolated static func typing(_ text: String, into target: PageTarget) -> String? {
+        guard target.type.lowercased() != "password", !line(text).isEmpty else { return nil }
+        return "Typing " + curly(text, 24)
+    }
+    private func begin(_ now: BrowserDoing, _ chat: UUID, _ record: Record?, _ command: BrowserCommand) {
+        doing[chat] = now
+        guard let record else { return }
+        // The outline is the element of the action at hand: a step that moves or changes the page otherwise takes it away.
+        if Self.changing.contains(command), ![.click, .fill, .type, .press, .select].contains(command) { record.page.mark(nil) }
+        record.page.say(now.words)
+    }
+    /// The live words again, once the command knows more, such as the element's name as the page has it at the click.
+    /// `caption` is what the pointer says instead, such as the text being typed.
+    private func refine(_ words: String?, caption: String? = nil, _ record: Record) {
+        if let words, doing[record.chat] != nil { doing[record.chat]?.words = words }
+        if let said = caption ?? words { record.page.say(said) }
+    }
+    private func end(_ chat: UUID, _ record: Record?) {
+        doing[chat] = nil
+        record?.page.say(nil)
+    }
+
     /// The step for a command that failed: what it tried.
     private func attempt(_ request: BrowserRequest, _ tab: Record) -> String? {
         let arguments = request.arguments
@@ -1534,6 +1667,12 @@ extension BrowserHub {
         /// The agent's pointer goes to where the page library acts, without a click, so that the person sees where.
         func point(at point: CGPoint) async
         func rest()
+        /// What the agent does now, beside the name at its pointer. Nil: the name alone.
+        func say(_ words: String?)
+        /// The element the agent acts on, outlined round its box. Nil takes the outline away.
+        func mark(_ target: PageTarget?)
+        /// The pointer goes at once: the person took over.
+        func hide()
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot
         func find(role: String?, name: String?, text: String?, limit: Int) async throws -> [PageElement]
         func target(_ ref: String) async throws -> PageTarget
@@ -1571,6 +1710,9 @@ extension BrowserHub {
         func takeRequests() -> BrowserTraffic.Taken { tab.takeRequests() }
         func point(at point: CGPoint) async { await tab.pointer?.glide(to: point) }
         func rest() { tab.pointer?.rest() }
+        func say(_ words: String?) { tab.pointer?.say(words) }
+        func mark(_ target: PageTarget?) { tab.pointer?.mark(target?.box, corner: target?.radius.map { CGFloat($0) }) }
+        func hide() { tab.pointer?.hide() }
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
             try await PageScripts.snapshot(tab, scope: scope, all: all, limit: limit)
         }

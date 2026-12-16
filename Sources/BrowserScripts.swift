@@ -98,8 +98,13 @@ struct PageTarget: Codable, Sendable, Equatable {
     var name = ""
     /// What would get the click instead, when `covered`: `dialog "Sign in" [e31]`, `div#cookies "We use cookies…"`.
     var cover: String? = nil
+    /// The size of its box around the middle, in the viewport, for the outline the agent's pointer draws round it.
+    var width = 0.0
+    var height = 0.0
+    /// The box's corner radius, as its style rounds it. Nil when the page library did not say.
+    var radius: Double? = nil
 
-    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, role, name, cover }
+    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, role, name, cover, width, height, radius }
 }
 
 /// The page library: JavaScript installed in every frame of every page, in a world of its own that the
@@ -324,5 +329,14 @@ extension PageTarget {
         role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         cover = try c.decodeIfPresent(String.self, forKey: .cover)
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0
+        height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 0
+        radius = try c.decodeIfPresent(Double.self, forKey: .radius)
+    }
+
+    /// The element's box in the viewport, in the points the agent's pointer glides in. Nil without a size.
+    var box: CGRect? {
+        guard width > 0, height > 0, width.isFinite, height.isFinite else { return nil }
+        return CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
     }
 }

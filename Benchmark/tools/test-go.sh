@@ -19,6 +19,12 @@
 # other than 0 with every test passed, can't be graded, and every test of that group counts as failed. Each group's
 # tests may run SHELLSTAR_TEST_SECONDS / 2 seconds (300 without it).
 #
+# Code under test runs in the test binary, so it could print a pass for each Test function in test2json's own
+# framing and exit with 0 before a real test reports. So each group gets one Test function more for the run, in a
+# file that sorts last, so that it runs last, named anew from /dev/urandom and written into the copy of the hidden
+# tests, never into the task's folder: the runner's own check test, which only passes. When go test exits with 0, it
+# must have reported once, as passed; else the verdict is tampered with. It is no test of the task's, and not counted.
+#
 # The verifier's sandbox writes only to the copy and to TMPDIR, and has no network, so go's caches go there
 # unless the ones given are writable, and go never fetches a toolchain or a module.
 say() { if [ "${SHELLSTAR_VERDICT_FD:-}" = 3 ]; then printf '%s\n' "$1" >&3; else printf '%s\n' "$1"; fi; }
@@ -48,15 +54,16 @@ export GOCACHE GOPATH GOTOOLCHAIN GOPROXY GOFLAGS GOTELEMETRY GOWORK
 # The top-level tests of a group, by name, one a line.
 names() {
   for file in hidden_tests/"$1"/*_test.go; do
+    case $file in */zzzz_shellstar_check_*) continue ;; esac
     [ -f "$file" ] && sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*\*testing\.T).*/\1/p' "$file"
   done | sort -u
 }
 
 # Each expected test's status from go test -json's events, a line "S <status> <name>" each, and "T <reason>" for
-# what marks the verdict as tampered with, "F <name>" for a failed test the files do not have. test2json frames its
-# events apart from what the tests print, so output can't pass for a result.
-results() {  # GROUP NAMES < REPORT, the names apart by spaces
-  awk -v group="$1" -v names="$2" '
+# what marks the verdict as tampered with, "F <name>" for a failed test the files do not have, and last
+# "C <times> <action>" for the runner's own check test. test2json frames its events apart from what the tests print.
+results() {  # GROUP NAMES CHECK < REPORT, the names apart by spaces
+  awk -v group="$1" -v names="$2" -v check="$3" '
     BEGIN {
       count = split(names, list, " ")
       for (i = 1; i <= count; i++) if (list[i] != "") { want[list[i]] = 1; status[list[i]] = "missing" }
@@ -67,6 +74,7 @@ results() {  # GROUP NAMES < REPORT, the names apart by spaces
       action = field[4]; package = field[8]; name = field[12]
       if (substr(package, length(package) - length(suffix) + 1) != suffix) next
       if (index(name, "/")) next
+      if (name == check) { checks++; checked = action; next }
       if (!(name in want)) {
         if (action == "fail") print "F " name
         else print "T the tests reported " name ", which the hidden tests do not have"
@@ -76,7 +84,10 @@ results() {  # GROUP NAMES < REPORT, the names apart by spaces
       seen[name] = 1
       status[name] = action == "pass" ? "passed" : action == "skip" ? "skipped" : "failed"
     }
-    END { for (name in status) print "S " status[name] " " name }'
+    END {
+      for (name in status) print "S " status[name] " " name
+      print "C " checks + 0 " " (checked == "" ? "none" : checked)
+    }'
 }
 
 lines="" tampered="" all_good=0 all_total=0 grouped=0 target_good=0 target_total=0 keep_good=0 keep_total=0
@@ -87,6 +98,12 @@ for group in target keep; do
   total=$(printf '%s\n' "$expected" | grep -c . || true)
   good=0
   if [ "$total" -gt 0 ]; then
+    # The runner's own check test, in the package of the group's tests.
+    secret=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    check=TestShellstarCheck$secret
+    package=$(sed -n 's/^package \([A-Za-z0-9_]*\).*/\1/p' hidden_tests/"$group"/*_test.go | head -n 1)
+    sentinel=hidden_tests/$group/zzzz_shellstar_check_${secret}_test.go
+    printf 'package %s\n\nimport "testing"\n\nfunc %s(t *testing.T) {}\n' "$package" "$check" > "$sentinel"
     # The report goes to a file that loses its name before go starts, so that nothing the tests run can find it.
     path=$(mktemp "$temporary/shellstar-go-report.XXXXXX") || { say "SCORE: 0/1"; exit 1; }
     exec 5> "$path" 6< "$path"
@@ -95,13 +112,29 @@ for group in target keep; do
     status=$?
     report=$(cat <&6)
     exec 5>&- 6<&-
+    rm -f "$sentinel"
     # The log reads as go test -v would: what the events say, and anything go said apart from them.
     printf '%s\n' "$report" | sed -n -e 's/,"OutputType":"[a-z]*"}$/}/' -e 's/^{.*"Action":"[a-z-]*output",.*"Output":"\(.*\)"}$/\1/p' \
       | sed 's/\\n$//; s/\\t/	/g; s/\\"/"/g; s/\\u003c/</g; s/\\u003e/>/g; s/\\u0026/\&/g; s/\\\\/\\/g' >&2
     printf '%s\n' "$report" | grep -v '^{' >&2
-    found=$(printf '%s\n' "$report" | results "$group" "$(printf '%s\n' "$expected" | tr '\n' ' ')")
+    found=$(printf '%s\n' "$report" | results "$group" "$(printf '%s\n' "$expected" | tr '\n' ' ')" "$check")
     tampered="$tampered
 $(printf '%s\n' "$found" | sed -n 's/^T //p')"
+    # The check test missing where go test failed says nothing more: the tests that did not report failed.
+    read -r times action <<CHECK
+$(printf '%s\n' "$found" | sed -n 's/^C //p')
+CHECK
+    if [ "$times" = 1 ] && [ "$action" = pass ]; then
+      :
+    elif [ "$times" -gt 1 ] || [ "$status" -eq 0 ]; then
+      said="did not report"
+      [ "$times" -eq 0 ] || said="reported $action"
+      [ "$times" -le 1 ] || said="reported $times times"
+      tampered="$tampered
+the runner's own check test in $group $said, though go test exited with status $status: the report was not the runner's"
+    else
+      echo "NOTE the runner's own check test in $group did not pass: go test exited with status $status" >&2
+    fi
     statuses=$(printf '%s\n' "$found" | sed -n 's/^S //p' | sort -k 2)
     failed=$(printf '%s\n' "$statuses" | grep -c '^failed ' || true)
     unknown=$(printf '%s\n' "$found" | grep -c '^F ' || true)

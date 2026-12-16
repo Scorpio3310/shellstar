@@ -20,6 +20,13 @@
 # different result line, failures with a status of 0, or a status other than 0 with every test passed, can't be
 # graded, and every test of that file counts as failed.
 #
+# Code under test runs in the test binary, so it could write a line for each test and a result line in libtest's
+# words, past its capture of the tests' output, and exit with 0 before a real test reports. So each file gets one
+# #[test] function more for the run, named anew from /dev/urandom so that it sorts last, and written into the copy
+# in tests/, never into the task's folder: the runner's own check test, which only passes. The tests run one at a
+# time, in the order of their names, so it runs last. When cargo exits with 0, it must have reported once, as
+# passed; else the verdict is tampered with. It is no test of the task's, and not counted.
+#
 # The verifier's sandbox writes only to the copy and to TMPDIR, and has no network: cargo runs offline, builds
 # into a folder of its own in TMPDIR (never what the agent left in target/), and keeps its home there unless
 # the one given is writable.
@@ -45,16 +52,22 @@ names() {
 }
 
 # Each expected test's status from libtest's report, a line "S <status> <name>" each, "T <reason>" for what marks
-# the verdict as tampered with, "U <reason>" for what makes the file's results ungradeable, and "F <name>" for a
-# failed test the file does not have. What a test prints is captured and shown after its line, under "failures:".
-results() {  # NAMES STATUS < REPORT, the names apart by spaces
-  awk -v names="$1" -v status="$2" '
+# the verdict as tampered with, "U <reason>" for what makes the file's results ungradeable, "F <name>" for a
+# failed test the file does not have, and last "C <times> <word>" for the runner's own check test. What a test
+# prints is captured and shown after its line, under "failures:".
+results() {  # NAMES STATUS CHECK < REPORT, the names apart by spaces
+  awk -v names="$1" -v status="$2" -v check="$3" '
     BEGIN {
       count = split(names, list, " ")
       for (i = 1; i <= count; i++) if (list[i] != "") { want[list[i]] = 1; result[list[i]] = "missing" }
     }
     /^test [^ ]+ \.\.\. (ok|FAILED|ignored)/ {
       name = $2; word = $4; sub(/,$/, "", word)
+      if (name == check) {
+        checks++; checked = word
+        if (word == "ok") ok++; else if (word == "FAILED") failed++; else ignored++
+        next
+      }
       if (!(name in want)) {
         if (word == "FAILED") { print "F " name; failed++ }
         else print "T the tests reported " name ", which the hidden tests do not have"
@@ -84,6 +97,7 @@ results() {  # NAMES STATUS < REPORT, the names apart by spaces
       if (status == 0 && failed > 0) print "U cargo exited with status 0 though tests failed"
       if (status != 0 && failed == 0 && missing == 0 && ok + ignored > 0) print "U cargo exited with status " status " though every test passed"
       for (name in result) print "S " result[name] " " name
+      print "C " checks + 0 " " (checked == "" ? "none" : checked)
     }'
 }
 
@@ -102,18 +116,36 @@ for group in target keep; do
     total=$((total + count))
     mkdir -p tests
     cp "$file" "tests/$name.rs"
+    # The runner's own check test, at the end of the copy.
+    check=zzzz_shellstar_check_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    printf '\n#[test]\nfn %s() {}\n' "$check" >> "tests/$name.rs"
     # The report goes to a file that loses its name before cargo starts, so that nothing the tests run can find it.
     path=$(mktemp "$temporary/shellstar-cargo-report.XXXXXX") || { say "SCORE: 0/1"; exit 1; }
     exec 5> "$path" 6< "$path"
     rm -f "$path"
-    "$cargo" test --offline --test "$name" >&5 2>&5 3>&- 5>&- 6<&-
+    "$cargo" test --offline --test "$name" -- --test-threads=1 >&5 2>&5 3>&- 5>&- 6<&-
     status=$?
     report=$(cat <&6)
     exec 5>&- 6<&-
     printf '%s\n' "$report" >&2
-    found=$(printf '%s\n' "$report" | results "$(printf '%s\n' "$expected" | tr '\n' ' ')" "$status")
+    found=$(printf '%s\n' "$report" | results "$(printf '%s\n' "$expected" | tr '\n' ' ')" "$status" "$check")
     tampered="$tampered
 $(printf '%s\n' "$found" | sed -n 's/^T //p')"
+    # The check test missing where cargo failed says nothing more: the tests that did not report failed.
+    read -r times word <<CHECK
+$(printf '%s\n' "$found" | sed -n 's/^C //p')
+CHECK
+    if [ "$times" = 1 ] && [ "$word" = ok ]; then
+      :
+    elif [ "$times" -gt 1 ] || [ "$status" -eq 0 ]; then
+      said="did not report"
+      [ "$times" -eq 0 ] || said="reported $word"
+      [ "$times" -le 1 ] || said="reported $times times"
+      tampered="$tampered
+the runner's own check test in $stem.rs $said, though cargo exited with status $status: the report was not the runner's"
+    else
+      echo "NOTE the runner's own check test in $stem.rs did not pass: cargo exited with status $status" >&2
+    fi
     statuses=$(printf '%s\n' "$found" | sed -n 's/^S //p' | sort -k 2)
     ungradeable=$(printf '%s\n' "$found" | sed -n 's/^U //p')
     if [ -n "$ungradeable" ]; then

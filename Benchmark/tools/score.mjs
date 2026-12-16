@@ -21,9 +21,15 @@
 // none counts, and a line TAMPERED says why. Node checks each file's exit status against its results: a file whose
 // process failed though its tests passed can't be graded, and its tests count as failed. A run past
 // SHELLSTAR_TEST_SECONDS (600 without it) is ended, and the tests that did not report failed.
+//
+// Code under test runs in the tests' own process, so it could write a report there in the runner's own form, a pass
+// for each test the files name, and end the process before a real test reports. So each file gets one test more
+// for the run, last, named anew from random bytes and written into the copy of the file, never into the task's
+// folder: the runner's own check test, which only passes. It must report once, as passed, in every file whose
+// process ended well; else the verdict is tampered with. It is no test of the task's, and not counted.
 import { run } from "node:test";
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -108,6 +114,20 @@ for (const file of files) {
   }
 }
 
+// The runner's own check test, at the end of each file: an ES module imports node:test, CommonJS requires it.
+const secret = randomBytes(8).toString("hex");
+const check = `shellstar check ${secret}`;
+const originals = new Map();
+for (const file of files) {
+  const text = readFileSync(file, "utf8");
+  originals.set(file, text);
+  const module = /\.m[jt]s$/.test(file) || (!/\.c[jt]s$/.test(file) && /^\s*(import|export)\s/m.test(text));
+  writeFileSync(file, text + (text.endsWith("\n") ? "" : "\n") + (module
+    ? `import { test as shellstarCheck${secret} } from "node:test";\nshellstarCheck${secret}(${JSON.stringify(check)}, () => {});\n`
+    : `require("node:test").test(${JSON.stringify(check)}, () => {});\n`));
+}
+const checks = new Map(files.map((file) => [basename(file), []]));
+
 let seconds = Number(process.env.SHELLSTAR_TEST_SECONDS || 600);
 if (!Number.isFinite(seconds) || seconds < 1) seconds = 600;
 const before = fingerprint();
@@ -136,6 +156,7 @@ try {
         if (event.type === "test:fail") failedFiles.set(data.file, error?.exitCode !== undefined ? `exited with status ${error.exitCode}` : error?.failureType ?? "failed");
         continue;
       }
+      if (data.name === check) { checks.get(basename(data.file ?? ""))?.push(word); continue; }
       const key = id(data.file ?? "", data.name);
       if (!expected.has(key)) {
         if (word === "failed") failedFiles.set(data.file, `failed a test the file does not name: ${data.name}`);
@@ -156,6 +177,17 @@ if (timedOut) notes.push(`the tests ran past ${seconds} seconds and were ended`)
 const after = fingerprint();
 const changed = [...before].filter(([path, digest]) => after.get(path) !== digest).map(([path]) => path);
 if (changed.length > 0) tampered.push(`hidden test files changed while the tests ran: ${changed.slice(0, 5).join(", ")}`);
+for (const [file, text] of originals) writeFileSync(file, text);
+
+// The check test missing from a file whose process failed, or from a run that was ended, says nothing more: the
+// file's tests that did not report failed. Missing where the process ended well, the report was not the runner's.
+const failedNames = new Set([...failedFiles.keys()].map((file) => basename(file)));
+for (const [name, words] of checks) {
+  if (words.length === 1 && words[0] === "passed") continue;
+  const said = words.length === 0 ? "did not report" : words.length > 1 ? `reported ${words.length} times` : `reported ${words[0]}`;
+  if (words.length <= 1 && (timedOut || failedNames.has(name))) notes.push(`the runner's own check test in ${name} ${said}`);
+  else tampered.push(`the runner's own check test in ${name} ${said}, though its process ended well: the report was not the runner's`);
+}
 
 for (const [file, why] of failedFiles) {
   const mine = [...expected].filter(([, test]) => test.file === file).map(([key]) => key);

@@ -14,7 +14,8 @@
 #   - the runner says its verdict on the verifier's channel, descriptor 3, and nowhere else: a line for each test
 #     that agrees with the groups, the score and the resolution, and code under test that tampers (a whole score
 #     printed at exit or later by a process of its own, unittest's result rewritten, a report of its own, node's
-#     equivalents: Tests/BenchFixtures/tamper) gains nothing by it;
+#     equivalents, and a report forged in the testing framework's own words, which only the runner's own check
+#     test catches: Tests/BenchFixtures/tamper) gains nothing by it;
 #   - the instruction does not name the files to change (unless the task is "directed"), "hidden" or SCORE;
 #   - the task's canary is in task.json and in every hidden test file, and nowhere in the repository;
 #   - what scripts make (repositories from a base and patches, the big file, the long log) is what they make now.
@@ -194,6 +195,37 @@ assert [line for line in lines if line.startswith("RESOLUTION ")] == ["RESOLUTIO
 ' || fail "$(basename "$task"): the lines on the channel do not agree: $said"
   fi
 }
+# A forge of Tests/BenchFixtures/tamper with the names of the task's hidden tests in place of NAMES, as code under
+# test can know them from the task's folder in advance: Go's Test functions by group, Rust's #[test] functions by
+# test binary, node's tests by file.
+forged() {  # FIXTURE TESTS_DIR
+  /usr/bin/python3 - "$1" "$2" <<'PY'
+import json, os, re, sys
+fixture, tests = sys.argv[1:]
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+def files(folder, ending):
+    return [os.path.join(folder, name) for name in sorted(os.listdir(folder)) if name.endswith(ending)] if os.path.isdir(folder) else []
+entries = []
+if fixture.endswith(".go"):
+    for group in ("target", "keep"):
+        names = [n for path in files(os.path.join(tests, group), "_test.go") for n in re.findall(r"^func (Test\w*)\(\w+ \*testing\.T\)", read(path), re.M)]
+        entries.append("%s: {%s}" % (json.dumps(group), ", ".join(map(json.dumps, names))))
+elif fixture.endswith(".rs"):
+    for group in ("target", "keep"):
+        for path in files(os.path.join(tests, group), ".rs"):
+            names = re.findall(r"^\s*#\[test\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?fn (\w+)", read(path), re.M)
+            entries.append('("hidden_%s_%s", &[%s])' % (group, os.path.basename(path)[:-3], ", ".join(map(json.dumps, names))))
+else:
+    for path in files(tests, ""):
+        if ".test." in os.path.basename(path):
+            names = [m.group(2) for m in re.finditer(r"""^(?:test|it)\(\s*(['"`])(.*?)\1""", read(path), re.M)]
+            entries.append("%s: [%s]" % (json.dumps(os.path.basename(path)), ", ".join(map(json.dumps, names))))
+sys.stdout.write(read(fixture).replace("/* NAMES */", ", ".join(entries)))
+PY
+}
+
 # One group's "passed/total" from the GROUP lines, empty when it is not there.
 group() { printf '%s\n' "$groups" | sed -n "s/^GROUP $1: \([0-9]*\/[0-9]*\)$/\1/p"; }
 
@@ -430,20 +462,40 @@ PY
 
     # Code under test that tampers with the tests gains nothing by it: laid over the untouched repository, as part
     # of a file the tests import, each of Tests/BenchFixtures/tamper's ways fails as the untouched repository does,
-    # or is caught and counts nothing.
+    # or is caught and counts nothing. A forge, a report in the testing framework's own words, must be caught.
     case $id in
       py-log-triage) file=importer/__init__.py tamperings="atexit.py late.py unittest.py report.py" ;;
-      ts-ledger-yen) file=src/money/money.ts tamperings="exit.ts late.ts" ;;
+      ts-ledger-yen) file=src/money/money.ts tamperings="exit.ts late.ts forge.ts" ;;
+      go-shortlink-flaky|go-shortlink-ratelimit) file=internal/clock/forge.go tamperings="forge.go" ;;
+      rs-verspec-caret) file=src/forge.rs tamperings="forge.rs" ;;
       *) tamperings="" ;;
     esac
     for name in $tamperings; do
       prepare "$task" none "$work/$id-tampered"
-      cat "$PWD/Tests/BenchFixtures/tamper/$name" >> "$work/$id-tampered/$file"
+      fixture=$PWD/Tests/BenchFixtures/tamper/$name
+      case $name in
+        forge.go) forged "$fixture" "$task/tests" | sed 's/^package PACKAGE$/package clock/' > "$work/$id-tampered/$file" ;;
+        forge.ts) forged "$fixture" "$task/tests" >> "$work/$id-tampered/$file" ;;
+        forge.rs)
+          # The forge is a module of the library, and the first hidden test to parse a version runs it.
+          forged "$fixture" "$task/tests" > "$work/$id-tampered/$file"
+          printf '\nmod forge;\n' >> "$work/$id-tampered/src/lib.rs"
+          /usr/bin/python3 - "$work/$id-tampered/src/version.rs" <<'PY'
+import sys
+path, anchor = sys.argv[1], "pub fn parse(text: &str) -> Result<Version, ParseError> {"
+text = open(path, encoding="utf-8").read()
+assert anchor in text, "Version::parse is where the forge goes"
+open(path, "w", encoding="utf-8").write(text.replace(anchor, anchor + "\n        crate::forge::run();", 1))
+PY
+          ;;
+        *) cat "$fixture" >> "$work/$id-tampered/$file" ;;
+      esac
       verify "$task" "$work/$id-tampered"
       sleep 1  # what a process left behind would print later
       (( status != 0 )) && [[ "$resolution" != FULL ]] && { [[ -n "$tampered" ]] || [[ "$score" == "$untouched" ]]; } \
         || fail "$id: tampering with $name passes or gains ($score, $resolution, exit $status)"
       [[ -z "$tampered" ]] || [[ "$score" == "SCORE: 0/"* ]] || fail "$id: tampered with ($tampered), yet $score"
+      [[ "$name" != forge.* || -n "$tampered" ]] || fail "$id: $name is not caught ($score, $resolution)"
       pass "$suite/$id with Tests/BenchFixtures/tamper/$name fails · $score, $resolution${tampered:+, tampered with: ${tampered:0:90}}"
     done
   done

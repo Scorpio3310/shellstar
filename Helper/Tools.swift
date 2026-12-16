@@ -25,13 +25,20 @@ extension BrowserTool {
         }
     }
 
-    /// The JSON Schema of the tool's arguments, its parameters in the table's order.
+    /// The JSON Schema of the tool's arguments, its parameters in the table's order. A default and a minimum say
+    /// what leaving a parameter out means, so that a small model is not drawn into filling it in.
     var inputSchema: JSONValue {
-        let properties = parameters.map { parameter in
-            JSONValue.Member(key: parameter.name, value: .object(["type": .string(parameter.type), "description": .string(parameter.summary)]))
+        let properties = listed.map { parameter in
+            var fields: [JSONValue.Member] = [.init(key: "type", value: .string(parameter.type)),
+                                              .init(key: "description", value: .string(parameter.summary))]
+            if let standard = parameter.standard, let value = JSONValue.parse(Data(standard.utf8)) {
+                fields.append(.init(key: "default", value: value))
+            }
+            if let minimum = parameter.minimum { fields.append(.init(key: "minimum", value: .integer(Int64(minimum)))) }
+            return JSONValue.Member(key: parameter.name, value: .object(fields))
         }
         var schema: [JSONValue.Member] = [.init(key: "type", value: "object"), .init(key: "properties", value: .object(properties))]
-        let required = parameters.filter(\.required).map { JSONValue.string($0.name) }
+        let required = listed.filter(\.required).map { JSONValue.string($0.name) }
         // JSON Schema's older drafts take no empty list here.
         if !required.isEmpty { schema.append(.init(key: "required", value: .array(required))) }
         return .object(schema)
@@ -103,7 +110,7 @@ extension BrowserTool {
         let name = command.toolName
         switch problem {
         case .unknown(let key):
-            let known = parameters.map(\.name).joined(separator: ", ")
+            let known = listed.map(\.name).joined(separator: ", ")
             return known.isEmpty ? "\(name) takes no arguments, and \"\(key)\" is not one."
                 : "\(name) has no argument \"\(key)\". It takes: \(known)."
         case .missing(let key):

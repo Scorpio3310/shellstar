@@ -111,7 +111,7 @@ extension Tests {
         let fade = cursor.pointer.animation(forKey: "fade") as? CABasicAnimation
         check(cursor.spot == first && cursor.pointer.position == first && cursor.showing && cursor.pointer.opacity == 1,
               "A glide ends at the target, in the page's points from the top left")
-        check(glide != nil && fade?.toValue as? Float == 1 && fade?.fromValue as? Float == 0 && (glide?.duration ?? 0) >= 0.15
+        check(glide != nil && fade?.toValue as? Float == 1 && fade?.fromValue as? Float == 0 && (glide?.duration ?? 0) >= 0.08
               && took >= .seconds(glide?.duration ?? 1) * 0.9 && took < .seconds(1),
               "The first glide fades in on its way, and returns when the pointer is there")
         if let path = glide?.path {
@@ -157,10 +157,10 @@ extension Tests {
         check(cursor.spot == second && start == first && abs((next?.duration ?? 0) - expected) < 0.001
               && again >= .seconds(expected) * 0.9 && again < .seconds(expected + 0.4),
               "The next glide starts where the pointer is and takes as long as its distance asks")
-        check(AgentCursorView.duration(for: 0) == 0.15 && AgentCursorView.duration(for: 5) < 0.2
+        check(AgentCursorView.duration(for: 0) == 0.08 && AgentCursorView.duration(for: 5) < 0.1
               && AgentCursorView.duration(for: 300) > AgentCursorView.duration(for: 100)
-              && abs(AgentCursorView.duration(for: 900) - 0.45) < 1e-9 && abs(AgentCursorView.duration(for: 5000) - 0.45) < 1e-9,
-              "A glide takes 150 ms for a hop and 450 ms across a page at most, longer the further it goes")
+              && abs(AgentCursorView.duration(for: 900) - 0.25) < 1e-9 && abs(AgentCursorView.duration(for: 5000) - 0.25) < 1e-9,
+              "A glide takes 80 ms for a hop and 250 ms across a page at most, longer the further it goes")
         let still = await clock.measure { await cursor.glide(to: second) }
         check(cursor.pointer.animation(forKey: "glide") == nil && still < .milliseconds(50), "A glide to where it already is returns at once")
 
@@ -173,8 +173,8 @@ extension Tests {
               && ripple?.animations?.allSatisfy { $0.duration == ripple?.duration } == true && (ripple?.duration ?? 0) >= 0.4
               && cursor.ring.position == second && cursor.ring.opacity == 0,
               "A press squeezes the arrow and spreads a ring from the tip, which is gone afterwards")
-        check(pressed >= .milliseconds(90) && pressed < .milliseconds(400),
-              "A press returns at the deepest point of the squeeze, when the click is sent")
+        check(pressed >= .milliseconds(45) && pressed < .milliseconds(300),
+              "A press returns at the deepest point of the squeeze, 50 ms in, when the click is sent")
 
         // Typing.
         cursor.linger = .milliseconds(300)

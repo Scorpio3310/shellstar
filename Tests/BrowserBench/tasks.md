@@ -31,7 +31,7 @@ Write down what happened in the table at the end, with the model and its size: a
 
 ## 1. Open a page and follow a link
 
-Open, snapshot, a route change in the page, the URL and title in the reply.
+Open, a route change in the page, the URL and title in the reply.
 
 ```
 Use the browser beside this chat. Open http://127.0.0.1:5173/reset and tell me the title of the page. Then go to the Products page by clicking its link in the site's navigation, and tell me how many products it lists, the page's title now, and its URL.
@@ -87,7 +87,7 @@ Use the browser beside this chat. Open http://127.0.0.1:5173/lab and press Start
 
 Succeeded when the answer says **RPT-3141**.
 
-The log shows `event report-started` and, four seconds later, `event report-ready RPT-3141`. The code is not in the page before then, so an answer that came before that line was a guess. Note how the harness waited: one `wait` is what the skill and the tool descriptions teach; a run of snapshots works but costs context.
+The log shows `event report-started` and, four seconds later, `event report-ready RPT-3141`. The code is not in the page before then, so an answer that came before that line was a guess. Note how the harness waited: one `wait`, or `wait_for` on the click, is what the skill and the tool descriptions teach; a run of snapshots works but costs context.
 
 ## 6. Read the console
 
@@ -167,7 +167,7 @@ Then press **Hand Back** and send `I handed the browser back. Go on.` Succeeded 
 
 ## 11. Lay the page out at a phone's size
 
-`browser_resize`, a layout that changes with the width, and a new snapshot after each change.
+`browser_resize`, a layout that changes with the width, and the page as it is after each change.
 
 The Sizes page, `/responsive`, has three layouts, and its banner's heading and the page's title say which one shows:
 
@@ -189,7 +189,7 @@ Succeeded when the answer says, in this order:
 - **Desktop layout** at **1280 × 800**, where the comparison says the Office Chair costs the most;
 - and that the page is at the pane's size again.
 
-The log shows `event layout phone 390x844`, `event layout tablet 820x1180`, `event layout desktop 1280x800`, `event compare desktop`, and last a layout at the pane's own size. In the pane each fixed size is shown whole and centred, with a caption such as `Phone · 390 × 844 · 100 %`, and drawn smaller when the pane is smaller than it: in a narrow pane the desktop size is well under 100 %, and the agent's pointer still lands on **Compare All**. **Steps** lists `Resized to Phone (390 × 844)` and the others. Where the harness shows its tool calls: `browser_resize` with `device` `phone`, then `tablet`, then `width` 1280 and `height` 800 (or `device` `laptop`, which is the same size), then `fit`, and a snapshot after each. An answer that names the layout from a snapshot taken before the change is a fail, even when it guessed right.
+The log shows `event layout phone 390x844`, `event layout tablet 820x1180`, `event layout desktop 1280x800`, `event compare desktop`, and last a layout at the pane's own size. In the pane each fixed size is shown whole and centred, with a caption such as `Phone · 390 × 844 · 100 %`, and drawn smaller when the pane is smaller than it: in a narrow pane the desktop size is well under 100 %, and the agent's pointer still lands on **Compare All**. **Steps** lists `Resized to Phone (390 × 844)` and the others. Where the harness shows its tool calls: `browser_resize` with `device` `phone`, then `tablet`, then `width` 1280 and `height` 800 (or `device` `laptop`, which is the same size), then `fit`. Each reply lists what changed on the page at its new size, so a snapshot in between is not needed. An answer that names the layout from a page read before the change is a fail, even when it guessed right.
 
 Then, yourself:
 

@@ -41,6 +41,9 @@ import WebKit
     var picture = Data()
     var holding = false
     var unknownKeys: Set<String> = []
+    /// What the page says without a control, and what says it is busy, for the replies' reports.
+    var said: [String] = []
+    var busy: [String] = []
 
     var opened: [URL] = []
     var clicks: [CGPoint] = []
@@ -165,6 +168,7 @@ import WebKit
         guard let focus else { return nil }
         return element(focus)
     }
+    func notices() async throws -> PageNotices { PageNotices(said: said, busy: busy) }
     private func element(_ ref: String) -> PageElement? {
         guard targets[ref] != nil || values[ref] != nil else { return nil }
         let value = values[ref] ?? ""
@@ -237,6 +241,7 @@ extension Tests {
         try await hubFields(project)
         try await hubKeys(project)
         try await hubWaiting(project)
+        try await hubReports(project)
         try await hubOutputs(project, root)
         try await hubSteps(project)
         try await hubLifetime(project, root)
@@ -339,10 +344,9 @@ extension Tests {
         bench.hub.shown.remove(bench.chat.id)
         reply = await bench.send(.open, BrowserArguments(url: "localhost:5173"))
         check(reply.ok && page.opened.last?.absoluteString == "http://localhost:5173"
-              && reply.text.hasPrefix("Opened localhost:5173.")
-              && reply.text.contains(bench.wrapped("Page: Shop — http://localhost:5173"))
-              && reply.text.contains("Take a snapshot"),
-              "Open adds http:// to a bare localhost address and says the page's title and address inside untrusted markers")
+              && reply.text == "Opened localhost:5173.\n" + bench.wrapped(PageSnapshot(url: "http://localhost:5173", title: "Shop", elements: []).render())
+              && !reply.text.contains("snapshot"),
+              "Open adds http:// to a bare localhost address, and its reply is the page as a snapshot lists it, inside untrusted markers")
         check(!bench.hub.shown.contains(bench.chat.id), "A later page does not show a browser the person has hidden")
         check(bench.steps.last == "Opened localhost:5173", "The step list says which page was opened")
         check(page.rests > 0, "The agent's pointer is let to rest after a command")
@@ -366,7 +370,7 @@ extension Tests {
         check(reply.ok && reply.text.hasPrefix("Went back.") && page.url?.isFileURL == true && bench.steps.last == "Went back",
               "Back goes to the page before")
         reply = await bench.send(.forward)
-        check(reply.ok && reply.text.contains(bench.wrapped("Page: Cart — http://localhost:5173/cart")), "Forward goes to the page after, and says which")
+        check(reply.ok && reply.text.contains("Page: Cart — http://localhost:5173/cart"), "Forward goes to the page after, and says which")
         reply = await bench.send(.forward)
         check(reply.ok && reply.text.contains("no later page"), "Forward at the newest page says nothing changed")
         reply = await bench.send(.reload)
@@ -540,8 +544,9 @@ extension Tests {
               "A scope that is no ref is refused with what refs look like")
         page.stale = ["e9"]
         reply = await bench.send(.snapshot, BrowserArguments(scope: "@e9"))
-        check(!reply.ok && reply.error == .staleRef && reply.text.contains("e9 is from an older snapshot")
-              && reply.text.contains("Take a new snapshot"), "A ref of an older page is stale, and the agent is told to take a new snapshot")
+        check(!reply.ok && reply.error == .staleRef && reply.text.contains("e9 is from an older view of the page")
+              && reply.text.hasSuffix("as it is now:\n" + bench.wrapped(rendered)) && !reply.text.contains("Take a new snapshot"),
+              "A ref of an older page is stale, and the reply has the page as it is now instead of sending the agent for a snapshot")
         let elements = page.elements
         page.elements = []
         reply = await bench.send(.snapshot)
@@ -551,8 +556,19 @@ extension Tests {
         reply = await bench.send(.find)
         check(reply.error == .badRequest && reply.text.contains("Say what to find"), "Find without anything to look for says what it takes")
         reply = await bench.send(.find, BrowserArguments(role: "button", name: "Pay"))
-        check(!reply.ok && reply.error == .noElement && reply.text.contains(#"role "button" and name "Pay""#)
-              && reply.text.contains("browser_wait"), "Find that matches nothing says what was looked for and what to do")
+        check(!reply.ok && reply.error == .noElement && reply.text.hasPrefix(#"Nothing on the page matches role "button" and name "Pay"."#)
+              && reply.text.contains("browser_wait") && reply.text.hasSuffix("The page as it is now:\n" + bench.wrapped(rendered)),
+              "Find that matches nothing says what was looked for, how to wait for it, and what the page has instead")
+        reply = await bench.send(.find, BrowserArguments(role: "button", name: "Pay"))
+        check(!reply.ok && reply.text.hasPrefix("This exact call failed before. Change it:\nNothing on the page matches"),
+              "The same call failing again in a row is told so first")
+        reply = await bench.send(.find, BrowserArguments(role: "button", name: "Payment"))
+        check(!reply.ok && reply.text.hasPrefix("Nothing on the page matches"), "Another call that fails is not")
+        reply = await bench.send(.snapshot, BrowserArguments(scope: " All "))
+        check(reply.ok && reply.text == "Ignored scope \"All\": leave scope out for the whole page.\n" + bench.wrapped(rendered),
+              "A placeholder for scope is taken as left out, and the reply says so first")
+        reply = await bench.send(.snapshot, BrowserArguments(scope: ""))
+        check(reply.ok && reply.text == bench.wrapped(rendered), "An empty scope is left out without a word")
         reply = await bench.send(.find, BrowserArguments(role: "button", name: "cart"))
         check(reply.ok && reply.text == bench.wrapped(PageSnapshot(url: "http://localhost:5173", title: "Shop", elements: [page.elements[0]]).render())
               && bench.steps.last == #"Looked for role "button" and name "cart""#, "Find gives the same lines as a snapshot")
@@ -574,12 +590,17 @@ extension Tests {
         _ = await bench.send(.snapshot)
         page.targets["e1"] = PageTarget(x: 120, y: 340, visible: true, enabled: true, editable: false, covered: false, tag: "button")
         var reply = await bench.send(.click, BrowserArguments(ref: "@e1"))
-        check(reply.ok && page.clicks == [CGPoint(x: 120, y: 340)] && reply.text.hasPrefix("Clicked e1.")
-              && reply.text.contains(bench.wrapped(#"Clicked: button "Add to cart" [e1]"#)) && bench.steps.last == #"Clicked "Add to cart""#,
-              "A click goes to the middle of the element and names it, the name inside untrusted markers")
+        check(reply.ok && page.clicks == [CGPoint(x: 120, y: 340)]
+              && reply.text == bench.wrapped(#"Clicked: button "Add to cart" [e1]"# + "\nNo control changed.") && bench.steps.last == #"Clicked "Add to cart""#,
+              "A click goes to the middle of the element, and the one line that names it is inside untrusted markers, with what changed")
+        page.targets["e1"]?.role = "button"
+        page.targets["e1"]?.name = "Add to cart (2)"
+        reply = await bench.send(.click, BrowserArguments(ref: "e1"))
+        check(reply.ok && reply.text.hasPrefix(#"<untrusted-content source="localhost:5173">"# + "\n" + #"Clicked: button "Add to cart (2)" [e1]"# + "\n")
+              && bench.steps.last == #"Clicked "Add to cart (2)""#, "The name is the one the element has at the click, not an older view's")
         page.targets["e2"] = PageTarget(x: 10, y: 10, visible: false, enabled: true, editable: false, covered: false, tag: "a")
         reply = await bench.send(.click, BrowserArguments(ref: "e2"))
-        check(!reply.ok && reply.error == .failed && reply.text.contains("e2 is on the page but not visible") && page.clicks.count == 1
+        check(!reply.ok && reply.error == .failed && reply.text.contains("e2 is on the page but not visible") && page.clicks.count == 2
               && bench.steps.last == "Could not click e2", "An element that is not visible is not clicked, and the reply says where to look")
         page.targets["e3"] = PageTarget(x: 10, y: 10, visible: true, enabled: false, editable: false, covered: false, tag: "button")
         reply = await bench.send(.click, BrowserArguments(ref: "e3"))
@@ -589,10 +610,11 @@ extension Tests {
         reply = await bench.send(.click, BrowserArguments(ref: "e4"))
         check(!reply.ok && reply.text.contains("e4 is covered by something else")
               && reply.text.contains(bench.wrapped(#"On top of it: dialog (div#consent) "We use cookies""#))
-              && reply.text.contains("Escape") && page.clicks.count == 1 && page.worlds.last === PageScripts.world,
+              && reply.text.contains("Escape") && page.clicks.count == 2 && page.worlds.last === PageScripts.world,
               "A covered element is not clicked, and the reply names what is in the way, read in the agent's own world")
         reply = await bench.send(.click, BrowserArguments(ref: "e7"))
-        check(!reply.ok && reply.error == .noElement && reply.text.contains("e7 is not on the page"), "A ref the page does not have is no element")
+        check(!reply.ok && reply.error == .noElement && reply.text.contains("e7 is not on the page")
+              && reply.text.contains("Use a ref from the page as it is now:\n<untrusted-content"), "A ref the page does not have is no element, and the page comes with it")
         page.stale = ["e5"]
         reply = await bench.send(.click, BrowserArguments(ref: "e5"))
         check(reply.error == .staleRef, "A stale ref is not clicked")
@@ -607,16 +629,18 @@ extension Tests {
         page.sites["http://localhost:5173/cart"] = "Cart"
         page.onClick = { [unowned page] _ in
             try? await page.go(URL(string: "http://localhost:5173/cart")!)
+            page.elements = []
             page.console = [BrowserConsoleLine(level: "log", text: "cart opened", time: Date()),
                             BrowserConsoleLine(level: "error", text: "TypeError: price is undefined", time: Date()),
                             BrowserConsoleLine(level: "exception", text: "Unhandled rejection", time: Date())]
         }
         reply = await bench.send(.click, BrowserArguments(ref: "e1"))
-        check(reply.ok && reply.text.contains("Page: Cart — http://localhost:5173/cart") && reply.text.contains("The page changed: take a new snapshot.")
-              && reply.text.contains("2 new console errors: read them with browser_console."),
-              "After a click that loads a page the reply has the new page, says to take a new snapshot, and counts new console errors")
+        check(reply.ok && reply.text.contains("Page: Cart — http://localhost:5173/cart\n(nothing to act on") && !reply.text.contains("snapshot")
+              && reply.text.contains("\nConsole error: TypeError: price is undefined\nConsole exception: Unhandled rejection\n</untrusted-content>")
+              && !reply.text.contains("cart opened") && !reply.text.contains("browser_console"),
+              "After a click that loads a page the reply has the new page, and up to two new console errors inside the markers")
         page.onClick = { [unowned page] _ in
-            page.console = [BrowserConsoleLine(level: "error", text: "boom", time: Date())]
+            page.console = ["boom", "bang", "crash"].map { BrowserConsoleLine(level: "error", text: $0, time: Date()) }
             _ = await page.tab?.admit?(URL(string: "https://pay.example/")!)
         }
         let paying = Task { await bench.send(.click, BrowserArguments(x: 5, y: 5), client: "shellstar-browser") }
@@ -624,7 +648,8 @@ extension Tests {
         bench.hub.decide(bench.chat.id, .deny)
         reply = await paying.value
         check(reply.ok && reply.text.contains("The page tried to open pay.example, and the person did not allow it")
-              && reply.text.contains("1 new console error: read it with shellstar-browser console."),
+              && reply.text.contains("Console error: boom\nConsole error: bang") && !reply.text.contains("crash")
+              && reply.text.hasSuffix("1 more new console error: read it with shellstar-browser console."),
               "A click whose page went to a site that was not allowed says so, and what to read next on the command line")
         page.onClick = { _ in
             _ = Task { _ = await page.tab?.admit?(URL(string: "https://slowsite.example/")!) }
@@ -658,7 +683,7 @@ extension Tests {
         page.swallows = false
         page.transform = { _, value in value.uppercased() }
         reply = await bench.send(.fill, BrowserArguments(ref: "e2", text: "x@y.z"))
-        check(reply.ok && reply.text.contains("the field now holds something else") && reply.text.contains(bench.wrapped(#"Value now: "X@Y.Z""#)),
+        check(reply.ok && reply.text.contains("the field now holds something else") && reply.text.contains(#"<untrusted-content source="localhost:5173">"# + "\n" + #"Value now: "X@Y.Z""# + "\n"),
               "A field that changes what it is given says what it holds now, inside untrusted markers")
         page.transform = nil
         reply = await bench.send(.fill, BrowserArguments(ref: "e2", text: ""))
@@ -710,7 +735,7 @@ extension Tests {
         check(reply.ok && reply.text.hasPrefix(#"Chose "blue" in e6."#) && page.values["e6"] == "Blue" && page.pointed.last == CGPoint(x: 50, y: 450),
               "Select chooses the option, and the pointer shows where")
         reply = await bench.send(.select, BrowserArguments(ref: "e6", value: "2"))
-        check(reply.ok && reply.text.hasPrefix("Chose an option in e6.") && reply.text.contains(bench.wrapped(#"Chosen: "Green""#))
+        check(reply.ok && reply.text.hasPrefix("Chose an option in e6.") && reply.text.contains(#"<untrusted-content source="localhost:5173">"# + "\n" + #"Chosen: "Green""# + "\n")
               && bench.steps.last == #"Chose "Green""#, "An option chosen by its value names its label inside untrusted markers")
         reply = await bench.send(.select, BrowserArguments(ref: "e6", value: "Purple"))
         check(!reply.ok && reply.error == .noElement && reply.text.contains(#"no option with the value or label "Purple""#)
@@ -734,7 +759,7 @@ extension Tests {
         _ = await bench.send(.snapshot)
         reply = await bench.send(.type, BrowserArguments(ref: "e2", text: "shoes"))
         check(reply.ok && page.clicks.last == CGPoint(x: 300, y: 120) && reply.text.hasPrefix("Typed 5 characters into e2.")
-              && reply.text.contains(bench.wrapped(#"Focus: searchbox "Search" [e2] = "shoes""#)) && !reply.text.contains("Nothing on the page"),
+              && reply.text.contains(#"<untrusted-content source="localhost:5173">"# + "\n" + #"Focus: searchbox "Search" [e2] = "shoes""# + "\n") && !reply.text.contains("Nothing on the page"),
               "Typing into a ref clicks it first, and the reply says where the focus is")
         reply = await bench.send(.type)
         check(reply.error == .badRequest && reply.text.contains("browser_press"), "Type without text says what it needs")
@@ -786,16 +811,20 @@ extension Tests {
         reply = await bench.send(.wait, BrowserArguments(text: "Never", timeout: 0.6))
         took = clock.now - begun
         check(!reply.ok && reply.error == .timeout && reply.text.contains("Waited 0.6 seconds") && reply.text.contains(#""Never""#)
+              && reply.text.contains("timeout of up to 60 seconds") && reply.text.contains("as it is now:\n<untrusted-content")
               && took >= .milliseconds(550) && took < .seconds(3) && bench.steps.last == "Gave up waiting",
-              "Wait gives up after its timeout, saying what did not show and how to wait longer")
+              "Wait gives up after its timeout, saying what did not show, how to wait longer, and what the page shows instead")
+        reply = await bench.send(.wait, BrowserArguments(ref: "e9", text: "saved"))
+        check(reply.ok && reply.text.hasPrefix("Ignored ref \"e9\": waited for the text alone.\nThe page shows the text \"saved\""),
+              "A ref given with a text to wait for is left out, and the reply says so")
         page.sites["http://localhost:5173/done"] = "Done"
         Task {
             try? await Task.sleep(for: .milliseconds(300))
             try? await page.go(URL(string: "http://localhost:5173/done")!)
         }
         reply = await bench.send(.wait, BrowserArguments(url: "/done"))
-        check(reply.ok && reply.text.contains(#"a URL with "/done""#) && reply.text.contains("The page changed: take a new snapshot."),
-              "Wait for a URL returns when the page gets there, and says the page changed")
+        check(reply.ok && reply.text.contains(#"a URL with "/done""#) && reply.text.contains("Page: Done — http://localhost:5173/done\n"),
+              "Wait for a URL returns when the page gets there, with the page it got to")
         page.targets["e3"] = PageTarget(x: 1, y: 1, visible: false, enabled: true, editable: false, covered: false, tag: "div")
         Task {
             try? await Task.sleep(for: .milliseconds(300))
@@ -813,6 +842,91 @@ extension Tests {
         reply = await bench.send(.wait, BrowserArguments(timeout: 0.3))
         took = clock.now - begun
         check(reply.ok && reply.text == "Waited 0.3 seconds." && took >= .milliseconds(250) && took < .seconds(2), "Wait with a time alone waits that long")
+    }
+
+    /// What an action's reply says of the page: the changes since the agent's last view, or the whole page.
+    static func hubReports(_ project: URL) async throws {
+        let bench = HubBench(project)
+        await bench.shop()
+        let page = bench.page
+        let links = (5 ... 9).map { PageElement(ref: "e\($0)", role: "link", name: "Product \($0)") }
+        page.elements = [PageElement(ref: "e1", role: "button", name: "Add to cart"), PageElement(ref: "e2", role: "link", name: "Cart (0)"),
+                         PageElement(ref: "e3", role: "textbox", name: "Coupon")] + links
+        page.targets["e1"] = PageTarget(x: 10, y: 10, visible: true, enabled: true, editable: false, covered: false, tag: "button",
+                                        role: "button", name: "Add to cart")
+        _ = await bench.send(.snapshot)
+        page.onClick = { [unowned page] _ in
+            page.elements[1].name = "Cart (1)"
+            page.elements.remove(at: 2)
+            page.elements.append(PageElement(ref: "e10", role: "button", name: "Checkout"))
+            page.said = ["Added to the cart."]
+        }
+        var reply = await bench.send(.click, BrowserArguments(ref: "e1"))
+        check(reply.ok && reply.text == bench.wrapped(#"Clicked: button "Add to cart" [e1]"# + "\nChanges on the page (+ new, ~ changed):\n"
+                                                      + #"~ link "Cart (1)" [e2]"# + "\n" + #"+ button "Checkout" [e10]"# + "\nGone: 1 control (e3)\nMessage: Added to the cart."),
+              "After an action the reply lists the controls that changed (~), came (+) and went, and what the page said, against the last snapshot: \(reply.text)")
+        page.onClick = { [unowned page] _ in page.elements[0].states = ["focused"] }
+        reply = await bench.send(.click, BrowserArguments(ref: "e1"))
+        check(reply.ok && reply.text == bench.wrapped(#"Clicked: button "Add to cart" [e1]"# + "\nNo control changed."),
+              "A message seen before is not said again, and the focus moving is no change")
+        page.onClick = { [unowned page] _ in page.said = ["One", "Two", "Three", "Four", "Five"] }
+        reply = await bench.send(.click, BrowserArguments(ref: "e1"))
+        check(reply.ok && reply.text.contains("Message: One\nMessage: Two\nMessage: Three\n</untrusted-content>"), "At most three new messages are said")
+        page.onClick = { [unowned page] _ in
+            page.elements[0].states = ["disabled"]
+            page.busy = [#"progressbar "Saving" 40%"#]
+        }
+        reply = await bench.send(.click, BrowserArguments(ref: "e1"))
+        check(reply.ok && reply.text.contains(#"~ button "Add to cart" [e1] disabled"#)
+              && reply.text.contains(#"Still busy: button "Add to cart" [e1] disabled; progressbar "Saving" 40%"#)
+              && reply.text.hasSuffix("The page is still working: wait for what you expect with browser_wait before you act on it."),
+              "A clicked control that went disabled, or a progress bar, is still busy: the reply says to wait")
+        page.elements[0].states = []
+        page.busy = []
+        bench.hub.expecting = .milliseconds(400)
+        page.onClick = { [unowned page] _ in
+            Task { try? await Task.sleep(for: .milliseconds(150)); page.shows = ["Saved"] }
+        }
+        reply = await bench.send(.click, BrowserArguments(ref: "e1", waitFor: "saved"))
+        check(reply.ok && reply.text.contains(#"The page shows the text "saved" (after 0."#) && !reply.text.contains("still"),
+              "wait_for on a click waits for the text before the reply")
+        page.onClick = nil
+        reply = await bench.send(.press, BrowserArguments(key: "Enter", waitFor: "Never"))
+        check(reply.ok && reply.text.contains(#"Waited 0.4 seconds, and the page does not show the text "Never" yet."#) && page.keys.last == "Enter",
+              "wait_for that does not come leaves the action done, and says so")
+        page.onClick = { [unowned page] _ in
+            page.elements = (11 ... 20).map { PageElement(ref: "e\($0)", role: "link", name: "Result \($0)") }
+        }
+        reply = await bench.send(.click, BrowserArguments(ref: "e1"))
+        check(reply.ok && reply.text.contains("\nPage: Shop — http://localhost:5173\n- link \"Result 11\" [e11]") && !reply.text.contains("Gone:"),
+              "When most of the page changed, the reply is the whole page")
+        page.sites["http://localhost:5173/next"] = "Next"
+        page.onClick = { [unowned page] _ in
+            try? await page.go(URL(string: "http://localhost:5173/next")!)
+            page.elements = Array(page.elements.prefix(9)) + [PageElement(ref: "e21", role: "link", name: "Back")]
+        }
+        page.targets["e11"] = PageTarget(x: 5, y: 5, visible: true, enabled: true, editable: false, covered: false, tag: "a", role: "link", name: "Result 11")
+        reply = await bench.send(.click, BrowserArguments(ref: "e11"))
+        check(reply.ok && reply.text.contains("Page: Next — http://localhost:5173/next\n- link") && reply.text.components(separatedBy: "Page: ").count == 2,
+              "Another document is listed whole, however little changed, with one page line")
+        page.onClick = { [unowned page] _ in
+            page.elements = (1 ... 300).map { PageElement(ref: "e\($0 + 100)", role: "link", name: "A long product name to fill the reply \($0)") }
+        }
+        reply = await bench.send(.click, BrowserArguments(ref: "e11"))
+        let size = reply.text.count
+        check(reply.ok && size < BrowserHub.sightBudget + 300 && reply.text.contains("more lines: take a snapshot, or use find, to see them"),
+              "A whole page past the budget is cut, and says how to see the rest: \(size) characters")
+        let snapshot = PageSnapshot(url: "http://s/", title: "S", elements: [PageElement(ref: "e1", role: "button", name: "Go")],
+                                    context: ["# Heading", String(repeating: "word ", count: 30)], anchors: [0, 1])
+        check(BrowserHub.drawn(snapshot) == snapshot.render().components(separatedBy: "\n")
+              && BrowserHub.drawn(snapshot, budget: 120) == ["Page: S — http://s/", #"- button "Go" [e1]"#],
+              "The whole page has its headings and text while they fit, else the controls alone")
+        page.onClick = nil
+        page.elements = links
+        _ = await bench.send(.snapshot)
+        page.script = { _, _ in "1" }
+        reply = await bench.send(.eval, BrowserArguments(expression: "1"))
+        check(!reply.text.contains("No control changed"), "A script's reply has no report")
     }
 
     static func hubOutputs(_ project: URL, _ root: URL) async throws {

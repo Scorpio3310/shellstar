@@ -57,6 +57,15 @@ struct PageSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+/// What a page tells the person without a control, and what says that it is still busy.
+struct PageNotices: Codable, Sendable, Equatable {
+    /// Text of live regions (status, alert, log, aria-live), the message tied to an invalid field, and an open
+    /// dialog's text without its controls, in page order.
+    var said: [String] = []
+    /// `list "Products" (aria-busy)`, `progressbar "Uploading" 40%`.
+    var busy: [String] = []
+}
+
 /// What the person points at in the pane, to tell the agent about.
 struct PagePick: Codable, Sendable, Equatable {
     /// As a snapshot shows it. `ref` is empty unless it was kept.
@@ -132,6 +141,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func element(_ tab: BrowserTab, ref: String) async throws -> PageElement { try await element(evaluator(tab), ref: ref) }
     /// Whether the element is on the page and visible now, without scrolling to it: for `wait`.
     static func shows(_ tab: BrowserTab, ref: String) async throws -> Bool { try await shows(evaluator(tab), ref: ref) }
+    /// What the page tells the person without a control, and what says it is still busy: for the replies to actions.
+    static func notices(_ tab: BrowserTab) async throws -> PageNotices { try await notices(evaluator(tab)) }
 
     static func evaluator(_ tab: BrowserTab) -> Evaluate {
         { body, arguments in try await tab.evaluate(body, arguments: arguments, in: world) }
@@ -181,6 +192,9 @@ struct PageTarget: Codable, Sendable, Equatable {
     }
     static func shows(_ evaluate: Evaluate, ref: String) async throws -> Bool {
         try await call(evaluate, "showing", Arguments(ref: ref), as: Bool.self)
+    }
+    static func notices(_ evaluate: Evaluate) async throws -> PageNotices {
+        try await call(evaluate, "notices", Arguments(), as: PageNotices.self)
     }
 
     /// What a call sends: every field the library may read, absent when nil.

@@ -319,7 +319,7 @@ extension Tests {
                   "  shellstar-browser --browser <url> [--socket <path>]\n", "$" + BrowserWiring.fallbackVariable].allSatisfy(help.out.contains),
               "help, --help and -h print every command with its words and summary, the options, and --browser with its fallback")
         check(["  fill <ref> <text>\n", "  snapshot [scope] [--all] [--amount n]\n", "  wait [text] [--ref <ref>] [--url <url>] [--timeout n]\n",
-               "  status\n", "  click [ref] [--x n] [--y n]\n", "  resize [device] [--width n] [--height n]\n"].allSatisfy(help.out.contains),
+               "  status\n", "  click [ref] [--x n] [--y n] [--wait_for <wait_for>]\n", "  resize [device] [--width n] [--height n]\n"].allSatisfy(help.out.contains),
               "Usage lines come from the table: required words in angle brackets, optional ones in square brackets, then the options")
         let fillHelp = await run(["help", "fill"]), fillDashed = await run(["fill", "--help"])
         check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: shellstar-browser fill <ref> <text>\n\nReplace a field's text.\n")
@@ -341,7 +341,7 @@ extension Tests {
             (["frobnicate"], "There is no command \"frobnicate\""),
             (["open"], "open needs <url>: http(s) URL."),
             (["snapshot", "--amount", "many"], "--amount must be a whole number."),
-            (["click", "--element", "e3"], "click has no option --element. Its options: --ref, --x, --y."),
+            (["click", "--element", "e3"], "click has no option --element. Its options: --ref, --x, --y, --wait_for."),
             (["status", "--ref", "e3"], "status takes no options."),
             (["scroll", "down", "3"], "scroll takes 1 word (direction), not 2."),
             (["back", "now"], "back takes no words, not 1."),
@@ -381,6 +381,7 @@ extension Tests {
             (["fill", "--ref", "e4", "only text"], BrowserArguments(ref: "e4", text: "only text")),
             (["click", "--x", "10.5", "--y=-3"], BrowserArguments(x: 10.5, y: -3)),
             (["click", "e12"], BrowserArguments(ref: "e12")),
+            (["click", "e12", "--wait_for", "Signed in"], BrowserArguments(ref: "e12", waitFor: "Signed in")),
             (["snapshot", "e2", "--all", "--amount", "20"], BrowserArguments(amount: 20, scope: "e2", all: true)),
             (["snapshot", "--all", "false"], BrowserArguments(all: false)),
             (["screenshot", "--all=true"], BrowserArguments(all: true)),
@@ -672,8 +673,9 @@ extension Tests {
         check(initialized?["protocolVersion"] as? String == "2025-06-18" && info?["name"] as? String == "shellstar-browser"
               && info?["version"] as? String == "dev" && (initialized?["capabilities"] as? [String: Any])?["tools"] is [String: Any]
               && (initialized?["instructions"] as? String)?.contains("browser_snapshot") == true
+              && (initialized?["instructions"] as? String)?.contains(BrowserWire.untrusted) == true
               && session.answer("1")?["jsonrpc"] as? String == "2.0",
-              "initialize answers with the client's protocol version, the server's name and version, and the tools capability")
+              "initialize answers with the client's protocol version, the server's name and version, the tools capability, and instructions that say what page content is")
         session.send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
         session.send(#"{"jsonrpc":"2.0","id":"p1","method":"ping"}"#)
         check(await until { session.answer("p1") != nil } && session.output.get().count == 2
@@ -688,15 +690,24 @@ extension Tests {
             let schema = entry["inputSchema"] as? [String: Any]
             let properties = schema?["properties"] as? [String: [String: Any]]
             let required = schema?["required"] as? [String]
-            let wanted = tool.parameters.filter(\.required).map(\.name)
+            let wanted = tool.listed.filter(\.required).map(\.name)
             matches = matches && entry["name"] as? String == tool.command.toolName && entry["description"] as? String == tool.summary
-                && schema?["type"] as? String == "object" && properties?.count == tool.parameters.count
-                && tool.parameters.allSatisfy { properties?[$0.name]?["type"] as? String == $0.type && properties?[$0.name]?["description"] as? String == $0.summary }
+                && schema?["type"] as? String == "object" && properties?.count == tool.listed.count
+                && tool.listed.allSatisfy { properties?[$0.name]?["type"] as? String == $0.type && properties?[$0.name]?["description"] as? String == $0.summary }
+                && tool.listed.allSatisfy { parameter in
+                    let property = properties?[parameter.name]
+                    return (parameter.standard != nil) == (property?["default"] != nil) && property?["minimum"] as? Int == parameter.minimum
+                }
                 && (wanted.isEmpty ? required == nil : required == wanted)
                 && (entry["annotations"] as? [String: Any])?["readOnlyHint"] is Bool
                 && (entry["_meta"] as? [String: Any])?["anthropic/alwaysLoad"] as? Bool == true
         }
-        check(matches, "tools/list has every tool of BrowserTool.all in order: its name, its summary as written, and a JSON Schema of its parameters")
+        check(matches, "tools/list has every tool of BrowserTool.all in order: its name, its summary as written, and a JSON Schema of its parameters with their defaults and minimums")
+        let snapshotEntry = listed.first { $0["name"] as? String == "browser_snapshot" }
+        let snapshotProperties = (snapshotEntry?["inputSchema"] as? [String: Any])?["properties"] as? [String: [String: Any]]
+        check(snapshotProperties?["amount"] == nil && snapshotProperties?["all"]?["default"] as? Bool == false
+              && (snapshotProperties?["scope"]?["description"] as? String)?.contains("leave out for the whole page") == true,
+              "The snapshot's schema leaves out amount, which a small model fills in and cuts the page short with, and says what leaving the rest out means")
         let listLine = session.output.get().first { $0.contains(#""id":2"#) } ?? ""
         check(listLine.contains(#""name":"browser_snapshot","description":"#) && listLine.contains(#""properties":{"scope":{"#)
               && listLine.contains(#""properties":{"direction":{"#),
@@ -719,8 +730,12 @@ extension Tests {
             return (result?["isError"] as? Bool, content.compactMap { $0["text"] as? String }.joined(separator: "\n"), content)
         }
         _ = await call(4, "browser_snapshot", #"{"amount":"5","all":"true","scope":null}"#)
-        check(app.last?.command == .snapshot && app.last?.arguments == BrowserArguments(amount: 5, all: true),
-              "A number or a flag sent as text is read as what it says, and a null is no argument")
+        check(app.last?.command == .snapshot && app.last?.arguments == BrowserArguments(all: true),
+              "A flag sent as text is read as what it says, a null is no argument, and amount, which the schema leaves out, is left out")
+        _ = await call(141, "browser_text", #"{"amount":"5"}"#)
+        check(app.last?.command == .text && app.last?.arguments == BrowserArguments(amount: 5), "A number sent as text is read as the number")
+        _ = await call(142, "browser_click", #"{"ref":"e3","wait_for":"Saved"}"#)
+        check(app.last?.arguments == BrowserArguments(ref: "e3", waitFor: "Saved"), "wait_for goes through under its own name")
         _ = await call(5, "browser_click", #"{"x":10,"y":20.5}"#)
         check(app.last?.arguments == BrowserArguments(x: 10, y: 20.5), "Coordinates go through as numbers")
         _ = await call(6, "browser_wait", #"{"text":"Saved","timeout":7.0}"#)
@@ -728,12 +743,12 @@ extension Tests {
         let asked = app.count
         let unknown = await call(7, "browser_click", #"{"element":"e3"}"#)
         let absent = await call(8, "browser_open", "{}")
-        let mistyped = await call(9, "browser_snapshot", #"{"amount":"many"}"#)
+        let mistyped = await call(9, "browser_text", #"{"amount":"many"}"#)
         let flagged = await call(10, "browser_snapshot", #"{"all":3}"#)
         let noArguments = await call(11, "browser_status", #"{"verbose":true}"#)
-        check(unknown.isError == true && unknown.text == #"browser_click has no argument "element". It takes: ref, x, y."#
+        check(unknown.isError == true && unknown.text == #"browser_click has no argument "element". It takes: ref, x, y, wait_for."#
               && absent.isError == true && absent.text == #"browser_open needs "url": http(s) URL."#
-              && mistyped.isError == true && mistyped.text == #""amount" of browser_snapshot must be a whole number."#
+              && mistyped.isError == true && mistyped.text == #""amount" of browser_text must be a whole number."#
               && flagged.isError == true && flagged.text.contains("true or false")
               && noArguments.isError == true && noArguments.text.contains("takes no arguments") && app.count == asked,
               "Wrong arguments are the tool's error, in words a model can correct, and nothing is sent to the app")

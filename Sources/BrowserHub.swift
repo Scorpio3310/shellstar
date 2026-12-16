@@ -55,6 +55,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     @ObservationIgnored var judge: (@MainActor (URL, String) -> BrowserVerdict)?
     /// How long a question about a site waits for the person. Then it counts as Don't Allow.
     @ObservationIgnored var patience: Duration = .seconds(120)
+    /// How long an action's `wait_for` waits for its text, as `wait` does by default.
+    @ObservationIgnored var expecting: Duration = .seconds(10)
 
     @ObservationIgnored private var config: Store?
     @ObservationIgnored private var helper: String?
@@ -81,6 +83,10 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     @ObservationIgnored private var consoles: [UUID: Console] = [:]
     @ObservationIgnored private var networks: [UUID: Network] = [:]
     @ObservationIgnored private var known: [UUID: Known] = [:]
+    /// The agent's last view of each chat's page: what the replies to actions tell the changes against.
+    @ObservationIgnored private var views: [UUID: View] = [:]
+    /// Each chat's last command and whether it failed, so that the same failed call sent again is told so.
+    @ObservationIgnored private var calls: [UUID: Call] = [:]
 
     /// Commands that change the page or what is in it. They wait while the person has the browser.
     static let changing: Set<BrowserCommand> = [.open, .back, .forward, .reload, .click, .fill, .type, .press, .select, .scroll, .eval, .resize]
@@ -221,6 +227,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         consoles[chat] = nil
         networks[chat] = nil
         known[chat] = nil
+        views[chat] = nil
+        calls[chat] = nil
     }
     /// Tabs of chats that left the window without `close`, such as all of them when the window went.
     private func prune() {
@@ -392,7 +400,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         return reply
     }
     /// `since`: when the request came, before it waited in the chat's lane.
-    private func run(_ request: BrowserRequest, _ chat: OpenChat, since: ContinuousClock.Instant = .now) async -> BrowserReply {
+    private func run(_ given: BrowserRequest, _ chat: OpenChat, since: ContinuousClock.Instant = .now) async -> BrowserReply {
+        let (request, ignored) = Self.forgiving(given)
         let say = Speech(request.client)
         guard policy.enabled else { return .failure(request.id, .off, say.off) }
         // A program opening its page while the person has the browser is not the agent: the dev-server part decides.
@@ -410,18 +419,68 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
                 return .failure(request.id, .userControl, say.takenDuring)
             }
             if let summary = outcome.step, isOpen(chat.id, page ?? pages[chat.id]) { step(chat.id, request.command, summary, ok: true) }
-            return .success(request.id, outcome.text, image: outcome.image)
+            if request.command != .status { calls[chat.id] = Call(signature: Self.signature(request), failed: false) }
+            return .success(request.id, (ignored + [outcome.text]).joined(separator: "\n"), image: outcome.image)
         } catch {
             if owner(of: chat.id) == .user, error is CancellationError || Task.isCancelled {
                 return .failure(request.id, .userControl, say.takenDuring)
             }
-            let (failure, text) = explain(error, request, say)
+            // A ref the page no longer has, or a page that took too long: the reply shows the page as it is now,
+            // so that the next call can use it without a snapshot first.
+            var sight: String?
+            if let lost = error as? BrowserError, Self.showing(lost), let now = pages[chat.id], isOpen(chat.id, page ?? now) {
+                sight = await self.sight(chat.id, now)
+            }
+            var (failure, text) = explain(error, request, say, sight: sight)
             // A program's own `open` that did not happen is not the agent's step: the helper hands it on.
             let logged = (error as? Stop)?.logged ?? false || opener
             if !logged, isOpen(chat.id, page ?? pages[chat.id]), let summary = attempt(request, chat.id) {
                 step(chat.id, request.command, summary, ok: false)
             }
-            return .failure(request.id, failure, text)
+            // The same call that failed just before fails again: a small model otherwise sends it over and over.
+            let signature = Self.signature(request)
+            if ![.userControl, .off, .version].contains(failure) {
+                if calls[chat.id] == Call(signature: signature, failed: true) { text = "This exact call failed before. Change it:\n" + text }
+                calls[chat.id] = Call(signature: signature, failed: true)
+            }
+            return .failure(request.id, failure, (ignored + [text]).joined(separator: "\n"))
+        }
+    }
+    /// What a call is, to tell the same one sent again.
+    nonisolated static func signature(_ request: BrowserRequest) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let arguments = (try? encoder.encode(request.arguments)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        return request.command.rawValue + " " + arguments
+    }
+    /// Words a model puts in a parameter it was not asked to fill: `scope: "all"` means the whole page.
+    nonisolated static let placeholders: Set<String> = ["all", "page", "body", "document", "root", "none", "null"]
+    /// The request with placeholder values taken as left out, and a line for each that says so. Nothing that changes
+    /// what an action does is guessed.
+    nonisolated static func forgiving(_ request: BrowserRequest) -> (BrowserRequest, [String]) {
+        var request = request, said: [String] = []
+        if [.snapshot, .text].contains(request.command), let scope = request.arguments.scope {
+            let word = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if word.isEmpty {
+                request.arguments.scope = nil
+            } else if placeholders.contains(word) {
+                request.arguments.scope = nil
+                said.append("Ignored scope \(quoted(scope, 20)): leave scope out for the whole page.")
+            }
+        }
+        if request.command == .wait, let ref = word(request.arguments.ref),
+           word(request.arguments.text) != nil || word(request.arguments.url) != nil {
+            request.arguments.ref = nil
+            let alone = word(request.arguments.text) == nil ? "the URL" : word(request.arguments.url) == nil ? "the text" : "the text and the URL"
+            said.append("Ignored ref \(quoted(ref, 20)): waited for \(alone) alone.")
+        }
+        return (request, said)
+    }
+    /// Failures after which the page as it is now helps more than words.
+    nonisolated static func showing(_ error: BrowserError) -> Bool {
+        switch error {
+        case .staleRef, .noElement, .timeout: true
+        default: false
         }
     }
     private func isOpen(_ chat: UUID, _ page: (any Page)?) -> Bool {
@@ -502,12 +561,12 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             try await page.open(url, timeout: .seconds(limit))
         } catch {
             if let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: url, say) }
-            throw Self.opening(error, url, seconds: limit, say)
+            let late = (error as? BrowserError).map { if case .timeout = $0 { true } else { false } } ?? false
+            throw Self.opening(error, url, seconds: limit, say, sight: late && page.url != nil ? await sight(chat.id, page) : nil)
         }
         // Once a page has come, a site it went on to that was refused is the page's doing, and `finish` says so.
         if page.generation == mark.generation, let refusal = refused(chat.id, since: mark) { throw blocked(refusal, asked: url, say) }
-        let text = await finish(chat.id, page, mark, settle: nil, done: "Opened \(Self.display(url)).", showing: true, say: say,
-                                next: "Take a snapshot to see what is on it.")
+        let text = await finish(chat.id, page, mark, settle: nil, done: "Opened \(Self.display(url)).", whole: true, say: say)
         return Outcome(text, step: "Opened \(Self.clip(Self.display(page.url ?? url), 80))")
     }
     private func history(_ command: BrowserCommand, _ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page,
@@ -531,8 +590,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         case .forward: (moved ? "Went forward." : "Nothing changed: there is no later page to go forward to.", "Went forward")
         default: ("Reloaded the page.", "Reloaded")
         }
-        let text = await finish(chat.id, page, mark, settle: nil, done: done, showing: moved, say: say,
-                                next: moved ? "Take a snapshot to see what is on it." : nil)
+        let text = await finish(chat.id, page, mark, settle: nil, done: done, whole: moved || command == .reload, say: say)
         return Outcome(text, step: summary)
     }
 
@@ -541,6 +599,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let limit = Self.clamp(arguments.amount, standard: 200, 1 ... 1000)
         let snapshot = try await page.snapshot(scope: scope, all: arguments.all ?? false, limit: limit)
         remember(chat.id, page, snapshot.elements)
+        // The whole list is what the agent now knows of the page: the next action's changes are against it.
+        if scope == nil { views[chat.id] = View(snapshot, generation: page.generation, said: views[chat.id]?.said ?? []) }
         var text = BrowserPolicy.untrusted(snapshot.render(), source: Self.display(page.url))
         if snapshot.elements.isEmpty {
             text += "\nNo controls were found\(scope == nil ? "" : " in \(scope!)"). Read the page with \(say.tool(.text)), or wait for it to load with \(say.tool(.wait))."
@@ -556,6 +616,9 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let found = try await page.find(role: role, name: name, text: text, limit: limit)
         let what = Self.sought(role: role, name: name, text: text)
         guard !found.isEmpty else {
+            if let sight = await sight(chat.id, page) {
+                throw Stop(.noElement, "Nothing on the page matches \(what). If it comes later, wait for it with \(say.tool(.wait)). The page as it is now:\n" + sight)
+            }
             throw Stop(.noElement, "Nothing on the page matches \(what). Take a snapshot to see what is there, or wait for it with \(say.tool(.wait)).")
         }
         remember(chat.id, page, found)
@@ -568,11 +631,16 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if let ref = try Self.ref(arguments.ref, say) {
             let target = try await page.target(ref)
             try await obstacle(target, ref, chat.id, page, say, acting: "clicked")
-            let element = recalled(chat.id, page, ref)
+            // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.
+            let name = target.name.isEmpty ? recalled(chat.id, page, ref)?.name ?? "" : target.name
+            let role = target.role.isEmpty ? recalled(chat.id, page, ref)?.role ?? "" : target.role
             await page.click(at: CGPoint(x: target.x, y: target.y))
-            let text = await finish(chat.id, page, mark, settle: Self.long, done: "Clicked \(ref).",
-                                    facts: element.map { ["Clicked: " + Self.describe($0)] } ?? [], say: say)
-            return Outcome(text, step: "Clicked " + Self.called(element, ref))
+            // One line says what was done: with the element's name, it goes between the markers, which the name needs.
+            let named = !name.isEmpty && !role.isEmpty
+            let text = await finish(chat.id, page, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).",
+                                    facts: named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [],
+                                    awaiting: Self.word(arguments.waitFor), acted: ref, say: say)
+            return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(chat.id, page, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
         guard let x = arguments.x, let y = arguments.y else {
             throw Stop(.badRequest, "Say what to click: a ref from the latest snapshot (like e3), or x and y.")
@@ -586,7 +654,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         await page.click(at: CGPoint(x: x, y: y))
         let point = "\(Self.number(x)), \(Self.number(y))"
-        let text = await finish(chat.id, page, mark, settle: Self.long, done: "Clicked at \(point).", say: say)
+        let text = await finish(chat.id, page, mark, settle: Self.long, done: "Clicked at \(point).", awaiting: Self.word(arguments.waitFor), say: say)
         return Outcome(text, step: "Clicked at \(point)")
     }
     /// Why an element cannot be acted on as a person would, or nothing.
@@ -736,7 +804,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         } catch BrowserError.unsupported {
             throw Stop(.badRequest, "The browser does not know the key \(Self.quoted(key)). Use names such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown or F5, and combinations such as Meta+a or Shift+Tab.")
         }
-        let text = await finish(chat.id, page, mark, settle: Self.long, done: "Pressed \(key).", say: say)
+        let text = await finish(chat.id, page, mark, settle: Self.long, done: "Pressed \(key).", awaiting: Self.word(arguments.waitFor), say: say)
         return Outcome(text, step: "Pressed \(key)")
     }
     private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ page: any Page, _ say: Speech) async throws -> Outcome {
@@ -844,7 +912,11 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             if met { break }
             let now = clock.now
             guard now < deadline else {
-                throw Stop(.timeout, "Waited \(Self.span(.seconds(limit))), and the page does not show \(what) yet. Take a snapshot to see what it shows, or wait longer with a timeout of up to 60 seconds.")
+                let waited = "Waited \(Self.span(.seconds(limit))), and the page does not show \(what) yet."
+                if let sight = await sight(chat.id, page) {
+                    throw Stop(.timeout, waited + " Wait longer with a timeout of up to 60 seconds, or go on from the page as it is now:\n" + sight)
+                }
+                throw Stop(.timeout, waited + " Take a snapshot to see what it shows, or wait longer with a timeout of up to 60 seconds.")
             }
             try await Task.sleep(for: min(.milliseconds(200), deadline - now))
         }
@@ -965,7 +1037,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         var json = (result as? String) ?? (result == nil ? "undefined" : String(describing: result!))
         if json.count > 4000 { json = String(json.prefix(4000)) + " … (cut at 4,000 characters)" }
-        let text = await finish(chat.id, page, mark, settle: Self.short, done: "The expression returned:", facts: [json], say: say)
+        let text = await finish(chat.id, page, mark, settle: Self.short, done: "The expression returned:", facts: [json], report: false, say: say)
         return Outcome(text, step: "Ran a script")
     }
 
@@ -978,29 +1050,139 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     func mark(_ chat: UUID, _ page: any Page) -> Mark {
         Mark(generation: page.generation, url: page.url, title: page.title, time: Date(), serial: serial)
     }
-    /// The one short reply after a changing command: what was done, the page if it moved, and what to do next.
-    func finish(_ chat: UUID, _ page: any Page, _ mark: Mark, settle: Duration?, done: String, facts: [String] = [],
-                        showing always: Bool = false, say: Speech, next: String? = nil) async -> String {
+    /// The one short reply after a changing command: what was done, then between the markers what the page shows
+    /// now. That is the controls that changed since the agent's last view of it, or the whole page when another one
+    /// loaded (`whole`), with what the page says and its new console errors, so that the agent need not take a
+    /// snapshot to see what its action did. `awaiting`: text to wait for first. `acted`: the ref that was clicked,
+    /// to tell when it is still busy. Without `report`, it only says that the page changed.
+    func finish(_ chat: UUID, _ page: any Page, _ mark: Mark, settle: Duration?, done: String?, facts: [String] = [],
+                whole: Bool = false, report: Bool = true, awaiting: String? = nil, acted: String? = nil, say: Speech) async -> String {
         if let settle { await page.settle(timeout: settle) }
+        var after: [String] = []
+        var came = false
+        if let awaiting {
+            let waited = await expect(awaiting, page)
+            came = waited.came
+            after.append(waited.came
+                         ? "The page shows the text \(Self.quoted(awaiting, 60)) (after \(Self.number((waited.took * 10).rounded() / 10)) s)."
+                         : "Waited \(Self.span(expecting)), and the page does not show the text \(Self.quoted(awaiting, 60)) yet. Wait longer with \(say.tool(.wait)), or go on from what the page shows.")
+        }
         page.rest()
         var facts = facts
-        if let url = page.url, always || url != mark.url || page.title != mark.title {
+        let seen = report ? await survey(chat, page, whole: whole) : nil
+        if let url = page.url, seen?.whole != true, url != mark.url || page.title != mark.title {
             facts.append(Self.pageLine(title: page.title, url: url))
         }
-        var lines = [done]
+        if let seen { facts += seen.lines }
+        let faults = absorb(chat, page).filter { $0.fault && $0.time >= mark.time }
+        for fault in faults.prefix(2) { facts.append("Console \(fault.level): " + Self.clip(Self.line(fault.text), 200)) }
+        // Still working at the end of the settle: the clicked control went disabled, or the page says it is busy.
+        var busy: [String] = []
+        if !came, let seen, page.generation == mark.generation {
+            if let acted, let element = seen.elements[acted], element.states.contains("disabled") { busy.append(Self.describe(element)) }
+            busy += seen.busy
+        }
+        if !busy.isEmpty { facts.append("Still busy: " + busy.prefix(2).joined(separator: "; ")) }
+        var lines = done.map { [$0] } ?? []
         if !facts.isEmpty { lines.append(BrowserPolicy.untrusted(facts.joined(separator: "\n"), source: Self.display(page.url ?? mark.url))) }
+        lines += after
         for refusal in refusals[chat] ?? [] where refusal.serial > mark.serial { lines.append(refusal.words(say, own: false)) }
         if let approval = approvals[chat] {
-            lines.append("The page wants to open \(approval.site), which the person has to allow first. Wait a moment, then take a new snapshot.")
-        } else if let next {
-            lines.append(next)
-        } else if page.generation != mark.generation {
+            lines.append("The page wants to open \(approval.site), which the person has to allow first. Wait a moment, then take a snapshot.")
+        } else if seen == nil, page.generation != mark.generation {
             lines.append("The page changed: take a new snapshot.")
         }
-        let errors = absorb(chat, page).filter { $0.fault && $0.time >= mark.time }.count
-        if errors == 1 { lines.append("1 new console error: read it with \(say.tool(.console)).") }
-        if errors > 1 { lines.append("\(errors) new console errors: read them with \(say.tool(.console)).") }
+        if !busy.isEmpty || (!came && page.loading) {
+            lines.append("The page is still \(busy.isEmpty ? "loading" : "working"): wait for what you expect with \(say.tool(.wait)) before you act on it.")
+        }
+        let more = faults.count - 2
+        if more == 1 { lines.append("1 more new console error: read it with \(say.tool(.console)).") }
+        if more > 1 { lines.append("\(more) more new console errors: read them with \(say.tool(.console)).") }
         return lines.joined(separator: "\n")
+    }
+    /// Waits for text after an action, as `wait` does, up to `awaiting`.
+    private func expect(_ text: String, _ page: any Page) async -> (came: Bool, took: Double) {
+        let clock = ContinuousClock(), begun = clock.now, deadline = begun + expecting
+        while !Task.isCancelled {
+            if (try? await page.contains(text)) == true { return (true, (clock.now - begun) / .seconds(1)) }
+            let now = clock.now
+            guard now < deadline else { break }
+            try? await Task.sleep(for: min(.milliseconds(200), deadline - now))
+        }
+        return (false, (clock.now - begun) / .seconds(1))
+    }
+
+    /// The most characters the whole page takes in a reply, about 1,500 tokens: past it, the headings and text
+    /// go first, then the controls are cut, and a snapshot has the rest.
+    nonisolated static let sightBudget = 4000
+    /// What the page shows now against the agent's last view of it: the new (+) and changed (~) controls and those
+    /// that went, or the whole page when another document loaded, there was no view yet, `whole` asks for it, or
+    /// most of it changed. Then what the page says that the last view did not: live regions, a field's error, a
+    /// dialog. It becomes the agent's view. Nil when the page cannot be read.
+    func survey(_ chat: UUID, _ page: any Page, whole forced: Bool) async -> Survey? {
+        guard page.url != nil, let snapshot = try? await page.snapshot(scope: nil, all: true, limit: 200) else { return nil }
+        let notices = (try? await page.notices()) ?? PageNotices()
+        remember(chat, page, snapshot.elements)
+        let old = views[chat].flatMap { $0.generation == page.generation ? $0 : nil }
+        let now = View(snapshot, generation: page.generation, said: Set(notices.said))
+        views[chat] = now
+        var elements: [String: PageElement] = [:]
+        for element in snapshot.elements { elements[element.ref] = element }
+        var lines: [String] = []
+        var drawn = true
+        if let old, !forced {
+            var changes: [String] = []
+            for element in snapshot.elements {
+                guard let line = now.lines[element.ref] else { continue }
+                if let before = old.lines[element.ref] {
+                    if before != line { changes.append("~ " + line.dropFirst(2)) }
+                } else {
+                    changes.append("+ " + line.dropFirst(2))
+                }
+            }
+            let gone = old.lines.keys.filter { now.lines[$0] == nil }.sorted { Self.order($0, $1) }
+            let size = now.lines.values.reduce(0) { $0 + $1.count + 1 }
+            if changes.reduce(0, { $0 + $1.count + 1 }) <= size * 6 / 10 {
+                drawn = false
+                if !changes.isEmpty { lines = ["Changes on the page (+ new, ~ changed):"] + changes }
+                if !gone.isEmpty {
+                    lines.append("Gone: \(gone.count) control\(gone.count == 1 ? "" : "s") (" + gone.prefix(6).joined(separator: ", ") + (gone.count > 6 ? ", …" : "") + ")")
+                }
+                if lines.isEmpty { lines = ["No control changed."] }
+            }
+        }
+        if drawn { lines = Self.drawn(snapshot) }
+        let unseen = notices.said.filter { !(old?.said.contains($0) ?? false) }
+        lines += unseen.prefix(3).map { "Message: " + Self.clip($0, 200) }
+        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements)
+    }
+    /// The whole page within `sightBudget`: as `snapshot --all` lists it, else without its text, else cut.
+    nonisolated static func drawn(_ snapshot: PageSnapshot, budget: Int = sightBudget) -> [String] {
+        var lines = snapshot.render().components(separatedBy: "\n")
+        if lines.reduce(0, { $0 + $1.count + 1 }) <= budget { return lines }
+        var bare = snapshot
+        bare.context = []
+        bare.anchors = []
+        lines = bare.render().components(separatedBy: "\n")
+        var used = 0, kept: [String] = []
+        for line in lines {
+            used += line.count + 1
+            if used > budget - 60 { break }
+            kept.append(line)
+        }
+        if kept.count < lines.count { kept.append("… \(lines.count - kept.count) more lines: take a snapshot, or use find, to see them") }
+        return kept
+    }
+    /// e2 before e10.
+    nonisolated static func order(_ a: String, _ b: String) -> Bool {
+        let x = Int(a.drop { !$0.isNumber }) ?? 0, y = Int(b.drop { !$0.isNumber }) ?? 0
+        return x == y ? a < b : x < y
+    }
+    /// The whole page as it is now, between the markers, for a failure that would otherwise send the agent to take
+    /// a snapshot. It becomes the agent's view.
+    func sight(_ chat: UUID, _ page: any Page) async -> String? {
+        guard let seen = await survey(chat, page, whole: true), !seen.lines.isEmpty else { return nil }
+        return BrowserPolicy.untrusted(seen.lines.joined(separator: "\n"), source: Self.display(page.url))
     }
     /// Moves the page's new console lines into the chat's own list, which `console` reads, and returns them.
     @discardableResult
@@ -1060,7 +1242,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
     }
     /// A failure in words a small model can act on.
-    private func explain(_ error: Error, _ request: BrowserRequest, _ say: Speech) -> (BrowserFailure, String) {
+    /// `sight`: the page as it is now, for a ref it no longer has or a page that took too long.
+    private func explain(_ error: Error, _ request: BrowserRequest, _ say: Speech, sight: String? = nil) -> (BrowserFailure, String) {
         let scope = request.arguments.scope.map { $0.hasPrefix("@") ? String($0.dropFirst()) : $0 }
         let subject = (request.arguments.element ?? scope).map { Self.clip(Self.line($0), 20) }
         if let stop = error as? Stop { return (stop.failure, stop.text) }
@@ -1072,10 +1255,13 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
         switch error {
         case .staleRef:
+            if let sight { return (.staleRef, "\(subject ?? "That ref") is from an older view of the page, and the page has changed since. Use a ref from the page as it is now:\n" + sight) }
             return (.staleRef, "\(subject ?? "That ref") is from an older snapshot, and the page has changed since. Take a new snapshot with \(say.tool(.snapshot)) and use a ref from it.")
         case .noElement:
+            if let sight { return (.noElement, "\(subject ?? "That element") is not on the page. Use a ref from the page as it is now:\n" + sight) }
             return (.noElement, "\(subject ?? "That element") is not on the page. Take a new snapshot with \(say.tool(.snapshot)) and use a ref from it.")
         case .timeout(let words):
+            if let sight { return (.timeout, "The page did not finish in time\(Self.aside(words)). It may still be loading: wait for what you expect with \(say.tool(.wait)), or go on from the page as it is now:\n" + sight) }
             return (.timeout, "The page did not finish in time\(Self.aside(words)). It may still be loading: wait for what you expect with \(say.tool(.wait)), or take a snapshot to see where it is.")
         case .navigation(let words):
             return (.failed, "The page could not be loaded\(Self.aside(words)). Check the address; a dev server has to be running first.")
@@ -1086,10 +1272,12 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         }
     }
     /// Why `open` did not get there, with the address.
-    private static func opening(_ error: Error, _ url: URL, seconds: Double, _ say: Speech) -> Error {
+    private static func opening(_ error: Error, _ url: URL, seconds: Double, _ say: Speech, sight: String? = nil) -> Error {
         switch error as? BrowserError {
         case .navigation(let words)?:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)). If it is the project's dev server, check that it runs (start it in the terminal) and that the port is right.")
+        case .timeout? where sight != nil:
+            return Stop(.timeout, "\(display(url)) did not finish loading within \(number(seconds)) seconds. It may still be usable: wait for something on it with \(say.tool(.wait)), or go on from what it shows now:\n" + sight!)
         case .timeout?:
             return Stop(.timeout, "\(display(url)) did not finish loading within \(number(seconds)) seconds. It may still be usable: take a snapshot to see it, or wait for something on it with \(say.tool(.wait)).")
         default: return error
@@ -1194,6 +1382,7 @@ extension BrowserHub {
         func text(scope: String?, limit: Int) async throws -> String
         func contains(_ text: String) async throws -> Bool
         func focused() async throws -> PageElement?
+        func notices() async throws -> PageNotices
     }
 
     /// A tab as the engine and the page library make it.
@@ -1234,6 +1423,7 @@ extension BrowserHub {
         func text(scope: String?, limit: Int) async throws -> String { try await PageScripts.text(tab, scope: scope, limit: limit) }
         func contains(_ text: String) async throws -> Bool { try await PageScripts.contains(tab, text: text) }
         func focused() async throws -> PageElement? { try await PageScripts.focused(tab) }
+        func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
     }
 }
 
@@ -1333,6 +1523,31 @@ extension BrowserHub {
             dropped += unseen
             seen = max(0, seen - over)
         }
+    }
+    /// The agent's last view of a page: each control's line by ref, as the replies compare them, and what the page
+    /// said then.
+    struct View {
+        let generation: Int
+        var lines: [String: String] = [:]
+        var said: Set<String> = []
+        init(_ snapshot: PageSnapshot, generation: Int, said: Set<String>) {
+            self.generation = generation
+            self.said = said
+            for element in snapshot.elements { lines[element.ref] = BrowserHub.steady(element).line }
+        }
+    }
+    /// What `survey` found: the lines for the reply, whether they are the whole page, what says the page is busy,
+    /// and the controls by ref.
+    struct Survey {
+        let lines: [String]
+        let whole: Bool
+        let busy: [String]
+        let elements: [String: PageElement]
+    }
+    /// A chat's last command, as `signature` gives it, and whether it failed.
+    struct Call: Equatable {
+        let signature: String
+        let failed: Bool
     }
     /// The elements the latest snapshots and finds named, for the step list and the replies.
     struct Known {
@@ -1485,6 +1700,12 @@ extension BrowserHub {
         if let value = element.value, !value.isEmpty { text += " = " + quoted(value, 80) }
         if !element.states.isEmpty { text += " " + element.states.prefix(6).map { clip(line($0), 20) }.joined(separator: " ") }
         return text
+    }
+    /// An element as the replies compare it: without `focused`, which moves with every field filled.
+    nonisolated static func steady(_ element: PageElement) -> PageElement {
+        var element = element
+        element.states.removeAll { $0 == "focused" }
+        return element
     }
     /// An element for the step list: its name, or its ref and role.
     nonisolated static func called(_ element: PageElement?, _ ref: String) -> String {

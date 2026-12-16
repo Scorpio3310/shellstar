@@ -172,7 +172,7 @@ extension Tests {
                       "GET 200 fetch \(site)/go → \(site)/api/data 12 ms", "GET 200 script \(site)/app.js (cache)", "GET cancelled script \(site)/old.js"]
         let under = reply.text.components(separatedBy: "\n").first { $0.hasPrefix("GET pending fetch \(site)/events (") }
         check(reply.ok && reply.text.hasPrefix("8 requests since the last time: 2 failed, 1 still under way.\n")
-              && reply.text.contains(BrowserPolicy.notice) && reply.text.contains(listed.joined(separator: "\n") + "\n" + (under ?? "-"))
+              && reply.text.contains("<untrusted-content source=") && reply.text.contains(listed.joined(separator: "\n") + "\n" + (under ?? "-"))
               && under?.hasSuffix(" so far)") == true && !reply.text.contains("s3cret"),
               "network lists the requests in the order they started, each with its method, status, type, URL and time, as page content: \(reply.text)")
         reply = await bench.send(.network)

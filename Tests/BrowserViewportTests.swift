@@ -346,19 +346,19 @@ extension Tests {
         tab.webView.loadHTMLString(viewportPage, baseURL: URL(string: "http://localhost:5173/")!)
         check(await until { tab.url != nil && !tab.loading }, "A page opens")
         reply = await send(BrowserArguments(width: 500, height: 700))
-        check(reply.ok && reply.text == "The page is laid out at 500 × 700 now. Take a new snapshot." && steps.last == "Resized to 500 × 700",
+        check(reply.ok && reply.text.hasPrefix("The page is laid out at 500 × 700 now.") && steps.last == "Resized to 500 × 700",
               "A width and height lay the page out at them: \(reply.text)")
         check(await engineValue(tab, "innerWidth + 'x' + innerHeight") == "500x700", "The page is 500 by 700 when the reply comes")
         reply = await send(BrowserArguments(device: "tablet landscape", width: 300, height: 300))
-        check(reply.ok && reply.text == "The page is laid out at Tablet, Landscape (1180 × 820) now. Take a new snapshot.",
+        check(reply.ok && reply.text.hasPrefix("The page is laid out at Tablet, Landscape (1180 × 820) now."),
               "A device goes before a width and height: \(reply.text)")
         reply = await send(BrowserArguments(width: 820, height: 1180))
-        check(reply.ok && reply.text == "The page is laid out at Tablet (820 × 1180) now. Take a new snapshot." && steps.last == "Resized to Tablet (820 × 1180)",
+        check(reply.ok && reply.text.hasPrefix("The page is laid out at Tablet (820 × 1180) now.") && steps.last == "Resized to Tablet (820 × 1180)",
               "A device's width and height are that device: \(reply.text)")
         reply = await send(BrowserArguments(), command: .status)
         check(reply.text.contains("The page is laid out at Tablet (820 × 1180), not the pane's size."), "status says the new size")
         reply = await send(BrowserArguments(device: "fit"))
-        check(reply.ok && reply.text == "The page fits the pane again (1280 × 800). Take a new snapshot." && steps.last == "Fitted the page to the pane"
+        check(reply.ok && reply.text.hasPrefix("The page fits the pane again (1280 × 800).") && steps.last == "Fitted the page to the pane"
               && tab.layout == .fit,
               "fit goes back to the size the page had: \(reply.text)")
         reply = await send(BrowserArguments(), command: .status)

@@ -162,14 +162,14 @@ final class AgentCursorView: NSView, BrowserPointer {
                                        duration: 0.35)
                 flash.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 splash.add(flash, forKey: "press")
-                let squeeze = Self.keyframes("transform.scale", [1, 0.82, 1.04, 1], times: [0, 0.35, 0.75, 1], duration: 0.28)
+                let squeeze = Self.keyframes("transform.scale", [1, 0.82, 1.04, 1], times: [0, 0.35, 0.75, 1], duration: 0.15)
                 squeeze.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut),
                                            CAMediaTimingFunction(name: .easeOut)]
                 arrow.add(squeeze, forKey: "squeeze")
             }
         }
         showing = true
-        try? await Task.sleep(for: .milliseconds(reduce ? 60 : 100))
+        try? await Task.sleep(for: .milliseconds(reduce ? 60 : 50))
         countdown()
     }
 
@@ -243,9 +243,10 @@ final class AgentCursorView: NSView, BrowserPointer {
     // MARK: How it moves
 
     /// How long a glide over a distance takes: a short hop is quick but still seen, and a long way across the
-    /// page takes under half a second. It grows with the square root, as a hand's movement does.
+    /// page takes a quarter of a second, so that the person can follow it without the agent waiting on it. It grows
+    /// with the square root, as a hand's movement does.
     nonisolated static func duration(for distance: CGFloat) -> TimeInterval {
-        0.15 + 0.3 * min(1, (max(0, distance) / 900).squareRoot())
+        0.08 + 0.17 * min(1, (max(0, distance) / 900).squareRoot())
     }
 
     /// A slight curve from one point to another, as a hand moves a mouse.

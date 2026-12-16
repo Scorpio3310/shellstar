@@ -83,8 +83,8 @@ extension Tests {
         check(first.code == 0 && first.out.contains("<untrusted-content"), "A snapshot comes back between the untrusted-content markers")
         guard let link = ref(first.out, "link", "Sign In") else { fatalError("FAILED: a snapshot lists the page's link with a ref:\n\(first.out)") }
         let clicked = await run(["click", link])
-        check(clicked.code == 0 && clicked.out.contains("take a new snapshot") && server.asked("/login"),
-              "A click by ref follows the link, and the reply says that the page changed")
+        check(clicked.code == 0 && clicked.out.contains("Page: ") && clicked.out.contains("/login") && !clicked.out.contains("take a new snapshot")
+              && server.asked("/login"), "A click by ref follows the link, and the reply lists the page it came to")
         let form = await run(["snapshot"])
         guard let email = ref(form.out, "textbox", "Email"), let password = ref(form.out, "textbox", "Password"),
               let button = ref(form.out, "button", "Sign In") else { fatalError("FAILED: the form's fields have refs:\n\(form.out)") }

@@ -883,6 +883,76 @@ extension PageScripts {
         return shows(el) && !blocked(el, true);
       }
 
+      // What the page tells the person without a control, for the replies to actions: live regions (status, alert,
+      // log, aria-live), the message tied to an invalid field, an open dialog's text without its controls. And what
+      // says that it is still busy: aria-busy, a progress bar. Through shadow roots and readable frames.
+      const LIVE = new Set(['status', 'alert', 'log']), SAID = 12, BUSY = 3;
+      function bare(root) {
+        let out = '', budget = 3000;
+        const visit = n => {
+          if (out.length > 600 || --budget < 0) return;
+          const type = n.nodeType;
+          if (type === 3) { out += n.data; return; }
+          if (type === 9 || type === 11) { for (const k of n.childNodes) visit(k); return; }
+          if (type !== 1) return;
+          const tag = n.localName;
+          if (SKIP.has(tag) || SEALED.has(tag) || tag === 'svg') return;
+          if (n !== root && n.matches(CONTROLS)) return;
+          const style = styleOf(n);
+          if (!style || style.display === 'none' || style.visibility !== 'visible' || n.getAttribute('aria-hidden') === 'true') return;
+          const apart = isBlock(style) || isBox(style) || tag === 'br';
+          if (apart) out += ' ';
+          for (const k of kids(n)) visit(k);
+          if (apart) out += ' ';
+        };
+        visit(root);
+        return clean(out);
+      }
+      function notices() {
+        const said = [], busy = [];
+        const add = (list, text, most) => {
+          text = cut(clean(text || ''), 300);
+          if (text && list.length < most && !list.includes(text)) list.push(text);
+        };
+        const live = el => { const v = (el.getAttribute('aria-live') || '').trim().toLowerCase(); return LIVE.has(roleAttr(el)) || (!!v && v !== 'off'); };
+        const inLive = el => { for (let n = up(el); n; n = up(n)) if (n.nodeType === 1 && live(n)) return true; return false; };
+        const walk = (root, depth) => {
+          if (depth > 8) return;
+          for (const el of root.querySelectorAll('*')) {
+            if (said.length >= SAID && busy.length >= BUSY) return;
+            const role = roleAttr(el), tag = el.localName;
+            if (live(el) && !inLive(el) && shows(el) && !blocked(el, true)) add(said, lines(el).join(' '), SAID);
+            const invalid = el.getAttribute('aria-invalid');
+            if (invalid && invalid !== 'false') {
+              const ids = ((el.getAttribute('aria-describedby') || '') + ' ' + (el.getAttribute('aria-errormessage') || '')).split(/\s+/);
+              const home = el.getRootNode();
+              for (const id of ids) {
+                const message = id && home.getElementById ? home.getElementById(id) : null;
+                if (message && shows(message)) add(said, lines(message).join(' '), SAID);
+              }
+            }
+            if ((tag === 'dialog' && el.open) || role === 'dialog' || role === 'alertdialog') {
+              if (shows(el) && !blocked(el, true)) add(said, bare(el), SAID);
+            }
+            if (el.getAttribute('aria-busy') === 'true' && shows(el)) {
+              const r = roleOf(el), name = cut(nameOf(el, r)[0], NAME);
+              add(busy, (name ? `${r} "${name}"` : r) + ' (aria-busy)', BUSY);
+            }
+            if ((role === 'progressbar' || tag === 'progress') && shows(el)) {
+              const name = cut(nameOf(el, 'progressbar')[0], NAME);
+              let value = attr(el, 'aria-valuetext');
+              if (!value && el.getAttribute('aria-valuenow')) value = attr(el, 'aria-valuenow');
+              if (!value && tag === 'progress' && el.hasAttribute('value')) value = Math.round(el.position * 100) + '%';
+              add(busy, 'progressbar' + (name ? ` "${name}"` : '') + (value ? ' ' + value : ''), BUSY);
+            }
+            if (el.shadowRoot) walk(el.shadowRoot, depth + 1);
+            if (tag === 'iframe' || tag === 'frame') { const doc = frameDoc(el); if (doc) walk(doc, depth + 1); }
+          }
+        };
+        walk(document, 0);
+        return { said, busy };
+      }
+
       // What the person points at in the pane. Text of the page goes into a selector only short, plain and quoted.
       const MEDIA = new Set(['img', 'svg', 'picture', 'canvas', 'video', 'audio']);
       const TEST_IDS = ['data-testid', 'data-test', 'data-cy', 'data-qa'];
@@ -1029,7 +1099,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, inspect };
+      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, inspect, notices };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       function call(request) {
         let r;

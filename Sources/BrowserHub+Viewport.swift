@@ -26,7 +26,7 @@ extension BrowserHub {
         tab.resize(wanted)
         // The page lays itself out again, and may change what it shows: give its own code a moment.
         let text = await finish(chat.id, page, mark, settle: Self.short,
-                                done: Self.laidOut(wanted, page, already: false, hidden: hidden) + " Take a new snapshot.", say: say)
+                                done: Self.laidOut(wanted, page, already: false, hidden: hidden), say: say)
         return Outcome(text, step: summary)
     }
 

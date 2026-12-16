@@ -340,17 +340,18 @@ When a result names a best harness, as Likely or Clear, **Use *harness* for *pro
   - Add others under **Compare With** to run the same harnesses and tasks on each.
   - Each model is loaded in its turn, with the one before unloaded, and every harness is warmed up on it.
   - The time adds up over the models.
-- **Repeats.** Choose how many times each task runs with each harness: 1, 3 or 5. **Patience** multiplies each task's time limit, for a slow model or Mac.
+- **Repeats.** Choose how many times each task runs with each harness: 1, 3 or 5. Published comparisons run each task 5 times. **Patience** multiplies each task's time limit, for a slow model or Mac.
 
 Before the start, a sheet says what will happen:
 
 - which models are loaded and unloaded;
 - how many runs there are;
-- about how long it takes.
+- about how long it takes;
+- how small a gap in success the run can tell from chance, as "With 8 tasks run 3 times, only gaps in success of about 40 points can be told from chance." It is reckoned from earlier results of the suite on this Mac, where there are some.
 
 Each task's time is reckoned from what it takes at a known speed, scaled by how fast the model has been on this Mac. Earlier runs of the same task count instead, once there are some. The Mac stays awake meanwhile, and chats should wait, since they would share the engine.
 
-**Quick run once cannot tell success apart.** With four tasks, no gap in success can be called: an exact test needs at least six tasks that one harness solved and the other did not. The window says so before the start, and the result says it again. Quick still tells time, tokens, broken tests and how well a harness's tools suit the model. To tell success apart, use **Repeat the Close Calls** afterwards, or run **Standard** with three repeats.
+**Quick cannot tell success apart, however often it runs.** With four tasks, no gap in success can be called: the test is over tasks, and it needs at least six that one harness solved more often than the other. Repeats of four tasks are still four tasks. The window says so before the start, and the result says it again. Quick still tells time, tokens, broken tests and how well a harness's tools suit the model. To tell success apart, run **Standard** or **Full**: more tasks help more than more runs.
 
 ### While it runs
 
@@ -379,14 +380,14 @@ Quitting asks first while a run is under way. So does closing the main window wh
   - the prompt a harness reads before each task, and what it costs in time;
   - on Quick, that no gap in success can be called.
 
-  **Show All** adds the rest: time per task solved, with on how many tasks the slowest took longer than the quickest; which model each harness did better on, the pairs best at both, pass^3, tool errors, crashes, memory and limits. With several models, each model's lines sit under its name, and the grid below gives the counts. Hover over a line for the whole sentence, with every figure.
+  **Show All** adds the rest: time per task solved, with on how many tasks the slowest took longer than the quickest; which model each harness did better on, the pairs best at both, pass^k, the tasks every harness solved every time or none did, tool errors, crashes, memory and limits. With several models, each model's lines sit under its name, and the grid below gives the counts. Hover over a line for the whole sentence, with every figure.
 - **With several models**, a grid comes next: harnesses as rows, models as columns. Each cell holds:
-  - the tasks solved, with the 95% interval;
+  - the share solved, with the 95% interval in its tooltip;
   - the time per task solved.
 
   The most solved on each model is bold. The pairs that no other beats at both are tinted. A picker chooses the model whose summary and tasks are shown.
 - **The summary** has a row per harness:
-  - **Solved**, with its 95% interval. Its tooltip says why the other runs failed: a wrong fix, broke what worked, changed nothing, tool errors, out of time or turns, stopped by the memory guard, or crashed.
+  - **Solved**, the share of tasks solved, with its 95% interval. Its tooltip says over how many tasks and runs, pass^k where every task ran k times, the runs left out for a setup problem, and why the other runs failed: a wrong fix, broke what worked, changed nothing, tool errors, out of time or turns, stopped by the memory guard, or crashed.
   - **Per Solved**: the time of every run, failed ones too, over the tasks solved.
   - **Time**: the median time of a run that passed.
   - **Tokens** per task solved.
@@ -400,7 +401,12 @@ Quitting asks first while a run is under way. So does closing the main window wh
 - **Success Against Time** plots each harness, or each harness on each model, by the share it solved against its minutes per task solved. Where every harness solved the same share, **Time per Task Solved** shows a bar for each instead, the quickest first.
 - **The task grid** has a mark per run, with each task's kind and language. A task this Mac could not run says why, such as **Not run · Needs Go 1.22 or later**, and the header counts only the tasks that ran: **11 of 14 tasks**. A half-filled mark is a run that failed but solved part of what was asked. Click a mark for the run's steps, the tests' groups, what it broke, how it used the tests, and its folder.
 
-**Repeat the Close Calls**, on a finished result, runs twice more only the tasks where the harnesses disagreed, or a run solved part. It runs them on every model, into the same result. A task every harness solved, or none did, adds nothing to a comparison. So this buys most of what three repeats would, in a fraction of the time. With three runs of a task, the summary and the advice also say **pass^3**: the tasks a harness solved every time.
+On a finished result, two buttons run more:
+
+- **Repeat the Close Calls** runs twice more only the tasks where the harnesses disagreed, or a run solved part. It runs them on every model, into the same result. A task every harness solved, or none did, adds nothing to a comparison, so this costs a fraction of the time of full repeats. Each task still counts once in the rates, however often it ran.
+- **Repeat Every Task** runs every task once more, with every harness on every model, up to 5 runs of each.
+
+With k runs of every task, the summary and the advice also say **pass^k**, how likely a harness is to solve a task all k times, and **pass@k**, at least once.
 
 Tokens, the cache and the model's time are counted from the replies themselves, on every engine; on oMLX its own history also says whether another app used it during a run. A figure the engine does not give, such as the model's memory, is left out, and the result says so.
 
@@ -462,7 +468,7 @@ Results from different Macs compare only roughly. Speed depends on the chip, on 
 
 #### What do the figures mean?
 
-- **Solved**: the runs that solved their task, out of all runs. The bar is the 95% interval, the range the true share is likely in; few runs make it wide. The tooltip says why the other runs failed.
+- **Solved**: the share of each task's runs that solved it, averaged over the tasks, so that each task counts once. The bar is the 95% interval, the range the true share is likely in. Few tasks make it wide, and so do repeats that agree with each other: three runs of a task tell less than three tasks. The tooltip says why the other runs failed.
 - **Per Solved**: all the time spent, failed runs included, divided by the tasks solved. What one solved task costs.
 - **Time**: the median time of a run that passed, the one in the middle.
 - **Tokens**: the tokens read and written, and the requests made, per task solved.
@@ -472,11 +478,13 @@ Results from different Macs compare only roughly. Speed depends on the chip, on 
 - **Cold Start**: the time the harness took for its first prompt, and the tokens it sent before any task: its own prompt and the list of its tools.
 - **Memory**: the most memory the harness used. The tooltip also gives the model's, in the engine.
 
-The best harness on a model is marked by how sure the runs make it. The app pairs the runs of two harnesses on the same task and repeat. Only the pairs where one solved and the other did not decide who is ahead.
+The best harness on a model is the one with the highest share over the tasks every harness ran, then the quickest. It is marked by how sure the tasks make it. For each task both ran, the app takes the gap between their shares. The advice gives the mean gap, with its 95% interval, and how often a gap this size would come by chance if both were as good.
 
-- **Tie**: the runs can't tell them apart. Fewer than six pairs, as on Quick run once, always make a tie.
+- **Tie**: the tasks can't tell them apart. Fewer than six tasks, as on Quick, always make a tie, however often each ran.
 - **Likely**: one solved more, but a gap this size would come by chance about one time in four, or less.
 - **Clear**: a gap this size would come by chance less than one time in twenty.
+
+The Markdown export ends with a paragraph on how its figures were made, for anyone who reads it later. [How it works](how-it-works.md#statistics) has the formulas.
 
 #### How are the tasks kept fair?
 
@@ -494,9 +502,10 @@ A reviewer who did not write the tasks then checked each test against its ticket
 #### How much can I trust it?
 
 - The Work suite is marked **Preview** in the window and in its results: its tasks are new, and how hard they are is still being checked against real models. Until that is done, read its results as a first look.
-- **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: run once, every gap in success is a tie.
-- For a real decision, run **Standard** with 3 repeats overnight. That gives 24 pairs of runs for each two harnesses, enough to call a gap.
-- On a finished result, **Repeat the Close Calls** runs twice more only the tasks where the harnesses disagreed or a run solved part, in a fraction of the time of full repeats.
+- **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: every gap in success is a tie, however often it runs.
+- For a real decision, run **Standard** or **Full** with 3 repeats overnight. With 8 tasks run 3 times, a gap of about 40 points can be told from chance; with 14, about 30. The window says this for your choice before the start.
+- More tasks help more than more runs. Repeats tell most where the harnesses disagreed: **Repeat the Close Calls** runs only those, in a fraction of the time of full repeats.
+- Published comparisons run each task 5 times, as Terminal-Bench requires. **Repeat Every Task** adds one run of each, up to 5.
 
 For three harnesses on one model, a 30B-A3B model at 4 bits on a Max-class Mac, the tasks' minutes give:
 
@@ -513,7 +522,7 @@ Expect 1.5 to 2 times as long on a Pro-class Mac, and 2 to 3 times with a dense 
 - How a harness does on a large project. The projects here have about 3,000 to 18,000 lines, and the four from Classic are smaller.
 - How it does with a vague request. The tickets are more exact than real ones, because fair scoring needs one right answer.
 - How it does in a conversation with a person, on work of hours, or on a user interface.
-- One fixed answer. Models aren't deterministic: the same harness can solve a task once and fail it the next time. That is what repeats are for.
+- One fixed answer. Models aren't deterministic: the same harness can solve a task once and fail it the next time. That is what repeats are for, and pass^k says how often it does.
 
 Also, AI agents wrote the tasks and their tests, and AI agents reviewed them.
 

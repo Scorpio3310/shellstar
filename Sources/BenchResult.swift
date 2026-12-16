@@ -242,11 +242,19 @@ struct BenchArchive: Sendable {
 
 // MARK: Statistics
 
+/// Each task weighs the same: a rate is the mean over tasks of the share of each task's runs that solved it, and two
+/// harnesses are compared task by task. The repeats of one task are not independent of each other (Miller, "Adding
+/// Error Bars to Evals", arXiv 2411.00640), so the task, not the run, is what the intervals and the tests count.
 enum BenchStats {
     /// The Wilson 95% interval of a success rate: honest at small counts, where ±√(p(1−p)/n) is not.
     static func wilson(_ successes: Int, of total: Int, z: Double = 1.96) -> (low: Double, high: Double)? {
         guard total > 0, successes >= 0, successes <= total else { return nil }
-        let n = Double(total), p = Double(successes) / n, z2 = z * z
+        return wilson(rate: Double(successes) / Double(total), n: Double(total), z: z)
+    }
+    /// The same of a rate over a count of runs that need not be whole, as an effective sample size is.
+    static func wilson(rate p: Double, n: Double, z: Double = 1.96) -> (low: Double, high: Double)? {
+        guard n > 0, n.isFinite, p >= 0, p <= 1 else { return nil }
+        let z2 = z * z
         let centre = (p + z2 / (2 * n)) / (1 + z2 / n)
         let spread = z * ((p * (1 - p) / n + z2 / (4 * n * n)).squareRoot()) / (1 + z2 / n)
         return (max(0, centre - spread), min(1, centre + spread))
@@ -269,73 +277,330 @@ enum BenchStats {
         return min(1, 2 * tail / pow(2, Double(n)))
     }
 
-    /// How sure a difference is: a tie unless the paired runs say otherwise. With one repeat, a gap of fewer than three
-    /// tasks is never called, nor any gap in fewer than `fewestPairs` paired runs.
+    // MARK: Student's t
+
+    /// The regularized incomplete beta function I_x(a, b), by its continued fraction (Numerical Recipes, 6.4).
+    static func incompleteBeta(_ x: Double, _ a: Double, _ b: Double) -> Double {
+        if x <= 0 { return 0 }
+        if x >= 1 { return 1 }
+        func fraction(_ a: Double, _ b: Double, _ x: Double) -> Double {
+            let tiny = 1e-300
+            var c = 1.0, d = 1 - (a + b) * x / (a + 1)
+            if abs(d) < tiny { d = tiny }
+            d = 1 / d
+            var h = d
+            for m in 1 ... 400 {
+                let m = Double(m)
+                var step = m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m))
+                d = 1 + step * d; if abs(d) < tiny { d = tiny }
+                c = 1 + step / c; if abs(c) < tiny { c = tiny }
+                d = 1 / d
+                h *= d * c
+                step = -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))
+                d = 1 + step * d; if abs(d) < tiny { d = tiny }
+                c = 1 + step / c; if abs(c) < tiny { c = tiny }
+                d = 1 / d
+                let change = d * c
+                h *= change
+                if abs(change - 1) < 1e-15 { break }
+            }
+            return h
+        }
+        let front = exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * log(x) + b * log(1 - x))
+        return x < (a + 1) / (a + b + 2) ? front * fraction(a, b, x) / a : 1 - front * fraction(b, a, 1 - x) / b
+    }
+    /// Student's t distribution with `df` degrees of freedom: the chance of a value below `t`.
+    static func studentCDF(_ t: Double, df: Double) -> Double {
+        let tail = 0.5 * incompleteBeta(df / (df + t * t), df / 2, 0.5)
+        return t >= 0 ? 1 - tail : tail
+    }
+    /// The t that leaves `1 − level` above it, by bisection: 2.228 for 10 degrees of freedom at 0.975. Nil below one
+    /// degree of freedom.
+    static func studentQuantile(_ level: Double = 0.975, df: Int) -> Double? {
+        guard df >= 1, level > 0.5, level < 1 else { return nil }
+        var low = 0.0, high = 1000.0
+        for _ in 0 ..< 200 {
+            let middle = (low + high) / 2
+            if studentCDF(middle, df: Double(df)) < level { low = middle } else { high = middle }
+        }
+        return (low + high) / 2
+    }
+
+    // MARK: Rates by task
+
+    /// One task's runs that count, and how many of them solved it.
+    struct Tally: Equatable, Sendable {
+        var runs: Int
+        var solved: Int
+        var share: Double { runs > 0 ? Double(solved) / Double(runs) : 0 }
+    }
+    /// The runs that count, by task (or by what `key` says: a task on a model, where a row spans several).
+    static func tally(_ runs: [BenchRun], key: (BenchRun) -> String = { $0.task }) -> [String: Tally] {
+        var tallies: [String: Tally] = [:]
+        for run in runs where run.outcome.counts {
+            tallies[key(run), default: Tally(runs: 0, solved: 0)].runs += 1
+            if run.outcome == .passed { tallies[key(run)]!.solved += 1 }
+        }
+        return tallies
+    }
+    /// The success rate: the mean over tasks of each one's share solved, so that each task weighs the same however
+    /// often it ran. Of `only` those tasks, where given. Nil without a task.
+    static func rate(_ tallies: [String: Tally], only: Set<String>? = nil) -> Double? {
+        let keys = tallies.keys.filter { only?.contains($0) ?? true }.sorted()
+        guard !keys.isEmpty else { return nil }
+        return keys.map { tallies[$0]!.share }.reduce(0, +) / Double(keys.count)
+    }
+
+    /// The 95% interval of a rate by task, with the task as the cluster: a Wilson interval on the Korn–Graubard
+    /// effective sample size, as Inspect AI does for clustered scores.
+    ///
+    ///     p̂     = (1/T) Σₜ p̂ₜ                       T tasks, N runs, p̂ₜ = cₜ/nₜ
+    ///     V̂     = (1/T²) Σₜ (p̂ₜ − p̂)²               the variance of p̂ by cluster (CR0)
+    ///     n*    = min(N, p̂(1 − p̂) / V̂)              N when V̂ = 0
+    ///     n*df  = n* · (t(N−1) / t(T−1))²            Korn & Graubard (1998), t at 0.975
+    ///     Wilson(p̂, n*df) at z = 1.96
+    ///
+    /// When every task ran once, T = N, V̂ = p̂(1 − p̂)/N, n*df = N: the Wilson interval of the runs, as before.
+    /// Repeats of a task that agree with each other count as one task, not as several runs. Deterministic: no
+    /// bootstrap. Nil with no run, or with one task run several times, where the spread over tasks is unknown.
+    static func interval(_ tallies: [String: Tally], z: Double = 1.96) -> (low: Double, high: Double)? {
+        let shares = tallies.keys.sorted().map { tallies[$0]! }.filter { $0.runs > 0 }.map(\.share)
+        let tasks = shares.count, runs = tallies.values.map(\.runs).reduce(0, +)
+        guard tasks > 0, runs > 0, let p = rate(tallies) else { return nil }
+        if tasks == runs { return wilson(rate: p, n: Double(runs), z: z) }
+        guard tasks >= 2, let outer = studentQuantile(df: runs - 1), let inner = studentQuantile(df: tasks - 1) else { return nil }
+        let variance = shares.map { ($0 - p) * ($0 - p) }.reduce(0, +) / Double(tasks * tasks)
+        var effective = variance > 0 ? p * (1 - p) / variance : Double(runs)
+        effective = min(effective, Double(runs))
+        effective *= (outer / inner) * (outer / inner)
+        return wilson(rate: p, n: effective, z: z)
+    }
+
+    // MARK: Two harnesses, task by task
+
+    /// How sure a difference is: a tie unless the tasks say otherwise. With one run of each task, a gap of fewer than
+    /// three tasks is never called, nor any gap over fewer than `fewestTasks` tasks.
     enum Confidence: String, Equatable, Sendable, Codable { case tie, likely, clear }
     struct Comparison: Equatable, Sendable {
         /// Two harnesses, or two models.
         var a: String
         var b: String
-        /// Pairs of the same task and repeat where one passed and the other did not.
+        /// Tasks both ran on which a solved a larger share of its runs than b, and a smaller.
         var wins: Int
         var losses: Int
+        /// The exact sign-flip permutation test over tasks, two-sided.
         var p: Double
         var confidence: Confidence
-        /// Every pair of the same task and repeat that both ran.
-        var pairs = 0
+        /// The tasks both ran: what is compared.
+        var tasks = 0
+        /// The mean over those tasks of a's share solved less b's, d̄, its standard error sd(d)/√n, and its 95% t
+        /// interval. Nil below two tasks.
+        var mean = 0.0
+        var se: Double?
+        var low: Double?
+        var high: Double?
+        /// The differences added up, in tasks: 2 is two tasks' worth.
+        var gap: Double { mean * Double(tasks) }
     }
-    /// The fewest paired runs in which an exact sign test can say p < 0.05: six, all won by one side. In fewer, as
-    /// Quick's four tasks run once, no gap in success can be called, however it falls.
-    static let fewestPairs = 6
+    /// The fewest tasks over which a sign-flip test can say p < 0.05: six, all won by one side (2/64). Over fewer, as
+    /// Quick's four tasks, no gap in success can be called however many times each runs.
+    static let fewestTasks = 6
 
-    static func confidence(wins: Int, losses: Int, pairs: Int, repeated: Bool) -> Confidence {
-        let p = signTest(wins, losses), gap = abs(wins - losses)
-        guard pairs >= fewestPairs, gap >= 3 || repeated else { return .tie }
+    static func confidence(gap: Double, tasks: Int, p: Double, repeated: Bool) -> Confidence {
+        let gap = abs(gap) + 1e-9
+        guard tasks >= fewestTasks, gap >= 3 || repeated else { return .tie }
         if p < 0.05 { return .clear }
         return p <= 0.25 && gap >= 2 ? .likely : .tie
     }
-    /// Two harnesses, task by task and repeat by repeat on the same model. A nil model pairs the runs of every model,
-    /// each with the other harness's run on its own model.
-    static func compare(_ a: String, _ b: String, in result: BenchResult, model: String? = nil) -> Comparison {
-        func pair(_ run: BenchRun) -> String { "\(result.model(of: run))|\(run.task)/\(run.repeat)" }
-        return paired(a, b, result.runs(of: a, model: model), result.runs(of: b, model: model), key: pair, in: result)
-    }
-    /// Two models with one harness, task by task and repeat by repeat: what the same harness made of each.
-    static func compareModels(_ a: String, _ b: String, harness: String, in result: BenchResult) -> Comparison {
-        paired(a, b, result.runs(of: harness, model: a), result.runs(of: harness, model: b), key: { "\($0.task)/\($0.repeat)" }, in: result)
-    }
-    private static func paired(_ a: String, _ b: String, _ mine: [BenchRun], _ theirs: [BenchRun], key: (BenchRun) -> String,
-                               in result: BenchResult) -> Comparison {
-        var wins = 0, losses = 0, pairs = 0
-        let other = Dictionary(theirs.map { (key($0), $0) }, uniquingKeysWith: { $1 })
-        for run in mine {
-            guard let match = other[key(run)] else { continue }
-            pairs += 1
-            if run.outcome == .passed && match.outcome != .passed { wins += 1 }
-            if run.outcome != .passed && match.outcome == .passed { losses += 1 }
+    /// The exact two-sided sign-flip permutation test of differences: of every way to flip the signs of the nonzero
+    /// ones, the share whose sum is at least as far from zero. Over 2ⁿ patterns up to 20 differences; above that, a
+    /// Monte Carlo of 100,000 patterns from a fixed seed, (hits + 1) / (100,000 + 1). With differences of ±1 it is the
+    /// exact sign test.
+    static func signFlip(_ differences: [Double]) -> Double {
+        let values = differences.filter { abs($0) > 1e-12 }
+        guard !values.isEmpty else { return 1 }
+        let observed = abs(values.reduce(0, +)) - 1e-9
+        if values.count <= 20 {
+            // Gray code: each pattern flips one sign of the one before, so the sum changes by one term.
+            var sum = values.reduce(0, +), positive = [Bool](repeating: true, count: values.count), hits = 0
+            let patterns = 1 << values.count
+            for index in 0 ..< patterns {
+                if index > 0 {
+                    let flip = index.trailingZeroBitCount
+                    sum += positive[flip] ? -2 * values[flip] : 2 * values[flip]
+                    positive[flip].toggle()
+                }
+                if abs(sum) >= observed { hits += 1 }
+            }
+            return Double(hits) / Double(patterns)
         }
-        let repeated = result.settings.repeats > 1 || result.settings.closeCalls != nil
-        return Comparison(a: a, b: b, wins: wins, losses: losses, p: signTest(wins, losses),
-                          confidence: confidence(wins: wins, losses: losses, pairs: pairs, repeated: repeated), pairs: pairs)
+        var state: UInt64 = 0x5EED_B3AC_2024_1100
+        func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        let draws = 100_000
+        var hits = 0
+        for _ in 0 ..< draws {
+            var sum = 0.0, bits = 0 as UInt64
+            for (index, value) in values.enumerated() {
+                if index % 64 == 0 { bits = next() }
+                sum += bits & 1 == 1 ? value : -value
+                bits >>= 1
+            }
+            if abs(sum) >= observed { hits += 1 }
+        }
+        return Double(hits + 1) / Double(draws + 1)
+    }
+    /// Two cells over the tasks both ran: dₜ = p̂ₜ(a) − p̂ₜ(b), their mean with a 95% t interval, and the sign-flip test.
+    static func paired(_ a: String, _ b: String, _ mine: [String: Tally], _ theirs: [String: Tally]) -> Comparison {
+        let keys = Set(mine.keys).intersection(theirs.keys).sorted()
+        let differences = keys.map { mine[$0]!.share - theirs[$0]!.share }
+        let n = differences.count
+        let mean = n > 0 ? differences.reduce(0, +) / Double(n) : 0
+        var se: Double?, low: Double?, high: Double?
+        if n >= 2, let t = studentQuantile(df: n - 1) {
+            let deviation = (differences.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(n - 1)).squareRoot()
+            se = deviation / Double(n).squareRoot()
+            low = mean - t * se!
+            high = mean + t * se!
+        }
+        let p = signFlip(differences)
+        // Repeated: some task ran more than once, so a gap of a share of a task means something.
+        let repeated = keys.contains { mine[$0]!.runs > 1 || theirs[$0]!.runs > 1 }
+        return Comparison(a: a, b: b, wins: differences.filter { $0 > 1e-12 }.count, losses: differences.filter { $0 < -1e-12 }.count,
+                          p: p, confidence: confidence(gap: mean * Double(n), tasks: n, p: p, repeated: repeated), tasks: n,
+                          mean: mean, se: se, low: low, high: high)
+    }
+    /// What a cell's runs are matched by: the task, and the model where the runs span several.
+    private static func key(_ result: BenchResult, model: String?) -> (BenchRun) -> String {
+        model == nil && result.matrix ? { result.model(of: $0) + "|" + $0.task } : { $0.task }
+    }
+    /// Two harnesses on the same model, task by task. A nil model pairs each task on each model with the other
+    /// harness's on the same model.
+    static func compare(_ a: String, _ b: String, in result: BenchResult, model: String? = nil) -> Comparison {
+        let key = key(result, model: model)
+        return paired(a, b, tally(result.runs(of: a, model: model), key: key), tally(result.runs(of: b, model: model), key: key))
+    }
+    /// Two models with one harness, task by task: what the same harness made of each.
+    static func compareModels(_ a: String, _ b: String, harness: String, in result: BenchResult) -> Comparison {
+        paired(a, b, tally(result.runs(of: harness, model: a)), tally(result.runs(of: harness, model: b)))
+    }
+    /// The tasks every row ran: what a ranking of them compares. Rows that ran nothing are passed over.
+    static func common(_ rows: [BenchSummary]) -> Set<String> {
+        let tried = rows.filter { !$0.perTask.isEmpty }
+        guard let first = tried.first else { return [] }
+        return tried.dropFirst().reduce(Set(first.perTask.keys)) { $0.intersection($1.perTask.keys) }
     }
 
-    /// pass^k: of the tasks that ran k times, those solved every one of their first k times.
-    struct PassAll: Equatable, Sendable {
-        var solved: Int
-        var tasks: Int
+    // MARK: pass^k and pass@k
+
+    /// pass^k and pass@k of one cell, by the unbiased estimator of each task, averaged over its tasks.
+    struct PassK: Equatable, Sendable {
         var k: Int
+        /// pass^k: the chance that k runs of a task all solve it, C(c, k) / C(n, k).
+        var all: Double
+        /// pass@k: the chance that at least one of k runs solves it, 1 − C(n − c, k) / C(n, k).
+        var any: Double
+        var tasks: Int
     }
-    /// pass^k of one harness's runs on one model. Nil when no task ran k times.
-    static func passAll(_ runs: [BenchRun], k: Int = 3) -> PassAll? {
-        var solved = 0, tasks = 0
-        for (_, list) in Dictionary(grouping: runs, by: \.task) {
-            let first = list.filter { $0.repeat <= k }
-            guard Set(first.map(\.repeat)).count == k else { continue }
-            tasks += 1
-            if first.allSatisfy({ $0.outcome == .passed }) { solved += 1 }
+    /// C(a, k) / C(n, k), without the factorials: Π (a − i) / (n − i).
+    static func chooseRatio(_ a: Int, _ n: Int, _ k: Int) -> Double {
+        guard a >= k else { return 0 }
+        return (0 ..< k).reduce(1.0) { $0 * Double(a - $1) / Double(n - $1) }
+    }
+    /// pass^k and pass@k for k runs. Nil unless every task ran at least k times: a task run fewer times says nothing
+    /// of k in a row, and leaving it out would weigh the rest.
+    static func passK(_ tallies: [String: Tally], k: Int) -> PassK? {
+        let list = tallies.keys.sorted().map { tallies[$0]! }
+        guard k >= 1, !list.isEmpty, list.allSatisfy({ $0.runs >= k }) else { return nil }
+        let all = list.map { chooseRatio($0.solved, $0.runs, k) }.reduce(0, +) / Double(list.count)
+        let any = list.map { 1 - chooseRatio($0.runs - $0.solved, $0.runs, k) }.reduce(0, +) / Double(list.count)
+        return PassK(k: k, all: all, any: any, tasks: list.count)
+    }
+    /// pass^k for the largest k every task allows, at least 2. Nil when some task ran once.
+    static func passK(_ tallies: [String: Tally]) -> PassK? {
+        guard let fewest = tallies.values.map(\.runs).min(), fewest >= 2 else { return nil }
+        return passK(tallies, k: fewest)
+    }
+    /// Why pass^k is not shown, where some task ran more than once and another ran fewer times: "pass^3 needs
+    /// every task run 3 times; 6 of 8 ran once". Nil where it is shown, or no task ran twice.
+    static func passKNote(_ tallies: [String: Tally]) -> String? {
+        guard let most = tallies.values.map(\.runs).max(), most >= 2, passK(tallies) == nil else { return nil }
+        let fewer = tallies.values.filter { $0.runs < 2 }.count
+        return "pass^\(most) needs every task run \(most) times; \(fewer) of \(tallies.count) ran once"
+    }
+
+    // MARK: Before a run
+
+    /// The variances a plan's power is reckoned from: ω², how much the gap between two harnesses varies from task
+    /// to task, and σ², how much one harness's runs of one task vary, p(1 − p). Measured, where earlier results of
+    /// the suite on this Mac have them, else the defaults.
+    struct Variances: Equatable, Sendable {
+        var between = 0.06
+        var within = 0.15
+        var measured = false
+    }
+    /// ω² and σ² from earlier results of a suite: σ² is the mean of nₜ/(nₜ − 1) · p̂ₜ(1 − p̂ₜ) over each harness's tasks
+    /// run twice or more; ω² is the spread of dₜ between each two harnesses on a model, less the part their runs add,
+    /// 2σ²/K. A figure that comes out 0, as of tasks all solved by all, says nothing, and the default stays.
+    static func variances(_ history: [BenchResult], suite: String) -> Variances {
+        var found = Variances()
+        var within: [Double] = [], spreads: [(spread: Double, runs: Double)] = []
+        for result in history where result.suite.id == suite {
+            for model in result.models {
+                let cells = result.harnesses.map { tally(result.runs(of: $0.id, model: model)) }.filter { !$0.isEmpty }
+                for cell in cells {
+                    for task in cell.values where task.runs >= 2 {
+                        within.append(Double(task.runs) / Double(task.runs - 1) * task.share * (1 - task.share))
+                    }
+                }
+                for (index, mine) in cells.enumerated() {
+                    for theirs in cells.dropFirst(index + 1) {
+                        let keys = Set(mine.keys).intersection(theirs.keys).sorted()
+                        guard keys.count >= 2 else { continue }
+                        let differences = keys.map { mine[$0]!.share - theirs[$0]!.share }
+                        let mean = differences.reduce(0, +) / Double(keys.count)
+                        let spread = differences.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(keys.count - 1)
+                        let runs = keys.map { Double(mine[$0]!.runs + theirs[$0]!.runs) / 2 }.reduce(0, +) / Double(keys.count)
+                        spreads.append((spread, runs))
+                    }
+                }
+            }
         }
-        return tasks > 0 ? PassAll(solved: solved, tasks: tasks, k: k) : nil
+        if !within.isEmpty, case let sigma = within.reduce(0, +) / Double(within.count), sigma > 0 {
+            found.within = sigma
+            found.measured = true
+        }
+        if !spreads.isEmpty {
+            let omega = spreads.map { max(0, $0.spread - 2 * found.within / $0.runs) }.reduce(0, +) / Double(spreads.count)
+            if omega > 0 {
+                found.between = omega
+                found.measured = true
+            }
+        }
+        return found
     }
+    /// The smallest gap in success, as a share, that a run of `tasks` tasks each run `repeats` times tells from chance
+    /// four times in five at p < 0.05: δ ≈ (1.96 + 0.84) · √((ω² + 2σ²/K) / n).
+    static func smallestGap(tasks: Int, repeats: Int, variances: Variances = Variances()) -> Double? {
+        guard tasks > 0, repeats > 0 else { return nil }
+        return min(1, 2.8 * ((variances.between + 2 * variances.within / Double(repeats)) / Double(tasks)).squareRoot())
+    }
+    /// The plan's power in a sentence: "With 8 tasks run 3 times, only gaps of about 40 points can be told from
+    /// chance. More tasks help more than more runs."
+    static func power(tasks: Int, repeats: Int, variances: Variances = Variances()) -> String {
+        guard let gap = smallestGap(tasks: tasks, repeats: repeats, variances: variances) else { return "" }
+        let points = Int((gap * 100 / 5).rounded() * 5)
+        let runs = repeats == 1 ? "run once" : "run \(repeats) times"
+        return "With \(tasks) \(tasks == 1 ? "task" : "tasks") \(runs), only gaps in success of about \(points) points can be told from chance. "
+            + "More tasks help more than more runs."
+    }
+
+    // MARK: Runs
 
     /// Whether a run that did not pass solved part of what was asked: some of the target group's tests, or, where the
     /// tests have no groups, some of them.
@@ -363,6 +628,22 @@ enum BenchStats {
             return split(Dictionary(grouping: runs) { result.model(of: $0) + "|\($0.repeat)" })
                 || split(Dictionary(grouping: runs) { $0.harness + "|\($0.repeat)" })
         }
+    }
+    /// The tasks that tell no harness apart: those every harness solved every time on every model, and those no run
+    /// solved. In the suite's order. Only of a result that compares something: two harnesses, or two models.
+    static func uniform(_ result: BenchResult) -> (solved: [String], unsolved: [String]) {
+        guard result.harnesses.count > 1 || result.matrix else { return ([], []) }
+        let left = Set(result.skipped.map(\.task))
+        var solved: [String] = [], unsolved: [String] = []
+        for task in result.suite.tasks where !left.contains(task) {
+            let runs = result.counted.filter { $0.task == task }
+            // Every harness on every model ran it: one that has not yet may still tell them apart.
+            let cells = Set(runs.map { result.model(of: $0) + "|" + $0.harness })
+            guard cells.count == result.harnesses.count * result.models.count else { continue }
+            if runs.allSatisfy({ $0.outcome == .passed }) { solved.append(task) }
+            else if runs.allSatisfy({ $0.outcome != .passed }) { unsolved.append(task) }
+        }
+        return (solved, unsolved)
     }
 
     /// Why a run did not pass, in the words a person choosing a harness uses. In the order they are told.
@@ -399,17 +680,20 @@ enum BenchStats {
 
     /// The pairs that no other beats at both: none solved more in less time per solved task. Pairs that solved
     /// nothing are on it only when none solved anything.
+    /// Success is the rate over the tasks every pair ran.
     static func front(_ rows: [BenchSummary]) -> [BenchSummary] {
         let tried = rows.filter { $0.total > 0 }
         let solving = tried.filter { $0.passed > 0 }
         guard !solving.isEmpty else { return [] }
+        let common = common(tried)
+        func rate(_ row: BenchSummary) -> Double { row.rate(over: common) ?? 0 }
         return solving.filter { row in
             !solving.contains { other in
-                other.id != row.id && (other.rate ?? 0) >= (row.rate ?? 0) && (other.perSolved ?? .infinity) <= (row.perSolved ?? .infinity)
-                    && ((other.rate ?? 0) > (row.rate ?? 0) || (other.perSolved ?? .infinity) < (row.perSolved ?? .infinity))
+                other.id != row.id && rate(other) >= rate(row) - 1e-9 && (other.perSolved ?? .infinity) <= (row.perSolved ?? .infinity)
+                    && (rate(other) > rate(row) + 1e-9 || (other.perSolved ?? .infinity) < (row.perSolved ?? .infinity))
             }
         }
-        .sorted { ($0.rate ?? 0, -($0.perSolved ?? .infinity)) > ($1.rate ?? 0, -($1.perSolved ?? .infinity)) }
+        .sorted { (rate($0), -($0.perSolved ?? .infinity)) > (rate($1), -($1.perSolved ?? .infinity)) }
     }
 }
 
@@ -422,7 +706,15 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
     var passed = 0
     /// Runs that count: every outcome but setup problems.
     var total = 0
-    var interval: (low: Double, high: Double)? { BenchStats.wilson(passed, of: total) }
+    /// Each task's runs that count and those that solved it, by task, or by model and task in a row of every model.
+    var perTask: [String: BenchStats.Tally] = [:]
+    /// The 95% interval of `rate`, clustered by task.
+    var bounds: Bounds?
+    struct Bounds: Equatable, Sendable {
+        var low: Double
+        var high: Double
+    }
+    var interval: (low: Double, high: Double)? { bounds.map { ($0.low, $0.high) } }
     /// Seconds per task, over passed runs and over all that did not time out.
     var medianPassed: Double?
     var medianAll: Double?
@@ -474,13 +766,23 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
     var elided = 0
     var loops = 0
     var compactions = 0
-    /// pass^3, where tasks ran three times.
-    var passAll: BenchStats.PassAll?
+    /// pass^k and pass@k for the largest k every task ran, where that is 2 or more.
+    var passK: BenchStats.PassK?
+    /// Why pass^k is not shown, where some tasks ran more often than others: "pass^3 needs every task run 3 times…".
+    var passKNote: String?
     /// Why the runs that did not pass failed, most first: "3 wrong fix, 1 out of time or turns". Empty when all passed.
     var failed = ""
 
     var id: String { model.map { $0 + "|" + harness } ?? harness }
-    var rate: Double? { total > 0 ? Double(passed) / Double(total) : nil }
+    /// The success rate: the mean over its tasks of each one's share of runs solved. Each task weighs the same,
+    /// however often it ran. Nil without a run.
+    var rate: Double? { BenchStats.rate(perTask) }
+    /// The rate over some of its tasks: those every row compared ran.
+    func rate(over tasks: Set<String>) -> Double? { BenchStats.rate(perTask, only: tasks) }
+    /// The tasks it ran, and the fewest and most runs of one.
+    var tasks: Int { perTask.count }
+    var fewestRuns: Int { perTask.values.map(\.runs).min() ?? 0 }
+    var mostRuns: Int { perTask.values.map(\.runs).max() ?? 0 }
     /// Seconds per task solved, counting the time of the runs that failed: success against speed in one figure, as a
     /// person who tries again feels it. Nil when it solved nothing.
     var perSolved: Double? { passed > 0 ? wall / Double(passed) : nil }
@@ -502,6 +804,9 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
             var row = BenchSummary(harness: harness.id, name: harness.name, model: model)
             row.total = runs.count
             row.passed = runs.filter { $0.outcome == .passed }.count
+            // A task on two models is two tasks.
+            row.perTask = BenchStats.tally(runs) { model == nil && result.matrix ? result.model(of: $0) + "|" + $0.task : $0.task }
+            row.bounds = BenchStats.interval(row.perTask).map { Bounds(low: $0.low, high: $0.high) }
             row.medianPassed = BenchStats.median(runs.filter { $0.outcome == .passed }.map(\.wall))
             row.medianAll = BenchStats.median(runs.filter { $0.outcome != .timeout }.map(\.wall))
             func perTask(_ value: (BenchRun) -> Int?) -> Double? {
@@ -553,7 +858,10 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
             row.compactions = runs.map(\.compactions).reduce(0, +)
             row.failed = BenchStats.failures(runs).map { "\($0.1) \($0.0.rawValue)" }.joined(separator: ", ")
             // pass^k is of one model's runs: a task's repeats on two models are not one task's.
-            if model != nil || !result.matrix { row.passAll = BenchStats.passAll(runs) }
+            if model != nil || !result.matrix {
+                row.passK = BenchStats.passK(row.perTask)
+                row.passKNote = BenchStats.passKNote(row.perTask)
+            }
             return row
         }
     }
@@ -607,6 +915,26 @@ enum BenchFormat {
     static func models(_ models: [String]) -> String {
         models.count <= 2 ? BenchAdvisor.list(models) : models[0] + " and \(models.count - 1) more"
     }
+    /// A share as a whole percentage: "92%", "–".
+    static func share(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return "–" }
+        return "\(Int((value * 100).rounded()))%"
+    }
+    /// A row's interval: "88–100%", "–".
+    static func interval(_ row: BenchSummary) -> String {
+        row.interval.map { "\(Int(($0.low * 100).rounded()))–\(Int(($0.high * 100).rounded()))%" } ?? "–"
+    }
+    /// The runs of a task: "3", or "1–3" where tasks ran unevenly.
+    static func runs(fewest: Int, most: Int) -> String { fewest == most ? "\(most)" : "\(fewest)–\(most)" }
+    /// What a row's rate is over: "11 tasks, 3 runs each", "8 tasks, 1–3 runs each".
+    static func scope(_ row: BenchSummary) -> String {
+        let runs = runs(fewest: row.fewestRuns, most: row.mostRuns)
+        return "\(row.tasks) \(row.tasks == 1 ? "task" : "tasks"), \(runs) \(runs == "1" ? "run" : "runs") each"
+    }
+    /// Runs left out for setup problems: "", "1 run left out (setup)".
+    static func leftOut(_ row: BenchSummary) -> String {
+        row.setup == 0 ? "" : "\(row.setup) \(row.setup == 1 ? "run" : "runs") left out (setup)"
+    }
 }
 
 // MARK: Export
@@ -659,13 +987,15 @@ enum BenchExport {
             lines.append(cells.map(field).joined(separator: ","))
         }
         lines.append("")
-        lines.append(["harness", "version", "passed", "runs", "rate", "wilson_low", "wilson_high", "median_s_passed", "median_s_all",
+        // The rate is the mean over tasks of each one's share solved, its interval clustered by task; pass^k and
+        // pass@k are shares, by the unbiased estimator.
+        lines.append(["harness", "version", "passed", "runs", "rate", "interval_low", "interval_high", "median_s_passed", "median_s_all",
                       "prompt_per_task", "cached_per_task", "completion_per_task", "requests_per_task", "invalid_per_task",
                       "edit_failed_per_task", "retries", "timeouts", "crashes", "memory", "setup", "cold_start_s",
                       "cold_start_prompt", "model_peak_bytes", "mac_peak_bytes", "pressure",
                       "model", "s_per_solved", "tokens_per_solved", "runs_with_regressions", "tests_broken", "broke_build",
-                      "runs_tests_known", "ran_tests", "ended_green", "done_while_red", "harness_peak_bytes", "pass_k", "pass_k_solved",
-                      "pass_k_tasks"].joined(separator: ","))
+                      "runs_tests_known", "ran_tests", "ended_green", "done_while_red", "harness_peak_bytes", "pass_k", "pass_all_k",
+                      "pass_any_k", "pass_k_tasks", "tasks", "runs_per_task"].joined(separator: ","))
         for row in BenchSummary.make(result) {
             let version = result.harnesses.first { $0.id == row.harness }?.version
             let cells: [Any?] = [row.harness, version, row.passed, row.total, number(row.rate), number(row.interval?.low),
@@ -677,7 +1007,8 @@ enum BenchExport {
                                  row.measured > 0 ? row.regressions : nil, row.measured > 0 ? row.brokenTests : nil,
                                  row.measured > 0 ? row.brokeBuild : nil, row.testKnown, row.testKnown > 0 ? row.tested : nil,
                                  row.testKnown > 0 ? row.green : nil, row.testKnown > 0 ? row.doneWhileRed : nil, row.harnessPeak,
-                                 row.passAll?.k, row.passAll?.solved, row.passAll?.tasks]
+                                 row.passK?.k, number(row.passK?.all), number(row.passK?.any), row.passK?.tasks, row.tasks,
+                                 row.tasks > 0 ? BenchFormat.runs(fewest: row.fewestRuns, most: row.mostRuns) : nil]
             lines.append(cells.map(field).joined(separator: ","))
         }
         return lines.joined(separator: "\n") + "\n"
@@ -715,7 +1046,7 @@ enum BenchExport {
             for harness in result.harnesses {
                 let cells = models.map { model -> String in
                     guard let row = BenchSummary.make(result, model: model).first(where: { $0.harness == harness.id }), row.total > 0 else { return "–" }
-                    return "\(row.passed)/\(row.total), \(BenchFormat.duration(row.perSolved)) per solved"
+                    return "\(BenchFormat.share(row.rate)) (\(BenchFormat.interval(row))), \(BenchFormat.duration(row.perSolved)) per solved"
                 }
                 text += "| \(harness.name) | " + cells.joined(separator: " | ") + " |\n"
             }
@@ -723,13 +1054,27 @@ enum BenchExport {
         }
         for model in result.matrix ? models.map(Optional.some) : [nil] {
             if let model { text += "## \(model)\n\n" }
-            text += "| Harness | Passed | 95% interval | Median time (passed) | Time per solved | Tokens per solved | Broke tests | Ran tests | Invalid calls / task | Failed edits / task | Cold start | Peak model memory | Peak harness memory |\n"
-            text += "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-            for row in BenchSummary.make(result, model: model) {
-                let interval = row.interval.map { String(format: "%.0f–%.0f%%", $0.low * 100, $0.high * 100) } ?? "–"
+            let rows = BenchSummary.make(result, model: model)
+            // Solved is the mean over tasks of each one's share of runs solved; beside it what it is over, the runs it
+            // counts and those left out for setup problems, and pass^k where every task ran k times.
+            let passing = rows.contains { $0.passK != nil }
+            text += "| Harness | Solved | 95% interval | Tasks × runs | Runs solved | Left out |" + (passing ? " pass^k |" : "")
+                + " Median time (passed) | Time per solved | Tokens per solved | Broke tests | Ran tests | Invalid calls / task | Failed edits / task | Cold start | Peak model memory | Peak harness memory |\n"
+            text += "| --- | --- | --- | --- | --- | --- |" + (passing ? " --- |" : "") + " --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            for row in rows {
                 let cold = row.coldStart?.ok == false ? "failed"
                     : row.coldStart.flatMap(\.seconds).map { BenchFormat.duration($0) + (row.coldStart?.promptTokens.map { ", \(BenchFormat.tokens($0)) tokens" } ?? "") } ?? "–"
-                text += "| \(row.name) | \(row.passed)/\(row.total) | \(interval) | \(BenchFormat.duration(row.medianPassed)) | "
+                let scope = row.tasks > 0 ? "\(row.tasks) × \(BenchFormat.runs(fewest: row.fewestRuns, most: row.mostRuns))" : "–"
+                let left = row.setup == 0 ? "None" : "\(row.setup) setup"
+                var pass = ""
+                if passing {
+                    pass = row.passK.map { all in
+                        "pass^\(all.k) \(BenchFormat.share(all.all))" + (abs(all.any - all.all) > 0.005 ? ", pass@\(all.k) \(BenchFormat.share(all.any))" : "")
+                    } ?? "–"
+                    pass += " | "
+                }
+                text += "| \(row.name) | \(BenchFormat.share(row.rate)) | \(BenchFormat.interval(row)) | \(scope) | \(row.passed)/\(row.total) | \(left) | \(pass)"
+                    + "\(BenchFormat.duration(row.medianPassed)) | "
                     + "\(BenchFormat.duration(row.perSolved)) | \(BenchFormat.tokens(row.tokensPerSolved)) | \(BenchFormat.broke(row)) | \(BenchFormat.tested(row)) | "
                     + "\(row.invalid.map { String(format: "%.1f", $0) } ?? "–") | \(row.editFailed.map { String(format: "%.1f", $0) } ?? "–") | "
                     + "\(cold) | \(BenchFormat.memory(row.modelPeak)) | \(BenchFormat.memory(row.harnessPeak)) |\n"
@@ -743,6 +1088,36 @@ enum BenchExport {
         if !advice.isEmpty { text += "\n" + advice.map { "- " + $0.text }.joined(separator: "\n") + "\n" }
         if !result.setup.missing.isEmpty { text += "\n\(result.setup.engine) does not give: " + result.setup.missing.joined(separator: ", ") + ".\n" }
         text += "\nMade with Shellstar's Harness Benchmark. Nothing left the Mac but the requests to the engine.\n"
+        text += "\n" + methods(result) + "\n"
+        return text
+    }
+
+    /// How the figures were made, in one paragraph: the metric, the tasks and runs, the interval, the test, patience,
+    /// what was left out, and the versions and models.
+    static func methods(_ result: BenchResult) -> String {
+        let rows = BenchSummary.make(result).filter { $0.total > 0 }
+        let tasks = Set(rows.flatMap { $0.perTask.keys.map { $0.components(separatedBy: "|").last ?? $0 } }).count
+        let fewest = rows.map(\.fewestRuns).min() ?? 0, most = rows.map(\.mostRuns).max() ?? 0
+        let runs = BenchFormat.runs(fewest: fewest, most: most)
+        var text = "Methods: Solved is the mean over tasks of the share of each task's runs that solved it, so that each task weighs the same; "
+            + "\(tasks) \(tasks == 1 ? "task" : "tasks"), \(runs) \(runs == "1" ? "run" : "runs") of each per harness"
+            + (result.matrix ? " and model" : "") + ". "
+        text += "The 95% interval is a Wilson interval on the Korn–Graubard effective sample size, with the task as the cluster and t on "
+            + "\(max(tasks - 1, 1)) degrees of freedom (as Inspect AI does; Miller, arXiv 2411.00640); with one run of each task it is the Wilson interval of the runs. "
+        text += "Two harnesses are compared over the tasks both ran, by the mean difference of their shares with a 95% t interval and an exact sign-flip "
+            + "permutation test over tasks; the best is ranked over the tasks every harness ran, and no gap is called over fewer than \(BenchStats.fewestTasks) tasks. "
+        if rows.contains(where: { $0.passK != nil }) { text += "pass^k and pass@k are the unbiased estimates, for k the fewest runs of a task. " }
+        text += "Patience \(String(format: "%g", result.settings.patience))×, up to \(result.settings.maxTurns) turns. "
+        let setup = result.runs.filter { $0.outcome == .infra }.count
+        let lost = Set(result.runs.filter { $0.outcome == .infra }.map(result.cell(of:))).subtracting(result.counted.map(result.cell(of:))).count
+        text += setup == 0 ? "No run was left out for a setup problem" : "\(setup) \(setup == 1 ? "run was" : "runs were") left out for setup problems"
+            + (lost > 0 ? ", and \(lost) \(lost == 1 ? "run of a harness has" : "runs of a harness have") none that counts in \(lost == 1 ? "its" : "their") place" : "")
+        let left = result.skipped.filter { result.suite.tasks.contains($0.task) }
+        text += left.isEmpty ? ". " : "; \(left.count) of the suite's \(result.suite.tasks.count) tasks did not run, as this Mac lacks what they need. "
+        text += "Suite \(result.suite.title) v\(result.suite.version)" + (result.suite.tier.map { ", \($0.title) tier" } ?? "") + "; "
+            + result.harnesses.map { $0.name + ($0.version.map { " \($0)" } ?? "") }.joined(separator: ", ")
+            + "; \(result.setup.engine)" + (result.setup.version.map { " \($0)" } ?? "")
+            + "; " + (result.matrix ? "models " : "model ") + BenchAdvisor.list(result.models) + "."
         return text
     }
 }
@@ -753,7 +1128,7 @@ enum BenchExport {
 /// supports it, and says how sure it is.
 struct BenchAdvice: Equatable, Sendable, Identifiable {
     enum Kind: String, Sendable {
-        case best, cost, models, pair, power, repeats, reliability, regressions, tests, crashes, overhead, tools, memory, limits, stale
+        case best, cost, models, pair, power, repeats, reliability, health, regressions, tests, crashes, overhead, tools, memory, limits, stale
         /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, what
         /// broke, who ran the tests, the prompt read before each task, and why a gap can't be called.
         static let lead: [Kind] = [.best, .regressions, .tests, .overhead, .power, .crashes]
@@ -830,6 +1205,7 @@ enum BenchAdvisor {
         }
         if let power = power(result) { advice.append(power) }
         advice += repeated(result, each)
+        if let health = health(result) { advice.append(health) }
         advice += crashes(result, pooled)
         advice += regressions(pooled)
         advice += tests(pooled)
@@ -841,8 +1217,12 @@ enum BenchAdvisor {
         return advice
     }
 
+    /// The winner on a model: by the rate over the tasks every harness ran there, then by time. Each gap behind it is
+    /// told by the test over the tasks both ran.
     private static func best(_ result: BenchResult, _ rows: [BenchSummary], model: String) -> BenchAdvice? {
-        let ranked = rows.sorted { ($0.passed, -($0.medianPassed ?? .infinity)) > ($1.passed, -($1.medianPassed ?? .infinity)) }
+        let common = BenchStats.common(rows)
+        func rate(_ row: BenchSummary) -> Double { row.rate(over: common) ?? 0 }
+        let ranked = rows.sorted { (rate($0), -($0.medianPassed ?? .infinity)) > (rate($1), -($1.medianPassed ?? .infinity)) }
         let of = result.matrix ? model : nil
         guard let first = ranked.first, first.passed > 0 else {
             // Runs that crashed say nothing of the model. When nothing else ran, what crashed them is the advice.
@@ -850,38 +1230,52 @@ enum BenchAdvisor {
             return BenchAdvice(kind: .best, text: "No harness solved a task with \(model). A larger model may be needed.", model: of,
                                line: "No harness solved a task. A larger model may be needed.")
         }
-        let tasks = first.total
-        let median = first.medianPassed.map { " in a median \(BenchFormat.duration($0))" } ?? ""
-        var text = "With \(model), \(first.name) solved \(first.passed) of \(tasks)" + median + "."
+        // "of 8 tasks", "of 11 tasks run 3 times": what the rates are over.
+        let tasks = common.count
+        let counts = rows.flatMap { row in common.compactMap { row.perTask[$0]?.runs } }
+        let runs = BenchFormat.runs(fewest: counts.min() ?? 1, most: counts.max() ?? 1)
+        let over = "of \(tasks) \(tasks == 1 ? "task" : "tasks")" + (runs == "1" ? "" : " run \(runs) times")
+        let median = first.medianPassed.map { (runs == "1" ? "" : ",") + " in a median \(BenchFormat.duration($0))" } ?? ""
+        var text = "With \(model), \(first.name) solved \(BenchFormat.share(rate(first))) \(over)" + median + "."
         guard ranked.count > 1 else {
-            return BenchAdvice(kind: .best, text: text, confidence: nil, harness: first.harness, model: of, line: "\(first.name) solved \(first.passed) of \(tasks)\(median).")
+            return BenchAdvice(kind: .best, text: text, confidence: nil, harness: first.harness, model: of,
+                               line: "\(first.name) solved \(BenchFormat.share(rate(first))) \(over)\(median).")
         }
         let comparisons = ranked.dropFirst().map { BenchStats.compare(first.harness, $0.harness, in: result, model: result.matrix ? model : nil) }
-        // Those that solved as many as the first: a tie, which the line says as such, with who was quicker.
-        let level = ranked.dropFirst().filter { $0.passed == first.passed }
-        let ties = ranked.dropFirst().filter { row in row.passed < first.passed && comparisons.first { $0.b == row.harness }?.confidence == .tie }
-        let behind = ranked.dropFirst().filter { row in row.passed < first.passed && comparisons.first { $0.b == row.harness }?.confidence != .tie }
+        // Those that solved as much as the first: a tie, which the line says as such, with who was quicker.
+        let level = ranked.dropFirst().filter { abs(rate($0) - rate(first)) < 1e-9 }
+        let ties = ranked.dropFirst().filter { row in rate(row) < rate(first) - 1e-9 && comparisons.first { $0.b == row.harness }?.confidence == .tie }
+        let behind = ranked.dropFirst().filter { row in rate(row) < rate(first) - 1e-9 && comparisons.first { $0.b == row.harness }?.confidence != .tie }
         let confidence = ties.isEmpty && level.isEmpty
             ? (comparisons.allSatisfy { $0.confidence == .clear } ? .clear : .likely) : BenchStats.Confidence.tie
         if !level.isEmpty {
-            // "Claude Code solved 4 as well, in a median 3 min 42 s." "OpenCode and Pi each solved 8 as well."
-            text += " " + list(level.map(\.name)) + (level.count == 1 ? " solved" : " each solved") + " \(first.passed) as well"
+            // "Claude Code solved 50% as well, in a median 3 min 42 s." "OpenCode and Pi each solved 100% as well."
+            text += " " + list(level.map(\.name)) + (level.count == 1 ? " solved" : " each solved") + " \(BenchFormat.share(rate(first))) as well"
                 + (level.count == 1 ? (level[0].medianPassed.map { ", in a median \(BenchFormat.duration($0))" } ?? "") : "") + "."
         }
         if !ties.isEmpty {
-            text += " " + list(ties.map { "\($0.name) (\($0.passed))" }) + (ties.count == 1 ? " is" : " are")
-                + " not clearly behind: with \(tasks) runs each, that is a tie."
+            text += " " + list(ties.map { "\($0.name) (\(BenchFormat.share(rate($0))))" }) + (ties.count == 1 ? " is" : " are")
+                + " not clearly behind: over \(tasks) tasks, that is a tie."
         }
         if !behind.isEmpty {
-            text += " " + list(behind.map { "\($0.name) solved \($0.passed)" }) + "."
+            text += " " + list(behind.map { "\($0.name) solved \(BenchFormat.share(rate($0)))" }) + "."
         }
-        // The counts are in the grid and the table: the line says who, how quickly, and who is too close to call.
-        // Every task of each one named: a row level with the first on tasks solved may have more runs that count, one
-        // whose setup problem ran again, or a result that stopped before its runs were done.
+        // The nearest behind, task by task: the mean gap, its interval and how likely it is by chance.
+        if let next = ranked.dropFirst().first(where: { rate($0) < rate(first) - 1e-9 }), let gap = comparisons.first(where: { $0.b == next.harness }) {
+            text += " " + said(gap, first.name, next.name)
+        }
+        let all = Set(rows.flatMap(\.perTask.keys))
+        if all.count > tasks {
+            let out = all.count - tasks
+            text += " \(out) of the \(all.count) tasks did not run with every harness and \(out == 1 ? "is" : "are") left out of this."
+        }
+        // The rates are in the grid and the table: the line says who, how quickly, and who is too close to call.
+        // Every task of each one named: a row level with the first may have more runs that count, one whose setup
+        // problem ran again, or a result that stopped before its runs were done.
         let every = ([first] + level).allSatisfy { $0.passed == $0.total }
         var line: String
         if level.isEmpty {
-            line = "\(first.name) solved \(every ? "every task" : "most")" + (median.isEmpty ? "" : "," + median)
+            line = "\(first.name) solved \(every ? "every task" : "most")" + (first.medianPassed.map { ", in a median \(BenchFormat.duration($0))" } ?? "")
         } else {
             // "Codex and Claude Code solved every task; Codex took a median 1 min 30 s, Claude Code 3 min 42 s."
             line = list(([first] + level).map(\.name)) + " solved \(every ? "every task" : "the most")"
@@ -894,6 +1288,21 @@ enum BenchAdvisor {
         }
         line += ties.isEmpty ? "." : "; " + list(ties.map(\.name)) + (ties.count == 1 ? " is" : " are") + " too close to call."
         return BenchAdvice(kind: .best, text: text, confidence: confidence, harness: confidence == .tie ? nil : first.harness, model: of, line: line)
+    }
+
+    /// A gap task by task, with every figure: "Task by task, Pi solved 25 points more than OpenCode (95% interval −3 to
+    /// 53 points, p = 0.13 by a sign-flip test over 8 tasks)."
+    static func said(_ gap: BenchStats.Comparison, _ a: String, _ b: String) -> String {
+        func points(_ value: Double) -> String {
+            let whole = Int((value * 100).rounded())
+            return whole < 0 ? "−\(-whole)" : "\(whole)"
+        }
+        var text = "Task by task, \(a) solved \(points(abs(gap.mean))) points \(gap.mean >= 0 ? "more" : "less") than \(b)"
+        var figures: [String] = []
+        if let low = gap.low, let high = gap.high { figures.append("95% interval \(points(low)) to \(points(high)) points") }
+        figures.append((gap.p < 0.001 ? "p < 0.001" : String(format: "p = %.2g", gap.p)) + " by a sign-flip test over \(gap.tasks) \(gap.tasks == 1 ? "task" : "tasks")")
+        text += " (" + figures.joined(separator: ", ") + ")."
+        return text
     }
 
     /// Success weighed against time: what each harness took per task it solved, counting the runs that failed, and
@@ -949,14 +1358,17 @@ enum BenchAdvisor {
             let rows = result.models.compactMap { model in BenchSummary.make(result, model: model).first { $0.harness == harness.id } }
                 .filter { $0.total > 0 }
             guard rows.count > 1 else { continue }
-            let ranked = rows.sorted { ($0.passed, -($0.perSolved ?? .infinity)) > ($1.passed, -($1.perSolved ?? .infinity)) }
+            // Over the tasks it ran on every model.
+            let common = BenchStats.common(rows)
+            func rate(_ row: BenchSummary) -> Double { row.rate(over: common) ?? 0 }
+            let ranked = rows.sorted { (rate($0), -($0.perSolved ?? .infinity)) > (rate($1), -($1.perSolved ?? .infinity)) }
             let first = ranked[0]
             guard first.passed > 0, let best = first.model else {
                 sentences.append("\(harness.name) solved no task on any of the models.")
                 none.append(harness.name)
                 continue
             }
-            var text = "\(harness.name) solved most on \(best), \(first.passed) of \(first.total)"
+            var text = "\(harness.name) solved most on \(best), \(BenchFormat.share(rate(first))) of \(common.count) \(common.count == 1 ? "task" : "tasks")"
             var sure: [BenchStats.Confidence] = []
             for row in ranked.dropFirst() {
                 guard let model = row.model else { continue }
@@ -967,7 +1379,7 @@ enum BenchAdvisor {
                 case .likely: "likely fewer"
                 case .tie: "a tie"
                 }
-                text += "; on \(model) \(row.passed), \(verdict)"
+                text += "; on \(model) \(BenchFormat.share(rate(row))), \(verdict)"
             }
             sentences.append(text + ".")
             better.append((harness.name, best, sure.contains(.tie) ? .tie : sure.allSatisfy { $0 == .clear } ? .clear : .likely))
@@ -1007,12 +1419,14 @@ enum BenchAdvisor {
     private static func pair(_ result: BenchResult, _ rows: [BenchSummary]) -> BenchAdvice? {
         let front = BenchStats.front(rows)
         guard let first = front.first, let model = first.model else { return nil }
+        let common = BenchStats.common(rows.filter { $0.total > 0 })
+        func solved(_ row: BenchSummary) -> String { "\(BenchFormat.share(row.rate(over: common))) of \(common.count) \(common.count == 1 ? "task" : "tasks")" }
         func said(_ row: BenchSummary) -> String {
-            "\(row.name) on \(row.model ?? "") (\(row.passed) of \(row.total), \(BenchFormat.duration(row.perSolved)) per task solved)"
+            "\(row.name) on \(row.model ?? "") (\(solved(row)), \(BenchFormat.duration(row.perSolved)) per task solved)"
         }
         func named(_ row: BenchSummary) -> String { "\(row.name) on \(ordinal(row.model ?? "", in: result))" }
         if front.count == 1 {
-            return BenchAdvice(kind: .pair, text: "No pair solved more in less time than \(first.name) on \(model): \(first.passed) of \(first.total), "
+            return BenchAdvice(kind: .pair, text: "No pair solved more in less time than \(first.name) on \(model): \(solved(first)), "
                                + "\(BenchFormat.duration(first.perSolved)) per task solved.", harness: first.harness,
                                line: "No pair solved more in less time than \(named(first)).")
         }
@@ -1021,7 +1435,8 @@ enum BenchAdvisor {
                            line: "No pair beats " + names.dropLast().joined(separator: ", ") + " or " + names.last! + " at both success and time.")
     }
 
-    /// Too few paired runs to call a gap in success, said plainly: what such a run is good for, and what would do.
+    /// Too few tasks to call a gap in success, said plainly: what such a run is good for, and what would do. The test is
+    /// over tasks, so no number of repeats makes up for too few of them.
     private static func power(_ result: BenchResult) -> BenchAdvice? {
         var most = 0, compared = false
         for model in result.models {
@@ -1029,7 +1444,7 @@ enum BenchAdvisor {
             for (index, a) in ids.enumerated() {
                 for b in ids.dropFirst(index + 1) {
                     compared = true
-                    most = max(most, BenchStats.compare(a, b, in: result, model: model).pairs)
+                    most = max(most, BenchStats.compare(a, b, in: result, model: model).tasks)
                 }
             }
         }
@@ -1037,17 +1452,16 @@ enum BenchAdvisor {
             for (index, a) in result.models.enumerated() {
                 for b in result.models.dropFirst(index + 1) {
                     compared = true
-                    most = max(most, BenchStats.compareModels(a, b, harness: harness.id, in: result).pairs)
+                    most = max(most, BenchStats.compareModels(a, b, harness: harness.id, in: result).tasks)
                 }
             }
         }
-        guard compared, most > 0, most < BenchStats.fewestPairs else { return nil }
-        let tasks = Set(result.counted.map(\.task)).count, once = result.mostRepeats == 1
-        let what = once ? "\(tasks) \(tasks == 1 ? "task" : "tasks") run once" : "\(most) paired runs"
-        return BenchAdvice(kind: .power, text: "With \(what), no gap in success can be called: it takes at least \(BenchStats.fewestPairs) "
-                           + "tasks that one solved and the other did not. What this run tells is time, tokens, broken tests and tool fit. "
-                           + "To tell success apart, repeat the close calls, or run Standard with 3 repeats.",
-                           line: "With \(what), no gap in success can be called: repeat the close calls, or run Standard 3 times.")
+        guard compared, most > 0, most < BenchStats.fewestTasks else { return nil }
+        let what = "\(most) \(most == 1 ? "task" : "tasks")"
+        return BenchAdvice(kind: .power, text: "With \(what), no gap in success can be called, however often each runs: the test is over tasks, and it takes "
+                           + "at least \(BenchStats.fewestTasks) that one solved more often than the other. What this run tells is time, tokens, broken "
+                           + "tests and tool fit. To tell success apart, run Standard or Full: more tasks help more than more runs.",
+                           line: "With \(what), no gap in success can be called, however often they run: run Standard or Full for that.")
     }
 
     /// What the repeats add: that the close calls were run again, and pass^3, the tasks solved every time, on each model.
@@ -1057,19 +1471,59 @@ enum BenchAdvisor {
             let times = result.settings.repeats + BenchPlan.closeCallRepeats
             let others = result.settings.repeats == 1 ? "once" : "\(result.settings.repeats) times"
             advice.append(BenchAdvice(kind: .repeats, text: "The close calls were run \(times) times: \(close.count) of the \(result.suite.tasks.count) tasks, "
-                                      + "where the harnesses disagreed or a run solved part. The others ran \(others), "
-                                      + "so the rates weigh the close calls more.",
-                                      line: "The close calls ran \(times) times (\(close.count) of \(result.suite.tasks.count) tasks), the others \(others): "
-                                      + "the rates weigh them more."))
+                                      + "where the harnesses disagreed or a run solved part. The others ran \(others). Each task weighs the same "
+                                      + "in the rates however often it ran, and pass^k needs every task run k times: Repeat Every Task keeps them even.",
+                                      line: "The close calls ran \(times) times (\(close.count) of \(result.suite.tasks.count) tasks), the others \(others); "
+                                      + "each task still weighs the same."))
         }
         for (model, rows) in each {
-            let reliable = rows.filter { $0.passAll != nil }.sorted { ($0.passAll!.solved, $0.passed) > ($1.passAll!.solved, $1.passed) }
-            guard let k = reliable.first?.passAll?.k, reliable.count == rows.count || reliable.count > 1 else { continue }
-            let parts = list(reliable.map { row in "\(row.name) \(row.passAll!.solved) of \(row.passAll!.tasks)" })
-            advice.append(BenchAdvice(kind: .reliability, text: (result.matrix ? "On \(model), tasks" : "Tasks") + " solved in all \(k) of their runs (pass^\(k)): " + parts + ".",
-                                      model: result.matrix ? model : nil, line: "Solved in all \(k) runs (pass^\(k)): " + parts + "."))
+            // The same k for each: the fewest runs any of them has of every task.
+            let ready = rows.filter { $0.passK != nil }
+            guard let k = ready.compactMap(\.passK?.k).min(), ready.count == rows.count || ready.count > 1 else { continue }
+            let reliable = ready.compactMap { row in BenchStats.passK(row.perTask, k: k).map { (row, $0) } }
+                .sorted { ($0.1.all, $0.0.rate ?? 0) > ($1.1.all, $1.0.rate ?? 0) }
+            let parts = list(reliable.map { "\($0.0.name) \(BenchFormat.share($0.1.all))" })
+            let tasks = reliable.map(\.1.tasks).max() ?? 0
+            var text = (result.matrix ? "On \(model), tasks" : "Tasks") + " solved in all \(k) of \(k) runs (pass^\(k)), by the unbiased estimate over "
+                + "\(tasks) \(tasks == 1 ? "task" : "tasks"): " + parts + "."
+            // pass@k where it says more than pass^k: a task solved some of the time.
+            let some = reliable.filter { $0.1.any - $0.1.all > 0.005 }
+            if !some.isEmpty {
+                text += " In at least one of \(k) (pass@\(k)): " + list(some.map { "\($0.0.name) \(BenchFormat.share($0.1.any))" }) + "."
+            }
+            advice.append(BenchAdvice(kind: .reliability, text: text, model: result.matrix ? model : nil,
+                                      line: "Solved in all \(k) runs (pass^\(k)): " + parts + "."))
         }
         return advice
+    }
+
+    /// Tasks that tell no harness apart: solved by every harness every time, on every model, or by none ever.
+    private static func health(_ result: BenchResult) -> BenchAdvice? {
+        let (solved, unsolved) = BenchStats.uniform(result)
+        guard !solved.isEmpty || !unsolved.isEmpty else { return nil }
+        let ran = result.suite.tasks.filter { task in !result.skipped.contains { $0.task == task } }.count
+        let several = result.harnesses.count > 1
+        let who = several ? "by every harness " : ""
+        let on = result.matrix ? " on every model" : ""
+        let apart = several ? "no harness" : "no model"
+        func count(_ tasks: [String]) -> String {
+            tasks.count == ran && ran > 1 ? "All \(ran) tasks were" : "\(tasks.count) \(tasks.count == 1 ? "task was" : "tasks were")"
+        }
+        // "4 tasks were solved by every harness every time: they tell no harness apart."
+        var line: String
+        if unsolved.isEmpty {
+            line = count(solved) + " solved \(who)every time\(on)"
+        } else if solved.isEmpty {
+            line = count(unsolved) + " solved by none" + (several ? " of the harnesses" : "") + on
+        } else {
+            line = count(solved) + " solved \(who)every time\(on), and \(unsolved.count) by none"
+        }
+        line += (solved.count + unsolved.count == 1 ? ": it tells " : ": they tell ") + apart + " apart."
+        var text = line
+        if !solved.isEmpty { text += " Solved every time: " + list(solved) + "." }
+        if !unsolved.isEmpty { text += " Never solved: " + list(unsolved) + "." }
+        text += " They raise every rate alike, and the test over tasks passes over them."
+        return BenchAdvice(kind: .health, text: text, line: line)
     }
 
     /// Runs that broke tests that passed before: the hidden keep group.
@@ -1265,15 +1719,17 @@ enum BenchAdvisor {
         }
     }
 
-    /// The last verdict in one line, for Settings: "With Qwen3-Coder-30B: Pi 7/8 in 3 min, OpenCode 6/8, Claude Code 6/8, 14 Dec".
+    /// The last verdict in one line, for Settings: "With Qwen3-Coder-30B: Pi 88% in 3 min, OpenCode 75%, Claude Code 75%, 14 Dec".
     /// A result of several models says its first model's, and how many more it ran on.
     static func verdict(_ result: BenchResult) -> String {
         let model = result.models[0]
-        let rows = BenchSummary.make(result, model: result.matrix ? model : nil).filter { $0.total > 0 }
-            .sorted { ($0.passed, -($0.medianPassed ?? .infinity)) > ($1.passed, -($1.medianPassed ?? .infinity)) }
+        let tried = BenchSummary.make(result, model: result.matrix ? model : nil).filter { $0.total > 0 }
+        let common = BenchStats.common(tried)
+        func rate(_ row: BenchSummary) -> Double { row.rate(over: common) ?? 0 }
+        let rows = tried.sorted { (rate($0), -($0.medianPassed ?? .infinity)) > (rate($1), -($1.medianPassed ?? .infinity)) }
         guard !rows.isEmpty else { return "" }
         let parts = rows.enumerated().map { index, row in
-            "\(row.name) \(row.passed)/\(row.total)" + (index == 0 ? row.medianPassed.map { " in \(BenchFormat.duration($0))" } ?? "" : "")
+            "\(row.name) \(BenchFormat.share(rate(row)))" + (index == 0 ? row.medianPassed.map { " in \(BenchFormat.duration($0))" } ?? "" : "")
         }
         let more = result.models.count - 1
         return "With \(model)" + (more > 0 ? " (and \(more) more \(more == 1 ? "model" : "models"))" : "") + ": "

@@ -687,7 +687,8 @@ The benchmark answers one question: on this Mac, with this model, which harness 
   - 15 seconds a run for scoring;
   - each harness's warm-up on each model;
   - the loading of every model after the first, at about 2.5 seconds a gigabyte.
-- **Repeat the Close Calls** goes on with a finished result. It runs twice more the tasks where, on one model, one harness passed and another did not; where one harness passed on one model and not on another; or where a run solved part. Each runs on every model and with every harness, in the usual order. The result keeps the list in `settings.closeCalls`, and its runs count as repeats 2 and 3.
+- **Repeat the Close Calls** goes on with a finished result. It runs twice more the tasks where, on one model, one harness passed and another did not; where one harness passed on one model and not on another; or where a run solved part. Each runs on every model and with every harness, in the usual order. The result keeps the list in `settings.closeCalls`, and its runs count as repeats 2 and 3. Each task still weighs the same in the rates ([Statistics](#statistics)).
+- **Repeat Every Task** goes on with a finished result too: it runs every task once more, on every model and with every harness, and raises `settings.repeats` by one, up to 5. So every task keeps as many runs as the others, and pass^k can follow.
 - A run that never reached the model (the engine not answering, a harness that could not start) is tried once more, and is left out of the figures if it fails again. Every result is written after each run, so a quit loses only the run under way, and **Resume** goes on from there. The app asks first whenever it would end with a run under way: Quit, and, without the item in the menu bar, closing the main window, Escape and a launch into Terminal.
 
 ### The tasks
@@ -726,10 +727,10 @@ Minutes are an expert's estimate for one harness at the reference speed (above),
 | Tier | Tasks | Needs | Minutes per harness | Three harnesses, one repeat |
 | --- | --- | --- | --- | --- |
 | **Quick** (default) | 1–4 | Python 3.9 or later, Node.js 22.18 or later | 25 | about 1 h 25 |
-| **Standard** | 1–8 | and `sh` | 49 | about 2 h 40; three repeats, about 8 h, give 24 pairs, enough to call a difference in success |
+| **Standard** | 1–8 | and `sh` | 49 | about 2 h 40; three repeats, about 8 h, tell a gap in success of about 40 points from chance |
 | **Full** | 1–14 | and Go 1.22 or later, Rust (`cargo`) | 105 | about 5 h 30, for a night |
 
-The times of three harnesses are the window's estimate at the reference speed, with scoring and warm-ups. Quick says a lot about time, tokens, tool fit and regressions, and little about who solves more: with four tasks no gap in success can be called ([Statistics](#statistics)).
+The times of three harnesses are the window's estimate at the reference speed, with scoring and warm-ups. Quick says a lot about time, tokens, tool fit and regressions, and little about who solves more: with four tasks no gap in success can be called, however often each runs ([Statistics](#statistics)).
 
 **How a run is scored.** Each task's hidden tests come in two groups: **target**, what the task asks for, every one of which fails on the untouched repository; and **keep**, what worked before, every one of which passes before the change and must still pass after it. A run is solved when both groups pass in full. A run that loses keep tests broke something that worked, and the results count it as a regression. The tests run after the harness has gone, in a copy of its work, offline in a sandbox, with the task's protected files (its own tests, and in `py-stockroom-red-ci` also `vendor/`) put back first. `py-stockroom-regression-test` asks for a test, not a fix, and is scored by what that test does: its source files are put back first, so a fix the agent slipped in is gone, and the new `tests/test_issue_212*.py` must fail on the code as it is, pass with the reference fix and with a second fix written another way, fail with two plausible wrong fixes, and leave the rest of the suite green.
 
@@ -789,17 +790,32 @@ oMLX's launcher cannot start Codex inside a run. It writes its model catalog to 
 
 ### Statistics
 
-The summary counts every run except those that never reached the model.
+The summary counts every run except those that never reached the model. Each task weighs the same, and it is the task, not the run, that the intervals and the tests count. The runs of one task are not independent of each other: a harness that solves a task once tends to solve it again. Counted as runs, they would make intervals too narrow and gaps too sure, by three times or more ([Miller, "Adding Error Bars to Evals"](https://arxiv.org/abs/2411.00640)). Anthropic, OpenAI, SWE-bench, Terminal-Bench and Inspect AI report their figures the same way.
 
-- **Success rates** come with a 95% Wilson interval.
-- **Time per task solved** is the time of every run, failed ones too, over the tasks solved. Tokens per task solved are the same, from the proxy's count, and unknown when a run lacks it.
-- **Comparing two harnesses.** They are compared task by task and repeat by repeat on the same model, with an exact two-sided sign test.
-  - The window calls a gap a tie when the runs cannot support more.
-  - An exact test needs at least six paired runs that one side won to reach p < 0.05. In fewer, as Quick's four tasks run once, it never calls a gap, and the advice says so.
-  - With one repeat, it never calls a gap of fewer than three tasks.
-- **Comparing two models.** On a run of several models, two models are compared the same way, with one harness.
+- **Success rate.** A harness on a model ran each task t nₜ times that count, and solved it cₜ times: its share is p̂ₜ = cₜ/nₜ. The rate is the mean over its T tasks, p̂ = (1/T) Σₜ p̂ₜ, so a task run three times weighs as much as a task run once. The summary shows it as a percentage. Its note and tooltip say what it is over, as "11 tasks, 3 runs each" or "1–3 runs each", and the tooltip and the Markdown say how many runs were left out for setup problems.
+- **The 95% interval** is a clustered Wilson interval, as Inspect AI computes one, with the task as the cluster:
+
+  | Step | Formula |
+  | --- | --- |
+  | The variance of p̂ over tasks | V̂ = (1/T²) Σₜ (p̂ₜ − p̂)² |
+  | The effective sample size (Korn and Graubard, 1998) | n* = min(N, p̂(1 − p̂)/V̂), and N where V̂ = 0 |
+  | Its degrees of freedom | n*df = n* · (t₍N−1₎ / t₍T−1₎)², t Student's quantile at 0.975 |
+  | The interval | Wilson of p̂ over n*df runs, z = 1.96 |
+
+  N is the number of runs. With one run of each task, T = N and n*df = N: the Wilson interval of the runs, as before. Repeats that agree with each other count as one task, not as several runs, so the interval widens. It is computed, never sampled: the same result gives the same interval every time. One task run several times has no interval.
+- **Comparing two harnesses** on a model takes the tasks both ran. For each, dₜ = p̂ₜ(A) − p̂ₜ(B). The advice gives the mean d̄, its standard error sd(d)/√n and the 95% interval d̄ ± t₍n−1₎ · SE. How likely a gap at least this large is if both were as good comes from an exact sign-flip permutation test. The test flips the signs of the nonzero dₜ in each of the 2ⁿ ways and counts the share of sums at least as far from zero as the real one. Above 20 tasks it draws 100,000 patterns from a fixed seed. With one run of each task, it is the exact sign test.
+  - **Clear** is p < 0.05. **Likely** is p ≤ 0.25 with a gap of two tasks or more. Anything less is a **Tie**.
+  - Six tasks all won by one side give p = 2/64. Over fewer, as Quick's four, no gap can be called, however often each task runs, and the advice says so.
+  - With one run of each task, a gap of fewer than three tasks is never called.
+- **The best harness** on a model is ranked by its rate over the tasks every harness ran there, then by time. A task one harness has no counted run of, as after two setup problems, is left out of the ranking, and the advice says how many were.
+- **Comparing two models.** On a run of several models, two models are compared the same way, with one harness, over the tasks it ran on both. A comparison over every model takes each task on each model as a task of its own.
 - **The best pairs.** The pairs of harness and model that no other pair beats at both success and time per task solved stand out: the Pareto front.
-- **pass^k**: of the tasks that ran k times, those solved in all k runs. It is shown for k = 3, per model.
+- **pass^k and pass@k**: the chance that k runs of a task all solve it, and that at least one does. Each task's is the unbiased estimate, C(c, k)/C(n, k) and 1 − C(n − c, k)/C(n, k), and the figure is their mean over the tasks. k is the fewest runs of any task, when that is 2 or more. Where one task ran fewer times than the others, as after Repeat the Close Calls, neither is shown, and the tooltip says why: "pass^3 needs every task run 3 times".
+- **Time per task solved** is the time of every run, failed ones too, over the tasks solved. Tokens per task solved are the same, from the proxy's count, and unknown when a run lacks it.
+- **Tasks that tell nothing.** Some tasks were solved by every harness every time, on every model, or by none ever. The advice names them in one line under **Show All**: they raise every rate alike, and the test passes over them.
+- **Before a run**, the window's setup says the smallest gap in success the run would tell from chance, four times in five at p < 0.05: δ ≈ 2.8 · √((ω² + 2σ²/K) / n) for n tasks run K times. ω² is how much the gap between two harnesses changes from task to task. σ² is how much one harness's runs of one task vary, p(1 − p). Both come from earlier results of the suite on this Mac, where there are some; else ω² = 0.06 and σ² = 0.15. With 8 tasks run 3 times, that is about 40 points; with 14 tasks run 5 times, about 25. More tasks narrow it more than more runs do.
+- **Repeats.** Published comparisons run each task 5 times, as Terminal-Bench requires, and the window offers 1, 3 or 5. **Repeat the Close Calls** runs again only the tasks where the harnesses disagreed. **Repeat Every Task** runs each once more, so that every task keeps as many runs as the others.
+- **The Markdown export** ends with a paragraph on its methods: the rate, n and K, the interval, the test, patience, what was left out, and the versions of the harnesses, the engine and the suite, with the models.
 
 ### Where results live
 
@@ -808,13 +824,15 @@ One JSON file per benchmark in `~/.config/shellstar/benchmark/results`, readable
 Results are schema 2. Each run names its model, and a run of several models lists them in `setup.models`, each harness's warm-up per model in `coldStarts`. A result of schema 1 reads as before: its runs take the result's model, and the figures it did not count are unknown, not zero. CSV adds these columns:
 
 - per run: the model, the target and keep groups, broken tests, test use, elided lines, loops and the time until solved;
-- per harness: the model, time and tokens per solved, broken tests, test use, the harness's memory and pass^k.
+- per harness: the model, time and tokens per solved, broken tests, test use, the harness's memory, pass^k and pass@k (`pass_k`, `pass_all_k`, `pass_any_k`), and the tasks and runs of each the rate is over. The rate is the mean over tasks, and `interval_low` and `interval_high` its interval clustered by task.
 
 Markdown adds:
 
 - the tier and the models;
 - for several models, the matrix and a table per model;
-- a line on why runs failed.
+- beside each rate, its tasks and runs of each, the runs solved, the runs left out, and pass^k where every task ran k times;
+- a line on why runs failed;
+- a last paragraph on its methods.
 
 ### What leaves the Mac
 

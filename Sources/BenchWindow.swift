@@ -287,14 +287,23 @@ final class BenchWindowModel {
         parts.append("The Mac stays awake. \(estimate)" + (lineup.count > 1 ? ", the models' times added up." : "."))
         return parts.joined(separator: " ")
     }
-    /// Where a run would have too few paired runs to call a gap in success, the plain words for it. Empty otherwise.
+    /// Where a run would have too few tasks to call a gap in success, the plain words for it. Empty otherwise. The test
+    /// is over tasks, so repeats do not help.
     var weak: String {
         guard let plan, plan.harnesses.count > 1 || plan.lineup.count > 1 else { return "" }
-        let tasks = plan.suite.tasks.count - skipped.count, pairs = tasks * max(plan.repeats, 1)
-        guard tasks > 0, pairs < BenchStats.fewestPairs else { return "" }
-        let what = plan.repeats == 1 ? "\(tasks) \(tasks == 1 ? "task" : "tasks") run once" : "\(pairs) paired runs"
-        return "With \(what), no gap in success can be called: that takes at least \(BenchStats.fewestPairs) tasks that one solved and the other did not. "
-            + "It tells time, tokens, broken tests and tool fit. To tell success apart, repeat the close calls afterwards, or choose Standard with 3 repeats."
+        let tasks = plan.suite.tasks.count - skipped.count
+        guard tasks > 0, tasks < BenchStats.fewestTasks else { return "" }
+        return "With \(tasks) \(tasks == 1 ? "task" : "tasks"), no gap in success can be called, however often each runs: that takes at least "
+            + "\(BenchStats.fewestTasks) tasks that one solved more often than the other. It tells time, tokens, broken tests and tool fit. "
+            + "To tell success apart, choose Standard or Full."
+    }
+    /// The smallest gap in success the plan can tell from chance, in one line, where it compares something and has
+    /// enough tasks to call one at all. From the spread of earlier results of the suite on this Mac, else the defaults.
+    var power: String {
+        guard let plan, weak.isEmpty, plan.harnesses.count > 1 || plan.lineup.count > 1 else { return "" }
+        let tasks = plan.suite.tasks.count - skipped.count
+        guard tasks > 0 else { return "" }
+        return BenchStats.power(tasks: tasks, repeats: max(plan.repeats, 1), variances: BenchStats.variances(history, suite: plan.suite.id))
     }
     /// What may make the figures less telling, said before the start.
     var cautions: [String] {
@@ -394,6 +403,15 @@ final class BenchWindowModel {
     /// Runs the close calls of a finished result twice more, into the same result.
     func repeatCloseCalls(_ result: BenchResult) {
         guard closable(result), let plan = BenchPlan.closing(result, suites: suites) else { return }
+        refresh()
+        coordinator.resume(result, plan: plan)
+        selection = .result(result.id)
+    }
+    /// Whether a finished result can run each of its tasks once more: fewer than five runs of each so far.
+    func repeatable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && BenchPlan.everyTask(result, suites: suites) != nil }
+    /// Runs every task of a finished result once more with every harness on every model, into the same result.
+    func repeatEveryTask(_ result: BenchResult) {
+        guard repeatable(result), let plan = BenchPlan.everyTask(result, suites: suites) else { return }
         refresh()
         coordinator.resume(result, plan: plan)
         selection = .result(result.id)
@@ -516,7 +534,13 @@ struct BenchmarkView: View {
                     let count = BenchStats.closeCalls(result).count
                     Button("Repeat the Close Calls", systemImage: "repeat") { model.repeatCloseCalls(result) }
                         .help("Runs the \(count == 1 ? "task" : "\(count) tasks") where the harnesses disagreed or a run solved part twice more, "
-                              + "into this result. The tasks all solved, or none, add nothing to a comparison.")
+                              + "into this result. The tasks all solved, or none, add nothing to a comparison. Each task still weighs the same in the rates.")
+                }
+                if model.repeatable(result) {
+                    Button("Repeat Every Task", systemImage: "repeat.circle") { model.repeatEveryTask(result) }
+                        .help("Runs every task once more with every harness" + (result.matrix ? " on every model" : "")
+                              + ", into this result, so that each task has as many runs as the others. Published comparisons use 5 runs of each task, "
+                              + "as Terminal-Bench asks.")
                 }
                 Menu("Export", systemImage: "square.and.arrow.up") {
                     ForEach(BenchExport.Kind.allCases, id: \.self) { kind in
@@ -559,6 +583,7 @@ struct BenchHistoryList: View {
                         .contextMenu {
                             if model.resumable(result) { Button("Resume") { model.resume(result) } }
                             if model.closable(result) { Button("Repeat the Close Calls") { model.repeatCloseCalls(result) } }
+                            if model.repeatable(result) { Button("Repeat Every Task") { model.repeatEveryTask(result) } }
                             Menu("Export") {
                                 ForEach(BenchExport.Kind.allCases, id: \.self) { kind in Button(kind.title + "…") { model.export(result, as: kind) } }
                             }
@@ -712,7 +737,8 @@ struct BenchSetupView: View {
                     ForEach(BenchPlan.repeatChoices, id: \.self) { Text("\($0)").tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .help("Each task runs this many times with each harness. Three tell success rates apart far better than one.")
+                .help("Each task runs this many times with each harness. Repeats narrow each task's rate; more tasks narrow a comparison more. "
+                      + "Published comparisons use 5.")
                 Picker("Patience", selection: $model.patience) {
                     ForEach(BenchPlan.patienceChoices, id: \.self) { Text(String(format: "%g×", $0)).tag($0) }
                 }
@@ -728,8 +754,16 @@ struct BenchSetupView: View {
             Section {
                 HStack(alignment: .firstTextBaseline) {
                     if model.blocker.isEmpty {
-                        Text(model.estimate + (model.skipped.isEmpty ? "." : ". \(model.skipped.count) of the tasks need a program this Mac lacks."))
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(model.estimate + (model.skipped.isEmpty ? "." : ". \(model.skipped.count) of the tasks need a program this Mac lacks."))
+                                .foregroundStyle(.secondary)
+                            // How small a gap the run can tell from chance: unobtrusive, under the time.
+                            if !model.power.isEmpty {
+                                Text(model.power).font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                                    .help("The smallest gap in success this many tasks and runs tell from chance four times in five, at p < 0.05, from the "
+                                          + "spread of earlier results of these tasks on this Mac, or usual figures before there are some.")
+                            }
+                        }
                     } else {
                         Label(model.blocker, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
                     }
@@ -1048,8 +1082,9 @@ struct BenchResultView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Harnesses and Models").font(.headline)
                         BenchMatrixView(result: result)
-                        Text("Each cell: the tasks solved, with the 95% interval, and the time per task solved, counting the runs that failed. "
-                             + "Bold is the most solved on a model; tinted are the pairs that no other beats at both.")
+                        Text("Each cell: the share solved, the mean over tasks of each task's runs solved, with the 95% interval, and the time per task "
+                             + "solved, counting the runs that failed. Bold is the most solved on a model, over the tasks every harness ran there; "
+                             + "tinted are the pairs that no other beats at both.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -1070,12 +1105,12 @@ struct BenchResultView: View {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 let plotted = BenchSummary.make(result).filter { $0.perSolved != nil }
-                // Where every harness solved the same share, success says nothing between them: time alone does.
-                if plotted.count > 1, Set(plotted.map { "\($0.passed)/\($0.total)" }).count == 1, let first = plotted.first {
+                // Where every harness solved the same share of the same runs, success says nothing between them: time alone does.
+                if plotted.count > 1, Set(plotted.map { "\(BenchFormat.share($0.rate)) \($0.passed)/\($0.total)" }).count == 1, let first = plotted.first {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Time per Task Solved").font(.headline)
                         BenchTimeBars(rows: plotted)
-                        Text("Every " + (result.matrix ? "pair" : "harness") + " solved \(first.passed) of \(first.total), so time alone sets them apart: "
+                        Text("Every " + (result.matrix ? "pair" : "harness") + " solved \(first.passed) of \(first.total) runs, so time alone sets them apart: "
                              + "the time of every run over the tasks solved. Shorter is better.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
@@ -1083,7 +1118,7 @@ struct BenchResultView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Success Against Time").font(.headline)
                         BenchScatter(rows: plotted, front: Set(BenchStats.front(BenchSummary.make(result)).map(\.id)), models: result.matrix)
-                        Text("Each dot is a harness" + (result.matrix ? " on a model" : "") + ": the share of runs it solved, with the 95% interval, against its minutes per task solved. "
+                        Text("Each dot is a harness" + (result.matrix ? " on a model" : "") + ": the share it solved, the mean over tasks, with the 95% interval, against its minutes per task solved. "
                              + "Up and to the left is better; the large dots are those no other beats at both.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
@@ -1132,10 +1167,18 @@ struct BenchResultView: View {
         return parts.joined(separator: " · ")
     }
     private var note: String {
-        var text = "Per solved is the time, or the tokens, of every run over the tasks solved. Time is the median over passed runs. "
+        let rows = BenchSummary.make(result, model: model).filter { $0.total > 0 }
+        var text = "Solved is the mean over tasks of the share of each task's runs that solved it"
+        if let fewest = rows.map(\.fewestRuns).min(), let most = rows.map(\.mostRuns).max(), let tasks = rows.map(\.tasks).max() {
+            let runs = BenchFormat.runs(fewest: fewest, most: most)
+            text += ", over \(tasks) \(tasks == 1 ? "task" : "tasks") with \(runs) \(runs == "1" ? "run" : "runs") each"
+        }
+        text += "; the bar is its 95% interval, with the runs of a task taken together, not as if each were a task of its own. "
+        text += "Per solved is the time, or the tokens, of every run over the tasks solved. Time is the median over passed runs. "
             + "Tokens are \(result.setup.engine)'s own count."
         if !result.setup.missing.isEmpty { text += " \(result.setup.engine) does not give " + BenchAdvisor.list(result.setup.missing) + "." }
-        if result.mostRepeats == 1 { text += " With one repeat, success rates are rough: the bar shows the 95% interval." }
+        let left = rows.map(\.setup).reduce(0, +)
+        if left > 0 { text += " \(left) \(left == 1 ? "run was" : "runs were") left out for setup problems: each row's tooltip says whose." }
         return text
     }
 }
@@ -1169,10 +1212,12 @@ struct BenchMatrixView: View {
             }
         }
     }
-    /// The harness that solved the most on a model, when one did alone.
+    /// The harness that solved the most on a model, over the tasks every harness ran there, when one did alone.
     static func best(_ rows: [BenchSummary]) -> String? {
-        guard let top = rows.map(\.passed).max(), top > 0, rows.filter({ $0.passed == top }).count == 1 else { return nil }
-        return rows.first { $0.passed == top }?.harness
+        let common = BenchStats.common(rows)
+        let rates = rows.map { ($0, $0.rate(over: common) ?? 0) }
+        guard let top = rates.map(\.1).max(), top > 0, rates.filter({ abs($0.1 - top) < 1e-9 }).count == 1 else { return nil }
+        return rates.first { abs($0.1 - top) < 1e-9 }?.0.harness
     }
 }
 
@@ -1184,7 +1229,7 @@ struct BenchMatrixCell: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(row.map { "\($0.passed)/\($0.total)" } ?? "–").monospacedDigit().fontWeight(best ? .bold : .regular)
+                Text(row.map { $0.total > 0 ? BenchFormat.share($0.rate) : "–" } ?? "–").monospacedDigit().fontWeight(best ? .bold : .regular)
                 BenchIntervalBar(rate: row?.rate, interval: row?.interval)
             }
             Text(line).font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -1193,7 +1238,14 @@ struct BenchMatrixCell: View {
         .frame(minWidth: 150, maxWidth: 230, alignment: .leading)
         .background(front ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.quinary), in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .combine)
-        .help(front ? "No other pair solved more in less time per task solved" : "")
+        .help(help)
+    }
+    /// What the share is over, its interval and what was left out; and whether no other pair beats it.
+    private var help: String {
+        guard let row, row.total > 0 else { return "" }
+        var text = BenchSummaryTable.solvedHelp(row)
+        if front { text += ". No other pair solved more in less time per task solved" }
+        return text
     }
     private var line: String {
         guard let row, row.total > 0 else { return "Not run" }
@@ -1347,7 +1399,10 @@ struct BenchRow: Identifiable {
             guard let low = values.min(), values.filter({ $0 == low }).count == 1, let row = rows.first(where: { value($0) == low }) else { return }
             best[key] = row.id
         }
-        if let top = rows.max(by: { $0.passedKey < $1.passedKey }), rows.filter({ $0.passedKey == top.passedKey }).count == 1 { best["passed"] = top.id }
+        // Solved, over the tasks every row ran.
+        let common = BenchStats.common(rows.map(\.summary))
+        let rates = rows.map { ($0.id, $0.summary.rate(over: common) ?? -1) }
+        if let top = rates.map(\.1).max(), rates.filter({ abs($0.1 - top) < 1e-9 }).count == 1 { best["passed"] = rates.first { abs($0.1 - top) < 1e-9 }?.0 }
         lowest("perSolved", \.perSolvedKey)
         lowest("time", \.timeKey)
         lowest("tokens", \.tokensKey)
@@ -1373,10 +1428,10 @@ struct BenchSummaryTable: View {
                 .width(min: 70, ideal: 80)
             TableColumn("Solved", value: \.passedKey) { row in
                 HStack(spacing: 8) {
-                    Text("\(row.summary.passed)/\(row.summary.total)").monospacedDigit().fontWeight(mark("passed", row))
+                    Text(row.summary.total > 0 ? BenchFormat.share(row.summary.rate) : "–").monospacedDigit().fontWeight(mark("passed", row))
                     BenchIntervalBar(rate: row.summary.rate, interval: row.summary.interval)
                 }
-                .help(solvedHelp(row.summary))
+                .help(Self.solvedHelp(row.summary))
             }
             .width(min: 90, ideal: 96)
             TableColumn("Per Solved", value: \.perSolvedKey) { row in
@@ -1438,9 +1493,19 @@ struct BenchSummaryTable: View {
         // No stripes: the table's height is reckoned from its rows, and stripes would draw an empty row in what is left.
         .tableStyle(.inset(alternatesRowBackgrounds: false))
     }
-    private func solvedHelp(_ summary: BenchSummary) -> String {
-        var text = summary.interval.map { String(format: "95%% interval: %.0f–%.0f%%", $0.low * 100, $0.high * 100) } ?? "No run counted"
-        if let all = summary.passAll { text += ". Solved in all \(all.k) runs: \(all.solved) of \(all.tasks) tasks" }
+    /// The share solved and what it is over, its interval, pass^k and pass@k, what was left out and why runs failed:
+    /// "100% of 11 tasks, 3 runs each (33 of 33 runs). 95% interval, by task: 88–100%. …"
+    static func solvedHelp(_ summary: BenchSummary) -> String {
+        guard summary.total > 0 else { return "No run counted" + (summary.setup > 0 ? ": " + BenchFormat.leftOut(summary) : "") }
+        var text = "\(BenchFormat.share(summary.rate)) of \(BenchFormat.scope(summary)) (\(summary.passed) of \(summary.total) runs). "
+        text += summary.interval.map { _ in "95% interval, by task: \(BenchFormat.interval(summary))" } ?? "No interval: one task, run more than once"
+        if let all = summary.passK {
+            text += ". Solved in all \(all.k) of \(all.k) runs (pass^\(all.k)): \(BenchFormat.share(all.all))"
+            if all.any - all.all > 0.005 { text += "; in at least one (pass@\(all.k)): \(BenchFormat.share(all.any))" }
+        } else if let note = summary.passKNote {
+            text += ". " + note.prefix(1).uppercased() + note.dropFirst()
+        }
+        if summary.setup > 0 { text += ". " + BenchFormat.leftOut(summary).prefix(1).uppercased() + BenchFormat.leftOut(summary).dropFirst() }
         if !summary.failed.isEmpty { text += ". Why the others failed: " + summary.failed }
         return text
     }
@@ -1552,6 +1617,7 @@ struct BenchAdviceCard: View {
         case .power: "info.circle"
         case .repeats: "repeat"
         case .reliability: "checkmark.seal"
+        case .health: "stethoscope"
         case .regressions: "exclamationmark.arrow.triangle.2.circlepath"
         case .tests: "testtube.2"
         case .crashes: "exclamationmark.octagon"

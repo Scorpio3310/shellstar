@@ -1082,18 +1082,95 @@ extension Tests {
               "Medians of odd and even counts, and none of nothing")
         let result = benchSample()
         let clear = BenchStats.compare("pi", "claude", in: result), tie = BenchStats.compare("pi", "opencode", in: result)
-        check(clear.wins == 6 && clear.losses == 0 && clear.confidence == .clear && tie.wins == 2 && tie.confidence == .tie,
+        check(clear.wins == 6 && clear.losses == 0 && clear.confidence == .clear && clear.tasks == 8 && clear.p == 2.0 / 64
+              && tie.wins == 2 && tie.confidence == .tie && tie.p == 0.5,
               "Harnesses are compared task by task: 6 to 0 is clear, 2 to 0 in eight tasks is a tie")
-        var three = result
-        three.settings.repeats = 3
-        check(BenchStats.compare("pi", "opencode", in: three).confidence == .tie && BenchStats.compare("opencode", "claude", in: result).confidence == .likely,
-              "With one repeat a gap of fewer than three tasks is never called; four to zero is likely")
+        check(BenchStats.compare("opencode", "claude", in: result).confidence == .likely && abs(tie.mean - 0.25) < 1e-12
+              && abs((tie.se ?? 0) - 0.163663) < 1e-5 && abs((tie.low ?? 0) + 0.137) < 0.001 && abs((tie.high ?? 0) - 0.637) < 0.001,
+              "Four to zero is likely; the gap is the mean difference over tasks, with its standard error and 95% t interval")
+        benchStatisticsByTask()
         let rows = BenchSummary.make(result)
         let pi = rows.first { $0.harness == "pi" }!, claude = rows.first { $0.harness == "claude" }!
         check(rows.map(\.harness) == ["pi", "opencode", "claude"] && pi.passed == 8 && pi.total == 8 && pi.medianPassed == 103.5
               && claude.total == 8 && claude.setup == 1 && claude.timeouts == 1 && claude.turnLimits == 1 && claude.prompt == nil
               && pi.prompt == 9000 && claude.invalid == 2 && claude.editFailed == 1 && claude.firstPrompt == 12007 && pi.largestPrompt == 30000,
               "The summary counts every run but setup problems, and a figure some runs lack is unknown rather than a guess")
+    }
+
+    /// Rates, intervals, tests and pass^k by task, the repeats of a task taken together.
+    static func benchStatisticsByTask() {
+        typealias Tally = BenchStats.Tally
+        check(abs((BenchStats.studentQuantile(df: 10) ?? 0) - 2.228139) < 1e-5 && abs((BenchStats.studentQuantile(df: 1) ?? 0) - 12.706205) < 1e-4
+              && abs((BenchStats.studentQuantile(df: 100_000) ?? 0) - 1.959985) < 1e-4 && BenchStats.studentQuantile(df: 0) == nil,
+              "Student's t at 0.975: 2.228 on 10 degrees of freedom, 12.71 on one, 1.96 on very many")
+        // Every task once: the clustered interval is the Wilson interval of the runs, exactly.
+        var once: [String: Tally] = [:]
+        for index in 0 ..< 8 { once["t\(index)"] = Tally(runs: 1, solved: index < 6 ? 1 : 0) }
+        let wilson = BenchStats.wilson(6, of: 8)!, clustered = BenchStats.interval(once)!
+        check(clustered.low == wilson.low && clustered.high == wilson.high && BenchStats.rate(once) == 0.75
+              && BenchStats.interval(["t": Tally(runs: 1, solved: 1)])! == BenchStats.wilson(1, of: 1)!,
+              "With one run of each task the interval is the Wilson interval of the runs, as before")
+        // Three runs of each that always agree: as wide as eight tasks, not as narrow as 24 runs.
+        var agreeing: [String: Tally] = [:], mixed: [String: Tally] = [:]
+        for index in 0 ..< 8 {
+            agreeing["t\(index)"] = Tally(runs: 3, solved: index < 4 ? 3 : 0)
+            mixed["t\(index)"] = Tally(runs: 3, solved: index < 4 ? 2 : 1)
+        }
+        let naive = BenchStats.wilson(12, of: 24)!, wide = BenchStats.interval(agreeing)!, near = BenchStats.interval(mixed)!
+        check(abs(wide.low - 0.1895) < 0.001 && abs(wide.high - 0.8105) < 0.001 && wide.high - wide.low > 1.6 * (naive.high - naive.low)
+              && near.high - near.low < wide.high - wide.low && near.high - near.low >= naive.high - naive.low
+              && BenchStats.interval(["t": Tally(runs: 3, solved: 2)]) == nil,
+              "Repeats that agree widen the interval to that of the tasks (19–81%, not 31–69%); repeats that differ widen it less")
+        // The sign-flip test over tasks.
+        check(BenchStats.signFlip([1, 1, 1, 1, 1, 1]) == 2.0 / 64 && BenchStats.signFlip([1, -1]) == 1 && BenchStats.signFlip([]) == 1
+              && abs(BenchStats.signFlip([1, 1, 1, 1, 1, -1, -1, 0]) - BenchStats.signTest(5, 2)) < 1e-12
+              && BenchStats.signFlip([1, 1.0 / 3, 2.0 / 3]) == 0.25 && BenchStats.signFlip([0.5, 0.5, -0.5]) == 1,
+              "The sign-flip test: six tasks all one way is 2 in 64; with gaps of ±1 it is the sign test; zero gaps are passed over")
+        let many = [Double](repeating: 1, count: 25) + [-1]
+        let sampled = BenchStats.signFlip(many)
+        check(sampled < 0.001 && sampled > 0 && sampled == BenchStats.signFlip(many),
+              "Over more than 20 tasks a Monte Carlo of a fixed seed: the same answer every time")
+        // Four tasks, three runs each, one harness ahead on all twelve: a sign test over runs said p < 0.001, but there
+        // are four tasks, and over tasks no gap can be called.
+        var ahead: [String: Tally] = [:], behind: [String: Tally] = [:]
+        for index in 0 ..< 4 { ahead["t\(index)"] = Tally(runs: 3, solved: 3); behind["t\(index)"] = Tally(runs: 3, solved: 0) }
+        let four = BenchStats.paired("a", "b", ahead, behind)
+        check(BenchStats.signTest(12, 0) < 0.001 && four.p == 2.0 / 16 && four.tasks == 4 && four.confidence == .tie && four.mean == 1,
+              "Repeats of four tasks are four tasks, not twelve runs: no gap is called")
+        for index in 4 ..< 6 { ahead["t\(index)"] = Tally(runs: 3, solved: 3); behind["t\(index)"] = Tally(runs: 3, solved: 1) }
+        let six = BenchStats.paired("a", "b", ahead, behind)
+        check(six.p == 2.0 / 64 && six.confidence == .clear && abs(six.mean - 8.0 / 9) < 1e-12
+              && BenchStats.confidence(gap: 2.5, tasks: 6, p: 0.2, repeated: true) == .likely
+              && BenchStats.confidence(gap: 2, tasks: 8, p: 0.2, repeated: false) == .tie,
+              "Six tasks all one way are clear; with repeats a gap of a share of a task counts")
+        // pass^k and pass@k, unbiased: tasks of 2 in 3, 3 in 4 and 0 in 3.
+        let tallies = ["a": Tally(runs: 3, solved: 2), "b": Tally(runs: 4, solved: 3), "c": Tally(runs: 3, solved: 0)]
+        let three = BenchStats.passK(tallies), two = BenchStats.passK(tallies, k: 2)
+        check(three?.k == 3 && abs((three?.all ?? 0) - 1.0 / 12) < 1e-12 && abs((three?.any ?? 0) - 2.0 / 3) < 1e-12 && three?.tasks == 3
+              && abs((two?.all ?? 0) - 5.0 / 18) < 1e-12 && abs((two?.any ?? 0) - 2.0 / 3) < 1e-12 && BenchStats.passK(tallies, k: 4) == nil,
+              "pass^3 = mean of C(c,3)/C(n,3) = 1/12, pass@3 = 2/3; pass^2 = 5/18; no k past the fewest runs of a task")
+        var uneven = tallies
+        uneven["d"] = Tally(runs: 1, solved: 1)
+        check(BenchStats.passK(uneven) == nil && BenchStats.passKNote(uneven) == "pass^4 needs every task run 4 times; 1 of 4 ran once"
+              && BenchStats.passKNote(tallies) == nil && BenchStats.passK(once) == nil && BenchStats.passKNote(once) == nil,
+              "pass^k is not shown where a task ran fewer times than the others, and the tooltip says why")
+        // How small a gap a plan can tell: defaults, and from an earlier result.
+        check(abs((BenchStats.smallestGap(tasks: 8, repeats: 3) ?? 0) - 2.8 * (0.16 / 8).squareRoot()) < 1e-12
+              && BenchStats.power(tasks: 8, repeats: 3) == "With 8 tasks run 3 times, only gaps in success of about 40 points can be told from chance. More tasks help more than more runs."
+              && BenchStats.power(tasks: 14, repeats: 5) == "With 14 tasks run 5 times, only gaps in success of about 25 points can be told from chance. More tasks help more than more runs.",
+              "The power line: δ ≈ 2.8·√((ω² + 2σ²/K)/n), with ω² = 0.06 and σ² = 0.15 before there are results")
+        var earlier = benchSample()
+        earlier.harnesses = Array(earlier.harnesses.prefix(2))
+        earlier.runs = []
+        for (index, solved) in [(2, 1), (1, 1), (0, 0), (2, 0)].enumerated() {
+            for number in 1 ... 2 {
+                earlier.runs.append(benchRun("t\(index + 1)", "pi", number <= solved.0 ? .passed : .failed, repeat: number))
+                earlier.runs.append(benchRun("t\(index + 1)", "opencode", number <= solved.1 ? .passed : .failed, repeat: number))
+            }
+        }
+        let measured = BenchStats.variances([earlier], suite: earlier.suite.id), other = BenchStats.variances([earlier], suite: "work")
+        check(measured.measured && abs(measured.within - 0.1875) < 1e-12 && abs(measured.between - 0.0416667) < 1e-6 && other == BenchStats.Variances(),
+              "ω² and σ² come from earlier results of the same suite, else the defaults")
     }
 
     static func benchResults(_ root: URL) throws {
@@ -1120,9 +1197,18 @@ extension Tests {
               && lines[result.runs.count + 2].hasPrefix("harness,version,passed,runs,rate") && lines[result.runs.count + 3].hasPrefix("pi,1.10.0,8,8,1.00,"),
               "CSV: a row per run with unknown figures left empty, then a summary per harness")
         let markdown = BenchExport.markdown(result)
-        check(markdown.contains("| Pi | 8/8 | 68–100% | 1 min 44 s |") && markdown.contains("Apple M5 Max, 128 GB, macOS 27.2")
+        check(markdown.contains("| Pi | 100% | 68–100% | 8 × 1 | 8/8 | None | 1 min 44 s |") && markdown.contains("| Claude Code | 25% | 7–59% | 8 × 1 | 2/8 | 1 setup | ")
+              && markdown.contains("Apple M5 Max, 128 GB, macOS 27.2")
               && markdown.contains("Claude Code 2.1.346") && markdown.contains("Nothing left the Mac but the requests to the engine."),
-              "Markdown: the table, the Mac, the model and the versions, ready for an issue")
+              "Markdown: the table with the share solved, what it is over and the runs left out, the Mac, the model and the versions, ready for an issue")
+        let methods = markdown.components(separatedBy: "\n\n").last ?? ""
+        check(methods.hasPrefix("Methods: Solved is the mean over tasks of the share of each task's runs that solved it")
+              && methods.contains("8 tasks, 1 run of each per harness.") && methods.contains("Korn–Graubard effective sample size")
+              && methods.contains("t on 7 degrees of freedom") && methods.contains("sign-flip permutation test over tasks")
+              && methods.contains("Patience 1×, up to 80 turns.") && methods.contains("1 run was left out for setup problems.")
+              && methods.hasSuffix("Suite Core v1; Pi 1.10.0, OpenCode 1.19.6, Claude Code 2.1.346; oMLX 0.8.6; model Qwen3-Coder-30B.\n")
+              && !methods.dropLast().contains("\n"),
+              "Markdown ends with one paragraph on its methods: the metric, n and K, the interval, the test, patience, exclusions and versions")
         var partial = result
         partial.state = .paused
         check(markdown.contains(", 128K context\n") && !markdown.contains("- State:")
@@ -1158,8 +1244,13 @@ extension Tests {
         let advice = BenchAdvisor.advise(result, installed: ["claude": "2.1.347", "pi": "1.10.0"])
         let texts = advice.map(\.text)
         check(advice.first?.kind == .best && advice.first?.confidence == .tie && advice.first?.harness == nil
-              && texts.first == "With Qwen3-Coder-30B, Pi solved 8 of 8 in a median 1 min 44 s. OpenCode (6) is not clearly behind: with 8 runs each, that is a tie. Claude Code solved 2.",
-              "The advisor names the best harness, and calls a gap the runs cannot support a tie")
+              && texts.first == "With Qwen3-Coder-30B, Pi solved 100% of 8 tasks in a median 1 min 44 s. OpenCode (75%) is not clearly behind: over 8 tasks, that is a tie. "
+                 + "Claude Code solved 25%. Task by task, Pi solved 25 points more than OpenCode (95% interval −14 to 64 points, p = 0.5 by a sign-flip test over 8 tasks).",
+              "The advisor names the best harness, and calls a gap the tasks cannot support a tie: \(texts.first ?? "")")
+        let health = advice.first { $0.kind == .health }
+        check(health?.line == "2 tasks were solved by every harness every time: they tell no harness apart."
+              && health?.text.contains("Solved every time: t1 and t2.") == true && !BenchAdvisor.lead(advice).contains { $0.kind == .health },
+              "Tasks every harness solved every time are named under Show All: they tell no harness apart")
         // Two that solved every task: a tie on success, and the line says so, with who was quicker.
         var level = result
         level.runs = level.runs.filter { $0.harness == "pi" || $0.harness == "opencode" }
@@ -1169,7 +1260,7 @@ extension Tests {
         }
         let even = BenchAdvisor.advise(level).first { $0.kind == .best }
         check(even?.confidence == .tie && even?.harness == nil
-              && even?.text == "With Qwen3-Coder-30B, Pi solved 8 of 8 in a median 1 min 44 s. OpenCode solved 8 as well, in a median \(BenchFormat.duration(600))."
+              && even?.text == "With Qwen3-Coder-30B, Pi solved 100% of 8 tasks in a median 1 min 44 s. OpenCode solved 100% as well, in a median \(BenchFormat.duration(600))."
               && even?.line == "Pi and OpenCode solved every task; Pi took a median 1 min 44 s, OpenCode \(BenchFormat.duration(600)).",
               "Harnesses that solved as many as the best are named beside it, with each one's time, not as too close to call")
         // Level on tasks solved, but not on runs: a setup problem of Pi's is left out, and OpenCode failed one of its eight.
@@ -1177,8 +1268,27 @@ extension Tests {
         if let pi = uneven.runs.firstIndex(where: { $0.harness == "pi" }) { uneven.runs[pi].outcome = .infra }
         if let open = uneven.runs.firstIndex(where: { $0.harness == "opencode" }) { uneven.runs[open].outcome = .failed }
         let most = BenchAdvisor.advise(uneven).first { $0.kind == .best }
-        check(most?.line?.hasPrefix("Pi and OpenCode solved the most") == true,
-              "Two level on tasks solved, one of which failed a run, solved the most, not every task")
+        check(most?.line?.hasPrefix("Pi and OpenCode solved the most") == true
+              && most?.text.hasPrefix("With Qwen3-Coder-30B, Pi solved 100% of 7 tasks in a median ") == true
+              && most?.text.contains("1 of the 8 tasks did not run with every harness and is left out of this.") == true,
+              "Two level on the tasks both ran, one of which failed a run, solved the most, not every task: \(most?.text ?? "")")
+        // Ranked over the tasks every harness ran: OpenCode solved one run more, of a task Pi has no run of that counts.
+        var common = level
+        common.harnesses = Array(level.harnesses.prefix(2))
+        common.runs = []
+        for index in 1 ... 8 {
+            if index < 8 { common.runs.append(benchRun("t\(index)", "pi", index < 7 ? .passed : .failed, wall: 100)) }
+            common.runs.append(benchRun("t\(index)", "opencode", index < 7 || index == 8 ? .passed : .failed, wall: 200))
+        }
+        common.runs += [benchRun("t8", "pi", .infra), benchRun("t8", "pi", .infra)]
+        let shared = BenchSummary.make(common), ranked = BenchAdvisor.advise(common).first { $0.kind == .best }
+        check(BenchStats.common(shared).count == 7 && shared.map(\.passed) == [6, 7] && shared[0].setup == 2
+              && ranked?.text.hasPrefix("With Qwen3-Coder-30B, Pi solved 86% of 7 tasks in a median 1 min 40 s. OpenCode solved 86% as well") == true
+              && ranked?.confidence == .tie && BenchMatrixView.best(shared) == nil
+              && BenchSummaryTable.solvedHelp(shared[0]).contains("2 runs left out (setup)")
+              && BenchExport.markdown(common).contains("| Pi | 86% | ") && BenchExport.markdown(common).contains("| 7 × 1 | 6/7 | 2 setup |")
+              && BenchExport.methods(common).contains("2 runs were left out for setup problems, and 1 run of a harness has none that counts in its place"),
+              "The best is ranked over the tasks every harness ran, not by runs passed, and the runs left out are shown: \(ranked?.text ?? "")")
         if var row = BenchSummary.make(level, model: nil).first {
             row.total = 4
             row.invalid = 0
@@ -1232,7 +1342,7 @@ extension Tests {
         var lone = result
         lone.runs = lone.runs.filter { $0.harness == "pi" }
         lone.harnesses = [lone.harnesses[0]]
-        check(BenchAdvisor.advise(lone).first?.confidence == nil && BenchAdvisor.verdict(result).hasPrefix("With Qwen3-Coder-30B: Pi 8/8 in 1 min 44 s, OpenCode 6/8, Claude Code 2/8, "),
+        check(BenchAdvisor.advise(lone).first?.confidence == nil && BenchAdvisor.verdict(result).hasPrefix("With Qwen3-Coder-30B: Pi 100% in 1 min 44 s, OpenCode 75%, Claude Code 25%, "),
               "With one harness there is nothing to compare; the last verdict fits on one line")
         // A crash says nothing of the model: it is named apart, with its reason, and no larger model is asked for.
         var crashed = lone
@@ -1504,14 +1614,14 @@ extension Tests {
         model.exporter = { text, name, _ in exported.append((text, name)) }
         model.export(sample, as: .markdown)
         check(model.history.map(\.id) == [paused.id, sample.id] && model.shown?.id == sample.id
-              && exported.first?.1 == "Harness Benchmark \(large) 2026-12-14.md" && exported.first?.0.contains("| Pi | 8/8 |") == true,
+              && exported.first?.1 == "Harness Benchmark \(large) 2026-12-14.md" && exported.first?.0.contains("| Pi | 100% | 68–100% | 8 × 1 | 8/8 |") == true,
               "History lists the newest first, and a result is exported as the file chosen")
         check(model.resumable(paused) && !model.resumable(sample), "A paused result can go on; a finished one can't")
         model.runAgain(sample)
         check(model.selection == .new && model.chosen == ["pi", "opencode", "claude"] && model.suiteChoice == .core && model.repeats == 1,
               "Run Again sets up the same harnesses and tasks")
         picker.noteBenchmark(model.history)
-        check(picker.benchmarkVerdict.hasPrefix("With \(large): Pi 8/8"), "Settings says the last finished result in a line")
+        check(picker.benchmarkVerdict.hasPrefix("With \(large): Pi 100%"), "Settings says the last finished result in a line")
         model.delete(paused)
         check(model.history.map(\.id) == [sample.id] && archive.load(paused.id) == nil, "A result can be deleted from the history")
 

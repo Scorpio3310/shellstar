@@ -211,13 +211,13 @@ extension Tests {
         let within = BenchStats.compare("pi", "claude", in: matrix, model: b), first = BenchStats.compare("pi", "claude", in: matrix, model: a)
         let pooled = BenchStats.compare("pi", "claude", in: matrix)
         let models = BenchStats.compareModels(a, b, harness: "pi", in: matrix), open = BenchStats.compareModels(a, b, harness: "opencode", in: matrix)
-        check(first.wins == 6 && first.pairs == 8 && first.confidence == .clear && within.wins == 5 && within.losses == 0 && within.confidence == .likely
-              && pooled.wins == 11 && pooled.pairs == 16 && pooled.confidence == .clear
-              && models.wins == 3 && models.losses == 0 && models.pairs == 8 && models.confidence == .likely
+        check(first.wins == 6 && first.tasks == 8 && first.confidence == .clear && within.wins == 5 && within.losses == 0 && within.confidence == .likely
+              && pooled.wins == 11 && pooled.tasks == 16 && pooled.confidence == .clear
+              && models.wins == 3 && models.losses == 0 && models.tasks == 8 && models.confidence == .likely
               && open.wins == 4 && open.confidence == .likely,
-              "Harnesses are compared within a model and over both, and a harness's models against each other")
-        check(BenchStats.confidence(wins: 4, losses: 0, pairs: 4, repeated: true) == .tie && BenchStats.confidence(wins: 6, losses: 0, pairs: 6, repeated: false) == .clear,
-              "With fewer than six paired runs no gap is called, however it falls; six to none is")
+              "Harnesses are compared within a model and over both, a task on each model a task of its own, and a harness's models against each other")
+        check(BenchStats.confidence(gap: 4, tasks: 4, p: 0.125, repeated: true) == .tie && BenchStats.confidence(gap: 6, tasks: 6, p: 2.0 / 64, repeated: false) == .clear,
+              "Over fewer than six tasks no gap is called, however often they ran; six to none is")
 
         // Time and tokens per task solved count the runs that failed.
         let single = BenchSummary.make(benchSample())
@@ -244,14 +244,17 @@ extension Tests {
               && BenchFormat.broke(BenchSummary.make(benchSample())[0]) == "–" && BenchRow.memory(b8) == "381 MB" && BenchRow.memoryHelp(b8) == "The harness and what it started took up to 381 MB; the model took up to 5.0 GB in the engine",
               "Broken tests, test use and the harness's memory are counted per row, and unknown where no run says")
 
-        // pass^k: of the tasks that ran three times, those solved all three.
+        // pass^k: only where every task ran k times, by the unbiased estimate.
         var runs = [benchRun("t1", "pi", .passed, repeat: 1), benchRun("t1", "pi", .passed, repeat: 2), benchRun("t1", "pi", .passed, repeat: 3),
                     benchRun("t2", "pi", .passed, repeat: 1), benchRun("t2", "pi", .failed, repeat: 2), benchRun("t2", "pi", .passed, repeat: 3),
                     benchRun("t3", "pi", .passed)]
-        check(BenchStats.passAll(runs) == .init(solved: 1, tasks: 2, k: 3) && BenchStats.passAll(Array(runs.suffix(1))) == nil,
-              "pass^3 counts the tasks solved in all three runs, of those that ran three times")
+        check(BenchStats.passK(BenchStats.tally(runs)) == nil && BenchStats.passKNote(BenchStats.tally(runs)) == "pass^3 needs every task run 3 times; 1 of 3 ran once"
+              && BenchStats.passK(BenchStats.tally(Array(runs.suffix(1)))) == nil,
+              "pass^3 is not shown while a task ran once: it would be of the tasks run again alone")
         runs.removeLast()
-        check(BenchStats.passAll(runs, k: 2) == .init(solved: 1, tasks: 2, k: 2), "pass^k for another k counts the first k runs")
+        let three = BenchStats.passK(BenchStats.tally(runs)), two = BenchStats.passK(BenchStats.tally(runs), k: 2)
+        check(three == .init(k: 3, all: 0.5, any: 1, tasks: 2) && two.map { abs($0.all - 2.0 / 3) < 1e-12 && $0.any == 1 } == true,
+              "pass^3 of a task solved 3 of 3 and one 2 of 3 is 1/2; pass^2 is (1 + 1/3)/2; pass@k is 1")
 
         // A run that failed but solved part, and the close calls.
         let failed = benchRun("t1", "pi", .failed)
@@ -299,10 +302,16 @@ extension Tests {
         let advice = BenchAdvisor.advise(quick)
         let texts = advice.map(\.text)
         check(advice.first?.kind == .best && advice.first?.confidence == .tie
-              && texts.contains("With 4 tasks run once, no gap in success can be called: it takes at least 6 tasks that one solved and the other did not. "
-                                + "What this run tells is time, tokens, broken tests and tool fit. To tell success apart, repeat the close calls, or run Standard with 3 repeats.")
+              && texts.contains("With 4 tasks, no gap in success can be called, however often each runs: the test is over tasks, and it takes at least 6 that "
+                                + "one solved more often than the other. What this run tells is time, tokens, broken tests and tool fit. "
+                                + "To tell success apart, run Standard or Full: more tasks help more than more runs.")
               && !BenchAdvisor.advise(benchSample()).contains { $0.kind == .power },
-              "Quick run once can never call a gap in success, and the advisor says what it does tell")
+              "Quick can never call a gap in success, however often it runs, and the advisor says what it does tell")
+        var quickThree = quick
+        quickThree.settings.repeats = 3
+        quickThree.runs = quick.runs.flatMap { run in (1 ... 3).map { number in var copy = run; copy.repeat = number; return copy } }
+        check(BenchAdvisor.advise(quickThree).contains { $0.kind == .power } && BenchAdvisor.advise(quickThree).first?.confidence == .tie,
+              "Nor does Quick run three times: its repeats are of four tasks")
         check(texts.contains("Claude Code broke tests that passed before in 1 of 4 runs, 4 tests in all; after one of them no test passed at all, as if the code no longer loaded. Pi and OpenCode broke none."),
               "The advisor names the harness that broke what worked, and the build it broke")
         check(texts.contains("Pi ran the project's tests in 4 of 4 runs and ended green in 3; OpenCode ran them in 4 of 4 runs and ended green in 2; Claude Code never ran them. OpenCode in 2 runs said it was done while its own last test run was red."),
@@ -328,10 +337,10 @@ extension Tests {
         let matrix = benchMatrixSample(benchSample())
         let both = BenchAdvisor.advise(matrix)
         let said = both.map(\.text)
-        check(both.filter { $0.kind == .best }.count == 2 && said.contains { $0.hasPrefix("With Qwen3-8B, Pi solved 5 of 8") }
-              && said.contains { $0.contains("Pi solved most on Qwen3-Coder-30B, 8 of 8; on Qwen3-8B 5, likely fewer.") }
-              && said.contains { $0.hasSuffix("Claude Code solved most on Qwen3-Coder-30B, 2 of 8; on Qwen3-8B 0, a tie.") }
-              && said.contains { $0.hasPrefix("No one pair is best at both: Pi on Qwen3-Coder-30B (8 of 8, ") }
+        check(both.filter { $0.kind == .best }.count == 2 && said.contains { $0.hasPrefix("With Qwen3-8B, Pi solved 63% of 8 tasks") }
+              && said.contains { $0.contains("Pi solved most on Qwen3-Coder-30B, 100% of 8 tasks; on Qwen3-8B 63%, likely fewer.") }
+              && said.contains { $0.hasSuffix("Claude Code solved most on Qwen3-Coder-30B, 25% of 8 tasks; on Qwen3-8B 0%, a tie.") }
+              && said.contains { $0.hasPrefix("No one pair is best at both: Pi on Qwen3-Coder-30B (100% of 8 tasks, ") }
               && said.contains("With Qwen3-Coder-30B, Claude Code made 16 malformed tool calls and 8 edits that did not apply in 8 runs. Pi made none: its tools suit Qwen3-Coder-30B better.")
               && !both.contains { $0.kind == .cost || $0.kind == .power },
               "Several models: the best on each, each harness's models against each other, and the pairs best at both")
@@ -357,7 +366,8 @@ extension Tests {
               && texts.count == advice.count && advice.allSatisfy { ($0.line ?? $0.text).count <= 125 }
               && advice.contains { $0.line == "Claude Code broke tests that passed before in 1 of 4 runs, once every test; Pi and OpenCode broke none." }
               && advice.contains { $0.line == "Pi and OpenCode ran the tests every time, Claude Code never. OpenCode in 2 runs said it was done while its tests were red." }
-              && advice.contains { $0.line == "With 4 tasks run once, no gap in success can be called: repeat the close calls, or run Standard 3 times." },
+              && advice.contains { $0.line == "With 4 tasks, no gap in success can be called, however often they run: run Standard or Full for that." }
+              && advice.contains { $0.kind == .health && $0.line == "1 task was solved by every harness every time, and 1 by none: they tell no harness apart." },
               "A Quick result leads with its winner, what broke, test use and why no gap can be called, each in one line")
 
         // Three repeats, and the close calls run again.
@@ -371,14 +381,29 @@ extension Tests {
                 return copy
             }
         }
-        check(BenchAdvisor.advise(three).map(\.text).contains("Tasks solved in all 3 of their runs (pass^3): Pi 8 of 8, OpenCode 5 of 8 and Claude Code 2 of 8."),
-              "With three repeats the advisor says pass^3, the tasks solved every time")
+        check(BenchAdvisor.advise(three).map(\.text).contains("Tasks solved in all 3 of 3 runs (pass^3), by the unbiased estimate over 8 tasks: "
+                                                             + "Pi 100%, OpenCode 63% and Claude Code 25%. In at least one of 3 (pass@3): OpenCode 75%."),
+              "With three repeats the advisor says pass^3, and pass@3 where a task was solved some of the time")
+        let mixed = BenchSummary.make(three).first { $0.harness == "opencode" }
+        check(abs((mixed?.rate ?? 0) - (5 + 2.0 / 3) / 8) < 1e-12 && mixed?.passK?.all == 0.625 && mixed?.passK?.any == 0.75 && BenchFormat.scope(mixed!) == "8 tasks, 3 runs each",
+              "Its rate is the mean of each task's share: 5 tasks solved 3 of 3, one 2 of 3")
         var repeated = close
         repeated.state = .finished
         repeated.settings.closeCalls = ["t2", "t4"]
-        check(BenchAdvisor.advise(repeated).contains { $0.kind == .repeats && $0.text.hasPrefix("The close calls were run 3 times: 2 of the 5 tasks") }
+        check(BenchAdvisor.advise(repeated).contains { $0.kind == .repeats && $0.text.hasPrefix("The close calls were run 3 times: 2 of the 5 tasks")
+                  && ($0.line ?? "").hasSuffix("each task still weighs the same.") && ($0.line ?? "").count <= 125 }
               && repeated.repeats(of: "t2") == 3 && repeated.repeats(of: "t1") == 1 && repeated.planned == 18,
               "A result whose close calls ran again says so, and counts their runs")
+        // The close calls run again weigh no more than the other tasks: a task's share counts once, however often it ran.
+        repeated.runs += [true, false].map { passed in
+            var run = benchRun("t2", "claude", passed ? .passed : .failed, repeat: passed ? 2 : 3)
+            if !passed { run.verdict.tests = 0 }
+            return run
+        }
+        let weighed = BenchSummary.make(repeated).first { $0.harness == "claude" }
+        check(weighed.map { abs(($0.rate ?? 0) - (1 + 1.0 / 3) / 5) < 1e-12 && $0.passK == nil && $0.passKNote == "pass^3 needs every task run 3 times; 4 of 5 ran once"
+                  && BenchFormat.scope($0) == "5 tasks, 1–3 runs each" } == true,
+              "A close call run three times counts as one task, and pass^3 waits until every task has three runs")
     }
 
     // MARK: A result of schema 1
@@ -462,11 +487,26 @@ extension Tests {
         check(closed.state == .finished && closed.counted.count == 12 && closed.settings.closeCalls == ["py-paginate"]
               && asked.withLock { $0 } == ["load m1", "opencode m1", "pi m1", "pi m1", "opencode m1", "unload m1", "load m2",
                                            "opencode m2", "pi m2", "pi m2", "opencode m2"]
-              && rows.map(\.passAll) == [.init(solved: 1, tasks: 1, k: 3), .init(solved: 0, tasks: 1, k: 3)]
+              && rows.map(\.passK) == [.init(k: 3, all: 1, any: 1, tasks: 1), .init(k: 3, all: 0, any: 0, tasks: 1)]
               && BenchPlan.closing(closed, suites: [suite]) == nil && archive.load(closed.id)?.settings.closeCalls == ["py-paginate"]
               && BenchAdvisor.advise(closed).contains { $0.kind == .reliability },
               "Repeat the Close Calls runs them twice more on each model, without warming up again, and pass^3 follows"
               + (closed.state == .finished ? "" : ": \(closed.problem ?? "")"))
+
+        // Repeat Every Task: one more run of every task, with every harness on every model.
+        let every = BenchPlan.everyTask(closed, suites: [suite])
+        var five = closed
+        five.settings.repeats = BenchPlan.mostRepeats
+        check(every?.repeats == 2 && every?.closeCalls == ["py-paginate"] && every?.cells(run: "x").count == 16
+              && BenchPlan.everyTask(five, suites: [suite]) == nil && BenchPlan.everyTask(done, suites: []) == nil,
+              "Repeat Every Task makes a plan of one more repeat of every task, up to five")
+        coordinator.resume(closed, plan: every!)
+        await coordinator.settle()
+        let more = coordinator.result!
+        check(more.state == .finished && more.counted.count == 16 && more.settings.repeats == 2 && archive.load(more.id)?.settings.repeats == 2
+              && BenchSummary.make(more, model: "m1").map { $0.passK?.k } == [4, 4],
+              "It runs each task once more into the same result, and the result counts the repeat"
+              + (more.state == .finished ? "" : ": \(more.problem ?? "")"))
     }
 
     // MARK: The window
@@ -510,13 +550,19 @@ extension Tests {
         picker.speeds = [large: Speed(generation: 35, prompt: 750)]
         check(quick.map { abs($0.estimate(history: [], speeds: model.speeds) - (2 * 2 * 14 * 60 + 8 * 15 + 2 * 120)) < 1 } == true
               && model.estimate == "About 1 h", "and at the model's measured speed once it is")
-        check(model.weak.hasPrefix("With 4 tasks run once, no gap in success can be called") && model.cautions.contains(model.weak),
-              "Before the start, Quick once says plainly that it can't tell success apart")
+        check(model.weak.hasPrefix("With 4 tasks, no gap in success can be called, however often each runs") && model.cautions.contains(model.weak)
+              && model.power.isEmpty,
+              "Before the start, Quick says plainly that it can't tell success apart")
         model.repeats = 3
-        check(model.weak.isEmpty, "Three repeats can")
+        check(!model.weak.isEmpty, "Nor can three repeats of its four tasks")
         model.repeats = 1
         model.suiteChoice = .standard
-        check(model.plan?.tier == .standard && model.plan?.suite.tasks.count == 8 && model.weak.isEmpty, "Standard has eight tasks, enough to call a gap")
+        check(model.plan?.tier == .standard && model.plan?.suite.tasks.count == 8 && model.weak.isEmpty
+              && model.power == "With 8 tasks run once, only gaps in success of about 60 points can be told from chance. More tasks help more than more runs.",
+              "Standard has eight tasks, enough to call a gap, and the window says how large a one: \(model.power)")
+        model.repeats = 3
+        check(model.power.hasPrefix("With 8 tasks run 3 times, only gaps in success of about 40 points"), "Three runs of each narrow it")
+        model.repeats = 1
         model.suiteChoice = .core
         check(model.plan?.tier == nil && model.plan?.suite.id == "core" && model.plan?.suite.tasks.count == 8, "Classic runs the suite of before")
         model.suiteChoice = .quick

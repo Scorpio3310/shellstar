@@ -23,7 +23,10 @@ struct BenchPlan: Equatable, Sendable {
     /// Tasks that run `closeCallRepeats` more times than `repeats`: the close calls of a result, run again.
     var closeCalls: [String] = []
 
+    /// Up to five: what published comparisons use, as Terminal-Bench asks.
     static let repeatChoices = [1, 3, 5]
+    /// The most runs of each task Repeat Every Task goes to.
+    static let mostRepeats = 5
     static let patienceChoices = [1.0, 2.0, 4.0]
     /// How many more times Repeat the Close Calls runs each of them: with the first, three.
     static let closeCallRepeats = 2
@@ -131,13 +134,21 @@ struct BenchPlan: Equatable, Sendable {
     }
 
     /// A plan that runs a finished result's close calls twice more, on every model and harness: the tasks where the
-    /// harnesses disagreed or a run solved part. The tasks all solved, or none, add nothing to a sign test, so this buys
-    /// most of what three repeats would at a fraction of the time. Nil when there are none, or they ran again already.
+    /// harnesses disagreed or a run solved part. The tasks all solved, or none, add nothing to the test over tasks, so
+    /// this narrows the gaps that matter at a fraction of the time of full repeats. Each task still weighs the same in
+    /// the rates. Nil when there are none, or they ran again already.
     static func closing(_ result: BenchResult, suites: [BenchSuite]) -> BenchPlan? {
         guard result.state == .finished, result.settings.closeCalls == nil else { return nil }
         let close = BenchStats.closeCalls(result)
         guard !close.isEmpty, var plan = resuming(result, suites: suites) else { return nil }
         plan.closeCalls = close
+        return plan
+    }
+    /// A plan that runs every task of a finished result once more, with every harness on every model, into the same
+    /// result: each task keeps as many runs as the others, so pass^k follows. Nil past `mostRepeats` runs of each.
+    static func everyTask(_ result: BenchResult, suites: [BenchSuite]) -> BenchPlan? {
+        guard result.state == .finished, result.settings.repeats < mostRepeats, var plan = resuming(result, suites: suites) else { return nil }
+        plan.repeats = result.settings.repeats + 1
         return plan
     }
 }
@@ -331,8 +342,10 @@ final class BenchCoordinator {
                                 keeping: plan.keeping),
                 harnesses: records)
         }
-        // Repeat the Close Calls goes on with a finished result: its close calls run twice more.
+        // Repeat the Close Calls goes on with a finished result: its close calls run twice more. Repeat Every Task runs
+        // each task once more.
         if !plan.closeCalls.isEmpty { value.settings.closeCalls = plan.closeCalls }
+        if plan.repeats > value.settings.repeats { value.settings.repeats = plan.repeats }
         result = value
 
         // The Mac first: the programs the tasks need, and the sandbox. Nothing runs if the sandbox does not hold.

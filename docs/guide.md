@@ -457,7 +457,7 @@ Results from different Macs compare only roughly. Speed depends on the chip, on 
 - **Tokens**: the tokens read and written, and the requests made, per task solved.
 - **Broke**: the runs that broke something that worked before: a keep test failed.
 - **Ran Tests**: the runs that ran the project's tests, and how many of them ended with the tests passing.
-- **Tool Errors**: per task, tool calls that were malformed, and edits that did not apply.
+- **Tool Errors**: over all the harness's runs, tool calls that were malformed (**bad calls**) and edits that did not apply (**failed edits**). A failed command, such as a test run that fails, is not an error.
 - **Cold Start**: the time the harness took for its first prompt, and the tokens it sent before any task: its own prompt and the list of its tools.
 - **Memory**: the most memory the harness used. The tooltip also gives the model's, in the engine.
 
@@ -482,7 +482,7 @@ A reviewer who did not write the tasks then checked each test against its ticket
 
 #### How much can I trust it?
 
-- The Work suite is marked **Preview** in the window: its tasks are new, and how hard they are is still being checked against real models. Until that is done, read its results as a first look.
+- The Work suite is marked **Preview** in the window and in its results: its tasks are new, and how hard they are is still being checked against real models. Until that is done, read its results as a first look.
 - **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: run once, every gap in success is a tie.
 - For a real decision, run **Standard** with 3 repeats overnight. That gives 24 pairs of runs for each two harnesses, enough to call a gap.
 - On a finished result, **Repeat the Close Calls** runs twice more only the tasks where the harnesses disagreed or a run solved part, in a fraction of the time of full repeats.

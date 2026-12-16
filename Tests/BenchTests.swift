@@ -1134,6 +1134,42 @@ extension Tests {
         check(advice.first?.kind == .best && advice.first?.confidence == .tie && advice.first?.harness == nil
               && texts.first == "With Qwen3-Coder-30B, Pi solved 8 of 8 in a median 1 min 44 s. OpenCode (6) is not clearly behind: with 8 runs each, that is a tie. Claude Code solved 2.",
               "The advisor names the best harness, and calls a gap the runs cannot support a tie")
+        // Two that solved every task: a tie on success, and the line says so, with who was quicker.
+        var level = result
+        level.runs = level.runs.filter { $0.harness == "pi" || $0.harness == "opencode" }
+        for index in level.runs.indices where level.runs[index].harness == "opencode" {
+            level.runs[index].outcome = .passed
+            level.runs[index].wall = 600
+        }
+        let even = BenchAdvisor.advise(level).first { $0.kind == .best }
+        check(even?.confidence == .tie && even?.harness == nil
+              && even?.text == "With Qwen3-Coder-30B, Pi solved 8 of 8 in a median 1 min 44 s. OpenCode solved 8 as well, in a median \(BenchFormat.duration(600))."
+              && even?.line == "Pi and OpenCode solved every task; Pi took a median 1 min 44 s, OpenCode \(BenchFormat.duration(600)).",
+              "Harnesses that solved as many as the best are named beside it, with each one's time, not as too close to call")
+        if var row = BenchSummary.make(level, model: nil).first {
+            row.total = 4
+            row.invalid = 0
+            row.editFailed = 0.25
+            let one = (BenchRow.errors(row), BenchRow.errorsHelp(row))
+            row.invalid = 0.75
+            row.editFailed = 0.5
+            let more = BenchRow.errors(row)
+            row.invalid = 0
+            row.editFailed = 0
+            check(one.0 == "1 failed edit" && one.1 == "In 4 runs: no malformed tool calls, 1 edit that did not apply."
+                  && more == "3 bad calls, 2 failed edits" && BenchRow.errors(row) == "None",
+                  "Tool Errors counts what went wrong over the harness's runs, in words, not as figures per task")
+        } else {
+            check(false, "Tool Errors counts what went wrong over the harness's runs, in words, not as figures per task")
+        }
+        var previewed = level
+        previewed.suite.preview = nil
+        let before = previewed.suite.isPreview(installed: ["preview:" + previewed.suite.id: String(previewed.suite.version)])
+        let other = previewed.suite.isPreview(installed: ["preview:" + previewed.suite.id: String(previewed.suite.version + 1)])
+        previewed.suite.preview = true
+        check(before && !other && !level.suite.isPreview() && previewed.suite.isPreview()
+              && BenchExport.markdown(previewed).contains(" (Preview), ") && !BenchExport.markdown(level).contains("Preview"),
+              "A result of a Preview suite says so: as it recorded, else as the same version on this Mac is marked")
         check(texts.contains("Claude Code sends a 12K-token prompt before any task: 27 s at this model's prefill of 450 tok/s. Pi sends 1.3K. On the tasks both solved, Claude Code took 3.0× as long.")
               && texts.contains("With this model, Claude Code made 16 malformed tool calls and 8 edits that did not apply in 8 runs. Pi made none: its tools suit this model better.")
               && texts.contains("Claude Code stopped at 80 turns in 1 of 8 runs. More turns may help.")

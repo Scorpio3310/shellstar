@@ -86,6 +86,9 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
         var tasks: [String]
         /// The tier it ran, where the suite has tiers: `tasks` are that tier's. Nil for a suite without tiers.
         var tier: BenchTask.Tier? = nil
+        /// True when the suite's tasks were still being checked against real models (`"preview"` in its suite.json).
+        /// Nil in a result from before it was recorded: `isPreview` then asks the suites on this Mac.
+        var preview: Bool? = nil
 
         /// The suite of before, kept for one release as Classic so that its results stay comparable.
         static let classic = "core"
@@ -95,6 +98,11 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
             if let tier { return tier.title }
             if id == Self.classic { return title == "Quick" ? "Classic Quick" : "Classic" }
             return title
+        }
+        /// Whether its results are a first look. `installed` maps `preview:<id>` to the version of a suite on this Mac
+        /// that is still a preview, for results that did not record it.
+        func isPreview(installed: [String: String] = [:]) -> Bool {
+            preview ?? (installed["preview:" + id] == String(version))
         }
     }
     struct Settings: Equatable, Sendable, Codable {
@@ -686,7 +694,7 @@ enum BenchExport {
                 + ", model \(result.setup.model)" + (result.setup.window.map { ", \(Catalog.size($0)) context" } ?? "") + "\n"
         }
         text += "- Suite: \(result.suite.title) v\(result.suite.version)" + (result.suite.tier.map { ", \($0.title) tier" } ?? "")
-            + ", \(result.suite.tasks.count) tasks, "
+            + (result.suite.isPreview() ? " (Preview)" : "") + ", \(result.suite.tasks.count) tasks, "
             + "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats"), patience \(String(format: "%g", result.settings.patience))×\n"
         if let close = result.settings.closeCalls, !close.isEmpty {
             text += "- Close calls, run \(result.settings.repeats + BenchPlan.closeCallRepeats) times: " + close.joined(separator: ", ") + "\n"
@@ -843,9 +851,17 @@ enum BenchAdvisor {
             return BenchAdvice(kind: .best, text: text, confidence: nil, harness: first.harness, model: of, line: "\(first.name) solved \(first.passed) of \(tasks)\(median).")
         }
         let comparisons = ranked.dropFirst().map { BenchStats.compare(first.harness, $0.harness, in: result, model: result.matrix ? model : nil) }
-        let ties = ranked.dropFirst().filter { row in comparisons.first { $0.b == row.harness }?.confidence == .tie }
-        let behind = ranked.dropFirst().filter { row in comparisons.first { $0.b == row.harness }?.confidence != .tie }
-        let confidence = ties.isEmpty ? (comparisons.allSatisfy { $0.confidence == .clear } ? .clear : .likely) : BenchStats.Confidence.tie
+        // Those that solved as many as the first: a tie, which the line says as such, with who was quicker.
+        let level = ranked.dropFirst().filter { $0.passed == first.passed }
+        let ties = ranked.dropFirst().filter { row in row.passed < first.passed && comparisons.first { $0.b == row.harness }?.confidence == .tie }
+        let behind = ranked.dropFirst().filter { row in row.passed < first.passed && comparisons.first { $0.b == row.harness }?.confidence != .tie }
+        let confidence = ties.isEmpty && level.isEmpty
+            ? (comparisons.allSatisfy { $0.confidence == .clear } ? .clear : .likely) : BenchStats.Confidence.tie
+        if !level.isEmpty {
+            // "Claude Code solved 4 as well, in a median 3 min 42 s." "OpenCode and Pi each solved 8 as well."
+            text += " " + list(level.map(\.name)) + (level.count == 1 ? " solved" : " each solved") + " \(first.passed) as well"
+                + (level.count == 1 ? (level[0].medianPassed.map { ", in a median \(BenchFormat.duration($0))" } ?? "") : "") + "."
+        }
         if !ties.isEmpty {
             text += " " + list(ties.map { "\($0.name) (\($0.passed))" }) + (ties.count == 1 ? " is" : " are")
                 + " not clearly behind: with \(tasks) runs each, that is a tie."
@@ -854,8 +870,21 @@ enum BenchAdvisor {
             text += " " + list(behind.map { "\($0.name) solved \($0.passed)" }) + "."
         }
         // The counts are in the grid and the table: the line says who, how quickly, and who is too close to call.
-        let line = "\(first.name) solved \(first.passed == tasks ? "every task" : "most")" + (median.isEmpty ? "" : "," + median)
-            + (ties.isEmpty ? "." : "; " + list(ties.map(\.name)) + (ties.count == 1 ? " is" : " are") + " too close to call.")
+        let every = first.passed == tasks
+        var line: String
+        if level.isEmpty {
+            line = "\(first.name) solved \(every ? "every task" : "most")" + (median.isEmpty ? "" : "," + median)
+        } else {
+            // "Codex and Claude Code solved every task; Codex took a median 1 min 30 s, Claude Code 3 min 42 s."
+            line = list(([first] + level).map(\.name)) + " solved \(every ? "every task" : "the most")"
+            let timed = ([first] + level).compactMap { row in row.medianPassed.map { (row.name, BenchFormat.duration($0)) } }
+            if level.count == 1, timed.count == 2 {
+                line += "; \(timed[0].0) took a median \(timed[0].1), \(timed[1].0) \(timed[1].1)"
+            } else if let quickest = timed.first {
+                line += "; \(quickest.0) was quickest, in a median \(quickest.1)"
+            }
+        }
+        line += ties.isEmpty ? "." : "; " + list(ties.map(\.name)) + (ties.count == 1 ? " is" : " are") + " too close to call."
         return BenchAdvice(kind: .best, text: text, confidence: confidence, harness: confidence == .tie ? nil : first.harness, model: of, line: line)
     }
 

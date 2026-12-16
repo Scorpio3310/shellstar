@@ -431,6 +431,7 @@ final class BenchWindowModel {
         var values = state?.installedVersions ?? [:]
         if let core { values["suite"] = String(core.version) }
         for suite in suites { values["suite:" + suite.id] = String(suite.version) }
+        for suite in suites where suite.preview { values["preview:" + suite.id] = String(suite.version) }
         return values
     }
 }
@@ -1087,13 +1088,19 @@ struct BenchResultView: View {
             Text(result.matrix ? BenchAdvisor.list(result.models) : result.setup.model).font(.title2.weight(.semibold))
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Text(facts).foregroundStyle(.secondary)
+            if result.suite.isPreview(installed: installed) {
+                Label("Preview: how hard these tasks are is still being checked against real models. Read this as a first look.",
+                      systemImage: "flask")
+                    .foregroundStyle(.secondary)
+            }
             if let problem = result.problem, result.state != .finished {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
             }
         }
     }
     private var facts: String {
-        var parts = ["\(result.suite.label) · \(result.suite.tasks.count) tasks · v\(result.suite.version)",
+        var parts = ["\(result.suite.label) · \(result.suite.tasks.count) tasks · v\(result.suite.version)"
+                        + (result.suite.isPreview(installed: installed) ? " · Preview" : ""),
                      "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats")"
                         + (result.settings.closeCalls.map { " (close calls \(result.settings.repeats + BenchPlan.closeCallRepeats), \($0.count) tasks)" } ?? ""),
                      result.started.formatted(date: .abbreviated, time: .shortened),
@@ -1236,13 +1243,29 @@ struct BenchRow: Identifiable {
     var coldKey: Double { summary.coldStart?.seconds ?? .infinity }
     var memoryKey: Double { summary.harnessPeak.map(Double.init) ?? summary.modelPeak.map(Double.init) ?? .infinity }
 
-    /// Malformed calls and edits that did not apply, per task, in a few characters: "None", "2 · 1".
+    /// Malformed calls and edits that did not apply, over all its runs, in a few words: "None", "1 failed edit",
+    /// "3 bad calls, 1 failed edit". The column sorts by the same per task, so harnesses with fewer runs compare fairly.
     static func errors(_ summary: BenchSummary) -> String {
-        guard let invalid = summary.invalid else { return "–" }
-        let edits = summary.editFailed ?? 0
-        guard invalid > 0 || edits > 0 else { return "None" }
-        func short(_ value: Double) -> String { value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value) }
-        return short(invalid) + " · " + short(edits)
+        guard summary.invalid != nil else { return "–" }
+        let (calls, edits) = errorCounts(summary)
+        guard calls > 0 || edits > 0 else { return "None" }
+        var parts: [String] = []
+        if calls > 0 { parts.append("\(calls) bad \(calls == 1 ? "call" : "calls")") }
+        if edits > 0 { parts.append("\(edits) failed \(edits == 1 ? "edit" : "edits")") }
+        return parts.joined(separator: ", ")
+    }
+    /// The same in a sentence, for the tooltip: "In 4 runs: no malformed tool calls, 1 edit that did not apply."
+    static func errorsHelp(_ summary: BenchSummary) -> String {
+        guard summary.invalid != nil else { return "Its streams do not say how its tool calls went" }
+        let (calls, edits) = errorCounts(summary)
+        let runs = "In \(summary.total) \(summary.total == 1 ? "run" : "runs"): "
+        return runs + (calls == 0 ? "no malformed tool calls" : "\(calls) malformed tool \(calls == 1 ? "call" : "calls")") + ", "
+            + (edits == 0 ? "no edits that did not apply" : "\(edits) \(edits == 1 ? "edit" : "edits") that did not apply") + "."
+    }
+    /// The counts over its runs, from the figures per task.
+    private static func errorCounts(_ summary: BenchSummary) -> (Int, Int) {
+        let runs = Double(summary.total)
+        return (Int(((summary.invalid ?? 0) * runs).rounded()), Int(((summary.editFailed ?? 0) * runs).rounded()))
     }
     /// The harness's peak memory, which tells harnesses apart; else the model's in the engine, as results without it said.
     static func memory(_ summary: BenchSummary) -> String { BenchFormat.memory(summary.harnessPeak ?? summary.modelPeak) }
@@ -1325,9 +1348,9 @@ struct BenchSummaryTable: View {
             .width(min: 72, ideal: 88)
             TableColumn("Tool Errors", value: \.toolsKey) { row in
                 cell(BenchRow.errors(row.summary), "tools", row)
-                    .help("Per task: malformed tool calls, and edits that did not apply")
+                    .help(BenchRow.errorsHelp(row.summary))
             }
-            .width(min: 52, ideal: 62)
+            .width(min: 64, ideal: 110)
             TableColumn("Cold Start", value: \.coldKey) { row in
                 cell(BenchFormat.duration(row.summary.coldStart?.seconds), "cold", row)
                     .help(row.summary.firstPrompt.map { "The first prompt's time. The harness sent \(BenchFormat.tokens($0)) tokens before any task." }

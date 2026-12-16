@@ -321,7 +321,7 @@ final class BenchCoordinator {
                                   sizeBytes: first.sizeBytes, unloadedOthers: plan.unloadOthers && !plan.others.isEmpty,
                                   models: plan.lineup.count > 1 ? plan.lineup : nil),
                 suite: .init(id: plan.suite.id, version: plan.suite.version, title: plan.suite.title, tasks: plan.suite.tasks.map(\.id),
-                             tier: plan.tier),
+                             tier: plan.tier, preview: plan.suite.preview ? true : nil),
                 settings: .init(repeats: plan.repeats, patience: plan.patience, maxTurns: plan.suite.tasks.map(\.maxTurns).max() ?? 80,
                                 keeping: plan.keeping),
                 harnesses: records)

@@ -306,6 +306,11 @@ struct Tests {
         // Claude Code's settings files that send its chats elsewhere, for the pictures that show the warning.
         let overrides = Shared<[ClaudeOverride]>([])
         services.claudeSettings = { _ in overrides.get() }
+        // The earlier chats of the harnesses other than Claude Code, for the pictures of a project with chats of several.
+        let histories = Shared<[String: [Chat]]>([:])
+        services.history = { tool, _ in histories.get()[tool] ?? [] }
+        /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, which is quicker.
+        let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"] == "chats"
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
@@ -468,6 +473,10 @@ struct Tests {
             let appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
             NSApp.appearance = appearance
             state.show(.projects)
+            if only {
+                try renderHarnesses(state, histories, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
                 let compact = size == LauncherLayout.minimum
                 try render(PickerView(state: state), "Projects-" + suffix + (compact ? "-Small" : ""), size, appearance)
@@ -603,6 +612,7 @@ struct Tests {
             state.notificationLeave = keptLeave
             check(state.updates.held == state.projects.isEmpty, "With a project again, the daily look is no longer held · " + suffix)
         }
+        if only { return }
         try renderMenuBar()
         try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures")))
     }
@@ -669,6 +679,13 @@ struct Tests {
         let one = "/Volumes/Test/My 'app' $1", two = "/Sites/Črna mapa"
         let settings = LocalSettings()
         let result = try Catalog.parse(list, tool: "claude", settings: settings, defaultID: large)
+        // SHELLSTAR_TEST_ONLY=chats runs the checks of the harnesses and of their earlier chats alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chats" {
+            try await harnesses(temp)
+            try await histories(temp, catalog: result)
+            try otherHistories(temp)
+            return
+        }
         check(Catalog.healthState(code:503, data:Data(#"{"status":"loading"}"#.utf8)).state == .loading, "503 is loading, not ready")
         check(Catalog.healthState(code:200, data:Data(#"{"status":"error"}"#.utf8)).state == .invalid, "Invalid health")
         check(Catalog.healthState(code:401, data:Data()).state == .auth, "Auth is distinct from an empty list")
@@ -924,7 +941,7 @@ struct Tests {
         check(commands.last == ["--native","continue",project.path,medium, "claude"], "Quick window C continues the last chat")
         picker.chats = sample
         await send("r")
-        check(picker.screen == .chats && picker.highlightedChat == sample[0].id && commands.count == 2,
+        check(picker.screen == .chats && picker.highlightedChat == sample[0].key && commands.count == 2,
               "R lists earlier chats without launching")
         check(picker.oversized(sample[0]) && !picker.oversized(sample[1]), "A chat larger than the model's window is flagged")
         await send("1")
@@ -933,11 +950,11 @@ struct Tests {
         await send("c")
         picker.chatSearch = "dark"
         check(picker.chatSearching && picker.chatOptions.map(\.id) == [sample[1].id]
-              && picker.highlightedChat == sample[1].id && commands.count == 2, "Chat search filters by title, model or branch")
+              && picker.highlightedChat == sample[1].key && commands.count == 2, "Chat search filters by title, model or branch")
         await send("", 53)
         check(picker.screen == .chats && picker.chatSearch.isEmpty && !picker.chatSearching, "Escape clears only chat search")
         await send("", 126)
-        check(picker.highlightedChat == sample[3].id, "Arrow keys wrap around the chat list")
+        check(picker.highlightedChat == sample[3].key, "Arrow keys wrap around the chat list")
         await send("", 125)
         await send("", 125)
         await send("\r", 36)
@@ -1292,8 +1309,11 @@ struct Tests {
               && picker.notice.isEmpty, "R and C do nothing without oMLX, like the menu commands they stand for")
         picker.apply(result)
         picker.fallbackTool = "openclaw"
-        check(picker.enabled(.newChat) && !picker.enabled(.continueChat) && !picker.enabled(.resume)
-              && picker.title(.newChat) == "New Chat", "Continue and Resume are for a harness that has them")
+        check(picker.enabled(.newChat) && !picker.enabled(.continueChat) && picker.enabled(.resume) && !picker.chats.isEmpty
+              && picker.title(.newChat) == "New Chat", "Continue is for a harness that has it. Resume lists the folder's chats of the other harnesses")
+        picker.chats = []
+        check(!picker.enabled(.resume), "and without any, Resume is for a harness that has a list of its own")
+        picker.chats = sample
         picker.fallbackTool = "codex"
         check(picker.enabled(.newChat) && picker.enabled(.continueChat) && picker.enabled(.resume), "Codex has both")
         picker.fallbackTool = "claude"
@@ -1401,6 +1421,7 @@ struct Tests {
         try await updates(temp, catalog: result)
         try await additions(temp, catalog: result)
         try await histories(temp, catalog: result)
+        try otherHistories(temp)
         try await application(temp, catalog: result)
         try await stops(temp)
         try await claudeSettings(temp)
@@ -1936,8 +1957,8 @@ struct Tests {
         check(await until { third.chatsRestored } && third.terminals.chats.map(\.folder) == [two.path, two.path],
               "A kept chat whose folder is gone is not listed")
         let plain = third.terminals.chats[0], other = third.terminals.chats[1]
-        check(plain.subtitle == "From last time" && !third.resumes(plain) && other.tool == "codex" && !third.resumes(other),
-              "Without a known conversation, or with another harness than the project has now, it is only a chat from last time")
+        check(plain.subtitle == "From last time" && !third.resumes(plain) && other.tool == "codex" && third.resumes(other) && third.goesOn(plain),
+              "Without a known conversation it is only a chat from last time. One of another harness than the project has now goes on in its own")
         third.resume(in: plain)
         await third.settled()
         check(await until { screen(plain).contains("RAN:continue:") } && plain.mode == .continue && !plain.dormant,
@@ -2334,17 +2355,26 @@ struct Tests {
 
         // MARK: In the window
 
+        // A third folder, whose project uses Hermes Agent, and Hermes's own record of a chat there.
+        let blog = root.appendingPathComponent("Projects/blog"), told = "20261216_101500_a1b2c3"
+        try fm.createDirectory(at: blog, withIntermediateDirectories: true)
+        let hermesBook = root.appendingPathComponent("hermes.db")
+        sqlite3_close(database(hermesBook, [
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, cwd TEXT, started_at REAL, title TEXT, message_count INTEGER)",
+            "INSERT INTO sessions VALUES ('\(told)', 'cli', '\(blog.path)', 1797232300, 'Hello, and does the search work?', 4)",
+        ]))
         let store = Store(root.appendingPathComponent("settings"))
         let script = root.appendingPathComponent("stub.command")
         try stub.write(to: script, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        for (index, folder) in [notes, shop].enumerated() {
+        for (index, folder) in [blog, notes, shop].enumerated() {
             try #"echo "RAN:$2:$5:$6"; IFS= read -r line; exit 0"#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
-            try store.record(folder.path, time: 100 + index, limit: 10)
+            try store.record(folder.path, time: 99 + index, limit: 10)
             try store.assign(folder.path, model: large)
         }
         try store.assign(shop.path, harness: "codex")
         try store.assign(notes.path, harness: "opencode")
+        try store.assign(blog.path, harness: "hermes")
         var setup = ChatSetup()
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
@@ -2354,7 +2384,12 @@ struct Tests {
         var services = inert
         services.history = { tool, path in
             asks.update { $0.append(tool + ":" + URL(fileURLWithPath: path).lastPathComponent) }
-            return tool == "codex" ? CodexStore.list(for: path, in: codex) : tool == "opencode" ? OpenCodeStore.list(for: path, at: book) : []
+            switch tool {
+            case "codex": return CodexStore.list(for: path, in: codex)
+            case "opencode": return OpenCodeStore.list(for: path, at: book)
+            case "hermes": return HermesStore.list(for: path, at: hermesBook)
+            default: return []
+            }
         }
         services.identify = { _, tool, folder in
             places.update { $0.append(folder.map { URL(fileURLWithPath: $0).lastPathComponent }) }
@@ -2363,7 +2398,8 @@ struct Tests {
         services.figures = { tool, id in tool == "codex" ? CodexStore.facts(of: id, in: codex) : OpenCodeStore.facts(of: id, at: book) }
         let shared = services
         func opened() -> PickerState {
-            let made = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in fatalError("Claude Code's transcripts are not asked") },
+            let made = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") },
+                                   chats: { path in asks.update { $0.append("claude:" + URL(fileURLWithPath: path).lastPathComponent) }; return [] },
                                    fetch: { _, _ in result }, services: shared, setup: setup)
             made.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
             made.catalog = result
@@ -2373,10 +2409,14 @@ struct Tests {
         }
         let window = opened()
         check(await until { window.chatsRestored } && window.selected?.path == shop.path && window.tool == "codex", "A project that uses Codex")
-        let listed = await until { window.chats.map(\.id) == [named, outside, plain] }
-        check(listed && Set(asks.get()) == ["codex:shop"] && window.enabled(.resume), "Its recent chats are Codex's own, read from Codex's list")
+        let listed = await until { window.chats.map(\.key) == ["codex/" + named, "codex/" + outside, "codex/" + plain, "opencode/" + spoken, "opencode/" + fresh] }
+        check(listed && Set(asks.get()) == Set(Histories.readable.map { $0 + ":shop" }) && window.enabled(.resume),
+              "Its recent chats are those of every harness whose records are read: Codex's from Codex's list, and OpenCode's from OpenCode's, newest first")
         window.perform(.resume)
-        check(window.screen == .chats && window.chatOptions.count == 3, "Resume lists them in the window")
+        check(window.screen == .chats && window.chatOptions.count == 5 && window.highlightedChat == "codex/" + named, "Resume lists them in the window")
+        window.chatSearch = "opencode"
+        check(window.chatOptions.map(\.id) == [spoken, fresh], "The list's search finds a harness's chats by its name")
+        window.chatSearch = ""
         window.resume(window.chats[0])
         await window.settled()
         guard let first = window.terminals.chats.first else { fatalError("FAILED: A Codex chat opens") }
@@ -2393,10 +2433,10 @@ struct Tests {
         check(first.session == plain && store.openChats() == [KeptChat(folder: shop.path, harness: "codex", model: large, session: plain)],
               "and that is the conversation the next start would go on with")
         window.select(Project(path: notes.path))
-        check(await until { window.chats.map(\.id) == [other] } && window.tool == "opencode" && asks.get().last == "opencode:notes"
+        check(await until { window.chats.map(\.id) == [elsewhere, other] } && window.tool == "opencode" && asks.get().contains("opencode:notes")
               && window.enabled(.resume) && window.harness.resumes.isEmpty,
-              "A project that uses OpenCode lists OpenCode's chats, so Resume is there though OpenCode has no list to open")
-        window.resume(window.chats[0])
+              "A project that uses OpenCode lists its chats, so Resume is there though OpenCode has no list to open")
+        window.resume(window.chats[1])
         await window.settled()
         guard let second = window.terminals.chats.last, second !== first else { fatalError("FAILED: An OpenCode chat opens") }
         let spokenTo = await until { screen(second).contains("RAN:resume:opencode:" + other) }
@@ -2435,9 +2475,282 @@ struct Tests {
         await later.settled()
         let went = await until { screen(again).contains("RAN:resume:codex:" + named) }
         check(went && !again.dormant && again.session == named, "and Continue goes on with that very conversation")
+
+        // A chat of another harness than the project's goes on in the harness it ran in, and the project keeps its own.
+        let listedThere = await until { later.chats.contains { $0.id == spoken } }
+        guard listedThere, let theirs = later.chats.first(where: { $0.id == spoken }) else {
+            fatalError("FAILED: OpenCode's chats are listed in a project that uses Codex")
+        }
+        later.resume(theirs)
+        await later.settled()
+        guard let crossed = later.terminals.chats.last, crossed !== again else { fatalError("FAILED: An OpenCode chat opens in a project that uses Codex") }
+        check(await until { screen(crossed).contains("RAN:resume:opencode:" + spoken) } && crossed.tool == "opencode" && crossed.session == spoken
+              && later.tool == "codex" && crossed.subtitle == "Greeting smoke test",
+              "An OpenCode chat in a project that uses Codex goes on in OpenCode, by its id, and its row is called what OpenCode calls it")
+        // Codex's own Continue takes the folder's newest, so Continue asks it for that.
+        check(later.lastChat == nil && later.newestOwnChat?.id == named, "Continue in a project that uses Codex is Codex's own")
+        // Hermes Agent's own Continue takes the repository's newest, which may be another folder's. So Continue opens the folder's newest by its id.
+        later.select(Project(path: blog.path))
+        check(await until { later.tool == "hermes" && later.lastChat?.id == told } && later.enabled(.continueChat),
+              "In a project that uses Hermes Agent, Continue is the folder's newest Hermes chat")
+        later.perform(.continueChat)
+        await later.settled()
+        guard let continued = later.terminals.chats.last, continued !== crossed else { fatalError("FAILED: A Hermes chat opens") }
+        check(await until { screen(continued).contains("RAN:resume:hermes:" + told) } && continued.mode == .resume
+              && continued.subtitle == "Hello, and does the search work?",
+              "and it is asked for by Hermes's own id")
         later.terminals.endAll()
         _ = await until { !later.terminals.busy }
         try store.keep(chats: [])
+    }
+
+    // MARK: The other harnesses' records
+
+    /// The records of the harnesses other than Claude Code, Codex and OpenCode, all made up here: each reader finds a
+    /// folder's chats, calls them what the harness calls them, and passes over what the harness's own list leaves out.
+    static func otherHistories(_ temp: URL) throws {
+        let root = temp.appendingPathComponent("other-histories")
+        let shop = root.appendingPathComponent("Projects/shop"), notes = root.appendingPathComponent("Projects/notes")
+        for folder in [shop, notes] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        func write(_ url: URL, _ lines: [String], time: TimeInterval) throws {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: time)], ofItemAtPath: url.path)
+        }
+        // One record a line, as the harnesses write them: no blanks between a key and its value.
+        func json(_ object: [String: Any]) -> String {
+            guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else {
+                fatalError("FAILED: A made-up record is written")
+            }
+            return String(decoding: data, as: UTF8.self)
+        }
+        let first = "019b2c4e-7a10-7c3e-9a41-5d2f0c8e6b11", second = "019b2a1d-3f22-7b90-8c13-2e7d9a4f0c22"
+        let third = "019b2a00-0000-7000-8000-000000000003", fourth = "019b2a00-0000-7000-8000-000000000004"
+        let fifth = "019b2a00-0000-7000-8000-000000000005", sixth = "019b2a00-0000-7000-8000-000000000006"
+
+        // MARK: Pi and Oh My Pi
+
+        check(PiStore.pi.folderName("/Users/someone/Sites/x") == "--Users-someone-Sites-x--"
+              && PiStore.omp.folderName("/Users/someone/Sites/x", home: "/Users/someone") == "-Sites-x"
+              && PiStore.omp.folderName("/Users/someone", home: "/Users/someone") == "-"
+              && PiStore.omp.folderName("/opt/x:y", home: "/Users/someone") == "--opt-x-y--"
+              && PiStore.omp.folderName("/Users/someoneelse/x", home: "/Users/someone") == "--Users-someoneelse-x--",
+              "Pi names a folder's own folder after its whole path, and Oh My Pi after its place in the home folder")
+        func header(_ id: String, _ folder: URL, _ extra: [String: Any] = [:]) -> String {
+            json(["type": "session", "version": 3, "id": id, "timestamp": "2026-12-16T10:00:00.000Z", "cwd": folder.path].merging(extra) { $1 })
+        }
+        func said(_ role: String, _ text: String, model: String? = nil, usage: [String: Any]? = nil) -> String {
+            var message: [String: Any] = ["role": role, "content": [["type": "text", "text": text]]]
+            if let model { message["model"] = model }
+            if let usage { message["usage"] = usage }
+            return json(["type": "message", "id": "m", "message": message])
+        }
+        let pi = root.appendingPathComponent("pi/sessions"), piShop = pi.appendingPathComponent(PiStore.pi.folderName(shop.path))
+        try write(piShop.appendingPathComponent("2026-12-16T10-00-00-000Z_\(first).jsonl"), [
+            header(first, shop),
+            said("user", "Can someone look at the   search page?"),
+            said("assistant", "Yes.", model: "demo-model", usage: ["input": 1000, "output": 200, "cacheRead": 300, "cacheWrite": 0]),
+            json(["type": "session_info", "name": "Plan the hotel search page"]),
+        ], time: 1_797_400_000)
+        try write(piShop.appendingPathComponent("2026-12-15T10-00-00-000Z_\(second).jsonl"), [
+            header(second, shop),
+            json(["type": "session_info", "name": "An old name"]),
+            said("user", "Rename the booking fields"),
+            // An empty name takes the name away again.
+            json(["type": "session_info", "name": ""]),
+        ], time: 1_797_300_000)
+        try write(piShop.appendingPathComponent("2026-12-14T10-00-00-000Z_\(third).jsonl"), [header(third, shop)], time: 1_797_350_000)
+        try write(piShop.appendingPathComponent("2026-12-14T11-00-00-000Z_\(fourth).jsonl"), [header(fourth, notes), said("user", "Elsewhere")],
+                  time: 1_797_360_000)
+        try write(piShop.appendingPathComponent("2026-12-14T12-00-00-000Z_\(first)/\(fifth).jsonl"), [header(fifth, shop), said("user", "A helper")],
+                  time: 1_797_370_000)
+        try write(piShop.appendingPathComponent("not-an-id.jsonl"), [header("not-an-id", shop), said("user", "No id")], time: 1_797_380_000)
+        let pis = PiStore.pi.list(for: shop.path, in: pi)
+        check(pis.map(\.id) == [first, second] && pis.map(\.title) == ["Plan the hotel search page", "Rename the booking fields"]
+              && pis[0].model == "demo-model" && pis[0].tokens == 1500 && pis[0].time == Date(timeIntervalSince1970: 1_797_400_000)
+              && pis[1].model.isEmpty && pis[1].tokens == 0,
+              "Pi's chats in a folder, newest first, under the name each was given or else its first prompt, with the newest reply's model and size")
+        check(PiStore.pi.list(for: notes.path, in: pi).isEmpty && PiStore.pi.list(for: shop.path, in: root).isEmpty
+              && PiStore.pi.list(for: shop.path, in: pi).map(\.id) == [first, second],
+              "Not an empty one, a helper's, one begun in another folder or one without an id. A folder Pi never ran in has none, and a second look reads the same")
+
+        let omp = root.appendingPathComponent("omp/sessions"), ompShop = omp.appendingPathComponent(PiStore.omp.folderName(shop.path, home: root.path))
+        try write(ompShop.appendingPathComponent("2026-12-16T09-00-00-000Z_\(first).jsonl"), [
+            json(["type": "title", "v": 1, "title": "Draft the release notes", "pad": String(repeating: " ", count: 40)]),
+            header(first, shop, ["title": "An older title"]), said("user", "Write the notes"),
+        ], time: 1_797_390_000)
+        try write(ompShop.appendingPathComponent("2026-12-16T08-00-00-000Z_\(second).jsonl"), [
+            header(second, shop, ["origin": "chrome"]), said("user", "From the browser"),
+        ], time: 1_797_395_000)
+        try write(ompShop.appendingPathComponent("2026-12-16T07-00-00-000Z_\(third).jsonl"), [header(third, shop), said("user", "A plain prompt")],
+                  time: 1_797_380_000)
+        let omps = PiStore.omp.list(for: shop.path, in: omp, home: root.path)
+        check(ompShop.lastPathComponent == "-Projects-shop" && omps.map(\.id) == [first, third] && omps.map(\.title) == ["Draft the release notes", "A plain prompt"],
+              "Oh My Pi's, under the title at the head of each file. Not one that another program began")
+
+        // MARK: Qwen Code
+
+        let qwen = root.appendingPathComponent("qwen"), chats = qwen.appendingPathComponent("projects/\(Sessions.folderName(shop.path))/chats")
+        func record(_ type: String, _ fields: [String: Any], folder: URL = shop) -> String {
+            json(["type": type, "cwd": folder.path, "timestamp": "2026-12-16T10:00:00.000Z", "uuid": "u"].merging(fields) { $1 })
+        }
+        func prompt(_ text: String, folder: URL = shop) -> String {
+            record("user", ["message": ["role": "user", "parts": [["text": text]]]], folder: folder)
+        }
+        try write(chats.appendingPathComponent(first + ".jsonl"), [
+            prompt("Speed up the image pipeline"),
+            record("assistant", ["model": "demo-model", "message": ["role": "model", "parts": [["text": "Sure."]]]]),
+        ], time: 1_797_400_000)
+        try write(chats.appendingPathComponent(second + ".jsonl"), [
+            prompt("Make the checks quicker"),
+            record("system", ["subtype": "custom_title", "systemPayload": ["customTitle": "An old title"]]),
+            record("system", ["subtype": "custom_title", "systemPayload": ["customTitle": "Quicker checks"]]),
+        ], time: 1_797_390_000)
+        try write(chats.appendingPathComponent(third + ".jsonl"), [
+            record("system", ["subtype": "session_source", "systemPayload": ["sourceType": "agent-host"]]), prompt("From a host"),
+        ], time: 1_797_395_000)
+        try write(chats.appendingPathComponent(fourth + ".jsonl"), [prompt("A plain prompt")], time: 1_797_380_000)
+        try write(chats.appendingPathComponent(fourth + ".title.json"), [json(["version": 1, "displayName": "Named beside it"])], time: 1_797_380_000)
+        try write(chats.appendingPathComponent(first + "-agent-tester.jsonl"), [prompt("A helper")], time: 1_797_410_000)
+        try write(chats.appendingPathComponent("archive/" + fifth + ".jsonl"), [prompt("Put away")], time: 1_797_410_000)
+        try write(chats.appendingPathComponent(sixth + ".jsonl"), [prompt("Elsewhere", folder: notes)], time: 1_797_410_000)
+        let qwens = QwenStore.list(for: shop.path, in: qwen)
+        check(qwens.map(\.id) == [first, second, fourth] && qwens.map(\.title) == ["Speed up the image pipeline", "Quicker checks", "Named beside it"]
+              && qwens[0].model == "demo-model" && QwenStore.list(for: notes.path, in: qwen).isEmpty,
+              "Qwen Code's chats in a folder, under the newest title each was given. Not an agent host's, a helper's, a put-away one or another folder's")
+
+        // MARK: Copilot CLI
+
+        let copilot = root.appendingPathComponent("copilot/session-state")
+        func workspace(_ id: String, _ lines: [String], events: [String], time: TimeInterval, detached: Bool = false) throws {
+            let folder = copilot.appendingPathComponent(id)
+            try write(folder.appendingPathComponent("workspace.yaml"), lines, time: time)
+            if !events.isEmpty { try write(folder.appendingPathComponent("events.jsonl"), events, time: time) }
+            if detached { try write(folder.appendingPathComponent(".detached"), [""], time: time) }
+        }
+        let start = json(["type": "session.start", "data": ["sessionId": "s", "context": ["cwd": shop.path]]])
+        func asked(_ text: String) -> String { json(["type": "user.message", "data": ["content": text]]) }
+        try workspace(first, ["id: \(first)", "cwd: \(shop.path)", "branch: main", "name: \"Fix the login redirect loop\"", "user_named: true",
+                              "created_at: 2026-12-16T10:00:00.000Z"], events: [start, asked("Please fix it")], time: 1_797_400_000)
+        try workspace(second, ["id: \(second)", "cwd: '\(shop.path)'", "summary_count: 0"],
+                      events: [start, asked("Why does someone's cart empty?<reminder>Be brief</reminder>")], time: 1_797_390_000)
+        try workspace(third, ["id: \(third)", "cwd: \(shop.path)", "name: Detached"], events: [start, asked("A background job")],
+                      time: 1_797_395_000, detached: true)
+        try workspace(fourth, ["id: \(fourth)", "cwd: \(notes.path)", "name: Elsewhere"], events: [], time: 1_797_396_000)
+        try workspace(fifth, ["id: \(fifth)", "cwd: \(shop.path)"], events: [start], time: 1_797_397_000)
+        try workspace(sixth, ["id: \(sixth)", "name: |", "  Two lines", "  of a name"], events: [start, asked("Something")], time: 1_797_380_000)
+        try workspace("not-an-id", ["cwd: \(shop.path)", "name: No id"], events: [start], time: 1_797_398_000)
+        let copilots = CopilotStore.list(for: shop.path, in: copilot)
+        check(copilots.map(\.id) == [first, second, sixth] && copilots.map(\.title) == ["Fix the login redirect loop", "Why does someone's cart empty?", "Two lines of a name"]
+              && copilots[0].branch == "main" && CopilotStore.list(for: notes.path, in: copilot).map(\.id) == [fourth],
+              "Copilot CLI's chats in a folder, under their name or else the first prompt without what Copilot added to it. Not a background agent's or an empty one")
+        check(CopilotStore.yaml("a: 'It''s'\nb: \"say \\\"hi\\\"\"\nc: ~\n  d: nested\n# e: a note\nf: null\ng: plain text\n")
+              == ["a": "It's", "b": "say \"hi\"", "g": "plain text"], "Copilot's workspace file is read as the plain map it is")
+
+        // MARK: Mistral Vibe
+
+        let vibe = root.appendingPathComponent("vibe/logs/session")
+        func meta(_ id: String, _ fields: [String: Any], current: Bool = true, time: TimeInterval = 1_797_000_000) throws {
+            let folder = vibe.appendingPathComponent("unified/" + id)
+            try write(folder.appendingPathComponent("meta.json"), [json(["session_id": id].merging(fields) { $1 })], time: time)
+            if current { try write(folder.appendingPathComponent("CURRENT"), ["journal/0001"], time: time) }
+        }
+        try meta(first, ["title": "Hello, and does the search work?", "start_time": "2026-12-16T10:00:00.123456+00:00",
+                         "end_time": "2026-12-16T10:30:00.123456+00:00", "environment": ["working_directory": shop.path], "origin_directory": shop.path])
+        // Moved to another folder since it began: Vibe offers it in both.
+        try meta(second, ["title": NSNull(), "first_prompt_preview": "Draft the release notes", "end_time": "2026-12-15T09:00:00+00:00",
+                          "environment": ["working_directory": notes.path], "origin_directory": shop.path])
+        try meta(third, ["title": "Put away", "archived_at": "2026-12-16T11:00:00+00:00", "environment": ["working_directory": shop.path]])
+        try meta(fourth, ["title": "Never saved", "environment": ["working_directory": shop.path]], current: false)
+        try meta("child-0123456789abcdef01234567", ["title": "A helper", "environment": ["working_directory": shop.path]])
+        try meta(fifth, ["title": "Without a time", "environment": ["working_directory": shop.path]], time: 1_797_000_000)
+        let vibes = VibeStore.list(for: shop.path, in: vibe)
+        check(vibes.map(\.id) == [first, second, fifth] && vibes.map(\.title) == ["Hello, and does the search work?", "Draft the release notes", "Without a time"]
+              && abs(vibes[0].time.timeIntervalSince1970 - 1_797_417_000.123) < 0.01 && vibes[1].time == Date(timeIntervalSince1970: 1_797_325_200)
+              && vibes[2].time == Date(timeIntervalSince1970: 1_797_000_000) && VibeStore.list(for: notes.path, in: vibe).map(\.id) == [second],
+              "Mistral Vibe's chats in a folder, by the time each was last at work. Not a put-away one, one never saved or a helper's")
+
+        // MARK: Hermes Agent
+
+        let hermes = root.appendingPathComponent("hermes/state.db")
+        try fm.createDirectory(at: hermes.deletingLastPathComponent(), withIntermediateDirectories: true)
+        sqlite3_close(database(hermes, [
+            """
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, model TEXT, parent_session_id TEXT, started_at REAL NOT NULL,
+              ended_at REAL, end_reason TEXT, message_count INTEGER DEFAULT 0, cwd TEXT, git_branch TEXT, title TEXT, last_activity_at REAL,
+              archived INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0)
+            """,
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL)",
+            """
+            INSERT INTO sessions VALUES
+              ('20261216_101500_a1b2c3', 'cli', 'demo-model', NULL, 1797400000, 1797401000, 'compression', 12, '\(shop.path)', 'main',
+               'Hello, and does the search work?', 1797401000, 0, 0),
+              ('20261216_111500_d4e5f6', 'cli', 'demo-model', '20261216_101500_a1b2c3', 1797401000, NULL, NULL, 4, '\(shop.path)', 'main', NULL, 1797405000, 0, 0),
+              ('20261214_183000_abcdef', 'tui', NULL, NULL, 1797300000, 1797301000, 'user_exit', 2, '\(shop.path)', NULL, NULL, NULL, 0, 0),
+              ('20261214_190000_aaaaaa', 'telegram', NULL, NULL, 1797302000, NULL, NULL, 2, '\(shop.path)', NULL, 'From a chat app', 1797302000, 0, 0),
+              ('20261214_191000_bbbbbb', 'cli', NULL, NULL, 1797303000, NULL, NULL, 2, '\(shop.path)', NULL, 'Put away', 1797303000, 1, 0),
+              ('20261214_192000_cccccc', 'cli', NULL, NULL, 1797304000, NULL, NULL, 0, '\(shop.path)', NULL, 'Nothing said', 1797304000, 0, 0),
+              ('20261214_193000_dddddd', 'cli', NULL, NULL, 1797305000, NULL, NULL, 2, '\(notes.path)', NULL, 'In another folder', 1797305000, 0, 0),
+              ('20261214_194000_eeeeee', 'cli', NULL, '20261214_183000_abcdef', 1797306000, NULL, NULL, 2, '\(shop.path)', NULL, 'A branch', 1797306000, 0, 0),
+              ('cron_0123456789ab_20261214_195000', 'cli', NULL, NULL, 1797307000, NULL, NULL, 2, '\(shop.path)', NULL, 'Not a terminal one', 1797307000, 0, 0)
+            """,
+            """
+            INSERT INTO messages (session_id, role, content, timestamp) VALUES
+              ('20261214_183000_abcdef', 'user', 'Draft   the release notes', 1797300001), ('20261214_183000_abcdef', 'assistant', 'Done.', 1797300002)
+            """,
+        ]))
+        let told = HermesStore.list(for: shop.path, at: hermes)
+        check(told.map(\.id) == ["20261216_101500_a1b2c3", "20261214_183000_abcdef"] && told.map(\.title) == ["Hello, and does the search work?", "Draft the release notes"]
+              && told[0].time == Date(timeIntervalSince1970: 1_797_405_000) && told[0].model == "demo-model" && told[0].branch == "main"
+              && told[1].time == Date(timeIntervalSince1970: 1_797_301_000) && HermesStore.list(for: notes.path, at: hermes).map(\.title) == ["In another folder"],
+              "Hermes Agent's chats begun in a terminal in a folder. One that went on after it was compacted is listed once, with the time of its newest part")
+        check(HermesStore.list(for: shop.path, at: root.appendingPathComponent("gone.db")).isEmpty && !fm.fileExists(atPath: root.path + "/gone.db"),
+              "Not a chat app's, a put-away one, an empty one, a branch or a scheduled job's. Without the database there are none, and none is made")
+
+        // MARK: Goose
+
+        let goose = root.appendingPathComponent("goose/sessions.db")
+        try fm.createDirectory(at: goose.deletingLastPathComponent(), withIntermediateDirectories: true)
+        sqlite3_close(database(goose, [
+            """
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', user_set_name BOOLEAN DEFAULT FALSE,
+              session_type TEXT NOT NULL DEFAULT 'user', working_dir TEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, archived_at TIMESTAMP)
+            """,
+            """
+            CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content_json TEXT NOT NULL,
+              created_timestamp INTEGER NOT NULL)
+            """,
+            """
+            INSERT INTO sessions (id, name, user_set_name, session_type, working_dir, updated_at, archived_at) VALUES
+              ('20261216_1', 'CLI Session', 0, 'user', '\(shop.path)', '2026-12-16 10:00:00', NULL),
+              ('20261216_2', 'Release checklist', 0, 'user', '\(shop.path)', '2026-12-16 09:00:00', NULL),
+              ('20261216_3', 'A helper', 0, 'sub_agent', '\(shop.path)', '2026-12-16 11:00:00', NULL),
+              ('20261216_4', 'Put away', 1, 'user', '\(shop.path)', '2026-12-16 11:00:00', '2026-12-16 12:00:00'),
+              ('20261216_5', 'Nothing said', 1, 'user', '\(shop.path)', '2026-12-16 11:00:00', NULL),
+              ('20261216_6', 'Elsewhere', 1, 'user', '\(notes.path)', '2026-12-16 11:00:00', NULL),
+              ('my-own-name', 'Named by someone', 1, 'user', '\(shop.path)', '2026-12-16 11:00:00', NULL),
+              ('20261215_1', 'CLI Session', 1, 'user', '\(shop.path)', '2026-12-15 08:00:00', NULL)
+            """,
+            """
+            INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES
+              ('20261216_1', 'user', '[{"type":"text","text":"Speed up the build"}]', 1797400000),
+              ('20261216_1', 'assistant', '[{"type":"text","text":"Done."}]', 1797400100),
+              ('20261216_2', 'user', '[{"type":"text","text":"What is left?"}]', 1797390000000),
+              ('20261216_3', 'user', '[]', 1797410000), ('20261216_4', 'user', '[]', 1797410000),
+              ('20261216_6', 'user', '[]', 1797410000), ('my-own-name', 'user', '[]', 1797410000),
+              ('20261215_1', 'user', '[{"type":"text","text":"Kept its first name"}]', 1797310000)
+            """,
+        ]))
+        let geese = GooseStore.list(for: shop.path, at: goose)
+        check(geese.map(\.id) == ["20261216_1", "20261216_2", "20261215_1"] && geese.map(\.title) == ["Speed up the build", "Release checklist", "CLI Session"]
+              && geese[0].time == Date(timeIntervalSince1970: 1_797_400_100) && geese[1].time == Date(timeIntervalSince1970: 1_797_390_000),
+              "Goose's chats in a folder, by their newest message, under the name Goose or someone gave them, or else the first prompt")
+        check(GooseStore.list(for: notes.path, at: goose).map(\.id) == ["20261216_6"] && GooseStore.list(for: shop.path, at: hermes).isEmpty,
+              "Not a helper's, a put-away one, one where nothing was said, or one whose id Goose would not take. A database of another kind shows nothing")
+        check(Histories.moment("2026-12-16 10:00:00") == Date(timeIntervalSince1970: 1_797_415_200) && Histories.moment("2026-12-16T10:00:00Z") == Histories.moment("2026-12-16 10:00:00")
+              && Histories.moment("2026-12-16T10:00:00.500+00:00")?.timeIntervalSince1970 == 1_797_415_200.5 && Histories.moment("soon") == nil && Histories.moment(nil) == nil,
+              "Times written as text are read in the ways the harnesses write them")
     }
 
     // MARK: Saves that land late
@@ -2460,15 +2773,31 @@ struct Tests {
               "Codex goes on in its own words, and is handed one chat by its id in those words too")
         check(open.arguments(.resume) == nil && open.arguments(.continue) == ["--continue"] && open.arguments(.resume, session: spoken) == ["--session", spoken]
               && open.arguments(.resume, session: session) == nil && codex.arguments(.resume, session: spoken) == nil
-              && open.lists && codex.lists && claude.lists && !claw.lists && !Harness.named("hermes").lists && Harness.named("pi").lists,
+              && open.lists && codex.lists && claude.lists && !claw.lists && Harness.named("hermes").lists && Harness.named("goose").lists && Harness.named("pi").lists,
               "OpenCode has no list of its own to open, but opens one chat by its id, which is not a UUID. So the window can offer a list for it")
         check(open.names(session: spoken) && !["", "ses_", "ses_abc", "ses-d8ca1c199ffem3B4urW3MF7Vn9", "xes_d8ca1c199ffem3B4urW3MF7Vn9", "ses_d8ca 1c199ffe",
                                              "ses_d8ca1c199ffe;id", "--help", "ses_" + String(repeating: "a", count: 61)].contains(where: OpenCodeStore.names)
               && codex.names(session: session) && !codex.names(session: "--last") && !claude.names(session: spoken),
               "What is handed to a harness as a conversation's id has the form that harness gives its ids")
         check(claw.arguments(.new) == [] && claw.arguments(.continue) == nil && claw.arguments(.resume) == nil
-              && claw.arguments(.resume, session: session) == nil && Harness.named("pi").arguments(.resume, session: session) == nil,
+              && claw.arguments(.resume, session: session) == nil,
               "A harness without a way to go on, or without a list, has none, and one whose records are not read is handed no id")
+        let hermes = Harness.named("hermes"), goose = Harness.named("goose"), copilot = Harness.named("copilot"), stamped = "20261216_101500_a1b2c3"
+        check(Harness.named("pi").arguments(.resume, session: session) == ["--session", session] && hermes.arguments(.resume, session: stamped) == ["--resume", stamped]
+              && copilot.arguments(.resume, session: session) == ["--resume=" + session] && copilot.arguments(.resume) == ["--resume"]
+              && goose.arguments(.resume, session: "20261216_3") == ["--resume", "--session-id", "20261216_3"]
+              && ["qwen", "omp", "vibe"].allSatisfy { Harness.named($0).arguments(.resume, session: session) == ["--resume", session] },
+              "The others open one chat by its id in their own words. Copilot CLI's are one word, as its documentation writes them")
+        check(hermes.arguments(.resume, session: session) == nil && goose.arguments(.resume, session: stamped) == nil && Harness.named("pi").arguments(.resume, session: stamped) == nil
+              && goose.arguments(.resume) == nil && goose.arguments(.continue) == nil && hermes.arguments(.resume) == nil
+              && HermesStore.names(stamped) && !HermesStore.names("20261216_101500_A1B2C3") && !HermesStore.names("cron_0123456789ab_20261216_101500")
+              && !HermesStore.names(stamped + ";id") && !HermesStore.names("--resume") && !HermesStore.names("2026121_101500_a1b2c3")
+              && GooseStore.names("20261216_3") && !GooseStore.names("20261216_") && !GooseStore.names("2026121_3") && !GooseStore.names("20261216_3 x")
+              && !GooseStore.names("my-own-name"),
+              "Hermes Agent's ids are the date and time and a few hex digits, and Goose's the day and a count. Nothing else is handed to them as one")
+        check(!hermes.continuesHere && !copilot.continuesHere && claude.continuesHere && Harness.named("pi").continuesHere
+              && Harness.known.map(\.short) == ["Claude", "Codex", "OpenCode", "OpenClaw", "Hermes", "Pi", "Vibe", "Copilot", "Qwen", "Oh My Pi", "Goose"],
+              "Whose own Continue may take another folder's chat, and the short names the sidebar shows")
         let unknown = Harness.named("newcomer")
         check(unknown.name == "newcomer" && unknown.arguments(.new) == [] && unknown.arguments(.continue) == nil && unknown.minimum == nil
               && !unknown.tiered && !unknown.keepsTranscripts && unknown.installed,
@@ -2479,8 +2808,10 @@ struct Tests {
               "A harness name is lower-case letters, digits and underscores, and not a desktop app")
         check(Harness.known.map(\.id) == ["claude", "codex", "opencode", "openclaw", "hermes", "pi", "vibe", "copilot", "qwen", "omp", "goose"]
               && Harness.known.allSatisfy { Harness.valid($0.id) && !$0.install.isEmpty && $0.installed }
-              && Harness.known.filter(\.tiered).map(\.id) == ["claude"] && Harness.known.filter(\.keepsTranscripts).map(\.id) == ["claude", "codex", "opencode"]
-              && Harness.known.filter(\.reportsSession) == Harness.known.filter(\.keepsTranscripts) && Harness.known.filter { !$0.opens.isEmpty } == Harness.known.filter(\.keepsTranscripts)
+              && Harness.known.filter(\.tiered).map(\.id) == ["claude"]
+              && Harness.known.filter(\.keepsTranscripts).map(\.id) == ["claude", "codex", "opencode", "hermes", "pi", "vibe", "copilot", "qwen", "omp", "goose"]
+              && Harness.known.filter(\.reportsSession).map(\.id) == ["claude", "codex", "opencode"]
+              && Harness.known.filter { !$0.opens.isEmpty } == Harness.known.filter(\.keepsTranscripts)
               && Harness.named("hermes").minimum == 65536 && claude.minimum == 49152 && codex.minimum == nil,
               "The known harnesses, each with how it is installed and what it needs of a model")
 
@@ -2729,8 +3060,9 @@ struct Tests {
         window.select(project(three))
         window.pickHarness("openclaw")
         await window.settled()
-        check(window.enabled(.newChat) && !window.enabled(.continueChat) && !window.enabled(.resume),
-              "A harness without a way to go on offers only a new chat")
+        let others = await until { window.chats.map(\.key) == sample.map { "claude/" + $0.id } }
+        check(others && window.enabled(.newChat) && !window.enabled(.continueChat) && window.enabled(.resume),
+              "A harness without a way to go on offers only a new chat, and the folder's chats of other harnesses to go on with")
         window.launch("continue")
         await window.settled()
         check(window.notice == "OpenClaw cannot continue a chat from the launcher." && commands.count == 3, "Asked for it anyway, it says so and starts nothing")
@@ -6336,6 +6668,55 @@ extension Tests {
         (state.chatFacts, state.recent) = ([:], [:])
         state.select(state.projects[0])
         check(terminals.chats.isEmpty && !terminals.busy, "The pictures leave no chat behind · " + suffix)
+    }
+}
+
+// MARK: - Chats of several harnesses in one project
+
+extension Tests {
+    /// Made-up earlier chats of the harnesses other than Claude Code, newest first in each.
+    nonisolated static let others: [String: [Chat]] = [
+        "pi": [Chat(id: "019b2c4e-7a10-7c3e-9a41-5d2f0c8e6b11", title: "Plan the hotel search page", time: now.addingTimeInterval(-300), model: large),
+               Chat(id: "019b2a1d-3f22-7b90-8c13-2e7d9a4f0c22", title: "Rename the booking fields", time: now.addingTimeInterval(-7200), model: medium)],
+        "hermes": [Chat(id: "20261216_101500_a1b2c3", title: "Hello, and does the search work?", time: now.addingTimeInterval(-2400), model: large),
+                   Chat(id: "20261214_183000_d4e5f6", title: "Draft the release notes", time: now.addingTimeInterval(-180000), model: large)],
+        "codex": [Chat(id: "01a27362-2101-7e63-8f91-e4d91ada16ce", title: "Speed up the image pipeline", time: now.addingTimeInterval(-40000), model: medium)],
+    ]
+
+    /// The sidebar with three open chats of one project, each in another harness, and the project's page with its recent
+    /// chats of every harness.
+    static func renderHarnesses(_ state: PickerState, _ histories: Shared<[String: [Chat]]>, _ suffix: String,
+                                render: (AnyView, String, CGSize) throws -> Void) throws {
+        let folders = state.projects.map(\.path), terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let claude = OpenChat.still(folder: folders[0], model: large, phase: .running, title: "Fix the login redirect loop")
+        let pi = OpenChat.still(folder: folders[0], model: medium, tool: "pi", phase: .running, title: "π - shellstar", activity: .working)
+        let hermes = OpenChat.still(folder: folders[0], model: large, tool: "hermes", mode: .resume, phase: .running,
+                                    title: "Hello, and does the search work?")
+        let codex = OpenChat.still(folder: folders[1], model: medium, tool: "codex", phase: .ended(0), title: "Speed up the image pipeline")
+        for chat in [claude, pi, hermes, codex] { terminals.add(chat) }
+        terminals.restore([KeptChat(folder: folders[0], harness: "pi", model: medium, session: others["pi"]![1].id)])
+        terminals.chats.last?.retitle(others["pi"]![1].title)
+        let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
+        state.show(hermes)
+        try render(window, "OpenChats-Harnesses-" + suffix, LauncherLayout.chat)
+        for chat in terminals.chats { terminals.close(chat) }
+        state.select(state.projects[0])
+        // The project's page, with Hermes Agent chosen for it, and chats of four harnesses in its folder.
+        histories.set(others)
+        state.uses[folders[0]] = "hermes"
+        state.loadChats()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+        try render(AnyView(PickerView(state: state)), "Projects-Harnesses-" + suffix, LauncherLayout.standard)
+        try render(AnyView(PickerView(state: state)), "Projects-Harnesses-" + suffix + "-Small", LauncherLayout.minimum)
+        state.show(.chats)
+        try render(AnyView(ChatBrowser(state: state)), "Sheet-Harnesses-" + suffix, CGSize(width: 560, height: 420))
+        state.show(.projects)
+        state.uses[folders[0]] = nil
+        histories.set([:])
+        state.loadChats()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+        check(terminals.chats.isEmpty, "The pictures of several harnesses leave no chat behind · " + suffix)
     }
 }
 

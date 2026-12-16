@@ -1624,7 +1624,12 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     words=()
     case $mode in
       continue) read -r -a words <<< "$RUN_CONT" ;;
-      resume)   if [ -n "$session" ]; then read -r -a words <<< "$RUN_OPEN"; words+=("$session"); else read -r -a words <<< "$RUN_RES"; fi ;;
+      resume)   if [ -z "$session" ]; then read -r -a words <<< "$RUN_RES"
+                else
+                  # The id stands after the words that open one chat, or in the last of them when it ends in "=".
+                  read -r -a words <<< "$RUN_OPEN"
+                  if ((${#words[@]})) && [[ ${words[${#words[@]}-1]} == *= ]]; then words[${#words[@]}-1]+=$session; else words+=("$session"); fi
+                fi ;;
     esac
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
@@ -1867,13 +1872,15 @@ check_native() {
   # The harness by oMLX's name for it, which is letters, digits and underscores. Not a desktop app.
   [[ $5 =~ ^[a-z][a-z0-9_]*$ ]] || return 1
   case $5 in claude_desktop|codex_app|dsh) return 1 ;; esac
-  # The quick window may name one chat. Only a conversation's id is passed on, in the form the
-  # harness gives its ids, and only to a harness whose ids the window can know.
+  # The app may name one chat. Only a conversation's id is passed on, in the form the harness gives
+  # its ids, and only to a harness whose ids the app can know (see Harness.names(session:)).
   if (( $# == 6 )); then
     [ "$2" = resume ] || return 1
     case $5 in
-      claude|codex) [[ $6 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1 ;;
+      claude|codex|pi|omp|qwen|vibe|copilot) [[ $6 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1 ;;
       opencode) [[ $6 =~ ^ses_[0-9A-Za-z]{4,60}$ ]] || return 1 ;;
+      hermes) [[ $6 =~ ^[0-9]{8}_[0-9]{6}_[0-9a-f]{4,32}$ ]] || return 1 ;;
+      goose) [[ $6 =~ ^[0-9]{8}_[0-9]{1,6}$ ]] || return 1 ;;
       *) return 1 ;;
     esac
   fi

@@ -241,7 +241,9 @@ final class PickerState {
     var path = "" {
         didSet { if path != oldValue { adoptEngine(); fit(); loadChats(); readClaudeSettings(); inspect(); versionSoon() } }
     }
+    /// The earlier chats in the selected project's folder, of every harness whose records can be read, newest first.
     var chats: [Chat] = []
+    /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
     var chatSearch = "" {
         didSet { if chatSearch != oldValue && screen == .chats { filterChanged() } }
@@ -398,6 +400,8 @@ final class PickerState {
     let undoManager = UndoManager()
     private var requestedMode: String?
     private var requestedChat: String?
+    /// The harness of the chat a pending launch goes on with, when that is not the project's own.
+    private var requestedTool: String?
     private var chatsPath = ""
     private var loading: Task<Void, Never>?
     private var looking = false
@@ -497,8 +501,27 @@ final class PickerState {
     var chatOptions: [Chat] {
         let query = chatSearch.trimmingCharacters(in: .whitespaces)
         return chats.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-            || $0.model.localizedCaseInsensitiveContains(query) || $0.branch.localizedCaseInsensitiveContains(query) }
+            || $0.model.localizedCaseInsensitiveContains(query) || $0.branch.localizedCaseInsensitiveContains(query)
+            || harness($0.harness).name.localizedCaseInsensitiveContains(query) }
     }
+    /// Why an earlier chat cannot go on from here. Nil when it can: its harness can run on this project's engine, and
+    /// can open one chat by its id. One that is not installed can be chosen, and the window says how it is installed.
+    func blocker(_ chat: Chat) -> String? {
+        let harness = harness(chat.harness)
+        if !harness.unavailable.isEmpty { return harness.unavailable }
+        if harness.arguments(.resume, session: chat.id) == nil { return "\(harness.name) cannot open one earlier chat" }
+        return nil
+    }
+    /// What Continue goes on with: the newest chat of the project's harness in this folder, by its id, when the
+    /// harness's own way to continue could take another folder's chat or it has none. Nil when the harness's own
+    /// way is as good, and while the list is not this project's yet.
+    var lastChat: Chat? {
+        let harness = harness
+        guard chatsPath == path, !(harness.continuesHere && !harness.continues.isEmpty) else { return nil }
+        return chats.first { $0.harness == harness.id && harness.arguments(.resume, session: $0.id) != nil }
+    }
+    /// The newest chat of the project's harness in this folder, as far as the list knows. Continue's help names it.
+    var newestOwnChat: Chat? { chatsPath == path ? chats.first { $0.harness == tool } : nil }
     /// A chat that has outgrown the selected model has to be compacted before it can continue.
     func oversized(_ chat: Chat) -> Bool {
         guard let limit = chosen?.limit else { return false }
@@ -717,26 +740,44 @@ final class PickerState {
             if missing != gone { missing = gone }
         }
     }
-    /// Where a harness's earlier conversations in a folder are read from.
+    /// Where a harness's earlier conversations in a folder are read from. Each chat is marked as that harness's.
     private func chatSource(for tool: String) -> @Sendable (String) -> [Chat] {
-        if tool == Harness.standard { return chatSource }
-        let history = services.history
-        return { path in history(tool, path) }
+        let read: @Sendable (String) -> [Chat]
+        if tool == Harness.standard { read = chatSource } else {
+            let history = services.history
+            read = { path in history(tool, path) }
+        }
+        return { path in read(path).map { var chat = $0; chat.harness = tool; return chat } }
     }
-    /// Transcripts can be large, so read them away from the main thread.
+    /// How many earlier chats the project's list holds at most, of all harnesses together.
+    nonisolated static let chatLimit = 200
+    /// Reads the earlier chats of every harness whose records can be read, whichever one the project uses now: a
+    /// folder may have been worked in with several. Transcripts can be large, so they are read away from the main
+    /// thread, each harness's at the same time as the others'.
     func loadChats() {
         loading?.cancel()
-        let target = path, source = chatSource(for: tool)
+        let target = path, sources = Histories.readable.sorted().map { ($0, chatSource(for: $0)) }
         if chatsPath != target { chats = []; chatsPath = target }
-        guard harness.keepsTranscripts, !target.isEmpty else { chats = []; return }
+        guard !target.isEmpty else { chats = []; return }
         loading = Task { [weak self] in
-            let found = await Task.detached(priority: .userInitiated) { source(target) }.value
+            let found = await Task.detached(priority: .userInitiated) { () -> [Chat] in
+                await withTaskGroup(of: [Chat].self) { group in
+                    for (_, source) in sources { group.addTask { source(target) } }
+                    var all: [Chat] = []
+                    for await part in group { all += part }
+                    return PickerState.newestFirst(all)
+                }
+            }.value
             guard let self, !Task.isCancelled, self.path == target else { return }
             if self.chats != found { self.chats = found }
-            if self.screen == .chats && !self.chatOptions.contains(where: { $0.id == self.highlightedChat }) {
-                self.highlightedChat = self.chatOptions.first?.id ?? ""
+            if self.screen == .chats && !self.chatOptions.contains(where: { $0.key == self.highlightedChat }) {
+                self.highlightedChat = self.chatOptions.first?.key ?? ""
             }
         }
+    }
+    /// Several harnesses' chats in one list: the newest first, the same order each time for chats of the same moment.
+    nonisolated static func newestFirst(_ chats: [Chat]) -> [Chat] {
+        Array(chats.sorted { $0.time != $1.time ? $0.time > $1.time : $0.key < $1.key }.prefix(chatLimit))
     }
     /// Reads which of Claude Code's settings files send a chat elsewhere than oMLX, for the selected project or, with
     /// none, for any. Only names of variables come back. The files are read again only when they have changed, and
@@ -934,6 +975,7 @@ final class PickerState {
         chatSearch = ""
         requestedMode = nil
         requestedChat = nil
+        requestedTool = nil
         requestedReplacing = nil
         pendingPath = nil
         cancelUnload()
@@ -944,7 +986,7 @@ final class PickerState {
             worktreeDraft = Git.suggestion()
             planWorktree()
         }
-        if next == .chats { highlightedChat = chats.first?.id ?? "" }
+        if next == .chats { highlightedChat = chats.first?.key ?? "" }
         if next == .models {
             if let chosen, !chosen.blocked { highlightedModel = chosen.id }
             else { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
@@ -1617,12 +1659,11 @@ final class PickerState {
             }
         }
     }
-    /// Whether Resume under this chat goes on with the very conversation that ran in it. Otherwise
+    /// Whether Resume under this chat goes on with the very conversation that ran in it, in its own harness. Otherwise
     /// it goes on with the newest one in the folder.
     func resumes(_ chat: OpenChat) -> Bool {
         guard let session = chat.session else { return false }
-        let harness = harness(in: chat.folder)
-        return harness.id == chat.tool && harness.arguments(.resume, session: session) != nil
+        return harness(chat.tool).arguments(.resume, session: session) != nil
     }
 
     // MARK: Versions and updates
@@ -1831,11 +1872,12 @@ final class PickerState {
     private func assign(_ model: Model) {
         guard !model.blocked, selected != nil else { notice = model.reason; return }
         // Taken now, so that a second Return while the first is being saved cannot launch twice.
-        let target = path, mode = requestedMode, chat = requestedChat, replacing = requestedReplacing, asked = touched
+        let target = path, mode = requestedMode, chat = requestedChat, tool = requestedTool, replacing = requestedReplacing, asked = touched
         // The model is of the engine whose list it was chosen from, which is the one it is saved for.
         let kind = engine.kind
         requestedMode = nil
         requestedChat = nil
+        requestedTool = nil
         requestedReplacing = nil
         enqueue { [self] in
             do {
@@ -1845,26 +1887,36 @@ final class PickerState {
                 // only if that sheet is still the one on screen, not another opened since.
                 guard touched == asked else { return }
                 show(.projects)
-                if let mode, path == target { launch(mode, chat: chat, replacing: terminals.chats.first { $0.id == replacing }) }
+                if let mode, path == target { launch(mode, chat: chat, tool: tool, replacing: terminals.chats.first { $0.id == replacing }) }
             } catch {
-                if touched == asked && screen == .models { requestedMode = mode; requestedChat = chat; requestedReplacing = replacing }
+                if touched == asked && screen == .models {
+                    requestedMode = mode; requestedChat = chat; requestedTool = tool; requestedReplacing = replacing
+                }
                 notice = explain(error, "Could not save this model.")
             }
         }
     }
+    /// Goes on with an earlier chat, in the harness it ran in, whichever one the project uses now.
     func resume(_ chat: Chat) {
         // The list may still belong to the project that was selected a moment ago.
         guard chatsPath == path, chats.contains(chat) else { return }
         if screen != .projects { show(.projects) }
-        launch("resume", chat: chat.id)
+        launch("resume", chat: chat.id, tool: chat.harness, topic: chat.title)
     }
-    /// `chat` resumes that session. Without it, "resume" opens Claude Code's own picker.
+    /// Continue: the newest chat of the project's harness in this folder. Where the harness's own way to go on could
+    /// take another folder's chat, or it has none, that chat is opened by its id, as the list shows it.
+    func continueLast() {
+        if let chat = lastChat { launch("resume", chat: chat.id, tool: chat.harness, topic: chat.title) } else { launch("continue") }
+    }
+    /// `chat` resumes that session. Without it, "resume" opens the harness's own list.
+    /// `tool` is the harness to start, when it is not the project's own: an earlier chat goes on in the harness it
+    /// ran in. `topic` is what that chat is called, for its row until the harness names its terminal.
     /// `replacing` names an ended chat in the window that the new one takes the place of.
-    func launch(_ mode: String, chat: String? = nil, replacing: OpenChat? = nil) {
+    func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", replacing: OpenChat? = nil) {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
-        let harness = harness
+        let harness = tool.map { harness($0) } ?? harness
         guard harness.unavailable.isEmpty else { notice = harness.unavailable; return }
         guard harness.installed else { installRequest = harness; return }
         guard let kind = ChatMode(rawValue: mode), harness.arguments(kind, session: chat) != nil else {
@@ -1877,10 +1929,16 @@ final class PickerState {
             show(.models)
             requestedMode = mode
             requestedChat = chat
+            requestedTool = tool
             requestedReplacing = replacing?.id
             // When a tier model blocks them all, the model list explains it and there is nothing to choose.
             notice = !catalog.issue.isEmpty ? ""
                 : gone ? "Saved model unavailable. Choose another to launch." : "Choose a model to launch this project."
+            return
+        }
+        // The models were checked against the project's harness. Another one may need a larger context window.
+        if harness.id != self.tool, let floor = harness.minimum, let limit = model.limit, limit < floor {
+            notice = "\(harness.name) needs a model with a context window of at least \(Catalog.size(floor)), and \(model.id) has \(Catalog.size(limit))."
             return
         }
         guard chat.map({ harness.names(session: $0) }) ?? true else { notice = LauncherError.invalid.rawValue; return }
@@ -1904,6 +1962,7 @@ final class PickerState {
                     let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
                                            replacing: replacing)
                     started.limit = model.limit
+                    if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
                     try await handoff(args)
@@ -2211,12 +2270,17 @@ final class PickerState {
         return selected != nil
     }
     /// The buttons under an ended chat. What they start takes that chat's place.
-    /// Resume goes on with the conversation that ran in the row, when that is known and the project
-    /// still uses the harness it ran in. Two chats in one folder each get their own back that way.
+    /// Resume goes on with the conversation that ran in the row, when that is known, and otherwise with the folder's
+    /// newest. Either way in the harness the row ran in, whichever one the project uses now: a chat opened from the
+    /// list may be of another. Two chats in one folder each get their own back that way.
     func resume(in chat: OpenChat) {
-        let own = resumes(chat) ? chat.session : nil
+        let own = resumes(chat) ? chat.session : nil, tool = chat.tool
         guard adopt(chat) else { return }
-        if let own { launch("resume", chat: own, replacing: chat) } else { launch("continue", replacing: chat) }
+        if let own { launch("resume", chat: own, tool: tool, replacing: chat) } else { launch("continue", tool: tool, replacing: chat) }
+    }
+    /// Whether Resume under an ended chat can start anything: its own conversation, or the folder's newest of its harness.
+    func goesOn(_ chat: OpenChat) -> Bool {
+        chat.mode != .update && (resumes(chat) || !harness(chat.tool).continues.isEmpty)
     }
     func restart(_ chat: OpenChat) { if adopt(chat) { launch("new", replacing: chat) } }
 
@@ -2231,7 +2295,7 @@ final class PickerState {
     /// Whether Resume with Another Model is offered: under a chat that ended by itself, or over one whose turn
     /// stopped while its program runs, when the project's harness can go on with a conversation.
     func resumesElsewhere(_ chat: OpenChat) -> Bool {
-        guard chat.mode != .update, !chat.dormant, !harness(in: chat.folder).continues.isEmpty else { return false }
+        guard !chat.dormant, goesOn(chat) else { return false }
         return chat.running ? chat.trouble != nil : chat.stop != nil
     }
     /// Resume with Another Model: the model sheet, and with the model chosen there the chat's conversation goes on
@@ -2244,6 +2308,7 @@ final class PickerState {
         guard screen == .models else { return }
         requestedMode = own == nil ? "continue" : "resume"
         requestedChat = own
+        requestedTool = chat.tool
         requestedReplacing = chat.id
     }
     /// The models a chat runs on, by oMLX's names: the one it was started with, the one that gave its newest
@@ -2407,8 +2472,9 @@ final class PickerState {
         switch command {
         case .newChat: return usable
         // What the project's harness can be asked for. A chat's project is the one that would start.
-        case .continueChat: return usable && !harness(in: target).continues.isEmpty
-        case .resume: return usable && harness(in: target).lists
+        case .continueChat: return usable && (!harness(in: target).continues.isEmpty || (chat == nil && lastChat != nil))
+        // The list of earlier chats, or the harness's own when the launcher cannot read its chats.
+        case .resume: return usable && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
         case .changeModel, .pin, .remove, .launchOptions: return selected != nil && chat == nil
         // The branch of a project that is shown is known. A chat's project is looked at when it is asked for.
         case .worktreeChat: return present && available(target) && !launching && !worktreeBusy && (chat != nil || repository != nil)
@@ -2457,9 +2523,9 @@ final class PickerState {
         if let chat, [.newChat, .continueChat, .resume, .showInFinder, .editor, .worktreeChat].contains(command), !adopt(chat) { return }
         switch command {
         case .newChat: launch("new")
-        case .continueChat: launch("continue")
-        // Claude Code's chats are listed here. Another harness shows its own list, in a chat.
-        case .resume: if harness.keepsTranscripts { show(.chats) } else { launch("resume") }
+        case .continueChat: continueLast()
+        // The chats the launcher can read are listed here. A harness whose chats it cannot read shows its own list, in a chat.
+        case .resume: if harness.keepsTranscripts || !chats.isEmpty { show(.chats) } else { launch("resume") }
         case .openFolder: chooseFolder()
         case .terminal: openTerminal()
         case .changeModel: show(.models)
@@ -2522,7 +2588,7 @@ final class PickerState {
 
     private func filterChanged() {
         if screen == .models { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
-        else if screen == .chats { highlightedChat = chatOptions.first?.id ?? "" }
+        else if screen == .chats { highlightedChat = chatOptions.first?.key ?? "" }
         else if screen == .projects {
             // A search is for a project, so the detail area shows projects again.
             if !filter.isEmpty { terminals.show(nil) }
@@ -2536,7 +2602,7 @@ final class PickerState {
         let ids: [String], current: String
         switch screen {
         case .models: ids = options.filter { !$0.blocked }.map(\.id); current = highlightedModel
-        case .chats: ids = chatOptions.map(\.id); current = highlightedChat
+        case .chats: ids = chatOptions.map(\.key); current = highlightedChat
         // The sidebar lists the open chats above the projects. A project's path never looks like a chat's id.
         case .projects:
             ids = terminals.chats.map(\.id.uuidString) + matches.map(\.path)
@@ -2621,7 +2687,7 @@ final class PickerState {
             if screen == .models {
                 if let item = options.first(where: { $0.id == highlightedModel }) { assign(item) }
             } else if screen == .chats {
-                if let chat = chatOptions.first(where: { $0.id == highlightedChat }) { resume(chat) }
+                if let chat = chatOptions.first(where: { $0.key == highlightedChat }) { resume(chat) }
             } else if !matches.isEmpty || search.isEmpty { launch("new") }
             return true
         default: break

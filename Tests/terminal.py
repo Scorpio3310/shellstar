@@ -561,6 +561,18 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     press("\r")
     stop()
     print("PASS  Codex and OpenCode are asked for one earlier chat by its id, each in its own words")
+    # The other harnesses that the window lists, each with its own word for one chat. Copilot CLI takes the id
+    # in the same word as its flag, and Hermes Agent's ids are a time and a few hex digits, not a UUID.
+    told = "20261216_093015_a1b2c3"
+    for tool, mark, words in (("pi", session, "--session " + session),
+                              ("hermes", told, "--resume " + told),
+                              ("copilot", session, "--resume=" + session)):
+        start("--native","resume",str(one),"Qwen4",tool,mark)
+        assert "resuming the selected chat" in wait_for("session ended"), tool
+        assert args() == [str(one),f"launch {tool} --model Qwen4 -- {words}"], (tool, args())
+        press("\r")
+        stop()
+    print("PASS  Pi, Hermes Agent and Copilot CLI are asked for one earlier chat by its id, each in its own words")
     for bad in (["--native","new",str(one),"Qwen4"],
                 ["--native","new",str(one),"Qwen4","Codex"],
                 ["--native","new",str(one),"Qwen4","codex_app"],
@@ -569,6 +581,12 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
                 ["--native","new",str(one),"Qwen4","../claude"],
                 ["--native","new",str(one),"Qwen4","claude\n"],
                 ["--native","resume",str(one),"Qwen4","hermes",session],
+                ["--native","resume",str(one),"Qwen4","hermes","20261216_093015_A1B2C3"],
+                ["--native","resume",str(one),"Qwen4","pi","20261216_093015_a1b2c3"],
+                ["--native","resume",str(one),"Qwen4","copilot",session + ";x"],
+                ["--native","resume",str(one),"Qwen4","goose",session],
+                ["--native","resume",str(one),"Qwen4","goose","20261216_1 x"],
+                ["--native","resume",str(one),"Qwen4","openclaw",session],
                 ["--native","resume",str(one),"Qwen4","codex",spoken],
                 ["--native","resume",str(one),"Qwen4","opencode",session],
                 ["--native","resume",str(one),"Qwen4","opencode","ses_ab;id"],

@@ -54,7 +54,7 @@ While chats are open the app keeps a list of them in `open-chats.json`: for each
 
 Which conversation a chat is comes from the same place as the status bar's figures: for Claude Code the file it keeps for each running session, found among the chat's own processes, and for Codex and OpenCode what "Codex and OpenCode" below describes. The id can change while a chat runs, after `/clear` for one, so it is looked up again every ten seconds and once more when the app quits.
 
-At the next start each entry whose folder is still there becomes a row under Open Chats with no process behind it. It costs nothing: no shell, no harness, no model. Its title is read from the harness's own record of the conversation. **Continue** starts the row like any other chat, as `resume` with the conversation's id when the id is known and the project still uses the harness the chat ran with, and as `continue` otherwise. A row nobody touches is offered again at the start after that. With **Settings › Chats › Reopen Chats After Quitting** off, the file is removed and nothing is written.
+At the next start each entry whose folder is still there becomes a row under Open Chats with no process behind it. It costs nothing: no shell, no harness, no model. Its title is read from the harness's own record of the conversation. **Continue** starts the row like any other chat, in the harness it ran with, whichever one the project uses now: as `resume` with the conversation's id when the id is known, and as `continue` otherwise. For the harnesses other than Claude Code, Codex and OpenCode the id is known only for a chat that was opened from the list. A row nobody touches is offered again at the start after that. With **Settings › Chats › Reopen Chats After Quitting** off, the file is removed and nothing is written.
 
 ## A worktree for a chat
 
@@ -1040,6 +1040,28 @@ Neither program says which of its processes has which conversation, and a chat c
 - **OpenCode** has nothing of the kind. The launcher takes the conversation that changed last in the chat's folder since the chat's shell began. That is only asked when one OpenCode chat runs in the folder. With two there, each keeps what was last known of it: the conversation it was opened with, or nothing. An OpenCode started in the same folder outside the launcher can be taken for the chat's.
 
 `codex resume <id>` and `opencode --session <id>` open a specific conversation. Neither harness reports when it is at work, so the mark for a working chat is not shown for them.
+
+### The other harnesses
+
+A project's **Recent Chats** holds the folder's earlier conversations of every harness the launcher can read, whichever one the project uses now, read away from the main thread, all at once, and put in one list, newest first (at most 200; 50 of each harness). Each is marked with its harness, and a click starts that harness with the conversation's id, in the project's folder and on the project's model, with a check that the model's context window is large enough for that harness. The project keeps its own harness. A row in Open Chats names the harness on its right, and one opened from the list is called by the conversation's title until the harness gives its terminal a title that says more than the folder's name (Pi's says `π - <folder>`).
+
+The readers are in `Sources/Histories+Harnesses.swift`. Each one passes over what the harness's own list leaves out, and over a record without an id of the harness's own form: only such an id is handed on, and the launcher script checks it again (`check_native`). A file is read again only when its time or size has changed.
+
+| Harness | Where | A folder's conversations | Title | Opened with |
+| --- | --- | --- | --- | --- |
+| Pi | `~/.pi/agent/sessions/--<path, / \ : as ->--/<time>_<id>.jsonl` (`PI_CODING_AGENT_DIR`; `PI_CODING_AGENT_SESSION_DIR` holds all in one folder) | The folder's own folder, and the `cwd` of the `session` record that begins each file | The newest `session_info` name, else the first prompt | `pi --session <id>` |
+| Oh My Pi | `~/.omp/agent/sessions/<-path from the home folder, or --path-->/<time>_<id>.jsonl`, named after the real path | The same, without the ones another program began (`origin`) | The title at the head of the file, else the header's, else the first prompt | `omp --resume <id>` |
+| Qwen Code | `~/.qwen/projects/<path, every character but A–Z, a–z and 0–9 as ->/chats/<id>.jsonl` (`QWEN_RUNTIME_DIR`, `QWEN_HOME`) | The `cwd` of the first record; not the agent hosts' (`session_source`), the helpers' or `archive/` | The newest `custom_title`, else `<id>.title.json`, else the first prompt | `qwen --resume <id>` |
+| Copilot CLI | `~/.copilot/session-state/<id>/workspace.yaml` and `events.jsonl` (`COPILOT_HOME`) | `cwd`, else the context of the `session.start` event; not a background agent's (`.detached`) or an empty one | `name`, else the first prompt up to what Copilot adds to it | `copilot --resume=<id>` |
+| Mistral Vibe | `~/.vibe/logs/session/unified/<id>/meta.json` (`VIBE_HOME`) | `environment.working_directory` or `origin_directory`; only saved ones (`CURRENT`), not archived ones or a helper's (`child-…`) | `title`, else `first_prompt_preview` | `vibe --resume <id>` |
+| Hermes Agent | `~/.hermes/state.db`, tables `sessions` and `messages` (`HERMES_HOME`) | `cwd`, begun in a terminal (`source` `cli` or `tui`), not archived, hidden, empty or a branch | `title`, else the first prompt | `hermes chat --resume <id>` |
+| Goose | `~/.local/share/goose/sessions/sessions.db` (`XDG_DATA_HOME`, `GOOSE_PATH_ROOT`) | `working_dir`, `session_type = 'user'`, not archived, with a message | The name Goose or you gave it, else the first prompt | `goose session --resume --session-id <id>` |
+
+Copilot CLI's `--resume` takes its id in the same word, as its documentation writes it: an `opens` word of the harness table that ends in `=` gets the id joined to it, in the app and in the script alike. When Hermes Agent compacts a conversation it goes on in a session of its own, whose parent is the first; resuming the first goes on with the newest, so the list shows the first once, with the time of the newest. A folder named in a harness's settings file instead of its environment (Pi's and Qwen Code's own session folders, Vibe's `save_dir`) is not looked for, and Vibe 2's older session folders are not read.
+
+OpenClaw keeps its sessions per agent and routing key, and nothing in them says which folder one ran in, so it has no list. Its project still lists the folder's chats of the other harnesses.
+
+**Continue** is the newest conversation of the project's harness in the folder. Most harnesses' `--continue` is that. Hermes Agent's takes the newest of the folder's git repository and Copilot CLI's the best match of repository and branch, so either may go on with another folder's; Goose has none. For those three Continue opens the folder's newest from the list by its id instead (`PickerState.lastChat`), and with nothing listed it falls back to the harness's own `--continue`, where there is one.
 
 ## How the app updates itself
 

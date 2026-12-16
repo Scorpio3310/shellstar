@@ -4,6 +4,8 @@ struct ChatRow: View {
     let chat: Chat
     let oversized: Bool
     var compact = false
+    /// The harness it ran in. A list of several harnesses' chats names it beside each one.
+    var harness: Harness?
 
     private var details: String {
         var parts: [String] = []
@@ -28,18 +30,38 @@ struct ChatRow: View {
                     .help("About \(chat.size) tokens, more than the selected model's context window. The chat has to be compacted before the model can go on with it.")
                     .accessibilityLabel("Larger than the context window")
             }
+            if let harness { HarnessTag(harness: harness) }
             Text(chat.time, format: .relative(presentation: .numeric, unitsStyle: .narrow))
                 .font(compact ? .body : .callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                // The times line up in a column, so that the tags beside them do too.
+                .frame(minWidth: compact ? 64 : 58, alignment: .trailing)
         }
     }
 }
 
-// Claude Code's own picker runs in the terminal. This sheet shows the same chats
-// before Terminal opens, with the model and size each one was left at.
+/// Which harness a chat runs or ran in, as a small tag beside it: one list holds the chats of several harnesses,
+/// and each goes on in its own. Secondary text on a quiet capsule, which a selected row's colours take over.
+struct HarnessTag: View {
+    let harness: Harness
+
+    var body: some View {
+        Text(harness.short)
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(.quaternary.opacity(0.7), in: Capsule())
+            .help(harness.name)
+            .accessibilityLabel(harness.name)
+    }
+}
+
+// Every harness whose records the launcher reads has its earlier chats here, the newest first, with the harness,
+// model and size each one was left at. Each goes on in the harness it ran in.
 struct ChatBrowser: View {
     @Bindable var state: PickerState
     @FocusState private var field: Bool
 
+    /// The highlighted chat, by its `Chat.key`.
     private var selection: Binding<String?> {
         Binding(get: { state.highlightedChat.isEmpty ? nil : state.highlightedChat },
                 set: { if let id = $0 { state.highlightedChat = id } })
@@ -59,15 +81,15 @@ struct ChatBrowser: View {
                 .padding(.horizontal, 16).padding(.vertical, 12)
             Divider()
             ScrollViewReader { proxy in
-                List(state.chatOptions, selection: selection) { chat in
-                    ChatRow(chat: chat, oversized: state.oversized(chat))
+                List(state.chatOptions, id: \.key, selection: selection) { chat in
+                    ChatRow(chat: chat, oversized: state.oversized(chat), harness: state.harness(chat.harness))
                         .padding(.vertical, 4)
-                        .tag(chat.id)
-                        .help(chat.title)
+                        .tag(chat.key)
+                        .help(state.blocker(chat) ?? "\(chat.title) · \(state.harness(chat.harness).name)")
                 }
                 .listStyle(.inset)
-                .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { ids in
-                    if let chat = state.chatOptions.first(where: { ids.contains($0.id) }) { state.resume(chat) }
+                .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { keys in
+                    if let chat = state.chatOptions.first(where: { keys.contains($0.key) }), state.blocker(chat) == nil { state.resume(chat) }
                 }
                 .task(id: state.highlightedChat) {
                     // AppKit must finish updating the list before a scroll request.
@@ -81,10 +103,9 @@ struct ChatBrowser: View {
                             Label(state.chatSearch.isEmpty ? "No Earlier Chats" : "No Matching Chats",
                                   systemImage: "bubble.left.and.bubble.right")
                         } description: {
-                            Text(!state.chatSearch.isEmpty ? "Try another title, model or branch."
-                                 : state.harness.id == Harness.standard
-                                 ? "Chats started in this folder appear here. Claude Code removes them after 30 days unless you change cleanupPeriodDays."
-                                 : "Chats that \(state.harness.name) started in this folder, in a terminal, appear here.")
+                            Text(!state.chatSearch.isEmpty ? "Try another title, model, branch or harness."
+                                 : "Chats started in this folder appear here, whichever harness they ran in. "
+                                 + "Claude Code removes its own after 30 days unless you change cleanupPeriodDays.")
                         }
                     }
                 }
@@ -99,10 +120,12 @@ struct ChatBrowser: View {
                 }
                 Spacer()
                 Button("Cancel") { state.show(.projects) }.keyboardShortcut(.cancelAction)
+                let highlighted = state.chatOptions.first { $0.key == state.highlightedChat }
                 Button("Resume") {
-                    if let chat = state.chatOptions.first(where: { $0.id == state.highlightedChat }) { state.resume(chat) }
+                    if let highlighted { state.resume(highlighted) }
                 }.keyboardShortcut(.defaultAction)
-                    .disabled(!state.chatOptions.contains { $0.id == state.highlightedChat })
+                    .disabled(highlighted.map { state.blocker($0) != nil } ?? true)
+                    .help(highlighted.map { state.blocker($0) ?? "Go on with it in \(state.harness($0.harness).name)" } ?? "")
             }.padding(16)
         }
         .frame(width: 560, height: 420)

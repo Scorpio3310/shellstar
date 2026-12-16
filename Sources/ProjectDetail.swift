@@ -204,10 +204,8 @@ struct ProjectDetail: View {
                     TierIssue(text: state.catalog.issue)
                 } header: {
                     projectIdentity(project)
-                } footer: {
-                    if state.screen == .projects && !state.harness.keepsTranscripts { Feedback(state: state) }
                 }
-                if state.harness.keepsTranscripts { recentChats }
+                recentChats
             }
             .formStyle(.grouped)
             // In a short window the chats scroll under the buttons, so the bar fades them out.
@@ -429,44 +427,66 @@ struct ProjectDetail: View {
         .help(state.modelID.isEmpty ? "Choose a model (M)" : "\(state.modelID) · Browse models (M)")
     }
 
-    // The newest chats stay in view so an earlier conversation is one click away.
+    /// How many of the newest chats the page shows: as many as the window's standard size has room for under the
+    /// project's choices. The sheet has all of them, with a search.
+    static let recentLimit = 6
+
+    // The newest chats of every harness stay in view, so that an earlier conversation is one click away. Each goes
+    // on in the harness it ran in, which its tag names, whichever one the project uses now.
     private var recentChats: some View {
-        Section {
+        let shown = Array(state.chats.prefix(Self.recentLimit))
+        return Section {
             if state.chats.isEmpty {
                 Text("No earlier chats in this folder").foregroundStyle(.secondary)
             }
-            ForEach(state.chats.prefix(3)) { chat in
+            ForEach(shown, id: \.key) { chat in
+                let harness = state.harness(chat.harness), blocker = state.blocker(chat)
                 Button { state.resume(chat) } label: {
-                    ChatRow(chat: chat, oversized: state.oversized(chat), compact: true)
+                    ChatRow(chat: chat, oversized: state.oversized(chat), compact: true, harness: harness)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).disabled(!ready || !available)
-                .help("Resume “\(chat.title)”")
+                .buttonStyle(.plain).disabled(!ready || !available || blocker != nil)
+                .help(blocker ?? "Resume “\(chat.title)” in \(harness.name)")
             }
         } header: {
             HStack {
                 Text("Recent Chats")
                 Spacer()
-                if state.chats.count > 3 {
+                if state.chats.count > shown.count {
                     Button("Show All") { state.show(.chats) }
-                        .buttonStyle(.link).font(.callout).help("Browse all chats (R)")
+                        .buttonStyle(.link).font(.callout).help("Browse and search all \(state.chats.count) chats (R)")
                 }
             }
         } footer: {
-            if state.screen == .projects { Feedback(state: state) }
+            VStack(alignment: .leading, spacing: 8) {
+                // OpenClaw keeps its chats per agent, and nothing says which folder one ran in.
+                if !state.harness.keepsTranscripts {
+                    Text("\(state.harness.name) does not record which folder a chat ran in, so its chats are not listed here.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if state.screen == .projects { Feedback(state: state) }
+            }
         }
+    }
+
+    /// What Continue goes on with, as far as the list knows.
+    private var continueHelp: String {
+        let name = state.harness.name
+        guard let chat = state.lastChat ?? state.newestOwnChat else { return "Go on with the newest \(name) chat in this folder (C)" }
+        return "Go on with the newest \(name) chat in this folder, “\(chat.title)” (C)"
     }
 
     private var commands: some View {
         HStack {
             let harness = state.harness
-            if harness.lists {
+            // The chats listed above are each one click away. A harness whose chats are not listed has its own list.
+            if !harness.keepsTranscripts && !harness.resumes.isEmpty {
                 Button("Resume…") { state.perform(.resume) }
-                    .help(harness.keepsTranscripts ? "Choose an earlier chat (R)" : "Choose an earlier chat in \(harness.name)'s own list (R)")
+                    .help("Choose an earlier chat in \(harness.name)'s own list (R)")
             }
-            if !harness.continues.isEmpty {
-                Button("Continue") { state.launch("continue") }
-                    .help(state.chats.first.map { "Continue “\($0.title)” (C)" } ?? "Continue last chat (C)")
+            if !harness.continues.isEmpty || state.lastChat != nil {
+                Button("Continue") { state.continueLast() }
+                    .help(continueHelp)
             }
             Spacer()
             // Only a project in a repository can have a worktree.

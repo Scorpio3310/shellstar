@@ -14,16 +14,24 @@ struct OpenChatRow: View {
         HStack(spacing: 6) {
             Label {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(chat.name).lineLimit(1).truncationMode(.middle)
+                    // The project, and on the right the harness it runs in, as Mail puts the date beside the sender:
+                    // several chats of one project tell apart by it.
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(chat.name).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Text(chat.harness.short).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    }
                     Text(chat.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             } icon: {
                 mark
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(chat.name), \(chat.subtitle)")
+            .accessibilityLabel("\(chat.name), \(chat.harness.name), \(chat.subtitle)")
             .accessibilityValue(chat.wakeful ? chat.status + ", keeps the Mac awake" : chat.status)
-            Spacer(minLength: 4)
+            // The row's text takes the width the marks after it leave, so that the harness's name lines up with the
+            // times of the recent projects below.
+            .frame(maxWidth: .infinity, alignment: .leading)
             if chat.wakeful {
                 Image(systemName: KeepAwakeToggle.symbol(on: true)).font(.caption).foregroundStyle(.secondary)
                     .help("Keeps the Mac awake while it runs").accessibilityHidden(true)
@@ -37,7 +45,8 @@ struct OpenChatRow: View {
         .onHover { hovering = $0 }
         .accessibilityAction(named: "Close Chat", close)
         // What a chat waits for or why it stopped can be longer than the row. The tooltip has all of it.
-        .help("\(shortened(chat.folder)) · \(chat.about) · \(chat.status)" + (chat.attention || chat.stopped ? " · " + chat.subtitle : ""))
+        .help(([shortened(chat.folder), chat.harness.name] + (chat.model.isEmpty ? [] : [chat.model]) + [chat.status]).joined(separator: " · ")
+              + (chat.attention || chat.stopped ? " · " + chat.subtitle : ""))
     }
 
     // Plain colours, not the system's green and orange: in a sidebar those are drawn with vibrancy,
@@ -108,11 +117,12 @@ struct ChatEndBar: View {
                 Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
                     .help("Choose a model, then go on with this conversation, here")
             }
-            // What starts is the project's harness as it is set now, which may be another than the one that ended.
-            if chat.mode != .update, !state.harness(in: chat.folder).continues.isEmpty {
+            // What starts is the harness the chat ran in, which may be another than the project's own by now.
+            if state.goesOn(chat) {
+                let harness = state.harness(chat.tool).name
                 Button(chat.dormant ? "Continue" : "Resume") { state.resume(in: chat) }
                     .buttonStyle(.borderedProminent)
-                    .help(state.resumes(chat) ? "Go on with this conversation, here" : "Continue the last chat of \(chat.name), here")
+                    .help(state.resumes(chat) ? "Go on with this conversation in \(harness), here" : "Continue the last \(harness) chat of \(chat.name), here")
             }
         }
         .controlSize(.large)

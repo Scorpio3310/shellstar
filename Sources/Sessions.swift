@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-/// An earlier Claude Code conversation in a project folder.
+/// An earlier conversation in a project folder, as its harness recorded it. Its id is the harness's own name for it.
 struct Chat: Identifiable, Equatable {
     let id: String
     var title: String
@@ -9,6 +9,11 @@ struct Chat: Identifiable, Equatable {
     var model = ""
     var branch = ""
     var tokens = 0
+    /// The harness it ran in, by oMLX's name for it. It goes on in that harness, whichever one the project uses now.
+    var harness = Harness.standard
+
+    /// What tells it apart in a list of several harnesses' chats, where two harnesses could use the same id.
+    var key: String { harness + "/" + id }
 
     /// Same units as a model's context window, so the two can be compared at a glance.
     var size: String { Chat.size(tokens) }

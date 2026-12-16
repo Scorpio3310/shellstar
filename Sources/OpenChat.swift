@@ -27,6 +27,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private(set) var phase = Phase.starting
     /// What the program called its terminal (OSC 0 and 2), cleaned up. Empty until it does.
     private(set) var title = ""
+    /// What the conversation it went on with is called in its harness's records, when it was chosen from the list.
+    private(set) var topic = ""
     /// A bell or a notification arrived while nobody was looking.
     var attention = false
     /// Why it asked for attention. Nil while it has no mark.
@@ -132,6 +134,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard dormant, title.isEmpty else { return }
         title = TerminalText.plain(text)
     }
+    /// The conversation chosen from the list is called this. The row shows it while the program's own title says less.
+    func name(topic text: String) {
+        topic = TerminalText.plain(text)
+    }
     /// The conversation that runs here turned out to be this one.
     func note(session id: String) {
         guard !over, KeptChat.named(id), session != id else { return }
@@ -171,7 +177,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // Seen, but not over: the bar over its terminal still says why, and so does its row.
         if running, let trouble { return trouble.line }
         if crowded && running && activity != .working { return OpenChat.crowdedLine }
-        if !title.isEmpty { return title }
+        if !title.isEmpty && !OpenChat.namesOnly(name, title) { return title }
+        if !topic.isEmpty { return topic }
+        if dormant && !title.isEmpty { return title }
         if dormant { return "From last time" }
         return mode == .update ? (over ? "\(harness.name) update" : "Updating \(harness.name)") : mode.label
     }
@@ -202,6 +210,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     static let crowdedLine = "Context almost full"
     /// What runs in it, for a tooltip: the model, or for an update run the harness.
     var about: String { model.isEmpty ? harness.name : model }
+    /// Whether a terminal's title says no more than the folder's name, as Pi's "π - shellstar" does. The row names
+    /// the folder already, so it shows what the chat is instead.
+    static func namesOnly(_ folder: String, _ title: String) -> Bool {
+        guard !folder.isEmpty, let range = title.range(of: folder) else { return false }
+        var rest = title
+        rest.removeSubrange(range)
+        return rest.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.count <= 2
+    }
     var status: String {
         stopped ? "Stopped" : attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended" : phase == .starting ? "Starting"
             : activity == .working ? "Working" : "Running"
@@ -294,6 +310,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         self.tool = tool
         self.engine = engine
         title = ""
+        topic = ""
         failure = ""
         attention = false
         call = nil

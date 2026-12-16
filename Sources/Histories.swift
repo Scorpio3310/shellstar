@@ -3,21 +3,34 @@ import SQLite3
 import Synchronization
 
 /// The earlier conversations of a harness in a folder, as the harness itself records them.
-/// Claude Code keeps a transcript per conversation, which `Sessions` reads. Codex and OpenCode
-/// each keep a database. All of it is theirs: it is only read, nothing is written and nothing
+/// Claude Code keeps a transcript per conversation, which `Sessions` reads. Codex, OpenCode, Hermes
+/// Agent and Goose each keep a database, and the others a file or a folder per conversation (see
+/// Histories+Harnesses.swift). All of it is theirs: it is only read, nothing is written and nothing
 /// leaves the Mac. The layouts are internal to each program, so every lookup tolerates a table,
 /// a column or a field that is missing, and then shows less or nothing.
 enum Histories {
-    /// The harnesses whose records the launcher can read.
-    static let readable: Set<String> = ["claude", "codex", "opencode"]
+    /// The harnesses whose records the launcher can read. OpenClaw is not among them: it keeps its
+    /// sessions per agent, and nothing in them says which folder one ran in.
+    static let readable: Set<String> = ["claude", "codex", "opencode", "hermes", "pi", "vibe", "copilot", "qwen", "omp", "goose"]
+    /// Those of them for which the launcher can also tell which conversation a running chat is (see `Harness.reportsSession`).
+    static let identified: Set<String> = ["claude", "codex", "opencode"]
 
+    /// A harness's conversations in a folder, newest first, each marked as that harness's.
     static func list(_ tool: String, for path: String) -> [Chat] {
-        switch tool {
+        let found: [Chat] = switch tool {
         case "claude": Sessions.list(for: path)
         case "codex": CodexStore.list(for: path)
         case "opencode": OpenCodeStore.list(for: path)
+        case "hermes": HermesStore.list(for: path)
+        case "pi": PiStore.pi.list(for: path)
+        case "omp": PiStore.omp.list(for: path)
+        case "qwen": QwenStore.list(for: path)
+        case "copilot": CopilotStore.list(for: path)
+        case "vibe": VibeStore.list(for: path)
+        case "goose": GooseStore.list(for: path)
         default: []
         }
+        return found.map { var chat = $0; chat.harness = tool; return chat }
     }
 
     /// The ways one folder may be written in somebody else's records: as it was opened, as the

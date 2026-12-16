@@ -10,6 +10,11 @@ import Synchronization
 /// the engine's own key in its place, so a run never holds the engine's key, and no other program on the Mac can use
 /// the proxy without the token. Replies stream through as they come, chunked or not, and are read on the way for
 /// each request's timing and the usage the reply's last events say: the same figures on every engine.
+///
+/// It also keeps each run's budget: the task's limit of turns, counted as the requests for a model's reply it forwards,
+/// the same for every harness, whether the harness takes a limit of its own or not. Past it, each request is refused
+/// with a reason the harness shows. Of each request's body it reads only the model and the sampling settings
+/// (`BenchSampling`), never a message, a prompt or a key.
 final class BenchProxy: Sendable {
     /// A method and a path the proxy forwards.
     struct Route: Hashable, Sendable {
@@ -45,7 +50,7 @@ final class BenchProxy: Sendable {
         return lower.hasPrefix("/api/blobs") || lower.hasPrefix("/admin") || lower.contains("/admin/")
     }
 
-    /// One request, as the proxy saw it. No header, key or body is kept.
+    /// One request, as the proxy saw it. No header, key or body is kept: of the body, only its sampling settings.
     struct Record: Codable, Equatable, Sendable {
         var started: Date
         var method: String
@@ -66,6 +71,11 @@ final class BenchProxy: Sendable {
         var aborted = false
         /// Why the proxy answered itself, when it did.
         var refused: String?
+        /// What a request for a model's reply asked of its sampling, which the proxy forwarded: see `BenchSampling`.
+        /// Nil for any other request, and for one the proxy refused.
+        var sampling: BenchSampling? = nil
+        /// True for a request the proxy refused because the run had made its limit of requests for a model's reply.
+        var overTurns: Bool? = nil
     }
 
     /// How much the proxy takes, and how long it waits.
@@ -111,6 +121,39 @@ final class BenchProxy: Sendable {
     }
     /// Stops listening. Requests under way go on to their end.
     func stop() { core.stop() }
+
+    /// Sets the run's limit of requests for a model's reply, and starts the count anew: the proxy forwards that many
+    /// and refuses each one after with 400 and `outOfTurns`. Nil lifts the limit, as for a warm-up.
+    func limit(turns: Int?) {
+        core.state.withLock { state in
+            state.limit = turns
+            state.spent = 0
+            state.exhausted = nil
+        }
+    }
+    /// The requests for a model's reply forwarded since the limit was set, and when the first past it was refused.
+    var budget: (spent: Int, exhausted: Date?) { core.state.withLock { ($0.spent, $0.exhausted) } }
+    /// What a harness is told when its run has made its limit: in the words of an error both Anthropic's clients and
+    /// OpenAI's show.
+    static func outOfTurns(_ limit: Int) -> String {
+        "Shellstar's benchmark: this run has made its \(limit) requests to the model, the task's limit of turns. No more are answered."
+    }
+    /// Why the setup failed a run that never had a reply of the model, in a sentence: the proxy found no engine, the
+    /// engine had no such model or could not serve it then (404, 502, 503, 504), or the proxy refused the run's key or
+    /// a route the harness needs. These are the infrastructure's failures, not the harness's. Nil when the engine
+    /// answered a request for a reply, or none failed so.
+    static func engineFault(_ records: [Record]) -> String? {
+        let asked = records.filter { $0.overTurns != true }
+        let replies = asked.filter { generating.contains($0.path) }
+        guard !replies.contains(where: { (200 ..< 300).contains($0.status) }) else { return nil }
+        if let lost = asked.last(where: { $0.refused?.hasPrefix("The engine") == true }), let why = lost.refused { return why }
+        if let failed = replies.last(where: { $0.refused == nil && [404, 502, 503, 504].contains($0.status) }) {
+            return "The engine answered \(failed.method) \(failed.path) with \(failed.status)"
+                + (failed.status == 404 ? ": it has no such model, or not loaded." : ": it could not serve the model then.")
+        }
+        if let refused = asked.last(where: { [401, 403].contains($0.status) && $0.refused != nil }), let why = refused.refused { return why }
+        return nil
+    }
 
     /// Every request so far, the oldest first.
     var records: [Record] { core.state.withLock { $0.records } }
@@ -311,6 +354,10 @@ final class BenchProxy: Sendable {
             /// Requests forwarded and not yet answered whole.
             var working = 0
             var stopped = false
+            /// The run's limit of requests for a model's reply, those forwarded under it, and when the first past it came.
+            var limit: Int?
+            var spent = 0
+            var exhausted: Date?
         }
         let listener: Int32
         let token: [UInt8]
@@ -422,9 +469,30 @@ final class BenchProxy: Sendable {
                 }
                 body = Array(rest.prefix(length))
             }
-            if let object = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any] {
+            let object = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any]
+            if let object {
                 record.model = (object["model"] as? String).map { BenchParser.line($0, 120) }
                 record.stream = object["stream"] as? Bool ?? false
+            }
+            // The run's budget: a request for a model's reply past the task's limit of turns goes no further.
+            if head.words[0] == "POST", BenchProxy.generating.contains(record.path) {
+                let over = state.withLock { state -> Int? in
+                    guard let limit = state.limit else { return nil }
+                    guard state.spent >= limit else {
+                        state.spent += 1
+                        return nil
+                    }
+                    if state.exhausted == nil { state.exhausted = Date() }
+                    return limit
+                }
+                if let over {
+                    record.overTurns = true
+                    // Counted as under way until its record is kept, so that the run's log, read once it settles, has it.
+                    state.withLock { $0.working += 1 }
+                    defer { state.withLock { $0.working -= 1 } }
+                    return refuse(400, BenchProxy.outOfTurns(over))
+                }
+                record.sampling = object.map(BenchSampling.init(request:))
             }
 
             // The engine.

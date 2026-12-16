@@ -19,6 +19,7 @@ extension Tests {
         benchOutcomes()
         try await benchSandbox(root)
         try await benchProxy(root)
+        try await benchProtocol(root, suite: suite, suites: suites)
         try await benchProcesses(root)
         try await benchVerifier(root, suite: suite)
         try await benchTampering(root, suites: suites)
@@ -303,10 +304,14 @@ extension Tests {
         let memory = trace { $0.failed = true; $0.errorStatus = 507; $0.error = "507" }
         check(BenchRunner.outcome(trace: down, ending: .init(status: 1), verdict: bad, errors: "") == (.infra, "oMLX server is not running at http://127.0.0.1:1")
               && BenchRunner.outcome(trace: missing, ending: .init(status: 1), verdict: bad, errors: "").0 == .infra
-              && BenchRunner.outcome(trace: trace { _ in }, ending: .init(status: 127), verdict: bad, errors: "zsh: command not found: omlx-cli").0 == .infra
+              && BenchRunner.outcome(trace: trace { _ in }, ending: .init(status: 127), verdict: bad, errors: "zsh: command not found: omlx-cli",
+                                     launcher: "/usr/local/bin/omlx-cli").0 == .infra
+              && BenchRunner.outcome(trace: trace { _ in }, ending: .init(status: 127), verdict: bad, errors: "zsh: command not found: pi",
+                                     launcher: "/usr/local/bin/omlx-cli").0 == .unstarted
               && BenchRunner.outcome(trace: memory, ending: .init(status: 1), verdict: bad, errors: "").0 == .memory
               && !BenchOutcome.infra.counts && BenchOutcome.memory.counts,
-              "An engine that is not there, a model it does not have and a harness that is not found are setup problems; its memory guard is its own")
+              "An engine that is not there, a model it does not have and an engine's launcher that is not found are setup problems; "
+              + "a harness that is not found did not start, which counts; the engine's memory guard is its own")
         check(!BenchRunner.contended(served: 5, made: 4) && BenchRunner.contended(served: 12, made: 4) && !BenchRunner.contended(served: 3, made: 0)
               && BenchVerdict.score("ran\nSCORE: 2/3\nSCORE: 7/13\n")! == (7, 13) && BenchVerdict.score("SCORE: 4/3") == nil
               && BenchDiff.parse("3\t1\ta.py\n-\t-\tlogo.png\n") == BenchDiff(files: 2, added: 3, removed: 1),
@@ -1306,7 +1311,7 @@ extension Tests {
               "Markdown: the context window in the main window's units, and a run that did not finish says so, with how many runs it did")
         let json = BenchExport.text(result, as: .json)
         check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(json.utf8))) == result && json.contains("\"schema\" : 2")
-              && BenchExport.Kind.allCases.map(\.fileExtension) == ["csv", "json", "md"],
+              && BenchExport.Kind.allCases.map(\.fileExtension) == ["csv", "json", "md", "", "json"],
               "JSON is the result itself")
         // A result as schema 1 wrote it reads, with every field of schema 2 nil; and one of schema 2 reads back whole.
         let old = try? BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-schema-1.json")))

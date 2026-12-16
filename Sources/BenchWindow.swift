@@ -76,6 +76,10 @@ final class BenchWindowModel {
     @ObservationIgnored var refresh: () -> Void = {}
     /// Puts text in a file the person chooses. The checks replace it: they never show a panel.
     @ObservationIgnored var exporter: @MainActor (_ text: String, _ name: String, _ type: UTType) -> Void = BenchWindowModel.savePanel
+    /// Puts files in a folder the person chooses, by their paths in it, for Harbor's job folder. The checks replace it too.
+    @ObservationIgnored var folderExporter: @MainActor (_ files: [String: Data], _ name: String) -> Void = BenchWindowModel.saveFolder
+    /// The hashes of the suites in this app, once read: `sha256:<suite>` and `sha256:<suite>/<task>`.
+    private(set) var hashes: [String: String] = [:]
 
     init(coordinator: BenchCoordinator, archive: BenchArchive, suites: [BenchSuite], state: PickerState?) {
         self.coordinator = coordinator
@@ -98,6 +102,8 @@ final class BenchWindowModel {
         state?.measureBenchmark(root: coordinator.runner.root)
         // A custom endpoint not yet asked which ways it answers refuses every harness: look at it now, as a chat does.
         state?.examineEndpointIfNeeded()
+        // The suites' hashes, for whether a result is Standard and its tasks the same as this app's.
+        if hashes.isEmpty { hashes = await BenchProvenance.shipped(suites) }
         guard toolchains == nil else { return }
         toolchains = await coordinator.toolchains()
     }
@@ -338,6 +344,9 @@ final class BenchWindowModel {
     /// Whether a result can go on: paused, stopped, or left when the app quit, and its tasks are still the same.
     func resumable(_ result: BenchResult) -> Bool {
         guard result.state != .finished, result.state != .failed || !result.runs.isEmpty, !running(result) else { return false }
+        // A task whose hash is not the one it ran with changed since: the runs to come would not compare.
+        if let tasks = result.provenance?.tasks, !hashes.isEmpty,
+           tasks.contains(where: { task in hashes["sha256:\(result.suite.id)/\(task.id)"].map { $0 != task.sha256 } ?? false }) { return false }
         return BenchPlan.resuming(result, suites: suites) != nil && result.done < result.planned
     }
     func running(_ result: BenchResult) -> Bool { coordinator.phase.busy && coordinator.result?.id == result.id }
@@ -424,12 +433,20 @@ final class BenchWindowModel {
         state?.noteBenchmark(history)
     }
     func export(_ result: BenchResult, as kind: BenchExport.Kind) {
+        let name = "Harness Benchmark \(result.setup.model) \(result.id.prefix(10))"
         let type: UTType = switch kind {
         case .csv: .commaSeparatedText
-        case .json: .json
+        case .json, .swebench: .json
         case .markdown: UTType(filenameExtension: "md") ?? .plainText
+        case .harbor: .folder
         }
-        exporter(BenchExport.text(result, as: kind, installed: installed), "Harness Benchmark \(result.setup.model) \(result.id.prefix(10)).\(kind.fileExtension)", type)
+        if kind.folder { return folderExporter(BenchExport.files(result, as: kind, installed: installed), name + " Harbor") }
+        exporter(BenchExport.text(result, as: kind, installed: installed), name + (kind == .swebench ? " SWE-bench" : "") + ".\(kind.fileExtension)", type)
+    }
+    /// What changed since a result, for its row in the history: nil when nothing did.
+    func changed(_ result: BenchResult) -> String? {
+        let stale = BenchAdvisor.advise(result, installed: installed).filter { $0.kind == .stale }
+        return stale.isEmpty ? nil : stale.map(\.text).joined(separator: " ")
     }
     static func savePanel(_ text: String, _ name: String, _ type: UTType) {
         let panel = NSSavePanel()
@@ -438,6 +455,13 @@ final class BenchWindowModel {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? Data(text.utf8).write(to: url, options: .atomic)
+    }
+    static func saveFolder(_ files: [String: Data], _ name: String) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        BenchExport.write(files, to: url)
     }
 
     /// The result shown: the run under way as it goes, else the one chosen in the history.
@@ -452,7 +476,7 @@ final class BenchWindowModel {
         if let core { values["suite"] = String(core.version) }
         for suite in suites { values["suite:" + suite.id] = String(suite.version) }
         for suite in suites where suite.preview { values["preview:" + suite.id] = String(suite.version) }
-        return values
+        return values.merging(hashes) { $1 }
     }
 }
 
@@ -577,8 +601,8 @@ struct BenchHistoryList: View {
                     Text("Results are listed here.").foregroundStyle(.secondary)
                 }
                 ForEach(model.history) { result in
-                    BenchHistoryRow(result: result, running: model.running(result), stale: !BenchAdvisor.advise(result, installed: model.installed)
-                        .filter { $0.kind == .stale }.isEmpty)
+                    let changed = model.changed(result)
+                    BenchHistoryRow(result: result, running: model.running(result), stale: changed != nil, reason: changed)
                         .tag(BenchWindowModel.Selection.result(result.id))
                         .contextMenu {
                             if model.resumable(result) { Button("Resume") { model.resume(result) } }
@@ -630,6 +654,8 @@ struct BenchHistoryRow: View {
     let result: BenchResult
     var running = false
     var stale = false
+    /// What changed, in words: a harness, the suite's version, or its tasks' hashes.
+    var reason: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -637,7 +663,7 @@ struct BenchHistoryRow: View {
             Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         .opacity(stale && !running ? 0.6 : 1)
-        .help(stale ? "Something changed since this result. Run it again to compare." : "")
+        .help(stale ? reason ?? "Something changed since this result. Run it again to compare." : "")
     }
     private var line: String {
         let state: String
@@ -866,6 +892,7 @@ struct BenchCellMark: View {
         case .crashed: "exclamationmark.octagon.fill"
         case .memory: "memorychip.fill"
         case .infra: "wrench.and.screwdriver.fill"
+        case .unstarted: "power.circle.fill"
         }
     }
     static func colour(_ outcome: BenchOutcome) -> Color {
@@ -873,7 +900,7 @@ struct BenchCellMark: View {
         case .passed: .green
         case .failed: .red
         case .timeout: .orange
-        case .crashed: .purple
+        case .crashed, .unstarted: .purple
         case .memory: .pink
         case .infra: .gray
         }
@@ -1141,7 +1168,10 @@ struct BenchResultView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(result.matrix ? BenchAdvisor.list(result.models) : result.setup.model).font(.title2.weight(.semibold))
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Text(facts).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(facts).foregroundStyle(.secondary)
+                if let standing = BenchProvenance.standing(result, installed: installed) { BenchStandingMark(standing: standing) }
+            }
             if result.suite.isPreview(installed: installed) {
                 Label("Preview: how hard these tasks are is still being checked against real models. Read this as a first look.",
                       systemImage: "flask")
@@ -1628,6 +1658,7 @@ struct BenchAdviceCard: View {
         case .memory: "memorychip"
         case .limits: "timer"
         case .stale: "arrow.triangle.2.circlepath"
+        case .conditions: "thermometer.medium"
         }
     }
 }
@@ -1667,7 +1698,10 @@ struct BenchRunDetail: View {
                 row("Tools", tools)
                 if let diff = run.diff { row("Changes", BenchRunDetail.count(diff.files, "file") + ", +\(diff.added) −\(diff.removed)") }
                 // A failed run's problem is often its score again, which the Tests row says already. A crash always says why.
-                if let error = run.error, error != run.verdict.problem || run.outcome == .crashed { row("Ended", error) }
+                if let error = run.error, error != run.verdict.problem || run.outcome.crash { row("Ended", error) }
+                if let sampling = run.sampling, let said = BenchSampling.detail(sampling) { row("Sampling", said) }
+                if let counted = BenchRunDetail.counted(run) { row("Counted", counted) }
+                if let conditions = BenchRunDetail.conditions(run) { row("Conditions", conditions) }
             }
             .font(.callout)
             GroupBox("Steps") {

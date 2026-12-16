@@ -96,7 +96,7 @@ struct BenchPlan: Equatable, Sendable {
             // write `~/.opencode`, and would have made the next estimate far too short. Nor does a warm-up that failed.
             func past(_ task: String, _ harness: String) -> Double? {
                 BenchStats.median(earlier.flatMap { result in
-                    result.counted.filter { result.model(of: $0) == chosen.id && $0.task == task && $0.harness == harness && $0.outcome != .crashed }
+                    result.counted.filter { result.model(of: $0) == chosen.id && $0.task == task && $0.harness == harness && !$0.outcome.crash }
                         .map(\.wall)
                 })
             }
@@ -353,6 +353,15 @@ final class BenchCoordinator {
         value.skipped = plan.suite.tasks.compactMap { task in found.reason(for: task).map { BenchSkip(task: task.id, reason: $0) } }
         let check = await BenchSandbox.selfTest(port: engine.port, outside: outside, hidden: runner.hidden, root: runner.root)
         guard check.ok else { return finish(value, state: .failed, problem: check.problem) }
+        // Where the tasks came from, as their hashes say now. A result begun before its tasks changed can't go on with
+        // the new ones; one from before hashes were recorded goes on without them, so it is never taken for Standard.
+        let provenance = await BenchProvenance.make(plan.suite, patience: plan.patience, proxy: engine.proxy != nil)
+        if let then = value.provenance, let provenance, !then.changed(provenance).isEmpty {
+            let changed = then.changed(provenance)
+            return finish(value, state: .failed, problem: "The tasks changed since this result began: \(BenchAdvisor.list(changed)). "
+                          + "Start a new run to compare them.")
+        }
+        if earlier == nil { value.provenance = provenance }
         var missing: [String] = []
         if engine.usage(Date()) == nil { missing.append("its count of tokens") }
         if await engine.memory() == nil { missing.append("the model's memory") }

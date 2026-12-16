@@ -154,6 +154,9 @@ struct BenchColdStart: Equatable, Sendable, Codable {
 /// How a run ended, from the hidden tests and the harness's own stream.
 enum BenchOutcome: String, Equatable, Sendable, Codable, CaseIterable {
     case passed, failed, timeout, crashed, memory, infra
+    /// The harness's own failure before it asked the model anything: it could not start, or it ended before its first
+    /// request. It counts as a failed run, as it is what a person would get.
+    case unstarted
 
     var title: String {
         switch self {
@@ -163,10 +166,15 @@ enum BenchOutcome: String, Equatable, Sendable, Codable, CaseIterable {
         case .crashed: "Crashed"
         case .memory: "Out of Memory"
         case .infra: "Setup Problem"
+        case .unstarted: "Didn't Start"
         }
     }
-    /// Setup problems say nothing about the harness: they are left out of every rate, and run once more.
+    /// Setup problems, the infrastructure's failures, say nothing about the harness: the engine or the proxy did not
+    /// answer, the model was not there, or the app's sandbox did not start. They are left out of every rate, and run
+    /// once more. A harness that failed by itself, before its first request too, counts.
     var counts: Bool { self != .infra }
+    /// Whether the harness failed by itself: it crashed, or it did not start.
+    var crash: Bool { self == .crashed || self == .unstarted }
 }
 
 /// The hidden tests' word on a run.
@@ -367,6 +375,11 @@ struct BenchRun: Equatable, Sendable, Codable, Identifiable {
     var scope: BenchScope?
     /// Seconds from the start to the first state of its work that the hidden tests pass. Nil where not measured.
     var solvedAt: Double?
+    /// The distinct sampling settings its requests for a model's reply asked for, the most asked first, each with how
+    /// many asked for it. Nil where the proxy did not see its requests, as in a result from before it read them.
+    var sampling: [BenchSampling]?
+    /// "battery" when the Mac ran on its battery at the run's start or end, else "ac". Nil where not recorded.
+    var power: String?
 
     var id: String { "\(task)/\(harness)/\(self.repeat)" }
     var score: Double? { verdict.score }
@@ -558,6 +571,8 @@ struct BenchRunner: Sendable {
     var keeping = BenchSandbox.Keeping.week
     /// How long the engine's count must hold still after a run before it is read.
     var settle = BenchLedger.still
+    /// Seconds a harness has to end of itself once the proxy has refused a request past its run's limit of turns.
+    var grace = 30.0
     /// The options of a harness's headless command that its installed version has. Checks give it a stand-in.
     var options: @Sendable (_ harness: String, _ shell: ChatShell, _ environment: [String: String]) async -> Set<String> = {
         await BenchHarness.options($0, shell: $1, environment: $2)
@@ -591,14 +606,18 @@ struct BenchRunner: Sendable {
         var requests: [BenchProxy.Record] = []
         /// The requests the engine served meanwhile by its own count, whoever made them. Nil where it keeps none.
         var served: Int?
+        /// The program that started the harness: the engine's launcher, or the app's helper. Nil for the oracle.
+        var launcher: String? = nil
     }
 
     /// Starts a harness in its cell's copy, inside the sandbox, and watches it until it ends or its time is up.
     /// The proxy's count is the run's own requests; without the proxy the engine's is taken before and, once it holds
     /// still, after. A problem before the start is thrown.
     /// `tests` are the task's `testCommands`, which mark a run of the visible tests in its steps.
+    /// `budget` is the run's limit of requests for a model's reply, which the proxy keeps for every harness alike; nil
+    /// for none, as for a warm-up. A harness that goes on past it is ended `grace` seconds after the first refusal.
     @concurrent func execute(harness: BenchHarness, model: String, window: Int?, folders: BenchSandbox.Cell, prompt: String,
-                             turns: Int, limit: Duration, tests: [String] = [], stop: @escaping @Sendable () -> Bool,
+                             turns: Int, budget: Int? = nil, limit: Duration, tests: [String] = [], stop: @escaping @Sendable () -> Bool,
                              live: @escaping @Sendable (BenchLive) -> Void) async throws -> Execution {
         guard let launch = engine.launch(harness.id, model) else { throw Problem("\(engine.name) can't start \(harness.name).") }
         let outside = engine.outside(harness.id)
@@ -619,6 +638,10 @@ struct BenchRunner: Sendable {
         let words = harness.arguments(prompt: prompt, model: engine.reference(harness.id, model), turns: turns, options: options)
         let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + launch + start.words + words)
 
+        // The run's budget, counted from here: the proxy refuses its requests for a reply past the task's limit of turns.
+        let proxy = engine.proxy
+        proxy?.limit(turns: budget)
+        defer { proxy?.limit(turns: nil) }
         // The engine's count before, from the start of this hour, so that a run that crosses into the next is whole.
         let started = Date()
         let before = engine.usage(started), counted = engine.count?(started)
@@ -646,18 +669,22 @@ struct BenchRunner: Sendable {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
-        let ending = await BenchProcess.wait(process, limit: limit, stop: stop) {
+        let ending = await BenchProcess.wait(process, limit: limit, stop: stop, tick: {
             peaks.sample(harness: BenchProcess.footprint(of: process), mac: LoadReader.used(), pressure: LoadReader.pressure())
             let trace = stream.trace
             let seconds = clock.now - began
             live(BenchLive(elapsed: Double(seconds.components.seconds), steps: Array(trace.steps.suffix(12)),
                            calls: trace.reported.calls, harnessMemory: peaks.harness))
-        }
+        }, spent: { [grace] in
+            // Refused past its limit, a harness ends of itself at once; one that goes on asking is ended.
+            guard let refused = proxy?.budget.exhausted else { return false }
+            return Date().timeIntervalSince(refused) > grace
+        })
         let wall = clock.now - began
         watch.cancel()
         let trace = await stream.finish()
         var result = Execution(ending: ending, trace: trace, wall: Self.seconds(wall), memory: peaks.memory, server: nil,
-                               errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "")
+                               errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "", launcher: launch.first)
         if let proxy = engine.proxy {
             // A reply's usage comes in its last events: the requests under way are let finish first.
             await proxy.settled()
@@ -761,13 +788,16 @@ struct BenchRunner: Sendable {
                                                 verify: folders.verifyLog.path),
                               steps: [], nonce: cell.nonce, started: Date())
         let execution: Execution
+        // On battery at the start or the end: the Mac may have slowed down for it.
+        let power = BenchMac.power()
         do {
             let prompt = BenchTask.prompt(try cell.task.instruction(), nonce: cell.nonce)
             try await BenchSandbox.prepare(folders, task: cell.task, root: root, git: git)
             let limit = Duration.seconds(Double(cell.task.timeout) * max(cell.patience, 0.001))
             execution = cell.harness == .oracle ? try await oracle(task: cell.task, folders: folders, limit: limit)
                 : try await execute(harness: cell.harness, model: cell.model, window: cell.window, folders: folders, prompt: prompt,
-                                    turns: cell.task.maxTurns, limit: limit, tests: cell.task.testCommands ?? [], stop: stop, live: live)
+                                    turns: cell.task.maxTurns, budget: cell.task.maxTurns, limit: limit, tests: cell.task.testCommands ?? [],
+                                    stop: stop, live: live)
         } catch {
             record.error = error.localizedDescription
             return record
@@ -778,6 +808,9 @@ struct BenchRunner: Sendable {
         record.memory = execution.memory
         record.server = execution.server
         record.thermal = BenchRunner.thermal()
+        let ended = BenchMac.power()
+        if power != nil || ended != nil { record.power = power == "battery" || ended == "battery" ? "battery" : "ac" }
+        record.sampling = BenchSampling.distinct(execution.requests)
         if ending.stopped {
             record.error = "Stopped."
             return record
@@ -810,8 +843,12 @@ struct BenchRunner: Sendable {
         record.turns = trace.turns
         record.stop = trace.stop
         record.steps = trace.steps
-        record.limit = ending.timedOut ? "time" : (trace.stop == "error_max_turns" ? "turns" : nil)
-        let (outcome, problem) = BenchRunner.outcome(trace: trace, ending: ending, verdict: verdict, errors: execution.errors)
+        // Out of turns: the proxy refused a request past the task's limit, or the harness stopped at its own.
+        let turnsOut = ending.spent || trace.stop == "error_max_turns" || execution.requests.contains { $0.overTurns == true }
+        record.limit = ending.timedOut ? "time" : (turnsOut ? "turns" : nil)
+        let (outcome, problem) = BenchRunner.outcome(trace: trace, ending: ending, verdict: verdict, errors: execution.errors,
+                                                     requests: engine.proxy == nil ? nil : execution.requests,
+                                                     turns: turnsOut ? cell.task.maxTurns : nil, launcher: execution.launcher)
         record.outcome = outcome
         record.error = problem
         if let tests = cell.task.testCommands, !tests.isEmpty {
@@ -861,10 +898,11 @@ struct BenchRunner: Sendable {
             cold.ok = trace.finished && !trace.failed && !execution.ending.timedOut && !execution.ending.stopped
             if !cold.ok {
                 let fake = BenchVerdict()
-                cold.error = execution.ending.stopped ? "Stopped." : execution.ending.timedOut ? "Ran out of time."
-                    : BenchRunner.outcome(trace: trace, ending: execution.ending, verdict: fake, errors: execution.errors).1
-                    ?? "Ended without a result."
-                cold.setup = BenchRunner.outcome(trace: trace, ending: execution.ending, verdict: fake, errors: execution.errors).0 == .infra
+                let judged = BenchRunner.outcome(trace: trace, ending: execution.ending, verdict: fake, errors: execution.errors,
+                                                 requests: engine.proxy == nil ? nil : execution.requests,
+                                                 launcher: execution.launcher)
+                cold.error = execution.ending.stopped ? "Stopped." : execution.ending.timedOut ? "Ran out of time." : judged.1 ?? "Ended without a result."
+                cold.setup = judged.0 == .infra
             }
         } catch {
             cold.error = error.localizedDescription
@@ -886,35 +924,65 @@ struct BenchRunner: Sendable {
         var errorDescription: String? { text }
     }
 
-    /// The outcome, and what went wrong in a line. Setup problems come first: they are not the harness's.
-    static func outcome(trace: BenchTrace, ending: BenchProcess.Ending, verdict: BenchVerdict, errors: String) -> (BenchOutcome, String?) {
+    /// The outcome, and what went wrong in a line. The infrastructure's failures come first: they are not the harness's.
+    /// `requests` are the proxy's records of the run, nil where it reached the engine directly; they say whether the
+    /// engine answered, and whether the harness asked it anything. `turns` is the run's limit of turns, where it ran
+    /// out of them. `launcher` is the engine's program that starts the harness, as oMLX's `omlx-cli`.
+    static func outcome(trace: BenchTrace, ending: BenchProcess.Ending, verdict: BenchVerdict, errors: String,
+                        requests: [BenchProxy.Record]? = nil, turns: Int? = nil, launcher: String? = nil) -> (BenchOutcome, String?) {
         let said = trace.error
         let words = (trace.notes + errors.split(whereSeparator: \.isNewline).map(String.init)).filter { !$0.isEmpty }
         let complaint = words.joined(separator: "\n").lowercased()
-        // oMLX's launcher says so when the server is not there, before any harness starts.
+        let last = words.last { !$0.hasPrefix("Launching ") }.map { BenchParser.line($0, 200) }
+        // oMLX's launcher says so when the server is not there, before any harness starts; and the app's own sandbox
+        // or the engine's launcher may fail to start.
         let offline = trace.events == 0 && (complaint.contains("server is not running") || complaint.contains("connection refused"))
-        if ending.status == 127 || complaint.contains("sandbox-exec:") || complaint.contains("command not found") || offline {
-            let why = words.last { !$0.hasPrefix("Launching ") } ?? "The harness did not start."
-            return (.infra, BenchParser.line(why, 200))
+        let noLauncher = launcher.map { missing($0, in: words) } ?? false
+        if complaint.contains("sandbox-exec:") || offline || noLauncher {
+            return (.infra, last ?? "The harness did not start.")
         }
-        // Nothing reached the model: the engine was not there, or had no such model. That says nothing of the harness.
-        if let said, (trace.reported.calls ?? 0) == 0 {
-            let lost = ["connection_failed", "econnrefused", "unable to connect", "connection refused", "fetch failed", "not found"]
+        // The engine as the proxy saw it: not there, without the model, or never answering a request for a reply.
+        if let requests, let fault = BenchProxy.engineFault(requests) { return (.infra, fault) }
+        // The harness that is not there, or would not start: its own failure, which counts.
+        if ending.status == 127 || complaint.contains("command not found") {
+            return (.unstarted, last ?? "The harness did not start.")
+        }
+        // Nothing reached the model, which says nothing of the harness when the engine was not there or had no such
+        // model. Behind the proxy, its records say so, above; where it has none at all, the proxy itself was not there.
+        if let said, (trace.reported.calls ?? 0) == 0, requests?.isEmpty ?? true {
+            let lost = ["connection_failed", "econnrefused", "unable to connect", "connection refused", "fetch failed"]
             // 502 is the benchmark's proxy finding no engine behind it.
-            if [404, 401, 403, 502].contains(trace.errorStatus ?? 0) || lost.contains(where: said.lowercased().contains) {
+            let status = requests == nil && [404, 401, 403, 502].contains(trace.errorStatus ?? 0)
+            if status || lost.contains(where: said.lowercased().contains) || (requests == nil && said.lowercased().contains("not found")) {
                 return (.infra, "The engine did not answer: " + said)
             }
         }
         if trace.memory { return (.memory, said) }
         if verdict.passed { return (.passed, nil) }
         if ending.timedOut { return (.timeout, "Ran out of time.") }
+        if let turns { return (.failed, "Ran out of turns: the task allows \(turns) requests to the model.") }
         if trace.failed || !trace.finished || ending.status != 0 {
             // What the harness said last, where its trace says nothing: most often why it stopped.
-            let last = words.last { !$0.hasPrefix("Launching ") }.map { BenchParser.line($0, 200) }
             let status = trace.finished ? "Exited with status \(ending.status)." : "Ended without a result."
-            return (.crashed, said ?? last.map { status + " It said: " + $0 } ?? status)
+            let why = said ?? last.map { status + " It said: " + $0 } ?? status
+            // It ended before it asked the model anything: behind the proxy, no request for a reply came; without it,
+            // not one event of its stream.
+            let asked = requests.map { $0.contains { BenchProxy.generating.contains($0.path) } } ?? (trace.events > 0)
+            return (asked ? .crashed : .unstarted, asked ? why : "It ended before it asked the model anything. " + why)
         }
         return (.failed, verdict.problem)
+    }
+
+    /// Whether a shell said it could not find or run a program, by its path or its name, as zsh and bash say it.
+    static func missing(_ program: String, in lines: [String]) -> Bool {
+        let path = program.lowercased(), name = (path as NSString).lastPathComponent
+        return lines.contains { line in
+            let line = line.lowercased().trimmingCharacters(in: .whitespaces)
+            return [name, path].contains { word in
+                line.hasSuffix("command not found: " + word) || line.hasSuffix("no such file or directory: " + word)
+                    || line.hasSuffix(": " + word + ": command not found") || line.hasSuffix(": " + word + ": no such file or directory")
+            }
+        }
     }
 
     /// Whether the engine served clearly more requests than the harness made: another client used it meanwhile.

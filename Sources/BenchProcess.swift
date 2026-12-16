@@ -19,6 +19,8 @@ enum BenchProcess {
         var timedOut = false
         /// It was ended because the run was stopped.
         var stopped = false
+        /// It was ended because it went on after its run had made its limit of requests to the model.
+        var spent = false
     }
 
     /// A program that has been started. `entry` is its process as the kernel listed it then, which tells it from a
@@ -152,11 +154,13 @@ enum BenchProcess {
         for entry in entries where ProcessTree.alive(entry) { kill(entry.pid, value) }
     }
 
-    /// Waits for a program to end, at most `limit`, and ends it and everything it started when the time is up or
-    /// `stop` says so. Whatever it left behind is ended too: a dev server an agent started must not outlive its run,
-    /// nor one that went off on its own, which carries the program's mark.
+    /// Waits for a program to end, at most `limit`, and ends it and everything it started when the time is up, when
+    /// `stop` says so, or when `spent` does: the run has made its limit of requests to the model and the program went
+    /// on. Whatever it left behind is ended too: a dev server an agent started must not outlive its run, nor one that
+    /// went off on its own, which carries the program's mark.
     @concurrent static func wait(_ started: Started, limit: Duration, stop: @escaping @Sendable () -> Bool = { false },
-                                 tick: @escaping @Sendable () async -> Void = {}) async -> Ending {
+                                 tick: @escaping @Sendable () async -> Void = {},
+                                 spent: @escaping @Sendable () -> Bool = { false }) async -> Ending {
         let clock = ContinuousClock(), began = clock.now
         var status: Int32 = 0, ending: Ending?
         var lastTick = began
@@ -170,12 +174,12 @@ enum BenchProcess {
                 ending = Ending(status: -1)
                 break
             }
-            let over = clock.now - began >= limit, stopped = stop()
-            if over || stopped {
+            let over = clock.now - began >= limit, stopped = stop(), used = !over && !stopped && spent()
+            if over || stopped || used {
                 if let entry = started.entry { await ProcessTree.end(.init(leaders: [entry])) } else { kill(started.pid, SIGKILL) }
                 // The leader has gone by now. It is collected here, so that its number is free again.
                 _ = waitpid(started.pid, &status, 0)
-                ending = Ending(status: decode(status), timedOut: over && !stopped, stopped: stopped)
+                ending = Ending(status: decode(status), timedOut: over && !stopped, stopped: stopped, spent: used)
                 break
             }
             if clock.now - lastTick >= .milliseconds(450) {

@@ -134,6 +134,9 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
     var runs: [BenchRun] = []
     /// Whether the Mac got hot enough to slow down during it.
     var hot = false
+    /// Where its tasks came from and the rules it ran by: their hashes, the prompt, Patience and the limits. Nil in a
+    /// result from before Shellstar recorded them.
+    var provenance: BenchProvenance?
 
     /// "2026-12-14T21-03-11Z-7f3a": sortable, and a file's name.
     static func identifier(_ date: Date = Date()) -> String {
@@ -660,7 +663,7 @@ enum BenchStats {
     static func failure(_ run: BenchRun) -> Failure? {
         switch run.outcome {
         case .passed, .infra: return nil
-        case .crashed: return .crashed
+        case .crashed, .unstarted: return .crashed
         case .timeout: return .limit
         case .memory: return .memory
         default: break
@@ -824,7 +827,7 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
             }
             row.retries = runs.map(\.retries).reduce(0, +)
             row.timeouts = runs.filter { $0.outcome == .timeout }.count
-            row.crashes = runs.filter { $0.outcome == .crashed }.count
+            row.crashes = runs.filter(\.outcome.crash).count
             row.memoryErrors = runs.filter { $0.outcome == .memory }.count
             row.setup = all.filter { $0.outcome == .infra }.count
             row.turnLimits = runs.filter { $0.limit == "turns" }.count
@@ -940,18 +943,38 @@ enum BenchFormat {
 // MARK: Export
 
 enum BenchExport {
-    enum Kind: String, CaseIterable, Sendable { case csv, json, markdown
-        var fileExtension: String { self == .markdown ? "md" : rawValue }
-        var title: String { self == .csv ? "CSV" : self == .json ? "JSON" : "Markdown" }
+    enum Kind: String, CaseIterable, Sendable { case csv, json, markdown, harbor, swebench
+        /// The file's extension; Harbor's job is a folder, which has none.
+        var fileExtension: String {
+            switch self {
+            case .markdown: "md"
+            case .harbor: ""
+            case .swebench: "json"
+            default: rawValue
+            }
+        }
+        var title: String {
+            switch self {
+            case .csv: "CSV"
+            case .json: "JSON"
+            case .markdown: "Markdown"
+            case .harbor: "Harbor Job Folder"
+            case .swebench: "SWE-bench Report"
+            }
+        }
+        /// Whether it is a folder of files, not one file.
+        var folder: Bool { self == .harbor }
     }
 
     /// `installed` as the window has it, so that a result that did not record whether its suite was a preview is
-    /// marked as the window marks it.
+    /// marked as the window marks it. Harbor's job folder gives its job's `result.json`.
     static func text(_ result: BenchResult, as kind: Kind, installed: [String: String] = [:]) -> String {
         switch kind {
         case .csv: csv(result)
         case .json: String(decoding: (try? BenchArchive.encoder.encode(result)) ?? Data(), as: UTF8.self)
         case .markdown: markdown(result, installed: installed)
+        case .harbor: String(decoding: harbor(result)["result.json"] ?? Data(), as: UTF8.self)
+        case .swebench: String(decoding: swebench(result), as: UTF8.self)
         }
     }
 
@@ -1039,6 +1062,7 @@ enum BenchExport {
             text += "- State: \(result.state.rawValue), \(result.done) of \(result.planned) runs done, so the figures are partial\n"
         }
         text += "- Harnesses: " + result.harnesses.map { $0.name + ($0.version.map { " \($0)" } ?? "") }.joined(separator: ", ") + "\n"
+        text += disclosure(result, installed: installed)
         text += "- Date: \(result.started.formatted(.iso8601.year().month().day()))\n\n"
         if result.matrix {
             text += "| Harness | " + models.joined(separator: " | ") + " |\n"
@@ -1129,6 +1153,8 @@ enum BenchExport {
 struct BenchAdvice: Equatable, Sendable, Identifiable {
     enum Kind: String, Sendable {
         case best, cost, models, pair, power, repeats, reliability, health, regressions, tests, crashes, overhead, tools, memory, limits, stale
+        /// Runs on a hot Mac or on battery, whose times say less.
+        case conditions
         /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, what
         /// broke, who ran the tests, the prompt read before each task, and why a gap can't be called.
         static let lead: [Kind] = [.best, .regressions, .tests, .overhead, .power, .crashes]
@@ -1214,6 +1240,7 @@ enum BenchAdvisor {
         if let memory = memory(result, pooled) { advice.append(memory) }
         advice += limits(result, pooled)
         advice += stale(result, installed: installed)
+        advice += comparability(result, installed: installed)
         return advice
     }
 
@@ -1671,7 +1698,7 @@ enum BenchAdvisor {
                 : "\(row.name) crashed in \(row.crashes) of \(row.total) runs"
             // "Pi crashed in all 8 runs and tried no task: Error: unknown option --mode." Its whole reason is in the tooltip.
             var line = text + (every ? " and tried no task" : "")
-            if let reason = result.runs(of: row.harness).last(where: { $0.outcome == .crashed })?.error {
+            if let reason = result.runs(of: row.harness).last(where: \.outcome.crash)?.error {
                 let said = reason.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
                 text += (row.crashes == 1 ? ", saying: " : ", the last saying: ") + said
                 let last = said.components(separatedBy: "It said: ").last ?? said

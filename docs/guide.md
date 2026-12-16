@@ -410,10 +410,13 @@ With k runs of every task, the summary and the advice also say **pass^k**, how l
 
 Tokens, the cache and the model's time are counted from the replies themselves, on every engine; on oMLX its own history also says whether another app used it during a run. A figure the engine does not give, such as the model's memory, is left out, and the result says so.
 
+A run the engine or the setup failed, **Setup Problem**, is run once more and left out of the figures. A run whose harness did not start, **Didn't Start**, counts as a failed one. Runs while the Mac was hot or on battery are kept, and the advice says how many, as their times say less.
+
 ### Where results go
 
 - Results are kept in `~/.config/shellstar/benchmark/results`, one file each, and listed in the window's sidebar.
-- **Export** saves one as CSV, JSON or Markdown, ready for an issue. The Markdown of a paused or stopped benchmark says so, and how many of its runs were done.
+- **Export** saves one as CSV, JSON or Markdown, ready for an issue, or in the shapes leaderboards read: a **Harbor Job Folder** or a **SWE-bench Report**. The Markdown of a paused or stopped benchmark says so, and how many of its runs were done. It also says the budget every harness had and the settings each sent the model, such as its temperature.
+- A small mark beside a result's facts says **Standard** when it ran by the standard rules: Patience 1×, the same limit of turns for every harness, and every task as this app ships it. Otherwise it says **Custom**. Hover over it for why. Compare a result with someone else's only when both are Standard.
 - Each run's folder is in `~/Library/Caches/Shellstar/Benchmark` for a week, or as **Keep run folders** in the window's setup says. **Delete Run Folders…** under the history removes them.
 - Results made by earlier versions open as they did. They are called Classic, and figures they did not count show as a dash.
 
@@ -434,7 +437,7 @@ A harness that suits one model may suit another less well. So a result is always
 1. The app makes a fresh copy of a small project.
 2. The harness gets an instruction written like a real ticket: what goes wrong, and what was expected. It names no file, so the harness has to find the fault itself. Four tasks carried over from Classic do name the file. The instruction ends by saying that no one will answer questions.
 3. The harness works alone, with every permission, inside a sandbox: a limit macOS puts on what a program may do. It can write only in its copy, and it has no network. The one address it can reach is the app's proxy, a small server on this Mac that passes its requests on to the model and refuses everything else.
-4. The run ends when the harness stops, or at the task's time limit of 10 to 30 minutes, which **Patience** multiplies. Claude Code also stops at a limit of turns, 150 on the Work suite.
+4. The run ends when the harness stops, at the task's time limit of 10 to 30 minutes, which **Patience** multiplies, or at its limit of turns: 150 requests to the model on the Work suite. The app's proxy keeps that limit, the same for every harness, and answers no request past it.
 5. The app then runs hidden tests on what the harness left. The harness never saw them. On the Work suite they come in two groups:
    - **target**: the fix or the feature works;
    - **keep**: nothing that worked before is broken.

@@ -27,6 +27,8 @@ enum BrowserError: Error, Equatable {
 /// The pane's view that holds the tab's web view. The tab tells it when the page is to be laid out at another size.
 @MainActor protocol BrowserPageHolder: AnyObject {
     func layoutChanged()
+    /// The page it holds was closed while it had the keyboard.
+    func closedWithKeys()
 }
 
 /// A line of the page's console, or an uncaught error.
@@ -463,6 +465,10 @@ private struct Unchecked: @unchecked Sendable {
         configuration.applicationNameForUserAgent = "Shellstar"
         // A page in a hidden pane must not start making sound. A trusted click still counts as the person's gesture.
         configuration.mediaTypesRequiringUserActionForPlayback = .all
+        // A tab out of sight, in the pane's background or parked while the pane is closed, keeps its page's timers
+        // going, slower. WebKit's own choice for a web view in a window never shown is to suspend it: a page that
+        // polls stops, and the agent reads what it showed minutes ago.
+        configuration.preferences.inactiveSchedulingPolicy = .throttle
         // A controller of its own: the one WebKit hands over for a new window is the opener's, and closing this tab
         // would take the opener's scripts and handlers with it.
         let scripts = WKUserContentController()
@@ -830,6 +836,10 @@ private struct Unchecked: @unchecked Sendable {
         let scripts = webView.configuration.userContentController
         scripts.removeAllScriptMessageHandlers()
         scripts.removeAllUserScripts()
+        // ⌘W in the page closes it: the page that comes in its place gets the keyboard, as it would on a switch.
+        if let responder = webView.window?.firstResponder as? NSView, responder === webView || responder.isDescendant(of: webView) {
+            holder?.closedWithKeys()
+        }
         webView.removeFromSuperview()
         window.contentView = nil
         window.close()

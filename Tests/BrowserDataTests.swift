@@ -217,6 +217,16 @@ extension Tests {
         reply = await asking.value
         jar = await cookies(store)
         check(reply.ok && jar == ["localhost"] && hub.clearQuestions[id] == nil, "Clear lets it go on")
+        // The person takes the browser over while the question waits: the question goes, and nothing is cleared, as the reply says.
+        await seed(store, "github.com")
+        asking = Task { await bench.send(.clearData, BrowserArguments(site: "github.com")) }
+        check(await until { hub.clearQuestions[id] != nil }, "The question waits again")
+        hub.takeOver(id)
+        reply = await asking.value
+        jar = await cookies(store)
+        check(reply.error == .userControl && reply.text.contains("took over the browser while this ran") && hub.clearQuestions[id] == nil
+              && jar == ["github.com", "localhost"], "Taking the browser over withdraws the question and clears nothing: \(reply.text)")
+        hub.handBack(id)
         await seed(store, "github.com")
         asking = Task { await bench.send(.clearData, BrowserArguments(all: true)) }
         check(await until { hub.clearQuestions[id] != nil }, "Every site asks once when one is beyond this Mac")
@@ -261,6 +271,9 @@ extension Tests {
         reply = await bench.send(.status)
         check(reply.text.contains("Meanwhile the person cleared this project's cookies for localhost") && reply.text.hasSuffix("The page reloaded: take a new snapshot."),
               "and each agent hears of it: \(reply.text)")
+        check(BrowserCleared(sites: ["localhost"], kinds: [.cookies]).signsOut && BrowserCleared(sites: ["localhost"], kinds: [.storage, .cache]).signsOut
+              && !BrowserCleared(sites: ["localhost"], kinds: [.cache]).signsOut,
+              "Cookies and storage hold sign-ins: a clear that found only the cache does not tell the agent its sign-ins are gone")
 
         // Closing the chat, and the browser going off, answer a waiting question with no.
         await seed(store, "github.com")
@@ -371,6 +384,10 @@ extension Tests {
         check(question.line == "Codex wants to clear the cookies and storage of github.com in this project."
               && question.consequence == "You would have to sign in to github.com again here.",
               "The question names the harness, what goes and what that means")
+        let cacheOnly = BrowserClearQuestionView(question: BrowserClearQuestion(sites: ["github.com"], kinds: [.cache]), harness: "Codex") { _ in }
+        check(cacheOnly.line == "Codex wants to clear the cache of github.com in this project."
+              && cacheOnly.consequence == "Sign-ins stay. Its pages load their files anew.",
+              "Only the cache to clear: the question does not say the person must sign in again")
         let rows = WebsiteDataSheet.rows([BrowserStoreEntry(id: UUID(), folder: shop.path, place: .project, sites: sites)], search: "git")
         check(rows.count == 1 && rows[0].children?.map(\.name) == ["github.com"] && rows[0].kept == "Cookies, Storage, Cache",
               "The sheet's search finds a project by its sites")

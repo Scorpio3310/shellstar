@@ -87,6 +87,8 @@ extension Tests {
         check(BrowserPane.parts(tab: tab, started: false, approval: approval, steps: []) == BrowserPane.Parts(bar: true, page: false, approval: true, steps: [])
               && BrowserPane.parts(tab: tab, started: true, approval: nil, steps: steps) == BrowserPane.Parts(bar: true, page: true, approval: false, steps: Array(steps.suffix(5))),
               "With a tab: the control strip; the page once it has one; the approval while there is one; the latest five steps, the newest last")
+        check(tab.webView.configuration.preferences.inactiveSchedulingPolicy == .throttle,
+              "A page out of sight runs slower, but runs: a background tab's polling page stays current for the agent")
 
         // MARK: Show Browser and Hide Browser
 
@@ -189,6 +191,23 @@ extension Tests {
         _ = (field.delegate as? BrowserAddress.Coordinator)?.control(field, textView: window.firstResponder as! NSTextView,
                                                                     doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         check(window.firstResponder !== editor && field.stringValue == "localhost:5173/cart", "Escape gives up what was typed")
+        // A click into the field, as AppKit hands it: the window makes the field the first responder, then gives it the
+        // click, whose mouse-up waits in the queue. The first click takes the whole address; a second puts the caret.
+        let spot = field.convert(NSPoint(x: 40, y: field.bounds.midY), to: nil)
+        func mouse(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: spot, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+        check(window.makeFirstResponder(field), "A click gives the field the keyboard first")
+        field.mouseDown(with: mouse(.leftMouseDown))
+        let clicked = window.firstResponder as? NSTextView
+        check(clicked?.string == "http://localhost:5173/cart" && clicked?.selectedRange == NSRange(location: 0, length: 26),
+              "The first click takes the whole address, ready to be typed over: \(String(describing: clicked?.selectedRange))")
+        NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+        field.mouseDown(with: mouse(.leftMouseDown))
+        check((window.firstResponder as? NSTextView)?.selectedRange.length == 0, "A second click puts the caret where it is")
+        window.makeFirstResponder(nil)
 
         // Back, Forward, Reload and a typed address are the person's: allowed whatever the policy says.
         hub.judge = { _, _ in .deny }
@@ -237,6 +256,24 @@ extension Tests {
               "Another tab takes the first one's place, and the first gets no pointer")
         check(find(BrowserPageContainer.self, in: detail).first.map { $0.tab == nil || tab.webView.superview !== $0.stage } == true,
               "The pane that showed it before has it no longer")
+        // ⌘W in the page closes the front tab: the page that takes its place gets the keyboard, so that a second ⌘W
+        // closes that tab too instead of asking to end the chat.
+        let closingChat = OpenChat.still(folder: root.path, model: large, phase: .running)
+        let closing = hub.tab(for: closingChat)
+        box.show(closing, label: "Codex")
+        check(alone.makeFirstResponder(closing.webView) && alone.firstResponder === closing.webView, "The page takes the keyboard")
+        closing.close()
+        box.show(tab, label: "Codex")
+        check(alone.firstResponder === tab.webView, "Its page closed with the keyboard in it, the page that comes next gets the keyboard")
+        let quietChat = OpenChat.still(folder: root.path, model: large, phase: .running)
+        let quiet = hub.tab(for: quietChat)
+        box.show(quiet, label: "Codex")
+        alone.makeFirstResponder(nil)
+        quiet.close()
+        box.show(tab, label: "Codex")
+        check(alone.firstResponder !== tab.webView, "Closed while the keyboard was elsewhere, the page that comes does not take it")
+        hub.close(closingChat.id)
+        hub.close(quietChat.id)
         box.release()
         check(tab.webView.superview !== box.stage && tab.pointer == nil && box.stage.subviews.isEmpty && box.tab == nil && tab.webView.autoresizingMask == masks,
               "Let go, the container keeps nothing, and the web view resizes as it did")

@@ -88,6 +88,8 @@ extension Tests {
             ("ftp://localhost/ file:///tmp/a.html ws://localhost:24678", [], "other schemes"),
             ("xhttp://localhost:3000 http:// https:///", [], "a longer word, and no host"),
             ("http://localhost:99999/", [], "a port that cannot be"),
+            ("· Use the browser beside this chat. Open http://127.0.0.1:528\u{2026}", [], "an address cut short with an ellipsis, as Codex's status line cuts the prompt"),
+            ("Open http://127.0.0.1:5281/reset\u{2026} and http://localhost:3000/", ["http://localhost:3000/"], "the whole address after one cut short"),
         ]
         for (line, expected, what) in table {
             let got = found(line)

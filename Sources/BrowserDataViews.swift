@@ -149,13 +149,11 @@ struct BrowserClearPopover: View {
     }
 
     private func scope(_ title: String, kept: String, line: String?) -> some View {
+        // What is kept goes under the title, not beside it: beside it, in the popover's width, it cut the title short.
         VStack(alignment: .leading, spacing: 1) {
-            HStack {
-                Text(title).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 8)
-                Text(kept).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            if let line { Text(line).font(.caption).foregroundStyle(.secondary) }
+            Text(title).lineLimit(1).truncationMode(.middle)
+            Text(kept).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            if let line { Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
     }
 
@@ -215,7 +213,11 @@ struct BrowserClearQuestionView: View {
 
     var sites: String { BrowserSettings.listed(question.sites) }
     var line: String { "\(harness) wants to clear the \(WebsiteDataKind.words(question.kinds)) of \(sites) in this project." }
-    var consequence: String { "You would have to sign in to \(sites) again here." }
+    /// Cookies and storage hold sign-ins; the cache alone does not.
+    var consequence: String {
+        question.kinds.contains(.cookies) || question.kinds.contains(.storage)
+            ? "You would have to sign in to \(sites) again here." : "Sign-ins stay. Its pages load their files anew."
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

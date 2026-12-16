@@ -98,6 +98,10 @@ extension Tests {
         check(reply.ok && reply.tab == "t1" && first.clicks.count == 2, "t1 takes its refs with its name too")
         reply = await bench.send(.text, tab: "t2")
         check(reply.ok && reply.tab == "t2" && hub.groups[id]?.agent == "t1", "A read in another tab does not move the agent there")
+        reply = await bench.send(.text, BrowserArguments(scope: "t2"))
+        check(reply.ok && reply.tab == "t2" && reply.text.contains("Read scope \"t2\" as tab t2: scope takes a ref, tab a tab.")
+              && hub.groups[id]?.agent == "t1",
+              "A tab's name given as scope reads that tab, and says so: \(reply.text)")
         reply = await bench.send(.click, BrowserArguments(ref: "e1"), tab: "t2")
         check(reply.ok && second.clicks.count == 2, "A plain ref with a tab is that tab's")
 

@@ -77,6 +77,8 @@ struct BrowserCleared: Sendable, Equatable {
     /// Stores cleared or deleted, for all projects.
     var projects = 0
     var nothing: Bool { sites.isEmpty || kinds.isEmpty }
+    /// Cookies and storage hold sign-ins; the cache alone does not.
+    var signsOut: Bool { kinds.contains(.cookies) || kinds.contains(.storage) }
 
     /// `Removed cookies and storage for localhost.`, `Removed cookies, storage and cache for 3 sites.`
     func sentence(site: String?) -> String {
@@ -281,11 +283,12 @@ extension BrowserHub {
             switch clearer {
             case .person:
                 let count = reloaded[chat] ?? 0
-                note(chat, "Meanwhile the person cleared this project's \(what) for \(whom): sign-ins there are gone. "
+                note(chat, "Meanwhile the person cleared this project's \(what) for \(whom)" + (cleared.signsOut ? ": sign-ins there are gone. " : ". ")
                      + (count > 1 ? "\(count) tabs reloaded: take a new snapshot in each before you act there." : "The page reloaded: take a new snapshot."))
             case .agent(let asker) where asker != chat:
                 step(chat, .clearData, "Website data of \(whom) cleared from another chat", ok: true)
-                note(chat, "Meanwhile another chat of this project cleared the \(what) of \(whom): sign-ins there are gone. Reload the page if it still looks signed in.")
+                note(chat, "Meanwhile another chat of this project cleared the \(what) of \(whom)"
+                     + (cleared.signsOut ? ": sign-ins there are gone. Reload the page if it still looks signed in." : "."))
             case .agent: break
             }
         }
@@ -462,7 +465,10 @@ extension BrowserHub {
         }
         if !remote.isEmpty {
             let present = chosen.reduce(into: Set<WebsiteDataKind>()) { $0.formUnion($1.kinds) }.intersection(kinds)
-            guard await askClear(chat, BrowserClearQuestion(sites: remote, kinds: present.sorted())) else {
+            let allowed = await askClear(chat, BrowserClearQuestion(sites: remote, kinds: present.sorted()))
+            // The person took the browser over while it asked: nothing is cleared, and the reply says they have it.
+            if Task.isCancelled, owner(of: chat.id) == .user { throw CancellationError() }
+            guard allowed else {
                 let sites = BrowserSettings.listed(remote)
                 step(chat.id, .clearData, "Not allowed to clear \(Self.clip(sites, 60))", ok: false, tab: tab?.name ?? "")
                 throw Stop(.blocked, "The person did not allow clearing the data of \(sites). Do not clear it another way; ask the person if you need it.",
@@ -496,7 +502,15 @@ extension BrowserHub {
             guard !Task.isCancelled, let self, self.clearQuestions[chat.id]?.id == id else { return }
             self.concludeClear(chat.id, false)
         }
-        return await withCheckedContinuation { clearWaiters[chat.id, default: []].append($0) }
+        // Taking the browser over stops the command that asks: the question goes with it.
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { clearWaiters[chat.id, default: []].append($0) }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, self.clearQuestions[chat.id]?.id == id else { return }
+                self.concludeClear(chat.id, false)
+            }
+        }
     }
     /// The person's Clear or Don't Clear, or no once the chat closes or the browser goes off.
     func decideClear(_ chat: UUID, _ clear: Bool) { concludeClear(chat, clear) }

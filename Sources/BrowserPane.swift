@@ -615,6 +615,9 @@ final class BrowserAddressField: NSTextField {
     }
     /// The whole address, to edit.
     var full = ""
+    /// The field took the keyboard in this turn of the run loop. The window makes a field the first responder before
+    /// it hands it the click, so a first click finds the field already being edited.
+    private var justFocused = false
 
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
@@ -622,10 +625,13 @@ final class BrowserAddressField: NSTextField {
             editor.string = full
             editor.selectAll(nil)
         }
+        justFocused = true
+        Task { @MainActor [weak self] in self?.justFocused = false }
         return true
     }
     override func mouseDown(with event: NSEvent) {
-        let fresh = currentEditor() == nil
+        let fresh = currentEditor() == nil || justFocused
+        justFocused = false
         super.mouseDown(with: event)
         // As in Safari: the first click takes the whole address, ready to be typed over. A drag keeps what it chose.
         if fresh, let editor = currentEditor(), editor.selectedRange.length == 0 { editor.selectAll(nil) }
@@ -782,6 +788,8 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
     /// How the web view resized itself before it came here. It gets that back.
     private var mask: NSView.AutoresizingMask = []
     private var focusHandled = 0
+    /// The page shown last was closed with the keyboard in it: the next page shown here gets it.
+    private var keysLeft = false
 
     /// Room around a page of a size of its own, and between it and its caption.
     static let margin: CGFloat = 16, gap: CGFloat = 6
@@ -821,7 +829,8 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
     func show(_ tab: BrowserTab, chat: OpenChat? = nil, hub: BrowserHub? = nil, label: String) {
         if self.tab !== tab || hosted == nil || hosted?.superview !== stage {
             // Another tab comes to the front: the keyboard goes with it only if it was in the page.
-            let typing = hosted.map { old in (window?.firstResponder as? NSView).map { $0 === old || $0.isDescendant(of: old) } ?? false } ?? false
+            let typing = keysLeft || hosted.map { old in (window?.firstResponder as? NSView).map { $0 === old || $0.isDescendant(of: old) } ?? false } ?? false
+            keysLeft = false
             release()
             let webView = tab.webView, cursor = AgentCursorView(frame: stage.bounds)
             mask = webView.autoresizingMask
@@ -869,6 +878,7 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
     // MARK: The page's place and size
 
     func layoutChanged() { arrange() }
+    func closedWithKeys() { keysLeft = true }
     override func resizeSubviews(withOldSize oldSize: NSSize) { arrange() }
     override func layout() {
         super.layout()

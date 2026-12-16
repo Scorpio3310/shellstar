@@ -546,6 +546,12 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             } else if placeholders.contains(word) {
                 request.arguments.scope = nil
                 said.append("Ignored scope \(quoted(scope, 20)): leave scope out for the whole page.")
+            } else if word.hasPrefix("t"), !word.contains(":"), let name = tabName(word),
+                      (Self.word(request.arguments.tab).flatMap { Self.tabName($0) } ?? name) == name {
+                // `scope: "t2"` is a tab, not a part of the page: refs are e12 or t2:e12, never t2 alone.
+                request.arguments.scope = nil
+                request.arguments.tab = name
+                said.append("Read scope \(quoted(scope, 20)) as tab \(name): scope takes a ref, tab a tab.")
             }
         }
         if request.command == .wait, let ref = word(request.arguments.ref),
@@ -736,12 +742,13 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.
             let name = target.name.isEmpty ? recalled(tab, ref)?.name ?? "" : target.name
             let role = target.role.isEmpty ? recalled(tab, ref)?.role ?? "" : target.role
+            let awaiting = await expectable(arguments.waitFor, page)
             await page.click(at: CGPoint(x: target.x, y: target.y))
             // One line says what was done: with the element's name, it goes between the markers, which the name needs.
             let named = !name.isEmpty && !role.isEmpty
             let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).",
                                     facts: named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [],
-                                    awaiting: Self.word(arguments.waitFor), acted: ref, say: say)
+                                    awaiting: awaiting.text, shownBefore: awaiting.shown, acted: ref, say: say)
             return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
         guard let x = arguments.x, let y = arguments.y else {
@@ -754,9 +761,10 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if size.width > 0, size.height > 0, x > size.width || y > size.height {
             throw Stop(.badRequest, "\(Self.number(x)), \(Self.number(y)) is outside the visible part of the page, which is \(Self.number(size.width))×\(Self.number(size.height)). Scroll first, or click by ref.")
         }
+        let awaiting = await expectable(arguments.waitFor, page)
         await page.click(at: CGPoint(x: x, y: y))
         let point = "\(Self.number(x)), \(Self.number(y))"
-        let text = await finish(tab, mark, settle: Self.long, done: "Clicked at \(point).", awaiting: Self.word(arguments.waitFor), say: say)
+        let text = await finish(tab, mark, settle: Self.long, done: "Clicked at \(point).", awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
         return Outcome(text, step: "Clicked at \(point)")
     }
     /// Why an element cannot be acted on as a person would, or nothing.
@@ -906,12 +914,13 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             throw Stop(.badRequest, "\(say.tool(.press)) needs a key such as Enter, Tab, Escape or ArrowDown, or a combination such as Meta+a or Shift+Tab.")
         }
         let mark = mark(tab)
+        let awaiting = await expectable(arguments.waitFor, page)
         do {
             try await page.press(key)
         } catch BrowserError.unsupported {
             throw Stop(.badRequest, "The browser does not know the key \(Self.quoted(key)). Use names such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown or F5, and combinations such as Meta+a or Shift+Tab.")
         }
-        let text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", awaiting: Self.word(arguments.waitFor), say: say)
+        let text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
         return Outcome(text, step: "Pressed \(key)")
     }
     private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
@@ -931,8 +940,13 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         let label: String
         do {
             label = try await page.select(ref, value: value)
-        } catch BrowserError.noElement {
-            throw Stop(.noElement, "\(ref) has no option with the value or label \(Self.quoted(value)). See its options with \(say.tool(.text)) and scope \(ref).")
+        } catch BrowserError.noElement(let words) {
+            // The page library names the options, which no other command shows: the text of a page never has a
+            // select's options. They are the page's words, so they go between the markers.
+            let named = words.range(of: "Its options: ").map { "Its options: " + words[$0.upperBound...] }
+            let options = named.map { "\n" + BrowserPolicy.untrusted(Self.clip($0, 1200), source: Self.display(page.url)) }
+            throw Stop(.noElement, "\(ref) has no option with the value or label \(Self.quoted(value))."
+                       + (options ?? " Choose one by its label or value as a snapshot shows the select, or click it and take a snapshot."))
         }
         let element = recalled(tab, ref)
         let same = label.lowercased() == value.lowercased()
@@ -1171,12 +1185,18 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     /// snapshot to see what its action did. `awaiting`: text to wait for first. `acted`: the ref that was clicked,
     /// to tell when it is still busy. Without `report`, it only says that the page changed.
     func finish(_ tab: Record, _ mark: Mark, settle: Duration?, done: String?, facts: [String] = [],
-                whole: Bool = false, report: Bool = true, awaiting: String? = nil, acted: String? = nil, say: Speech) async -> String {
+                whole: Bool = false, report: Bool = true, awaiting: String? = nil, shownBefore: Bool = false, acted: String? = nil,
+                say: Speech) async -> String {
         let page = tab.page
         if let settle { await page.settle(timeout: settle) }
         var after: [String] = []
         var came = false
-        if let awaiting {
+        if let awaiting, shownBefore {
+            // The text was there before the action, as a link in the site's navigation often is: it cannot tell
+            // when the action is done, so the reply is made as without it, busy or not.
+            after.append("The page showed the text \(Self.quoted(awaiting, 60)) before this too, so wait_for did not wait. "
+                         + "Wait for text the action brings, such as a message, with \(say.tool(.wait)).")
+        } else if let awaiting {
             let waited = await expect(awaiting, page)
             came = waited.came
             after.append(waited.came
@@ -1196,6 +1216,8 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         var busy: [String] = []
         if !came, let seen, page.generation == mark.generation {
             if let acted, let element = seen.elements[acted], element.states.contains("disabled") { busy.append(Self.describe(element)) }
+            // A key such as Enter acts on no ref: the form's button that went disabled with it says the same.
+            if acted == nil, let ref = seen.stopped.first, let element = seen.elements[ref] { busy.append(Self.describe(element)) }
             busy += seen.busy
         }
         if !busy.isEmpty { facts.append("Still busy: " + busy.prefix(2).joined(separator: "; ")) }
@@ -1217,6 +1239,12 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if more == 1 { lines.append("1 more new console error: read it with \(say.tool(.console)).") }
         if more > 1 { lines.append("\(more) more new console errors: read them with \(say.tool(.console)).") }
         return lines.joined(separator: "\n")
+    }
+    /// An action's `wait_for`, and whether the page shows that text already, before the action: then its coming
+    /// says nothing about the action.
+    private func expectable(_ given: String?, _ page: any Page) async -> (text: String?, shown: Bool) {
+        guard let text = Self.word(given) else { return (nil, false) }
+        return (text, (try? await page.contains(text)) == true)
     }
     /// Waits for text after an action, as `wait` does, up to `awaiting`.
     private func expect(_ text: String, _ page: any Page) async -> (came: Bool, took: Double) {
@@ -1273,7 +1301,12 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
         if drawn { lines = Self.drawn(snapshot) }
         let unseen = notices.said.filter { !(old?.said.contains($0) ?? false) }
         lines += unseen.prefix(3).map { "Message: " + Self.clip($0, 200) }
-        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements)
+        // Buttons that were there and went disabled since the last view: a form sent with Enter that is saving.
+        let stopped = snapshot.elements.filter { element in
+            guard let old, old.lines[element.ref] != nil, !old.disabled.contains(element.ref) else { return false }
+            return element.role == "button" && element.states.contains("disabled")
+        }.map(\.ref)
+        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped)
     }
     /// The whole page within `sightBudget`: as `snapshot --all` lists it, else without its text, else cut.
     nonisolated static func drawn(_ snapshot: PageSnapshot, budget: Int = sightBudget) -> [String] {
@@ -1660,10 +1693,15 @@ extension BrowserHub {
         let generation: Int
         var lines: [String: String] = [:]
         var said: Set<String> = []
+        /// The controls that were disabled.
+        var disabled: Set<String> = []
         init(_ snapshot: PageSnapshot, generation: Int, said: Set<String>) {
             self.generation = generation
             self.said = said
-            for element in snapshot.elements { lines[element.ref] = BrowserHub.steady(element).line }
+            for element in snapshot.elements {
+                lines[element.ref] = BrowserHub.steady(element).line
+                if element.states.contains("disabled") { disabled.insert(element.ref) }
+            }
         }
     }
     /// What `survey` found: the lines for the reply, whether they are the whole page, what says the page is busy,
@@ -1673,6 +1711,8 @@ extension BrowserHub {
         let whole: Bool
         let busy: [String]
         let elements: [String: PageElement]
+        /// Buttons that went disabled since the view before.
+        var stopped: [String] = []
     }
     /// A chat's last command, as `signature` gives it, and whether it failed.
     struct Call: Equatable {

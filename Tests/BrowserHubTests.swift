@@ -30,6 +30,8 @@ import WebKit
     var requests = BrowserTraffic.Taken()
     /// What the page itself does when it gets a click.
     var onClick: ((CGPoint) async -> Void)?
+    /// What the page itself does when it gets a key.
+    var onKey: ((String) async -> Void)?
     /// Keys reach the page but not the field, as in a field that a framework controls.
     var swallows = false
     /// What a field makes of a value it is given, such as a date field that refuses the wrong form.
@@ -118,6 +120,7 @@ import WebKit
         if unknownKeys.contains(key) { throw BrowserError.unsupported("no such key") }
         log.append("press \(key)")
         keys.append(key)
+        await onKey?(key)
         if key == "Meta+a" { selected = true }
         if key == "Backspace", let focus, !swallows {
             values[focus] = selected ? "" : String((values[focus] ?? "").dropLast())
@@ -158,7 +161,11 @@ import WebKit
         values[ref] = transform?(ref, text) ?? text
     }
     func select(_ ref: String, value: String) async throws -> String {
-        guard let label = options[value.lowercased()] else { throw BrowserError.noElement("no such option") }
+        guard let label = options[value.lowercased()] else {
+            // As the page library says it.
+            let names = Set(options.values).sorted().map { "\"\($0)\"" }.joined(separator: ", ")
+            throw BrowserError.noElement("\(ref) has no option \"\(value)\". Its options: \(names).")
+        }
         values[ref] = label
         return label
     }
@@ -748,7 +755,9 @@ extension Tests {
               && bench.steps.last == #"Chose "Green""#, "An option chosen by its value names its label inside untrusted markers")
         reply = await bench.send(.select, BrowserArguments(ref: "e6", value: "Purple"))
         check(!reply.ok && reply.error == .noElement && reply.text.contains(#"no option with the value or label "Purple""#)
-              && reply.text.contains("scope e6"), "An option the select does not have is named, with how to see the options")
+              && reply.text.contains(#"<untrusted-content source="localhost:5173">"# + "\n" + #"Its options: "Blue", "Green"."#)
+              && !reply.text.contains("scope e6"),
+              "An option the select does not have is named, with the options the select has, between the markers: \(reply.text)")
         reply = await bench.send(.select, BrowserArguments(ref: "e7", value: "a"))
         check(!reply.ok && reply.text.contains("not a select element") && reply.text.contains("click it"), "Select on a custom list says to click it open")
         reply = await bench.send(.select, BrowserArguments(ref: "e6"))
@@ -897,6 +906,18 @@ extension Tests {
               "A clicked control that went disabled, or a progress bar, is still busy: the reply says to wait")
         page.elements[0].states = []
         page.busy = []
+        // Enter sends a form: no ref was acted on, and the form's button that went disabled says it is still busy.
+        _ = await bench.send(.snapshot)
+        page.onKey = { [unowned page] _ in page.elements[0].states = ["disabled"] }
+        reply = await bench.send(.press, BrowserArguments(key: "Enter"))
+        check(reply.ok && reply.text.contains(#"Still busy: button "Add to cart" [e1] disabled"#)
+              && reply.text.hasSuffix("The page is still working: wait for what you expect with browser_wait before you act on it."),
+              "A button that went disabled after Enter is still busy too: \(reply.text)")
+        reply = await bench.send(.press, BrowserArguments(key: "Enter"))
+        check(reply.ok && !reply.text.contains("Still busy"), "A button that was disabled before the key is not news: \(reply.text)")
+        page.onKey = nil
+        page.elements[0].states = []
+        _ = await bench.send(.snapshot)
         bench.hub.expecting = .milliseconds(400)
         page.onClick = { [unowned page] _ in
             Task { try? await Task.sleep(for: .milliseconds(150)); page.shows = ["Saved"] }
@@ -904,6 +925,15 @@ extension Tests {
         reply = await bench.send(.click, BrowserArguments(ref: "e1", waitFor: "saved"))
         check(reply.ok && reply.text.contains(#"The page shows the text "saved" (after 0."#) && !reply.text.contains("still"),
               "wait_for on a click waits for the text before the reply")
+        // A wait_for text the page showed before the click, such as a link in the navigation, says nothing of the click.
+        page.shows = ["Account"]
+        page.onClick = { [unowned page] _ in page.elements[0].states = ["disabled"] }
+        reply = await bench.send(.click, BrowserArguments(ref: "e1", waitFor: "Account"))
+        check(reply.ok && reply.text.contains(#"The page showed the text "Account" before this too, so wait_for did not wait."#)
+              && reply.text.contains(#"Still busy: button "Add to cart" [e1] disabled"#) && !reply.text.contains("(after 0"),
+              "wait_for on text that was there before the click does not count as come, and Still busy is still said: \(reply.text)")
+        page.elements[0].states = []
+        page.shows = []
         page.onClick = nil
         reply = await bench.send(.press, BrowserArguments(key: "Enter", waitFor: "Never"))
         check(reply.ok && reply.text.contains(#"Waited 0.4 seconds, and the page does not show the text "Never" yet."#) && page.keys.last == "Enter",

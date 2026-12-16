@@ -209,6 +209,9 @@ enum DevServerSource: Sendable, Equatable {
             var end = body
             while end < text.count, allowed(text[end]) { end += 1 }
             index = end
+            // An address that a program cut short to fit, as a harness's status line does with the prompt: what is
+            // left of it, such as `http://127.0.0.1:528`, is another address.
+            if end < text.count, text[end] == "\u{2026}" { continue }
             let candidate = trimmed(String(String.UnicodeScalarView(text[start ..< end])))
             guard candidate.utf8.count <= 2048, let url = URL(string: candidate), url.host(percentEncoded: true)?.isEmpty == false,
                   let page = page(url) else { continue }

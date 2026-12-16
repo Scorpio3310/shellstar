@@ -60,7 +60,11 @@ struct BrowserDoing: Sendable, Equatable {
     var groups: [UUID: BrowserTabGroup] = [:]
     /// The chats whose browser pane shows. A question over a pane that is hidden goes, and the agent goes on.
     var shown: Set<UUID> = [] {
-        didSet { for chat in paused.subtracting(shown) { unpause(chat) } }
+        didSet {
+            for chat in paused.subtracting(shown) { unpause(chat) }
+            // A pane shown again is beside the terminal, as it first was, whoever hid it.
+            if !expanded.isSubset(of: shown) { expanded.formIntersection(shown) }
+        }
     }
     private(set) var owners: [UUID: BrowserOwner] = [:]
     /// The chats whose agent is paused while the person answers whether to take over: they clicked or typed in
@@ -82,7 +86,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// Raised when the person opens a tab, so that the pane puts the keyboard into the address field.
     var addressFocus: [UUID: Int] = [:]
     /// Raised when the keyboard is to go into the chat's page from outside the pane, as when the terminal it was in
-    /// is set aside.
+    /// is set aside. Unlike the pane's own requests, it takes the keyboard from whichever view has it.
     var pageFocus: [UUID: Int] = [:]
     /// The chats whose browser has the chat's whole area (View › Expand Browser). Their terminal is set aside
     /// under it, at its size, so that the program in it is told of no change.
@@ -400,6 +404,7 @@ struct BrowserDoing: Sendable, Equatable {
             }
             for chat in clearQuestions.keys { concludeClear(chat, false) }
             for chat in paused { unpause(chat) }
+            expanded.removeAll()
         }
         wire()
     }
@@ -2275,7 +2280,10 @@ extension BrowserHub {
         guard on != expanded.contains(id) else { return }
         guard on else { expanded.remove(id); return }
         expanded.insert(id)
-        guard keysInTerminal else { return }
+        if keysInTerminal { focusPage(id) }
+    }
+    /// Puts the keyboard into the chat's page, or into its address where it has no page yet.
+    func focusPage(_ id: UUID) {
         if frontTab(id)?.webView.url == nil { addressFocus[id, default: 0] += 1 } else { pageFocus[id, default: 0] += 1 }
     }
 }

@@ -185,6 +185,15 @@ extension Tests {
         state.browsers.expand(other.id, true, keysInTerminal: false)
         state.browsers.close(other.id)
         check(!state.browsers.expanded.contains(other.id), "A chat that closes takes its expanded browser with it")
+        state.browsers.shown.insert(chat.id)
+        state.browsers.expand(chat.id, true, keysInTerminal: false)
+        state.browsers.shown.remove(chat.id)
+        check(state.browsers.expanded.isEmpty,
+              "A pane hidden by anything, such as a dev server's page that did not come, is beside the terminal when it shows again")
+        check(!ChatDetail.asks(state, chat), "A running chat with nothing to say leaves the browser expanded")
+        state.notice = "Something to read"
+        check(ChatDetail.asks(state, chat), "A bar for the person under the terminal gives the terminal back")
+        state.notice = ""
 
         // MARK: The pane beside the terminal
 
@@ -230,6 +239,11 @@ extension Tests {
               && tab.pointer === container.cursor && container.cursor?.label == "Codex",
               "The page takes the web view in, with the agent's pointer over it and the pick layer over that, all of its size, the pointer carrying the harness's name")
         check(await until { field.stringValue == "localhost:5173/cart" }, "The address field shows the page's address")
+        func inPage() -> Bool { (window.firstResponder as? NSView).map { $0 === tab.webView || $0.isDescendant(of: tab.webView) } == true }
+        check(window.makeFirstResponder(field) && !inPage(), "The keyboard is in another view: the address field")
+        hub.pageFocus[chat.id, default: 0] += 1
+        check(await until { inPage() }, "Asked from outside the pane, as when the terminal is set aside, the page takes the keyboard from it")
+        check(await until { field.stringValue == "localhost:5173/cart" }, "And the field shows the page's address again")
         check(BrowserPane.keepsKeys(tab.webView) && !BrowserPane.keepsKeys(detail) && !BrowserPane.keepsKeys(nil) && !BrowserPane.keepsKeys(window),
               "The page's keys are its own, and only the page's and the field's are")
         check(window.makeFirstResponder(field), "The field takes the keyboard")

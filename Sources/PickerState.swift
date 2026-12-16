@@ -2330,6 +2330,8 @@ final class PickerState {
     /// for the person to send it with Return.
     func compact(_ chat: OpenChat) {
         guard chat.compact() else { return }
+        // The command waits in the terminal for Return: an expanded browser gives the terminal back.
+        browsers.expand(chat.id, false, keysInTerminal: false)
         if terminals.shown === chat { terminals.focus() }
     }
     /// Whether Resume with Another Model is offered: under a chat that ended by itself, or over one whose turn

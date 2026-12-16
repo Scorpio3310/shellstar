@@ -151,6 +151,21 @@ struct ChatDetail: View {
             // A pane of its own for each chat: what one chat's page said is not shown beside another.
             BrowserPane(state: state, chat: chat).id(chat.id)
         }
+        // A bar under the terminal that asks for the person, a chat that ended or stopped or a launch's warning,
+        // brings the terminal back beside an expanded browser: under it, the bar could be neither seen nor used.
+        .onChange(of: Self.asks(state, chat), initial: true) { _, asks in
+            if asks { hub.expanded.remove(chat.id) }
+        }
+    }
+    /// Set aside under an expanded browser, the terminal is not where the keyboard goes: the page is. Nil: the terminal.
+    private var elsewhere: (@MainActor () -> Void)? {
+        let hub = browsers ?? state.browsers, id = chat.id
+        guard hub.policy.enabled, hub.shown.contains(id), hub.expanded.contains(id) else { return nil }
+        return { hub.focusPage(id) }
+    }
+    /// Whether the terminal side shows a bar for the person under the terminal.
+    static func asks(_ state: PickerState, _ chat: OpenChat) -> Bool {
+        state.startWarnings[chat.id]?.isEmpty == false || (chat.running && chat.trouble != nil) || chat.over || !state.notice.isEmpty
     }
 
     /// The terminal and the bars under it. The browser's pane does not reach under them.
@@ -167,7 +182,7 @@ struct ChatDetail: View {
             }
             if let standIn { standIn } else {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,
-                             focusRequests: terminals.focusRequests)
+                             focusRequests: terminals.focusRequests, elsewhere: elsewhere)
             }
             if chat.over || !state.notice.isEmpty {
                 Divider()

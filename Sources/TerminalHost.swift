@@ -93,11 +93,22 @@ struct TerminalHost: NSViewRepresentable {
     let view: NSView
     let theme: TerminalTheme
     let focusRequests: Int
+    /// Where the keyboard goes instead while the terminal is set aside, under an expanded browser. Nil: the terminal.
+    var elsewhere: (@MainActor () -> Void)? = nil
 
     func makeNSView(context: Context) -> TerminalContainer { TerminalContainer() }
     func updateNSView(_ container: TerminalContainer, context: Context) {
         container.show(chat, view: view, theme: theme)
-        if terminals.takeFocusRequest() { container.focus() }
+        // Set aside, the view keeps its size, so the program is told of no change, but neither the keyboard nor
+        // VoiceOver reaches it: a hidden view gives up the keyboard to the window.
+        if container.isHidden != (elsewhere != nil) { container.isHidden = elsewhere != nil }
+        guard terminals.takeFocusRequest() else { return }
+        if let elsewhere {
+            // After this update: it changes what the pane draws.
+            Task { @MainActor in elsewhere() }
+        } else {
+            container.focus()
+        }
     }
     static func dismantleNSView(_ container: TerminalContainer, coordinator: ()) { container.release() }
 }

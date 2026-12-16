@@ -29,8 +29,9 @@ extension PickerState {
     var expandEnabled: Bool { browserEnabled && browserShown }
     func toggleExpanded() {
         guard let chat = terminals.shown, browserShown else { return }
+        let keys = NSApp?.keyWindow?.firstResponder as? NSView
         browsers.expand(chat.id, !browsers.expanded.contains(chat.id),
-                        keysInTerminal: !BrowserPane.keepsKeys(NSApp?.keyWindow?.firstResponder))
+                        keysInTerminal: keys.map { $0 === chat.view || $0.isDescendant(of: chat.view) } ?? false)
     }
     /// The menu's answer, by the rules of `enabled(_:)`: nothing while a sheet or a question about closing is up.
     var browserEnabled: Bool { closeRequest == nil && screen == .projects && canToggleBrowser }
@@ -122,16 +123,17 @@ struct BrowserSplitView<Terminal: View, Pane: View>: View {
             let whole = open && full
             // The pane is one view whichever room it has, so that it and its page are not made again.
             ZStack(alignment: .topLeading) {
-                HStack(spacing: 0) {
-                    terminal.frame(width: open ? widths.terminal : total)
-                        .opacity(whole ? 0 : 1)
-                        .allowsHitTesting(!whole)
-                        .accessibilityHidden(whole)
-                    if open && !whole { divider(total, pane: widths.pane) }
-                }
+                terminal.frame(width: open ? widths.terminal : total)
+                    .opacity(whole ? 0 : 1)
+                    .allowsHitTesting(!whole)
+                    .accessibilityHidden(whole)
                 if open {
                     pane.frame(width: whole ? total : widths.pane)
                         .padding(.leading, whole ? 0 : widths.terminal + BrowserSplit.line)
+                }
+                // Last, over both sides: the pointer finds it as wide on the pane's side as on the terminal's.
+                if open && !whole {
+                    divider(total, pane: widths.pane).padding(.leading, widths.terminal)
                 }
             }
             .frame(width: total, height: geometry.size.height, alignment: .topLeading)
@@ -301,7 +303,7 @@ struct BrowserPane: View {
                 }
                 Group {
                     if parts.page, let tab {
-                        BrowserPage(tab: tab, chat: chat, hub: hub, label: chat.harness.name, focus: pageFocus + (hub.pageFocus[chat.id] ?? 0))
+                        BrowserPage(tab: tab, chat: chat, hub: hub, label: chat.harness.name, focus: pageFocus, take: hub.pageFocus[chat.id] ?? 0)
                     } else {
                         // A tab the person opened beside others waits for their address.
                         BrowserEmpty(line: parts.strip ? "Type an address above." : Self.emptyLine(chat.harness, hermesSkill: hub.hermesSkill == .ours))
@@ -694,6 +696,7 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
     /// How the web view resized itself before it came here. It gets that back.
     private var mask: NSView.AutoresizingMask = []
     private var focusHandled = 0
+    private var takeHandled = 0
     /// The page shown last was closed with the keyboard in it: the next page shown here gets it.
     private var keysLeft = false
 
@@ -871,6 +874,16 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
         focusHandled = request
         if window.firstResponder === window { window.makeFirstResponder(hosted) }
     }
+    /// Puts the keyboard into the page, once for each request, from whichever view has it: the terminal it was in was
+    /// set aside under the expanded browser. After this update, once the page is in the window.
+    func take(_ request: Int) {
+        guard request > 0, request != takeHandled else { return }
+        takeHandled = request
+        Task { @MainActor [weak self] in
+            guard let self, let hosted = self.hosted, let window = self.window, hosted.window === window else { return }
+            window.makeFirstResponder(hosted)
+        }
+    }
 }
 
 /// The page, the agent's pointer and the pick layer, all of one size: the page's CSS pixels, from its top left.
@@ -930,11 +943,14 @@ struct BrowserPage: NSViewRepresentable {
     /// The harness's name, beside the agent's pointer.
     let label: String
     let focus: Int
+    /// Requests from outside the pane, which take the keyboard from whichever view has it.
+    var take = 0
 
     func makeNSView(context: Context) -> BrowserPageContainer { BrowserPageContainer() }
     func updateNSView(_ container: BrowserPageContainer, context: Context) {
         container.show(tab, chat: chat, hub: hub, label: label)
         container.focus(focus)
+        container.take(take)
     }
     static func dismantleNSView(_ container: BrowserPageContainer, coordinator: ()) { container.release() }
 }

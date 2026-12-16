@@ -364,9 +364,10 @@ extension Tests {
         guard let item = viewMenu?.items.first(where: { $0.action == #selector(BrowserPickMenu.point(_:)) }) else {
             return check(false, "Point at Element is in the View menu")
         }
-        check(item.title == "Point at Element" && titles.firstIndex(of: "Point at Element") == titles.firstIndex(of: "Show Browser").map { $0 + 1 }
+        check(item.title == "Point at Element" && titles.firstIndex(of: "Point at Element") == titles.firstIndex(of: "Show Browser").map { $0 + 2 }
+              && titles.firstIndex(of: "Expand Browser") == titles.firstIndex(of: "Show Browser").map { $0 + 1 }
               && item.keyEquivalent == "c" && item.keyEquivalentModifierMask == [.command, .shift],
-              "Point at Element is in the View menu after Show Browser, with Shift-Command-C")
+              "Point at Element is in the View menu after Show Browser and Expand Browser, with Shift-Command-C")
         func leaves(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { $0.submenu.map(leaves) ?? ($0.isSeparatorItem ? [] : [$0]) } }
         let keyed = leaves(menus.bar).filter { !$0.keyEquivalent.isEmpty }.map { "\($0.keyEquivalentModifierMask.rawValue) \($0.keyEquivalent)" }
         check(Set(keyed).count == keyed.count, "No other menu item has Shift-Command-C")

@@ -34,6 +34,10 @@ extension Tests {
         check(drawn.midX > rect.midX + 3.5 && drawn.midX < rect.midX + 5.5 && abs(drawn.midY - rect.midY) < 0.6,
               "So its box sits a little right of the circle's middle: \(drawn) in \(rect)")
         check(drawn.height > 55.5 && drawn.height < 56.5, "It still fills the height it is given: \(drawn.height)")
+        // The pause sign is drawn, not set as text, so that it sits in the very middle of a small round mark.
+        let bars = PauseMarkShape().path(in: CGRect(x: 0, y: 0, width: 31, height: 40.5)).boundingRect
+        check(abs(bars.midX - 15.5) < 0.01 && abs(bars.midY - 20.25) < 0.01 && abs(bars.height - 40.5) < 0.01 && abs(bars.width - 40.5 * PauseMarkShape.aspect) < 0.01,
+              "The pause sign is centred in the box it is given, as tall as it: \(bars)")
     }
 
     // MARK: The pointer

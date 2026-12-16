@@ -1190,7 +1190,7 @@ extension Tests {
             row.invalid = 0
             row.editFailed = 0
             check(one.0 == "1 failed edit" && one.1 == "In 4 runs: no malformed tool calls, 1 edit that did not apply."
-                  && more == "3 bad calls, 2 failed edits" && BenchRow.errors(row) == "None",
+                  && more == "3 calls, 2 edits" && BenchRow.errors(row) == "None",
                   "Tool Errors counts what went wrong over the harness's runs, in words, not as figures per task")
         } else {
             check(false, "Tool Errors counts what went wrong over the harness's runs, in words, not as figures per task")

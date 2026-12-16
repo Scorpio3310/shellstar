@@ -446,6 +446,8 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
     var modelPeak: Int?
     var macPeak: Int?
     var pressure = "normal"
+    /// Runs in which the Mac's memory pressure was above normal.
+    var pressed = 0
     var largestPrompt: Int?
     var firstPrompt: Int?
     var score: Double?
@@ -528,6 +530,7 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
             row.macPeak = runs.compactMap(\.memory.macPeak).max()
             let levels = ["normal", "warning", "critical"]
             row.pressure = runs.map(\.memory.pressure).max { (levels.firstIndex(of: $0) ?? 0) < (levels.firstIndex(of: $1) ?? 0) } ?? "normal"
+            row.pressed = runs.filter { $0.memory.pressure != "normal" }.count
             row.largestPrompt = runs.compactMap(\.largestPrompt).max()
             row.firstPrompt = row.coldStart?.promptTokens ?? BenchStats.median(runs.compactMap(\.firstPrompt).map(Double.init)).map { Int($0) }
 
@@ -819,7 +822,7 @@ enum BenchAdvisor {
         let pooled = BenchSummary.pooled(result).filter { $0.total > 0 }
         for (model, rows) in each {
             if let best = best(result, rows, model: model) { advice.append(best) }
-            if !result.matrix, let cost = cost(rows) { advice.append(cost) }
+            if !result.matrix, let cost = cost(rows, result) { advice.append(cost) }
         }
         if result.matrix {
             advice += models(result)
@@ -893,22 +896,48 @@ enum BenchAdvisor {
         return BenchAdvice(kind: .best, text: text, confidence: confidence, harness: confidence == .tie ? nil : first.harness, model: of, line: line)
     }
 
-    /// Success weighed against time: what each harness took per task it solved, counting the runs that failed.
-    private static func cost(_ rows: [BenchSummary]) -> BenchAdvice? {
+    /// Success weighed against time: what each harness took per task it solved, counting the runs that failed, and
+    /// on how many tasks the slowest took longer than the quickest, which says more than the ratio alone.
+    private static func cost(_ rows: [BenchSummary], _ result: BenchResult) -> BenchAdvice? {
         let timed = rows.filter { $0.perSolved != nil }.sorted { $0.perSolved! < $1.perSolved! }
         guard timed.count >= 2 else { return nil }
         let none = rows.filter { $0.passed == 0 }.map(\.name)
-        var text = "Per task solved, counting the time of the runs that failed, "
+        // Where no run failed, there is none to count.
+        let failed = rows.contains { $0.passed < $0.total }
+        var text = "Per task solved, " + (failed ? "counting the time of the runs that failed, " : "")
             + list(timed.enumerated().map { index, row in
                 index == 0 ? "\(row.name) took \(BenchFormat.duration(row.perSolved))" : "\(row.name) \(BenchFormat.duration(row.perSolved))"
             })
         text += none.isEmpty ? "." : "; " + list(none) + " solved none."
-        var line = "Per task solved, counting the runs that failed, the harnesses took about as long."
+        let per = "Per task solved, " + (failed ? "counting the runs that failed, " : "")
+        var line = per + "the harnesses took about as long."
         if let first = timed.first, let last = timed.last, let fast = first.perSolved, let slow = last.perSolved, fast > 0, slow / fast >= 1.5 {
             text += String(format: " That is %.1f× between the quickest and the slowest.", slow / fast)
-            line = String(format: "Per task solved, counting the runs that failed, %@ took %.1f× as long as %@.", last.name, slow / fast, first.name)
+            line = per + String(format: "%@ took %.1f× as long as %@", last.name, slow / fast, first.name)
+            let pairs = slower(result, last.harness, than: first.harness)
+            if pairs.tasks >= 3 {
+                let on = "longer on \(pairs.slower) of \(pairs.tasks) tasks"
+                text += " Task by task, \(last.name) took \(on), by the median of the runs that passed."
+                line += ", and " + on
+            }
+            line += "."
         }
         return BenchAdvice(kind: .cost, text: text, confidence: .clear, line: line)
+    }
+
+    /// On how many tasks one harness's runs that passed took longer than another's, by their medians: of the tasks
+    /// both solved. Each task counts once, however long it is, so that one slow task does not decide it.
+    static func slower(_ result: BenchResult, _ one: String, than other: String) -> (slower: Int, tasks: Int) {
+        var slower = 0, tasks = 0
+        for task in Set(result.counted.map(\.task)) {
+            func time(_ harness: String) -> Double? {
+                BenchStats.median(result.counted.filter { $0.task == task && $0.harness == harness && $0.outcome == .passed }.map(\.wall))
+            }
+            guard let mine = time(one), let theirs = time(other) else { continue }
+            tasks += 1
+            if mine > theirs { slower += 1 }
+        }
+        return (slower, tasks)
     }
 
     /// For each harness that ran on several models: the model it did best on, and how sure the gap to each other is.
@@ -1082,7 +1111,7 @@ enum BenchAdvisor {
         let red = known.filter { $0.doneWhileRed > 0 }
         if !red.isEmpty {
             text += " " + list(red.map { "\($0.name) in \($0.doneWhileRed) \($0.doneWhileRed == 1 ? "run" : "runs")" })
-                + " said it was done while its last test run failed."
+                + " said it was done while its own last test run was red."
         }
         // "Pi and OpenCode ran the tests every time, Claude Code never. OpenCode said it was done while they failed in 2 runs."
         let every = known.filter { $0.tested == $0.testKnown }.map(\.name), never = known.filter { $0.tested == 0 }.map(\.name)
@@ -1094,7 +1123,7 @@ enum BenchAdvisor {
         var line = said.joined(separator: ", ") + "."
         if !red.isEmpty {
             line += " " + list(red.map { "\($0.name) in \($0.doneWhileRed) \($0.doneWhileRed == 1 ? "run" : "runs")" })
-                + (red.count == 1 ? " said it was" : " said they were") + " done while they failed."
+                + (red.count == 1 ? " said it was done while its tests were red." : " said they were done while their tests were red.")
         }
         return [BenchAdvice(kind: .tests, text: text, confidence: .clear, line: line)]
     }
@@ -1158,8 +1187,12 @@ enum BenchAdvisor {
         let largest = rows.compactMap(\.largestPrompt).max()
         var parts: [String] = [], lines: [String] = []
         if let peak = rows.compactMap(\.macPeak).max(), pressed > 0 {
-            parts.append("The Mac used up to \(BenchFormat.memory(peak)) of \(result.mac.memoryGB) GB, with memory pressure in \(pressed) \(pressed == 1 ? "run" : "runs").")
-            lines.append("Memory pressure in \(pressed) \(pressed == 1 ? "run" : "runs"), at up to \(BenchFormat.memory(peak)) of \(result.mac.memoryGB) GB.")
+            // Whose runs they were: a harness with more of them may look slower for it.
+            let whose = rows.filter { $0.pressed > 0 }.map { "\($0.name) \($0.pressed)" }
+            let each = rows.count > 1 && whose.count <= 4 ? " (" + whose.joined(separator: ", ") + ")" : ""
+            parts.append("The Mac used up to \(BenchFormat.memory(peak)) of \(result.mac.memoryGB) GB, with memory pressure in \(pressed) \(pressed == 1 ? "run" : "runs")\(each). "
+                         + "Runs under pressure may be slower, so their times say less.")
+            lines.append("Memory pressure in \(pressed) \(pressed == 1 ? "run" : "runs")\(each), at up to \(BenchFormat.memory(peak)) of \(result.mac.memoryGB) GB.")
         }
         // Of one model only: a result of several has a window for each.
         if !result.matrix, let largest, let window = result.setup.window, largest * 2 <= window {

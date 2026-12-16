@@ -877,12 +877,17 @@ struct BenchGrid: View {
             .font(.subheadline)
             Divider()
             ForEach(result.suite.tasks, id: \.self) { task in
-                let left = result.skipped.contains { $0.task == task }
+                let skip = result.skipped.first { $0.task == task }, left = skip != nil
                 GridRow {
                     HStack(spacing: 6) {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(task).lineLimit(1)
-                            if let info = tasks[task] { Text(BenchGrid.label(info)).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                            // A task this Mac could not run says why, where its kind would be.
+                            if let skip {
+                                Text("Not run · " + skip.reason).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            } else if let info = tasks[task] {
+                                Text(BenchGrid.label(info)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                         if result.settings.closeCalls?.contains(task) == true {
                             Image(systemName: "repeat").font(.caption).foregroundStyle(.secondary)
@@ -897,7 +902,8 @@ struct BenchGrid: View {
                                     && (model == nil || current?.model == model)
                                 Button { if let run { select(run) } } label: {
                                     BenchCellMark(outcome: left ? nil : run?.outcome, running: running,
-                                                  partial: run.map(BenchStats.partial) ?? false, detail: run.map(BenchCellMark.detail))
+                                                  partial: run.map(BenchStats.partial) ?? false,
+                                                  detail: skip.map { "Not run: " + $0.reason } ?? run.map(BenchCellMark.detail))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(run == nil)
@@ -1064,7 +1070,16 @@ struct BenchResultView: View {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 let plotted = BenchSummary.make(result).filter { $0.perSolved != nil }
-                if plotted.count > 1 {
+                // Where every harness solved the same share, success says nothing between them: time alone does.
+                if plotted.count > 1, Set(plotted.map { "\($0.passed)/\($0.total)" }).count == 1, let first = plotted.first {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Time per Task Solved").font(.headline)
+                        BenchTimeBars(rows: plotted)
+                        Text("Every " + (result.matrix ? "pair" : "harness") + " solved \(first.passed) of \(first.total), so time alone sets them apart: "
+                             + "the time of every run over the tasks solved. Shorter is better.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if plotted.count > 1 {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Success Against Time").font(.headline)
                         BenchScatter(rows: plotted, front: Set(BenchStats.front(BenchSummary.make(result)).map(\.id)), models: result.matrix)
@@ -1101,7 +1116,10 @@ struct BenchResultView: View {
         }
     }
     private var facts: String {
-        var parts = ["\(result.suite.label) · \(result.suite.tasks.count) tasks · v\(result.suite.version)"
+        // Tasks this Mac could not run are not in the figures: say how many did.
+        let ran = result.suite.tasks.count - Set(result.skipped.map(\.task)).intersection(result.suite.tasks).count
+        let tasks = ran < result.suite.tasks.count ? "\(ran) of \(result.suite.tasks.count) tasks" : "\(result.suite.tasks.count) tasks"
+        var parts = ["\(result.suite.label) · \(tasks) · v\(result.suite.version)"
                         + (result.suite.isPreview(installed: installed) ? " · Preview" : ""),
                      "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats")"
                         + (result.settings.closeCalls.map { " (close calls \(result.settings.repeats + BenchPlan.closeCallRepeats), \($0.count) tasks)" } ?? ""),
@@ -1224,6 +1242,38 @@ struct BenchScatter: View {
     }
 }
 
+/// Time per task solved, a bar per harness, the quickest first: the chart where success does not tell them apart.
+/// Plain rows, not a chart: a name, a bar from zero, and the time, which is all it has to say.
+struct BenchTimeBars: View {
+    let rows: [BenchSummary]
+
+    var body: some View {
+        let sorted = rows.sorted { ($0.perSolved ?? .infinity) < ($1.perSolved ?? .infinity) }
+        let longest = max(1, sorted.compactMap(\.perSolved).max() ?? 1)
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
+            ForEach(sorted) { row in
+                let quickest = row.id == sorted.first?.id
+                GridRow {
+                    Text(Self.label(row)).fontWeight(quickest ? .semibold : .regular).lineLimit(1)
+                    GeometryReader { space in
+                        Capsule().fill(Color.accentColor.opacity(quickest ? 1 : 0.55))
+                            .frame(width: max(4, space.size.width * (row.perSolved ?? 0) / longest), height: 10)
+                            .frame(maxHeight: .infinity)
+                    }
+                    .frame(height: 16)
+                    Text(BenchFormat.duration(row.perSolved)).monospacedDigit().foregroundStyle(.secondary)
+                        .fontWeight(quickest ? .semibold : .regular)
+                        .gridColumnAlignment(.trailing)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .font(.callout)
+        .padding(.vertical, 4)
+    }
+    static func label(_ row: BenchSummary) -> String { row.model.map { "\(row.name) · \($0)" } ?? row.name }
+}
+
 /// One row of the table, with keys it sorts by: an unknown figure sorts last.
 struct BenchRow: Identifiable {
     let summary: BenchSummary
@@ -1253,14 +1303,16 @@ struct BenchRow: Identifiable {
     var memoryKey: Double { summary.harnessPeak.map(Double.init) ?? summary.modelPeak.map(Double.init) ?? .infinity }
 
     /// Malformed calls and edits that did not apply, over all its runs, in a few words: "None", "1 failed edit",
-    /// "3 bad calls, 1 failed edit". The column sorts by the same per task, so harnesses with fewer runs compare fairly.
+    /// "3 calls, 1 edit": both kinds say less, so as to fit the column, whose title and tooltip say the rest. The
+    /// column sorts by the same per task, so harnesses with fewer runs compare fairly.
     static func errors(_ summary: BenchSummary) -> String {
         guard summary.invalid != nil else { return "–" }
         let (calls, edits) = errorCounts(summary)
         guard calls > 0 || edits > 0 else { return "None" }
+        let both = calls > 0 && edits > 0
         var parts: [String] = []
-        if calls > 0 { parts.append("\(calls) bad \(calls == 1 ? "call" : "calls")") }
-        if edits > 0 { parts.append("\(edits) failed \(edits == 1 ? "edit" : "edits")") }
+        if calls > 0 { parts.append("\(calls) \(both ? "" : "bad ")\(calls == 1 ? "call" : "calls")") }
+        if edits > 0 { parts.append("\(edits) \(both ? "" : "failed ")\(edits == 1 ? "edit" : "edits")") }
         return parts.joined(separator: ", ")
     }
     /// The same in a sentence, for the tooltip: "In 4 runs: no malformed tool calls, 1 edit that did not apply."
@@ -1352,7 +1404,7 @@ struct BenchSummaryTable: View {
                 cell(BenchFormat.tested(row.summary), "tests", row)
                     .help(row.summary.testKnown == 0 ? "Its streams do not say how it used the project's tests"
                           : "Runs that ran the project's tests, and that ended with them passing"
-                            + (row.summary.doneWhileRed > 0 ? ". In \(row.summary.doneWhileRed) it said it was done while they failed." : ""))
+                            + (row.summary.doneWhileRed > 0 ? ". In \(row.summary.doneWhileRed) it said it was done while its own last test run was red." : ""))
             }
             .width(min: 72, ideal: 88)
             TableColumn("Tool Errors", value: \.toolsKey) { row in
@@ -1378,7 +1430,8 @@ struct BenchSummaryTable: View {
                     }
                 }
                 .help(BenchRow.memoryHelp(row.summary)
-                      + (row.summary.pressure == "normal" ? "" : ". The Mac's memory pressure was \(row.summary.pressure) in some runs."))
+                      + (row.summary.pressure == "normal" ? ""
+                         : ". The Mac's memory pressure was up to \(row.summary.pressure) in \(row.summary.pressed) of \(row.summary.total) runs, which may be slower for it."))
             }
             .width(min: 60, ideal: 70)
         }
@@ -1536,7 +1589,7 @@ struct BenchRunDetail: View {
                     row("Its Tests", use.runs == 0 ? "Never ran them"
                         : "Ran them " + (use.runs == 1 ? "once" : "\(use.runs) times")
                           + (use.endedGreen.map { $0 ? ", ending green" : ", ending red" } ?? "")
-                          + (use.doneWhileRed ? ", and said it was done while they failed" : ""))
+                          + (use.doneWhileRed ? ", and said it was done while they were red" : ""))
                 }
                 // Requests at once, as OpenCode's title beside its work, add up to more than the run took.
                 row("Time", BenchFormat.duration(run.wall) + (run.modelSeconds.map { model in

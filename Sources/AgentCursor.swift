@@ -729,6 +729,24 @@ struct AgentMarkShape: Shape {
     }
 }
 
+/// A pause sign of two bars, as the system's `pause.fill` draws it. Drawn as a shape, it sits exactly in the middle
+/// of a small round mark: the symbol, as text, lands on whole pixels and sits a little low and left there.
+struct PauseMarkShape: Shape {
+    /// The sign's width for its height.
+    nonisolated static let aspect: CGFloat = 0.765
+
+    func path(in rect: CGRect) -> Path {
+        let height = min(rect.height, rect.width / Self.aspect), width = height * Self.aspect
+        let bar = width * 0.41, corner = bar * 0.22
+        let left = rect.midX - width / 2, top = rect.midY - height / 2
+        var path = Path()
+        for x in [left, left + width - bar] {
+            path.addRoundedRect(in: CGRect(x: x, y: top, width: bar, height: height), cornerSize: CGSize(width: corner, height: corner), style: .continuous)
+        }
+        return path
+    }
+}
+
 /// The strip above the page that says who has the browser and what the agent does in it: "Codex is driving this
 /// tab · Take Over", or "You have the browser · Hand Back".
 struct BrowserControlBar: View {
@@ -946,7 +964,7 @@ struct AgentOrb: View {
         ZStack {
             Circle().fill(LinearGradient(colors: [tint.mix(with: .white, by: 0.18), tint], startPoint: .top, endPoint: .bottom))
             if paused {
-                Image(systemName: "pause.fill").font(.system(size: size * 0.42, weight: .bold)).foregroundStyle(.white)
+                PauseMarkShape().fill(.white).frame(width: size * 0.283, height: size * 0.37)
             } else {
                 AgentMarkShape().fill(.white).frame(width: size * 0.42, height: size * 0.5)
             }

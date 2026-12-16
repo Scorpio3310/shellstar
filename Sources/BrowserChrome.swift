@@ -511,7 +511,7 @@ struct BrowserAgentBadge: View {
         Circle().fill(paused ? Color(nsColor: .systemGray) : AgentTint.color)
             .overlay {
                 if paused {
-                    Image(systemName: "pause.fill").font(.system(size: size * 0.46, weight: .bold)).foregroundStyle(.white)
+                    PauseMarkShape().fill(.white).frame(width: size * 0.31, height: size * 0.405)
                 } else {
                     AgentMarkShape().fill(.white).frame(width: size * 0.5, height: size * 0.56)
                 }

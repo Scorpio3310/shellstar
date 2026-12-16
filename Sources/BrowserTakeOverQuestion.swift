@@ -50,7 +50,7 @@ struct BrowserTakeOverCard: View {
             ZStack {
                 Circle().fill(LinearGradient(colors: [AgentTint.color.mix(with: .white, by: 0.18), AgentTint.color],
                                              startPoint: .top, endPoint: .bottom))
-                Image(systemName: "pause.fill").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                PauseMarkShape().fill(.white).frame(width: 11.5, height: 15)
             }
             .frame(width: 40, height: 40)
             .accessibilityHidden(true)

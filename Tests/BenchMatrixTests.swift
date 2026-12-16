@@ -305,11 +305,25 @@ extension Tests {
               "Quick run once can never call a gap in success, and the advisor says what it does tell")
         check(texts.contains("Claude Code broke tests that passed before in 1 of 4 runs, 4 tests in all; after one of them no test passed at all, as if the code no longer loaded. Pi and OpenCode broke none."),
               "The advisor names the harness that broke what worked, and the build it broke")
-        check(texts.contains("Pi ran the project's tests in 4 of 4 runs and ended green in 3; OpenCode ran them in 4 of 4 runs and ended green in 2; Claude Code never ran them. OpenCode in 2 runs said it was done while its last test run failed."),
+        check(texts.contains("Pi ran the project's tests in 4 of 4 runs and ended green in 3; OpenCode ran them in 4 of 4 runs and ended green in 2; Claude Code never ran them. OpenCode in 2 runs said it was done while its own last test run was red."),
               "The advisor says who ran the project's tests, who ended green, and who said it was done while they failed")
         check(texts.contains { $0.hasPrefix("Per task solved, counting the time of the runs that failed, Pi took ") }
               && BenchAdvisor.advise(benchSample()).first { $0.kind == .cost }?.text.hasSuffix("That is 11.6× between the quickest and the slowest.") == true,
               "Time per task solved weighs success against speed")
+        // Where every run passed, there are no failed runs to count, and the line says on how many tasks one was slower.
+        var solved = benchSample()
+        solved.runs = solved.runs.map { run in
+            var copy = run
+            if copy.outcome.counts { copy.outcome = .passed }
+            return copy
+        }
+        let pace = BenchAdvisor.advise(solved).first { $0.kind == .cost }
+        let ids = solved.harnesses.map(\.id)
+        let same = BenchAdvisor.slower(solved, ids[0], than: ids[0])
+        check(pace.map { !$0.text.contains("counting") && ($0.line ?? "").hasPrefix("Per task solved, ") && !($0.line ?? "").contains("counting") } == true
+              && (pace?.line ?? "").contains(", and longer on ") && (pace?.line ?? "").hasSuffix(" tasks.") && (pace?.line ?? "").count <= 125
+              && same.slower == 0 && same.tasks >= 3,
+              "With no run failed, time per task solved leaves failed runs out, and counts the tasks the slowest took longer on: \(pace?.line ?? "none")")
 
         let matrix = benchMatrixSample(benchSample())
         let both = BenchAdvisor.advise(matrix)
@@ -342,7 +356,7 @@ extension Tests {
               && BenchAdvisor.groups(advice, models: [], all: true).map(\.model) == [nil]
               && texts.count == advice.count && advice.allSatisfy { ($0.line ?? $0.text).count <= 125 }
               && advice.contains { $0.line == "Claude Code broke tests that passed before in 1 of 4 runs, once every test; Pi and OpenCode broke none." }
-              && advice.contains { $0.line == "Pi and OpenCode ran the tests every time, Claude Code never. OpenCode in 2 runs said it was done while they failed." }
+              && advice.contains { $0.line == "Pi and OpenCode ran the tests every time, Claude Code never. OpenCode in 2 runs said it was done while its tests were red." }
               && advice.contains { $0.line == "With 4 tasks run once, no gap in success can be called: repeat the close calls, or run Standard 3 times." },
               "A Quick result leads with its winner, what broke, test use and why no gap can be called, each in one line")
 

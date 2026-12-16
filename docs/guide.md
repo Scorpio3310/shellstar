@@ -375,11 +375,11 @@ Quitting asks first while a run is under way. So does closing the main window wh
 - **What the Results Say** opens with the few lines that decide, one line each:
   - the winner on each model, marked Tie, Likely or Clear, with **Use *harness* for *project***;
   - who broke tests that passed before;
-  - who ran the project's tests, and who said it was done while they failed;
+  - who ran the project's tests, and who said it was done while its tests were red;
   - the prompt a harness reads before each task, and what it costs in time;
   - on Quick, that no gap in success can be called.
 
-  **Show All** adds the rest: time per task solved, which model each harness did better on, the pairs best at both, pass^3, tool errors, crashes, memory and limits. With several models, each model's lines sit under its name, and the grid below gives the counts. Hover over a line for the whole sentence, with every figure.
+  **Show All** adds the rest: time per task solved, with on how many tasks the slowest took longer than the quickest; which model each harness did better on, the pairs best at both, pass^3, tool errors, crashes, memory and limits. With several models, each model's lines sit under its name, and the grid below gives the counts. Hover over a line for the whole sentence, with every figure.
 - **With several models**, a grid comes next: harnesses as rows, models as columns. Each cell holds:
   - the tasks solved, with the 95% interval;
   - the time per task solved.
@@ -394,11 +394,11 @@ Quitting asks first while a run is under way. So does closing the main window wh
   - **Ran Tests**: the runs that ran the project's tests, and how many ended with them passing.
   - **Tool Errors**.
   - **Cold Start**.
-  - **Memory**: the harness's peak. Its tooltip also gives the model's peak in the engine.
+  - **Memory**: the harness's peak. Its tooltip also gives the model's peak in the engine. A warning sign says the Mac's memory was under pressure in some of its runs, which may be slower for it; the tooltip says in how many.
 
   The best in each column is bold.
-- **Success Against Time** plots each harness, or each harness on each model, by the share it solved against its minutes per task solved.
-- **The task grid** has a mark per run, with each task's kind and language. A half-filled mark is a run that failed but solved part of what was asked. Click a mark for the run's steps, the tests' groups, what it broke, how it used the tests, and its folder.
+- **Success Against Time** plots each harness, or each harness on each model, by the share it solved against its minutes per task solved. Where every harness solved the same share, **Time per Task Solved** shows a bar for each instead, the quickest first.
+- **The task grid** has a mark per run, with each task's kind and language. A task this Mac could not run says why, such as **Not run · Needs Go 1.22 or later**, and the header counts only the tasks that ran: **11 of 14 tasks**. A half-filled mark is a run that failed but solved part of what was asked. Click a mark for the run's steps, the tests' groups, what it broke, how it used the tests, and its folder.
 
 **Repeat the Close Calls**, on a finished result, runs twice more only the tasks where the harnesses disagreed, or a run solved part. It runs them on every model, into the same result. A task every harness solved, or none did, adds nothing to a comparison. So this buys most of what three repeats would, in a fraction of the time. With three runs of a task, the summary and the advice also say **pass^3**: the tasks a harness solved every time.
 
@@ -468,7 +468,7 @@ Results from different Macs compare only roughly. Speed depends on the chip, on 
 - **Tokens**: the tokens read and written, and the requests made, per task solved.
 - **Broke**: the runs that broke something that worked before: a keep test failed.
 - **Ran Tests**: the runs that ran the project's tests, and how many of them ended with the tests passing.
-- **Tool Errors**: over all the harness's runs, tool calls that were malformed (**bad calls**) and edits that did not apply (**failed edits**). A failed command, such as a test run that fails, is not an error.
+- **Tool Errors**: over all the harness's runs, tool calls that were malformed (**bad calls**) and edits that did not apply (**failed edits**); with both, **3 calls, 5 edits**. A failed command, such as a test run that fails, is not an error.
 - **Cold Start**: the time the harness took for its first prompt, and the tokens it sent before any task: its own prompt and the list of its tools.
 - **Memory**: the most memory the harness used. The tooltip also gives the model's, in the engine.
 

@@ -302,7 +302,7 @@ extension BrowserHub {
         }
         let record = make(opener.chat, project: opener.tab.project, by: .person, opener: opener, background: !front)
         record.tab.resize(opener.tab.layout)
-        tell(opener.chat, "The person opened \(record.name) (\(Self.clip(Self.display(url), 80))).")
+        tell(opener.chat, "The person opened \(record.name)" + (Self.whereabouts(url).map { " (\($0))" } ?? "") + ".")
         record.going = url
         Task { _ = await navigate(record, to: url.absoluteString) }
         return true
@@ -319,7 +319,7 @@ extension BrowserHub {
         let record = make(chat, project: opener.tab.project, by: agents ? .agent : .page, opener: opener, configuration: configuration,
                           background: !persons)
         record.tab.resize(opener.tab.layout)
-        let address = action.request.url.map { " (\(Self.clip(Self.display($0), 80)))" } ?? ""
+        let address = action.request.url.flatMap(Self.whereabouts).map { " (\($0))" } ?? ""
         if agents {
             tell(chat, "Your click opened \(record.name)\(address), which is your tab now. \(opener.name) stays open.")
         } else if persons {
@@ -382,7 +382,7 @@ extension BrowserHub {
         record.tab.resize(last.layout)
         shown.insert(chat.id)
         if group.order.count > 1 {
-            tell(chat.id, "The person opened \(record.name)" + (last.url.map { " (\(Self.clip(Self.display($0), 80)))" } ?? "") + ".")
+            tell(chat.id, "The person opened \(record.name)" + (last.url.flatMap(Self.whereabouts).map { " (\($0))" } ?? "") + ".")
         }
         if let state = last.state, (record.page as? NamedPage)?.inner is TabPage {
             record.personal += 1
@@ -396,6 +396,12 @@ extension BrowserHub {
             Task { _ = await navigate(record, to: url.absoluteString) }
         }
         return record
+    }
+    /// Where a tab's page is, for the news, which come before the untrusted markers: the site alone, as in refusals and
+    /// steps. Its path and query are the page's own words, and only the list of tabs, between the markers, shows them.
+    nonisolated static func whereabouts(_ url: URL) -> String? {
+        if web(url) { return site(url) }
+        return url.isFileURL ? "a file" : nil
     }
     /// Whether Reopen Closed Tab has a tab to bring back.
     func canReopen(_ chat: UUID) -> Bool { !(groups[chat]?.closed.isEmpty ?? true) && roomForTab(chat) }

@@ -507,11 +507,12 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
             if !logged, let record, isOpen(record), let summary = attempt(request, record) {
                 step(chat.id, request.command, summary, ok: false, tab: record.name)
             }
-            // The same call that failed just before fails again: a small model otherwise sends it over and over.
-            let signature = Self.signature(request)
+            // The same call that failed just before fails again: a small model otherwise sends it over and over. Not
+            // a wait or a page that took too long: waiting again for what has not come yet is no mistake.
+            let signature = Self.signature(request), late = failure == .timeout
             if ![.userControl, .off, .version].contains(failure) {
-                if calls[chat.id] == Call(signature: signature, failed: true) { text = "This exact call failed before. Change it:\n" + text }
-                calls[chat.id] = Call(signature: signature, failed: true)
+                if !late, calls[chat.id] == Call(signature: signature, failed: true) { text = "This exact call failed before. Change it:\n" + text }
+                calls[chat.id] = Call(signature: signature, failed: !late)
             }
             return .failure(request.id, failure, reply(chat.id, record, ignored + [text]), tab: record?.name)
         }

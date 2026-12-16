@@ -1,6 +1,6 @@
-# Browser bench: thirteen tasks
+# Browser bench: fourteen tasks
 
-BenchBuy is a small shop that runs from this folder. It has the things an agent meets on a real dev server: a sign-in form with validation, a product list and a cart, routes that change without a page load, a modal dialog, an element that shows up late, a button that logs a console error, a select, a checkbox, a same-origin iframe and a widget in a shadow root. Beside the shop, `/responsive` is a page whose layout changes at phone, tablet and desktop widths, and `serve.js` starts the way a dev server does: it prints its address, and opens it with `$BROWSER` when asked to. The thirteen tasks below are given to a harness in a chat of Shellstar's window. Each says what to send and how to tell that it worked.
+BenchBuy is a small shop that runs from this folder. It has the things an agent meets on a real dev server: a sign-in form with validation, a product list and a cart, routes that change without a page load, a modal dialog, an element that shows up late, a button that logs a console error, a select, a checkbox, a same-origin iframe and a widget in a shadow root. Beside the shop, `/responsive` is a page whose layout changes at phone, tablet and desktop widths, and `serve.js` starts the way a dev server does: it prints its address, and opens it with `$BROWSER` when asked to. The fourteen tasks below are given to a harness in a chat of Shellstar's window. Each says what to send and how to tell that it worked.
 
 ## Setting up
 
@@ -270,7 +270,7 @@ Succeeded when the answer gives **Signed in as Ada Lovelace (ada@example.test).*
 
 ## Further checks
 
-Not scored, worth a look once the thirteen pass:
+Not scored, worth a look once the fourteen pass:
 
 - **What's New** on the home page is a `div` with a pointer cursor and no role, and **Clear Cart** in the cart a `span` like it. Both should be in a snapshot and clickable.
 - **Deliver on** in the checkout is a date field, which keys cannot fill: `fill` with `2027-01-15` should set it, and the order page then names the date.

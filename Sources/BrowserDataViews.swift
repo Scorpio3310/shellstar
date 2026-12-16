@@ -316,8 +316,10 @@ struct WebsiteDataSheet: View {
             let sites = entry.sites.filter { matches || $0.name.lowercased().contains(words) }
             guard matches || !sites.isEmpty else { return nil }
             let kinds = entry.sites.reduce(into: Set<WebsiteDataKind>()) { $0.formUnion($1.kinds) }
+            // The sites of a project whose folder is not known cannot be cleared one by one: that project goes whole.
+            let rows = entry.folder == nil ? nil : sites.map { Row(id: entry.id.uuidString + "/" + $0.name, name: $0.name, note: "", kept: $0.kept, children: nil) }
             return Row(id: entry.id.uuidString, name: entry.name, note: entry.note, kept: kinds.sorted().map(\.title).joined(separator: ", "),
-                       children: sites.map { Row(id: entry.id.uuidString + "/" + $0.name, name: $0.name, note: "", kept: $0.kept, children: nil) })
+                       children: rows)
         }
     }
 

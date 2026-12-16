@@ -74,6 +74,8 @@ final class BrowserWebView: WKWebView {
             self?.personActed?()
         }
     }
+    /// The person's ⌘-click or middle-click is held back: a link that asks for a new tab now is theirs.
+    fileprivate var holding: Bool { held != nil }
     /// The held click opened a tab: it was no step in this page.
     fileprivate func openedTab() {
         held?.cancel()
@@ -1108,8 +1110,11 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             refuseDownload(url.lastPathComponent, main: action.targetFrame?.isMainFrame ?? true)
             return .cancel
         }
-        // The person's ⌘-click or middle-click on a link opens it in a new tab, which asks about the page itself.
-        if let newTab, let front = Self.opensTab(action.navigationType, action.modifierFlags, button: action.buttonNumber, url) {
+        // The person's ⌘-click or middle-click on a link opens it in a new tab, which asks about the page itself. A
+        // page's script and the agent's keys can send the same modifiers: theirs go the way of any other step, since
+        // the person's tab opens without a question.
+        if let newTab, surface.holding || personLately,
+           let front = Self.opensTab(action.navigationType, action.modifierFlags, button: action.buttonNumber, url) {
             if newTab(url, front) { surface.openedTab() }
             return .cancel
         }

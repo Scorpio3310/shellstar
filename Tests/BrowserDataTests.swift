@@ -374,6 +374,9 @@ extension Tests {
         let rows = WebsiteDataSheet.rows([BrowserStoreEntry(id: UUID(), folder: shop.path, place: .project, sites: sites)], search: "git")
         check(rows.count == 1 && rows[0].children?.map(\.name) == ["github.com"] && rows[0].kept == "Cookies, Storage, Cache",
               "The sheet's search finds a project by its sites")
+        let lost = WebsiteDataSheet.rows([BrowserStoreEntry(id: UUID(), folder: nil, place: .unknown, sites: sites)], search: "")
+        check(lost.count == 1 && lost[0].children == nil && lost[0].kept == "Cookies, Storage, Cache",
+              "A project whose folder is not known is one row, which Remove takes whole: its sites cannot be cleared alone")
 
         final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
         let target = Target()

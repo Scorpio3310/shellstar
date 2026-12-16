@@ -1,6 +1,6 @@
 ---
 name: shellstar-browser
-description: Use the browser beside this chat in Shellstar to open the project's web pages (usually its dev server on localhost), read them as text, click, fill in forms, wait for results and read console errors. Use it whenever you need to see or check a web page. Start with `"$SHELLSTAR_BROWSER_HELPER" open <url>`: its reply lists the page. Read this skill for the other commands.
+description: Use the browser beside this chat in Shellstar to open the project's web pages (usually its dev server on localhost), read them as text, click, fill in forms, wait for results and read console errors. Use it whenever you need to see or check a web page. Start with `"$SHELLSTAR_BROWSER_HELPER" open <url>`, whose reply lists the page. Read this skill for the other commands.
 ---
 
 # The browser beside this chat
@@ -56,7 +56,7 @@ Put text with spaces in quotes.
 
 - The browser has up to 8 tabs: `t1`, `t2` and so on. Your commands go to your tab unless you give `--tab`, or a ref from another tab.
 - Refs from tabs other than t1 look like `t2:e5`. Use them as they are.
-- A reply that starts with `Tab t2.` is about t2. Replies say once what the person did with the tabs, such as `The person opened t3 (localhost:5173/stats).`
+- A reply that starts with `Tab t2.` is about t2. Replies say once what the person did with the tabs, such as `The person opened t3 (localhost:5173).`
 - Close the tabs you opened when you are done with them: `tabs close t2`.
 
 ## A whole loop

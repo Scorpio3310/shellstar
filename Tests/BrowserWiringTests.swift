@@ -145,6 +145,17 @@ extension Tests {
         try Data("---\nname: shellstar-browser\n---\n".utf8).write(to: skill.appendingPathComponent("SKILL.md"))
         let pi = BrowserWiring.environment(tool: "pi", setup: setup, base: [:])
         check(pi.count == 3 && words(pi) == ["--skill", skill.path], "Pi is given the skill that teaches it the helper's commands")
+        // The skill's head is YAML. A plain value with ": " or " #" in it is no value at all, and Pi leaves the skill out.
+        let head = try String(contentsOfFile: "BrowserSkill/SKILL.md", encoding: .utf8).components(separatedBy: "\n---\n").first ?? ""
+        let fields = Array(head.components(separatedBy: "\n").dropFirst())
+        let unplain = fields.filter { field in
+            guard let colon = field.range(of: ": ") else { return true }
+            let value = field[colon.upperBound...]
+            if value.first == "\"" || value.first == "'" { return false }
+            return value.contains(": ") || value.contains(" #") || value.first.map { "-?:,[]{}#&*!|>%@`".contains($0) } ?? true
+        }
+        check(head.hasPrefix("---\n") && fields.map { String($0.prefix { $0 != ":" }) } == ["name", "description"] && unplain.isEmpty,
+              "The skill's head is YAML that Pi can read, its name and description plain values: \(unplain)")
 
         // MARK: OpenCode
 

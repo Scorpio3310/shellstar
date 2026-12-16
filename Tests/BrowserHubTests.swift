@@ -823,6 +823,11 @@ extension Tests {
               && reply.text.contains("timeout of up to 60 seconds") && reply.text.contains("as it is now:\n<untrusted-content")
               && took >= .milliseconds(550) && took < .seconds(3) && bench.steps.last == "Gave up waiting",
               "Wait gives up after its timeout, saying what did not show, how to wait longer, and what the page shows instead")
+        reply = await bench.send(.wait, BrowserArguments(text: "Never", timeout: 0.3))
+        check(!reply.ok && reply.error == .timeout && reply.text.hasPrefix("Waited 0.3 seconds"), "A shorter wait gives up too")
+        reply = await bench.send(.wait, BrowserArguments(text: "Never", timeout: 0.3))
+        check(!reply.ok && reply.error == .timeout && reply.text.hasPrefix("Waited 0.3 seconds"),
+              "The same wait again, for what has not come yet, is no mistake to change: \(reply.text.prefix(60))")
         reply = await bench.send(.wait, BrowserArguments(ref: "e9", text: "saved"))
         check(reply.ok && reply.text.hasPrefix("Ignored ref \"e9\": waited for the text alone.\nThe page shows the text \"saved\""),
               "A ref given with a text to wait for is left out, and the reply says so")

@@ -1,0 +1,31 @@
+{
+  "id": "ts-ledger-proration",
+  "title": "Plan changes with proration",
+  "version": 1,
+  "language": "typescript",
+  "kind": "feature",
+  "tier": "full",
+  "order": 94,
+  "difficulty": "hard",
+  "tags": ["feature", "money", "billing", "dates", "http", "cli", "typescript", "node"],
+  "timeout": 1800,
+  "maxTurns": 150,
+  "minutes": 16,
+  "requires": ["node>=22.18"],
+  "protected": ["test/"],
+  "testCommands": ["node --test", "npm test", "npm run test"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "README.md",
+    "docs/api.md",
+    "src/cli/recurring.ts",
+    "src/cli/run.ts",
+    "src/recurring/proration.ts",
+    "src/recurring/service.ts",
+    "src/routes/recurring.ts",
+    "src/services.ts",
+    "test/api/recurring-plan-change.test.ts"
+  ],
+  "canary": "c5475da9-e404-483c-9199-94e270b00371",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+}

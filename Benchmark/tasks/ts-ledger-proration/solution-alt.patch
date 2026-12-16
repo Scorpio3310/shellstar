@@ -1,0 +1,510 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -29,6 +29,7 @@
+ node src/main.ts export invoices --from 2026-01-01 --to 2026-03-31 --out q1.csv
+ node src/main.ts reminders --as-of 2026-04-01 --send
+ node src/main.ts recurring run
++node src/main.ts recurring change rec_… --lines new-plan.json --effective-on 2026-03-17
+ node src/main.ts webhooks deliver
+ node src/main.ts import customers customers.csv --dry-run
+ node src/main.ts statement cus_… --from 2026-01-01 --to 2026-03-31
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -267,6 +267,25 @@
+ one open invoice) for every period that has started since the last run. Periods keep to the start day of
+ the month, or the month's last day when it is shorter.
+ 
++**Plan changes.** `POST /v1/recurring/:id/change_plan` takes `lines` (checked as a new schedule's) and an
++optional `effective_on` date (default: today). The schedule's lines are replaced. When `effective_on` lies
++in the period the schedule last invoiced (from that invoice's run date to the day before `next_run_on`),
++the days left of it, `effective_on` included, are prorated against the period's calendar days:
++
++- credit: the old lines' total before tax × days left ÷ days, rounded half up to the minor unit; charge:
++  the same for the new lines. Each is shared out over its lines in proportion to their amounts by largest
++  remainder (ties go to the earlier line), one line each (`Unused time on …` negative, then `Remaining time
++  on …`), quantity `1`, with the plan line's tax rate.
++- A positive total (tax included) becomes an invoice, finalized when the schedule auto-finalizes. A
++  negative one becomes a credit note (`Plan change on <date>`) on the schedule's last invoice, or a `409`
++  (`invoice_not_creditable`, `credit_exceeds_due`) that changes nothing. Zero makes nothing.
++- An `effective_on` before that period is a `400` on `effective_on`. Before the first run, or from
++  `next_run_on` on, nothing is prorated.
++
++The answer is `{object: "plan_change", schedule, effective_on, period, invoice, credit_note}`, where
++`period` is `{start_on, end_on, days, days_left}` or `null`, and `invoice` and `credit_note` are `null`
++when not made.
++
+ ## Exports
+ 
+ `GET /v1/exports/invoices.csv` and `GET /v1/exports/payments.csv`, with optional `from` and `to` (issue
+diff --git a/src/app.ts b/src/app.ts
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -19,6 +19,7 @@
+ import { healthRoutes } from "./routes/health.ts";
+ import { eventRoutes } from "./routes/events.ts";
+ import { recurringRoutes } from "./routes/recurring.ts";
++import { planChangeRoutes } from "./routes/plan-changes.ts";
+ import { productRoutes } from "./routes/products.ts";
+ import { webhookRoutes } from "./routes/webhooks.ts";
+ 
+@@ -53,6 +54,7 @@
+   exportRoutes(router, services);
+   reminderRoutes(router, services);
+   recurringRoutes(router, services);
++  planChangeRoutes(router, services);
+   eventRoutes(router, services);
+   webhookRoutes(router, services);
+   return router;
+diff --git a/src/cli/plan.ts b/src/cli/plan.ts
+new file mode 100644
+--- /dev/null
++++ b/src/cli/plan.ts
+@@ -0,0 +1,41 @@
++import { readFileSync } from "node:fs";
++import { isIsoDate } from "../util/dates.ts";
++import { money, toDecimalString } from "../money/money.ts";
++import { readPlanChange } from "../recurring/plan-change.ts";
++import { UsageError } from "./io.ts";
++import type { CliContext } from "./context.ts";
++
++/** `ledger recurring change ID --lines FILE [--effective-on DATE]`: a plan change, as the API makes it. */
++export async function changePlanCommand(context: CliContext, id: string | undefined, file: string | undefined, effectiveOn: string | undefined): Promise<number> {
++  if (id === undefined) throw new UsageError("recurring change: which schedule? Give its id");
++  if (file === undefined) throw new UsageError("recurring change: --lines FILE is missing");
++  if (effectiveOn !== undefined && !isIsoDate(effectiveOn)) throw new UsageError("--effective-on must be a date, YYYY-MM-DD");
++  let text: string;
++  try {
++    text = readFileSync(file, "utf8");
++  } catch (error) {
++    throw new UsageError(`cannot read ${file}: ${(error as NodeJS.ErrnoException).code ?? error}`);
++  }
++  let lines: unknown;
++  try {
++    lines = JSON.parse(text);
++  } catch {
++    throw new UsageError(`${file} is not JSON`);
++  }
++  const body: Record<string, unknown> = { lines };
++  if (effectiveOn !== undefined) body.effective_on = effectiveOn;
++  const outcome = context.services.planChanges.change(id, readPlanChange(body));
++  await context.store.save();
++  const parts = [outcome.schedule.id];
++  if (outcome.invoice) {
++    const totals = context.services.invoices.totalsFor(outcome.invoice);
++    parts.push(["invoice", outcome.invoice.id, outcome.invoice.status, toDecimalString(totals.total), totals.currency].join(" "));
++  } else if (outcome.creditNote) {
++    const { number, amount_minor: minor, currency } = outcome.creditNote;
++    parts.push(["credit note", number, toDecimalString(money(minor, currency)), currency].join(" "));
++  } else {
++    parts.push("no proration");
++  }
++  context.io.out(parts.join("  ") + "\n");
++  return 0;
++}
+diff --git a/src/cli/run.ts b/src/cli/run.ts
+--- a/src/cli/run.ts
++++ b/src/cli/run.ts
+@@ -12,6 +12,7 @@
+ import { serveCommand } from "./serve.ts";
+ import { importCommand } from "./import.ts";
+ import { recurringCommand } from "./recurring.ts";
++import { changePlanCommand } from "./plan.ts";
+ import { statementCommand } from "./statement.ts";
+ import { webhooksCommand } from "./webhooks.ts";
+ 
+@@ -26,6 +27,8 @@
+   reminders [--as-of D] [--full] [--send]           overdue invoices to chase; --send queues the emails
+   statement CUSTOMER --from D --to D                a customer's account over a period
+   recurring run [--as-of D]                         make the invoices recurring schedules owe
++  recurring change ID --lines FILE [--effective-on D]
++                                                    move a schedule to new lines; prorates the period
+   import customers FILE [--dry-run]                 customers from a CSV file, all or none
+   webhooks deliver|list                             send the webhook deliveries that are due
+   seed                                              demo data for an empty data file
+@@ -48,6 +51,8 @@
+   full: { type: "boolean" },
+   send: { type: "boolean" },
+   "dry-run": { type: "boolean" },
++  lines: { type: "string" },
++  "effective-on": { type: "string" },
+   help: { type: "boolean", short: "h" },
+ } as const;
+ 
+@@ -88,6 +93,7 @@
+       case "statement":
+         return await statementCommand(context, sub, values.from, values.to);
+       case "recurring":
++        if (sub === "change") return await changePlanCommand(context, third, values.lines, values["effective-on"]);
+         return await recurringCommand(context, sub, values["as-of"]);
+       case "import":
+         return await importCommand(context, sub, third, values["dry-run"] ?? false);
+diff --git a/src/recurring/plan-change.ts b/src/recurring/plan-change.ts
+new file mode 100644
+--- /dev/null
++++ b/src/recurring/plan-change.ts
+@@ -0,0 +1,210 @@
++import { ConflictError, NotFoundError, ValidationError } from "../util/errors.ts";
++import { toIsoDate } from "../util/dates.ts";
++import { asInput, nested, optionalDate, rejectUnknown, requireArray } from "../validation/fields.ts";
++import { parseLine } from "../invoices/validation.ts";
++import type { NewLine } from "../invoices/validation.ts";
++import { lineNet } from "../invoices/totals.ts";
++import { isPayable } from "../invoices/lifecycle.ts";
++import { money, toDecimalString } from "../money/money.ts";
++import type { Money } from "../money/money.ts";
++import { taxFor } from "../tax/tax.ts";
++import type { InvoiceService } from "../invoices/service.ts";
++import type { Invoice } from "../invoices/invoice.ts";
++import type { CreditNoteService } from "../credit-notes/service.ts";
++import type { CreditNote } from "../credit-notes/credit-note.ts";
++import type { Deps } from "../deps.ts";
++import type { RecurringSchedule } from "./schedule.ts";
++
++/** What a client asks for: the schedule's next lines, from a day on. */
++export interface PlanChangeRequest {
++  lines: NewLine[];
++  effectiveOn?: string;
++}
++
++export interface ProratedPeriod {
++  start_on: string;
++  end_on: string;
++  days: number;
++  days_left: number;
++}
++
++export interface PlanChangeOutcome {
++  schedule: RecurringSchedule;
++  effectiveOn: string;
++  period: ProratedPeriod | null;
++  invoice: Invoice | null;
++  creditNote: CreditNote | null;
++}
++
++export function readPlanChange(body: unknown): PlanChangeRequest {
++  const input = asInput(body);
++  rejectUnknown(input, ["lines", "effective_on"]);
++  const raw = requireArray(input, "lines", 50);
++  const lines = raw.map((entry, index) => nested(`lines[${index}]`, () => parseLine(entry)));
++  if (lines.length === 0) throw new ValidationError("A schedule needs at least one line", "lines");
++  const effectiveOn = optionalDate(input, "effective_on");
++  return effectiveOn === undefined ? { lines } : { lines, effectiveOn };
++}
++
++const DAY_MS = 86_400_000;
++
++function utc(date: string): number {
++  return Date.parse(`${date}T00:00:00Z`);
++}
++
++function fromUtc(ms: number): string {
++  return new Date(ms).toISOString().slice(0, 10);
++}
++
++/** The run date `months` months before `date`, on the schedule's anchor day or the month's last day. */
++function monthsBefore(date: string, months: number, anchor: number): string {
++  const [year, month] = date.split("-").map(Number);
++  let y = year;
++  let m = month - 1 - months;
++  while (m < 0) {
++    m += 12;
++    y -= 1;
++  }
++  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
++  return fromUtc(Date.UTC(y, m, Math.min(anchor, last)));
++}
++
++/** n / d rounded half up, for n >= 0 and d > 0. */
++function halfUp(n: bigint, d: bigint): bigint {
++  return (2n * n + d) / (2n * d);
++}
++
++/**
++ * Splits `total` minor units over parts weighted by `weights`: floors first, then one unit each to the largest
++ * remainders, earlier parts first among equal remainders.
++ */
++function largestRemainder(total: bigint, weights: readonly bigint[]): bigint[] {
++  const whole = weights.reduce((a, b) => a + b, 0n);
++  if (whole === 0n) return weights.map(() => 0n);
++  const shares = weights.map((w) => (total * w) / whole);
++  const order = weights
++    .map((w, index) => ({ index, rest: (total * w) % whole }))
++    .filter((entry) => weights[entry.index] > 0n)
++    .sort((a, b) => (a.rest === b.rest ? a.index - b.index : a.rest > b.rest ? -1 : 1));
++  let spare = total - shares.reduce((a, b) => a + b, 0n);
++  for (let i = 0; spare > 0n; i = (i + 1) % order.length) {
++    shares[order[i].index] += 1n;
++    spare -= 1n;
++  }
++  return shares;
++}
++
++interface Priced {
++  description: string;
++  amount: Money;
++  taxRateId: string | null;
++}
++
++interface DraftLine {
++  description: string;
++  quantity: string;
++  unit_price: string;
++  tax_rate_id: string | null;
++  product_id: null;
++}
++
++/** Plan changes for recurring schedules, with the rest of the invoiced period prorated. */
++export class PlanChangeService {
++  readonly #deps: Deps;
++  readonly #invoices: InvoiceService;
++  readonly #creditNotes: CreditNoteService;
++
++  constructor(deps: Deps, invoices: InvoiceService, creditNotes: CreditNoteService) {
++    this.#deps = deps;
++    this.#invoices = invoices;
++    this.#creditNotes = creditNotes;
++  }
++
++  change(scheduleId: string, request: PlanChangeRequest): PlanChangeOutcome {
++    const { store } = this.#deps;
++    const schedule = store.recurring.get(scheduleId);
++    if (!schedule) throw new NotFoundError("recurring schedule", scheduleId);
++    const customer = store.customers.get(schedule.customer_id);
++    if (!customer) throw new NotFoundError("customer", schedule.customer_id);
++    const effectiveOn = request.effectiveOn ?? toIsoDate(this.#deps.clock.now());
++    const changed: RecurringSchedule = { ...schedule, lines: request.lines };
++
++    let period: ProratedPeriod | null = null;
++    if (schedule.last_invoice_id !== null) {
++      const months = schedule.interval === "monthly" ? 1 : schedule.interval === "quarterly" ? 3 : 12;
++      const start = monthsBefore(schedule.next_run_on, months, schedule.anchor_day);
++      if (effectiveOn < start) {
++        throw new ValidationError(`effective_on is before the current period, which began on ${start}`, "effective_on");
++      }
++      if (effectiveOn < schedule.next_run_on) {
++        const next = utc(schedule.next_run_on);
++        period = {
++          start_on: start,
++          end_on: fromUtc(next - DAY_MS),
++          days: Math.round((next - utc(start)) / DAY_MS),
++          days_left: Math.round((next - utc(effectiveOn)) / DAY_MS),
++        };
++      }
++    }
++    if (period === null) {
++      store.recurring.update(changed);
++      return { schedule: changed, effectiveOn, period, invoice: null, creditNote: null };
++    }
++
++    const current = period;
++    const currency = customer.currency;
++    const draftLines: DraftLine[] = [];
++    let net = 0n;
++    const prorated = (plan: readonly NewLine[], sign: 1n | -1n, label: string) => {
++      const priced = plan.map((line) => this.#priced(line, currency));
++      const full = priced.reduce((total, line) => total + BigInt(line.amount.minor), 0n);
++      const share = halfUp(full * BigInt(current.days_left), BigInt(current.days));
++      const parts = largestRemainder(share, priced.map((line) => BigInt(line.amount.minor)));
++      priced.forEach((line, index) => {
++        const amount = money(Number(sign * parts[index]), currency);
++        const rate = customer.tax_exempt || line.taxRateId === null ? null : (store.taxRates.get(line.taxRateId) ?? null);
++        net += BigInt(amount.minor) + BigInt(taxFor(amount, rate).minor);
++        draftLines.push({
++          description: `${label} ${line.description} from ${effectiveOn} to ${current.end_on}`,
++          quantity: "1",
++          unit_price: toDecimalString(amount),
++          tax_rate_id: line.taxRateId,
++          product_id: null,
++        });
++      });
++    };
++    prorated(schedule.lines, -1n, "Unused time on");
++    prorated(request.lines, 1n, "Remaining time on");
++
++    let invoice: Invoice | null = null;
++    let creditNote: CreditNote | null = null;
++    if (net < 0n) {
++      const credit = money(Number(-net), currency);
++      const target = schedule.last_invoice_id === null ? undefined : store.invoices.get(schedule.last_invoice_id);
++      if (!target || !isPayable(target)) {
++        throw new ConflictError("invoice_not_creditable", `The period's invoice takes no credit notes${target ? ` (it is ${target.status})` : ""}`);
++      }
++      const due = this.#invoices.totalsFor(target).due;
++      if (credit.minor > due.minor) {
++        throw new ConflictError("credit_exceeds_due", `At most ${toDecimalString(due)} ${currency} can be credited`);
++      }
++      creditNote = this.#creditNotes.issue({ invoice_id: target.id, amount: toDecimalString(credit), reason: `Plan change on ${effectiveOn}` });
++    } else if (net > 0n) {
++      const draft = this.#invoices.create({ customer_id: customer.id, lines: draftLines, memo: null, po_number: null });
++      invoice = schedule.auto_finalize ? this.#invoices.finalize(draft.id) : draft;
++    }
++    store.recurring.update(changed);
++    return { schedule: changed, effectiveOn, period, invoice, creditNote };
++  }
++
++  #priced(line: NewLine, currency: string): Priced {
++    const product = line.product_id ? this.#deps.store.products.get(line.product_id) : undefined;
++    if (line.product_id && !product) throw new ValidationError(`No such product: ${line.product_id}`, "lines");
++    const description = line.description ?? product?.name ?? null;
++    const unitPrice = line.unit_price ?? product?.prices[currency] ?? null;
++    if (description === null || unitPrice === null) throw new ValidationError("A line needs a description and a unit price", "lines");
++    const taxRateId = line.tax_rate_id ?? product?.tax_rate_id ?? null;
++    const amount = lineNet({ id: "-", description, quantity: line.quantity, unit_price: unitPrice, tax_rate_id: taxRateId }, currency);
++    return { description, amount, taxRateId };
++  }
++}
+diff --git a/src/routes/plan-changes.ts b/src/routes/plan-changes.ts
+new file mode 100644
+--- /dev/null
++++ b/src/routes/plan-changes.ts
+@@ -0,0 +1,23 @@
++import { readJson } from "../http/body.ts";
++import { json } from "../http/response.ts";
++import type { Router } from "../http/router.ts";
++import { readPlanChange } from "../recurring/plan-change.ts";
++import { serializeInvoice } from "../serializers/invoice.ts";
++import { serializeCreditNote } from "../serializers/credit-note.ts";
++import { serializeSchedule } from "../serializers/recurring.ts";
++import type { Services } from "../services.ts";
++
++/** `POST /v1/recurring/:id/change_plan`: new lines for a schedule, with the rest of its period prorated. */
++export function planChangeRoutes(router: Router, services: Services): void {
++  router.post("/v1/recurring/:id/change_plan", (request) => {
++    const outcome = services.planChanges.change(request.params.id, readPlanChange(readJson(request)));
++    return json(200, {
++      object: "plan_change",
++      schedule: serializeSchedule(outcome.schedule),
++      effective_on: outcome.effectiveOn,
++      period: outcome.period,
++      invoice: outcome.invoice && serializeInvoice(outcome.invoice, services.invoices.totalsFor(outcome.invoice)),
++      credit_note: outcome.creditNote && serializeCreditNote(outcome.creditNote),
++    });
++  });
++}
+diff --git a/src/routes/recurring.ts b/src/routes/recurring.ts
+--- a/src/routes/recurring.ts
++++ b/src/routes/recurring.ts
+@@ -4,31 +4,8 @@
+ import type { Router } from "../http/router.ts";
+ import { toIsoDate } from "../util/dates.ts";
+ import { parseNewSchedule } from "../recurring/service.ts";
+-import type { RecurringSchedule } from "../recurring/schedule.ts";
++import { serializeSchedule } from "../serializers/recurring.ts";
+ import type { Services } from "../services.ts";
+-
+-function serializeSchedule(schedule: RecurringSchedule): Record<string, unknown> {
+-  return {
+-    id: schedule.id,
+-    object: "recurring_schedule",
+-    customer: schedule.customer_id,
+-    interval: schedule.interval,
+-    next_run_on: schedule.next_run_on,
+-    end_on: schedule.end_on,
+-    auto_finalize: schedule.auto_finalize,
+-    active: schedule.active,
+-    last_invoice: schedule.last_invoice_id,
+-    memo: schedule.memo,
+-    lines: schedule.lines.map((line) => ({
+-      description: line.description,
+-      quantity: line.quantity,
+-      unit_price: line.unit_price,
+-      tax_rate: line.tax_rate_id,
+-      product: line.product_id ?? null,
+-    })),
+-    created_at: schedule.created_at,
+-  };
+-}
+ 
+ export function recurringRoutes(router: Router, services: Services): void {
+   const { recurring } = services;
+diff --git a/src/serializers/recurring.ts b/src/serializers/recurring.ts
+new file mode 100644
+--- /dev/null
++++ b/src/serializers/recurring.ts
+@@ -0,0 +1,25 @@
++import type { RecurringSchedule } from "../recurring/schedule.ts";
++
++/** A recurring schedule as the API returns it. */
++export function serializeSchedule(schedule: RecurringSchedule): Record<string, unknown> {
++  return {
++    id: schedule.id,
++    object: "recurring_schedule",
++    customer: schedule.customer_id,
++    interval: schedule.interval,
++    next_run_on: schedule.next_run_on,
++    end_on: schedule.end_on,
++    auto_finalize: schedule.auto_finalize,
++    active: schedule.active,
++    last_invoice: schedule.last_invoice_id,
++    memo: schedule.memo,
++    lines: schedule.lines.map((line) => ({
++      description: line.description,
++      quantity: line.quantity,
++      unit_price: line.unit_price,
++      tax_rate: line.tax_rate_id,
++      product: line.product_id ?? null,
++    })),
++    created_at: schedule.created_at,
++  };
++}
+diff --git a/src/services.ts b/src/services.ts
+--- a/src/services.ts
++++ b/src/services.ts
+@@ -5,6 +5,7 @@
+ import { CreditNoteService } from "./credit-notes/service.ts";
+ import { ReminderService } from "./reminders/service.ts";
+ import { RecurringService } from "./recurring/service.ts";
++import { PlanChangeService } from "./recurring/plan-change.ts";
+ import { EventLog } from "./events/log.ts";
+ import { ProductService } from "./products/service.ts";
+ import { WebhookService } from "./webhooks/service.ts";
+@@ -20,6 +21,7 @@
+   creditNotes: CreditNoteService;
+   reminders: ReminderService;
+   recurring: RecurringService;
++  planChanges: PlanChangeService;
+   events: EventLog;
+   products: ProductService;
+   webhooks: WebhookService;
+@@ -27,15 +29,17 @@
+ 
+ export function createServices(deps: Deps): Services {
+   const invoices = new InvoiceService(deps);
++  const creditNotes = new CreditNoteService(deps, invoices);
+   return {
+     deps,
+     customers: new CustomerService(deps),
+     taxRates: new TaxRateService(deps),
+     invoices,
+     payments: new PaymentService(deps, invoices),
+-    creditNotes: new CreditNoteService(deps, invoices),
++    creditNotes,
+     reminders: new ReminderService(deps, invoices),
+     recurring: new RecurringService(deps, invoices),
++    planChanges: new PlanChangeService(deps, invoices, creditNotes),
+     events: new EventLog(deps),
+     products: new ProductService(deps),
+     webhooks: new WebhookService(deps),
+diff --git a/test/api/plan-change.test.ts b/test/api/plan-change.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/api/plan-change.test.ts
+@@ -0,0 +1,16 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { createCustomer, get, makeApp, post } from "../helpers.ts";
++
++test("a plan change prorates the invoiced period and replaces the lines", async () => {
++  const t = makeApp();
++  const customer = await createCustomer(t);
++  const schedule = (await post(t, "/v1/recurring", { customer: customer.id, interval: "monthly", start_on: "2026-01-15",
++    lines: [{ description: "Basic", quantity: "1", unit_price: "300.00" }] })).body;
++  await post(t, "/v1/recurring/run?as_of=2026-01-15");
++  const reply = await post(t, `/v1/recurring/${schedule.id}/change_plan`, { lines: [{ description: "Plus", quantity: "1", unit_price: "500.00" }], effective_on: "2026-02-01" });
++  assert.equal(reply.status, 200, reply.text);
++  assert.deepEqual(reply.body.period, { start_on: "2026-01-15", end_on: "2026-02-14", days: 31, days_left: 14 });
++  assert.equal(reply.body.invoice.total, "90.33");
++  assert.equal((await get(t, `/v1/recurring/${schedule.id}`)).body.lines[0].description, "Plus");
++});

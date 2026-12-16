@@ -149,6 +149,17 @@ extension Tests {
         reply = await bench.send(.open, BrowserArguments(url: "localhost:5173/help"))
         check(reply.ok && reply.tab == "t3" && bench.page("t3")?.url?.path == "/help" && bench.page("t1")?.url?.path != "/help",
               "open goes to the agent's tab")
+        // Closing its tab, the agent goes back to the tab it was in before, not to the last in the strip.
+        hub.follow(id)
+        _ = await bench.send(.tabs, BrowserArguments(url: "localhost:5173/stats", action: "new"))
+        _ = await bench.send(.tabs, BrowserArguments(tab: "t1", action: "select"))
+        _ = await bench.send(.tabs, BrowserArguments(action: "new"))
+        check(hub.records(id).map(\.name) == ["t1", "t3", "t4", "t5"] && hub.groups[id]?.agent == "t5", "The agent is in its new empty tab")
+        reply = await bench.send(.tabs, BrowserArguments(action: "close"))
+        check(reply.ok && reply.text.hasSuffix("Closed t5. Your tab is t1 now.") && hub.groups[id]?.agent == "t1" && hub.groups[id]?.front == "t1",
+              "Closing it takes the agent, and the pane that follows it, back to t1, where it was: \(reply.text)")
+        reply = await bench.send(.tabs, BrowserArguments(tab: "t4", action: "close"))
+        check(reply.ok && hub.groups[id]?.agent == "t1", "Closing another tab leaves the agent where it is")
         reply = await bench.send(.show, tab: "t1")
         check(reply.ok && hub.groups[id]?.front == "t1" && reply.text.contains("The browser shows t1 beside the chat now."), "show with a tab brings it to the front")
         hub.close(id)

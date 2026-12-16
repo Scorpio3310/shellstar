@@ -19,9 +19,21 @@ extension Tests {
             try await cursorPictures(URL(fileURLWithPath: folder), temp)
         }
         try await cursorPointer()
+        cursorMarkBalance()
         try await cursorReducedMotion()
         try await cursorBar(temp)
         try await cursorGlow(temp)
+    }
+
+    /// The dart in the round marks sits by its weight, not by its box, so that it does not look pushed to the left.
+    private static func cursorMarkBalance() {
+        let box = AgentMark.dart().boundingBoxOfPath, weight = AgentMark.weight
+        check(weight.x < box.midX - 0.8 && abs(weight.y - box.midY) < 0.5, "The dart's weight is left of its box's middle: \(weight) in \(box)")
+        let rect = CGRect(x: 0, y: 0, width: 50, height: 56)
+        let drawn = AgentMarkShape().path(in: rect).boundingRect
+        check(drawn.midX > rect.midX + 3.5 && drawn.midX < rect.midX + 5.5 && abs(drawn.midY - rect.midY) < 0.6,
+              "So its box sits a little right of the circle's middle: \(drawn) in \(rect)")
+        check(drawn.height > 55.5 && drawn.height < 56.5, "It still fills the height it is given: \(drawn.height)")
     }
 
     // MARK: The pointer

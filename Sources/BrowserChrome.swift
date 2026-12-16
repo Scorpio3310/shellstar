@@ -513,9 +513,7 @@ struct BrowserAgentBadge: View {
                 if paused {
                     Image(systemName: "pause.fill").font(.system(size: size * 0.46, weight: .bold)).foregroundStyle(.white)
                 } else {
-                    AgentMarkShape().fill(.white)
-                        .frame(width: size * 0.5, height: size * 0.56)
-                        .offset(x: -size * 0.02, y: -size * 0.01)
+                    AgentMarkShape().fill(.white).frame(width: size * 0.5, height: size * 0.56)
                 }
             }
             .frame(width: size, height: size)

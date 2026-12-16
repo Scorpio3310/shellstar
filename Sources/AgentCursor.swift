@@ -7,12 +7,6 @@ import QuartzCore
 enum AgentMark {
     /// The arrowhead with its tip at the origin and its body towards +x and +y (down and right when y grows downwards).
     nonisolated static func dart() -> CGPath {
-        func at(_ degrees: CGFloat, _ length: CGFloat) -> CGPoint {
-            CGPoint(x: cos(degrees * .pi / 180) * length, y: sin(degrees * .pi / 180) * length)
-        }
-        // Tip, left wing, notch, right wing, around an axis 58° below the horizontal. An asymmetric one, like the
-        // system arrow without its stem, reads as a triangle that points to the right.
-        let corners = [CGPoint.zero, at(81.5, 21), at(58, 12.8), at(34.5, 21)]
         // The tip is only a little rounded: with the outline around it, its outer edge is where the click lands.
         let radii: [CGFloat] = [1, 1.8, 1.4, 1.8]
         let path = CGMutablePath()
@@ -23,6 +17,31 @@ enum AgentMark {
         path.closeSubpath()
         return path
     }
+    /// Tip, left wing, notch, right wing, around an axis 58° below the horizontal. An asymmetric one, like the
+    /// system arrow without its stem, reads as a triangle that points to the right.
+    nonisolated static let corners: [CGPoint] = {
+        func at(_ degrees: CGFloat, _ length: CGFloat) -> CGPoint {
+            CGPoint(x: cos(degrees * .pi / 180) * length, y: sin(degrees * .pi / 180) * length)
+        }
+        return [CGPoint.zero, at(81.5, 21), at(58, 12.8), at(34.5, 21)]
+    }()
+    /// Where the dart's weight is: the centre of the area it covers, rounded corners and all, which is left of its
+    /// box's centre.
+    nonisolated static let weight: CGPoint = {
+        var points: [CGPoint] = []
+        dart().flattened(threshold: 0.01).applyWithBlock { element in
+            let part = element.pointee
+            if part.type == .moveToPoint || part.type == .addLineToPoint { points.append(part.points[0]) }
+        }
+        var area: CGFloat = 0, x: CGFloat = 0, y: CGFloat = 0
+        for index in points.indices {
+            let a = points[index], b = points[(index + 1) % points.count], cross = a.x * b.y - b.x * a.y
+            area += cross
+            x += (a.x + b.x) * cross
+            y += (a.y + b.y) * cross
+        }
+        return CGPoint(x: x / (3 * area), y: y / (3 * area))
+    }()
 }
 
 /// The agent's pointer, drawn over the web view: it glides to where the agent clicks, shows the press, outlines the
@@ -699,10 +718,13 @@ final class AgentCursorView: NSView, BrowserPointer {
 
 /// The agent's mark in SwiftUI, for the strip above the page: the same arrowhead as the pointer.
 struct AgentMarkShape: Shape {
+    /// The dart is put with its weight in the middle, not its box: centred by its box, it looks pushed to the left in
+    /// a circle. It is as large as the box it is given would hold it.
     func path(in rect: CGRect) -> Path {
         let dart = AgentMark.dart(), box = dart.boundingBoxOfPath
         let scale = min(rect.width / box.width, rect.height / box.height)
-        let transform = CGAffineTransform(translationX: rect.midX - box.midX * scale, y: rect.midY - box.midY * scale).scaledBy(x: scale, y: scale)
+        let weight = AgentMark.weight
+        let transform = CGAffineTransform(translationX: rect.midX - weight.x * scale, y: rect.midY - weight.y * scale).scaledBy(x: scale, y: scale)
         return Path(dart).applying(transform)
     }
 }
@@ -926,7 +948,7 @@ struct AgentOrb: View {
             if paused {
                 Image(systemName: "pause.fill").font(.system(size: size * 0.42, weight: .bold)).foregroundStyle(.white)
             } else {
-                AgentMarkShape().fill(.white).frame(width: size * 0.42, height: size * 0.5).offset(x: size * 0.02, y: size * 0.01)
+                AgentMarkShape().fill(.white).frame(width: size * 0.42, height: size * 0.5)
             }
         }
         .frame(width: size, height: size)

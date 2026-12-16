@@ -932,7 +932,8 @@ struct BrowserSteps: View {
             }
         }
         .font(.callout)
-        .padding(.horizontal, 12).padding(.vertical, 7)
+        // The card's own margin is above it: little more, so that the steps belong to the page.
+        .padding(.horizontal, 12).padding(.top, 1).padding(.bottom, 7)
         .accessibilityElement(children: .contain).accessibilityLabel("Steps")
     }
 }

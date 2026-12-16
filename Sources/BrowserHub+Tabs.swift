@@ -9,7 +9,16 @@ import WebKit
     /// The tab the pane shows, or the one it will show while it is hidden.
     fileprivate(set) var front = ""
     /// Where the agent's commands go without a tab or a ref from another tab.
-    fileprivate(set) var agent = ""
+    fileprivate(set) var agent = "" {
+        didSet {
+            guard agent != oldValue, record(oldValue) != nil else { return }
+            trail.removeAll { $0 == oldValue || $0 == agent }
+            trail.append(oldValue)
+        }
+    }
+    /// The tabs the agent was in before, the latest last: where it goes back to when its tab closes, as a browser
+    /// goes back to the tab one came from.
+    @ObservationIgnored fileprivate var trail: [String] = []
     /// The pane shows the agent's tab whenever that changes, until the person picks another tab.
     fileprivate(set) var following = true
     @ObservationIgnored fileprivate var nextNumber = 1
@@ -362,8 +371,9 @@ extension BrowserHub {
         return record.tab.webView
     }
 
-    /// Closes one tab. The pane brings forward the tab it was opened from, if the person never left it, else its
-    /// neighbour; the agent goes back to its opener, else to the front tab if that has a page, else to a tab with one.
+    /// Closes one tab. The agent goes back to the tab it was in before, else to its opener, else to the front tab if
+    /// that has a page, else to a tab with one. The pane goes with it while it follows the agent; else it brings
+    /// forward the tab it was opened from, else its neighbour.
     func closeTab(_ record: Record, by actor: Actor) {
         guard let group = groups[record.chat], let index = group.order.firstIndex(where: { $0 === record }) else { return }
         let chat = record.chat, name = record.name
@@ -373,12 +383,16 @@ extension BrowserHub {
         let tab = record.tab
         let wasFront = group.front == name, wasAgents = group.agent == name
         group.order.remove(at: index)
+        group.trail.removeAll { $0 == name }
         let opener = record.opener.flatMap(group.record)
+        let back = wasAgents ? group.trail.last { group.record($0)?.page.url != nil }.flatMap(group.record) : nil
         if wasFront {
-            let next = opener ?? (index < group.order.count ? group.order[index] : group.order.last)
+            let next = (wasAgents && group.following ? back : nil) ?? opener ?? (index < group.order.count ? group.order[index] : group.order.last)
             if let next { setFront(group, chat, next.name) } else { group.front = "" }
         }
-        if wasAgents {
+        if wasAgents, let back {
+            group.agent = back.name
+        } else if wasAgents {
             let front = group.frontRecord.flatMap { $0.page.url == nil ? nil : $0 }
             group.agent = (opener ?? front ?? group.order.last { $0.page.url != nil } ?? group.frontRecord)?.name ?? ""
         }

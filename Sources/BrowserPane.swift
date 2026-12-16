@@ -793,6 +793,8 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
 
     /// Room around a page of a size of its own, and between it and its caption.
     static let margin: CGFloat = 16, gap: CGFloat = 6
+    /// The page's corners: it is a card set into the pane, and the agent's glow follows this edge.
+    static let corner: CGFloat = 12
 
     override init(frame: NSRect) {
         super.init(frame: frame)

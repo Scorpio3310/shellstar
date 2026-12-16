@@ -31,6 +31,9 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     /// The chats whose browser pane shows.
     var shown: Set<UUID> = []
     private(set) var owners: [UUID: BrowserOwner] = [:]
+    /// The chats whose agent is paused while the person answers whether to take over: they clicked or typed in
+    /// the page while the agent had the browser. The agent's changing commands wait; reading goes on.
+    var paused: Set<UUID> = []
     /// The latest steps per chat, newest last, a few dozen at most.
     private(set) var steps: [UUID: [BrowserStep]] = [:]
     /// The sites the agent or a page wants to open that the person has to allow first, per chat: at most one per

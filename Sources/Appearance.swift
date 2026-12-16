@@ -41,3 +41,34 @@ enum Appearance: String, CaseIterable {
         Appearance(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .system
     }
 }
+
+/// The agent's own colour in the browser: its pointer, the edge of the page it drives, its tab and its strip.
+/// Blue, the system accent, stays the person's: their focus rings, selection and Point at Element. Coral is one
+/// colour for every harness, whose name says which one it is. When the person's accent is close to coral (red,
+/// orange, yellow or pink), the agent's colour turns violet so that the two never meet.
+enum AgentTint {
+    /// The colour itself, for marks, edges and text on light fills.
+    static let ns = NSColor(name: "AgentTint") { appearance in
+        tone(appearance, coral: (0.86, 0.39, 0.24), coralDark: (0.97, 0.53, 0.37), violet: (0.52, 0.36, 0.92), violetDark: (0.69, 0.55, 1))
+    }
+    /// A deeper shade, for a filled button with white text on it.
+    static let deepNS = NSColor(name: "AgentTintDeep") { appearance in
+        tone(appearance, coral: (0.76, 0.31, 0.18), coralDark: (0.86, 0.40, 0.27), violet: (0.45, 0.29, 0.84), violetDark: (0.56, 0.42, 0.92))
+    }
+    static var color: Color { Color(nsColor: ns) }
+    static var deep: Color { Color(nsColor: deepNS) }
+
+    /// Whether the person's accent is close enough to coral that the agent takes violet.
+    nonisolated static func clashes(with accent: NSColor) -> Bool {
+        guard let rgb = accent.usingColorSpace(.sRGB) else { return false }
+        return rgb.saturationComponent > 0.3 && (rgb.hueComponent < 0.17 || rgb.hueComponent > 0.88)
+    }
+
+    private nonisolated static func tone(_ appearance: NSAppearance, coral: (CGFloat, CGFloat, CGFloat), coralDark: (CGFloat, CGFloat, CGFloat),
+                                         violet: (CGFloat, CGFloat, CGFloat), violetDark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let other = clashes(with: NSColor.controlAccentColor)
+        let (r, g, b) = other ? (dark ? violetDark : violet) : (dark ? coralDark : coral)
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+    }
+}

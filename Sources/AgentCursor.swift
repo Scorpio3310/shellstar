@@ -387,17 +387,26 @@ final class AgentCursorView: NSView, BrowserPointer {
         }
     }
 
-    /// Puts the badge and the typing mark beside the tip, on the side where they fit in the view.
+    /// Puts the badge and the typing mark beside the tip, on the side where they fit in the view. Where they fit on
+    /// neither side, as a long action by a narrow page, they go on the roomier side and are moved along until they
+    /// end inside the view: the page's rounded edge would cut them off.
     private func place(for tip: CGPoint, over duration: TimeInterval) {
         let named = !badge.isHidden, width = named ? badge.bounds.width : 0, gap: CGFloat = 3
         let room = width + (named ? gap : 0) + Self.keysSize.width
         // The layers are in the pointer's own units, `magnify` of the view's each.
         let m = magnify
-        let right = tip.x + (Self.badgeOffset.x + room) * m <= bounds.width - 2 || tip.x < bounds.width / 2
+        let fitsRight = tip.x + (Self.badgeOffset.x + room) * m <= bounds.width - 2
+        let fitsLeft = tip.x - (room + 4) * m >= 2
+        let right = fitsRight || (!fitsLeft && tip.x < bounds.width / 2)
         let below = tip.y + (Self.badgeOffset.y + Self.badgeHeight) * m <= bounds.height - 2 || tip.y < bounds.height / 2
         let top = below ? Self.badgeOffset.y : -(Self.badgeHeight + 5)
-        let name = CGPoint(x: right ? Self.badgeOffset.x : -(width + 4), y: top)
-        let markX = right ? (named ? name.x + width + gap : name.x) : (named ? name.x - gap - Self.keysSize.width : -(Self.keysSize.width + 4))
+        // The start of the badge and the mark together, left to right: the badge first on the right, the mark first
+        // on the left. Kept inside the view where the view is wide enough for them.
+        var start = right ? Self.badgeOffset.x : -(room + 4)
+        let lowest = (2 - tip.x) / m, highest = (bounds.width - 2 - tip.x) / m - room
+        if lowest <= highest { start = min(max(start, lowest), highest) }
+        let name = CGPoint(x: right || !named ? start : start + Self.keysSize.width + gap, y: top)
+        let markX = right ? (named ? start + width + gap : start) : start
         let mark = CGPoint(x: markX + Self.keysSize.width / 2, y: top + Self.badgeHeight / 2)
         for (layer, place) in [(badge, name), (keys, mark)] where layer.position != place {
             let was = layer.presentation()?.position ?? layer.position

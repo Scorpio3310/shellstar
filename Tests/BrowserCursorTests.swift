@@ -244,6 +244,15 @@ extension Tests {
         check(cursor.badge.position.x > 0 && cursor.badge.position.y < 0, "By the bottom edge it is above the pointer")
         await cursor.glide(to: CGPoint(x: 40, y: 40))
         check(cursor.badge.position == AgentCursorView.badgeOffset, "Elsewhere it is below and to the right")
+        // A long action in the middle of the view fits on neither side: it is moved along to end inside the view.
+        cursor.say("Typing “a much longer line than the pane has room for”")
+        await cursor.glide(to: CGPoint(x: cursor.bounds.width / 2 - 20, y: 40))
+        let tip = cursor.bounds.width / 2 - 20, span = cursor.badge.bounds.width
+        check(span > cursor.bounds.width / 2 && tip + cursor.badge.position.x + span <= cursor.bounds.width - 1
+              && tip + cursor.badge.position.x >= 1,
+              "A badge wider than the room on either side ends inside the view, not cut off by the page's edge")
+        cursor.say(nil)
+        await cursor.glide(to: CGPoint(x: 40, y: 40))
         // A glide that comes while another is under way: the later one wins, and the earlier one's end changes nothing.
         let earlier = Task { await cursor.glide(to: CGPoint(x: 400, y: 250)) }
         try await Task.sleep(for: .milliseconds(40))

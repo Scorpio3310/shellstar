@@ -241,8 +241,8 @@ extension Tests {
         func mode(_ url: URL) -> Int? { (try? files.attributesOfItem(atPath: url.path))?[.posixPermissions] as? Int }
         check(!files.fileExists(atPath: config.dir.path) && BrowserPolicy.load(from: config) == BrowserPolicy()
               && BrowserPolicy().enabled && !BrowserPolicy().scripts && !BrowserPolicy().unasked && BrowserPolicy().devServers
-              && BrowserPolicy().sites.isEmpty,
-              "Without a file the browser is on, scripts are off, tools ask first, dev servers open beside the chat and no site is allowed")
+              && BrowserPolicy().askBeforeTakeOver && BrowserPolicy().sites.isEmpty,
+              "Without a file the browser is on, scripts are off, tools ask first, dev servers open beside the chat, a click in the agent's page asks before it takes over, and no site is allowed")
 
         var chosen = BrowserPolicy()
         chosen.enabled = false
@@ -274,6 +274,14 @@ extension Tests {
             }
         }
         check(wrong.isEmpty, "Use Browser Tools Without Asking and Open Dev Servers Beside the Chat are saved and read back, each on its own" + failures(wrong))
+        for asking in [false, true] {
+            var policy = expected
+            policy.askBeforeTakeOver = asking
+            try policy.save(to: config)
+            let text = (try? String(contentsOf: target, encoding: .utf8)) ?? ""
+            check(BrowserPolicy.load(from: config) == policy && text.contains(#""askBeforeTakeOver" : \#(asking)"#),
+                  "Ask Before Taking Over is saved and read back, \(asking ? "on" : "off")")
+        }
 
         func reads(_ text: String) throws -> BrowserPolicy {
             try Data(text.utf8).write(to: target)
@@ -296,8 +304,8 @@ extension Tests {
         before.enabled = false
         before.scripts = true
         before.sites = ["/a": ["example.com"]]
-        check(try reads(older) == before && !before.unasked && before.devServers,
-              "A file of the older form keeps what it says, and the two new switches take their defaults")
+        check(try reads(older) == before && !before.unasked && before.devServers && before.askBeforeTakeOver,
+              "A file of the older form keeps what it says, and the newer switches take their defaults")
         try BrowserPolicy.load(from: config).save(to: config)
         let rewritten = (try? String(contentsOf: target, encoding: .utf8)) ?? ""
         check(BrowserPolicy.load(from: config) == before && rewritten.contains(#""unasked" : false"#) && rewritten.contains(#""devServers" : true"#)
@@ -307,8 +315,12 @@ extension Tests {
         allowing.unasked = true
         var quiet = BrowserPolicy()
         quiet.devServers = false
+        var direct = BrowserPolicy()
+        direct.askBeforeTakeOver = false
         check(try reads(#"{"unasked": true}"#) == allowing && reads(#"{"devServers": false}"#) == quiet
-              && reads(#"{"unasked": null, "devServers": null}"#) == BrowserPolicy(),
+              && reads(#"{"askBeforeTakeOver": false}"#) == direct
+              && reads(#"{"unasked": null, "devServers": null, "askBeforeTakeOver": null}"#) == BrowserPolicy()
+              && reads(#"{"askBeforeTakeOver": "no"}"#) == BrowserPolicy(),
               "Each switch is read on its own, and one the file leaves empty takes its default")
         check(try reads(#"{"unasked": "yes"}"#) == BrowserPolicy() && reads(#"{"unasked": 1}"#) == BrowserPolicy()
               && reads(#"{"devServers": "no"}"#) == BrowserPolicy() && reads(#"{"unasked": true, "enabled": "no"}"#) == BrowserPolicy(),
@@ -513,7 +525,7 @@ extension Tests {
         check(NSHostingView(rootView: BrowserApprovalBar(state: state, chat: chat)).fittingSize.height == 0
               && state.browsers.approvals[chat.id] == nil, "Without an approval the pane has no question")
 
-        let unasked = BrowserSettings.unaskedTitle, devServers = BrowserSettings.devServersTitle
+        let unasked = BrowserSettings.unaskedTitle, devServers = BrowserSettings.devServersTitle, asking = BrowserSettings.askBeforeTakeOverTitle
         let unaskedHelp = BrowserSettings.unaskedHelp
         check(unaskedHelp.contains("allowed in Claude Code, Codex, Copilot CLI and Mistral Vibe,") && unaskedHelp.contains("Chats already open keep asking.")
               && unaskedHelp.contains("Sites beyond this Mac still ask you in the pane"),
@@ -526,6 +538,8 @@ extension Tests {
         check(SettingsCatalog.row("browser-unasked").title == unasked && SettingsCatalog.row("browser-unasked").help == unaskedHelp
               && SettingsCatalog.row("browser-dev-servers").title == devServers
               && SettingsCatalog.row("browser-dev-servers").help == BrowserSettings.devServersHelp
+              && SettingsCatalog.row("browser-ask-take-over").title == asking
+              && SettingsCatalog.row("browser-ask-take-over").help == BrowserSettings.askBeforeTakeOverHelp
               && SettingsCatalog.sections(in: .browser).last?.footer == BrowserSettings.explanation,
               "The pane's rows take their titles, their longer texts and the footer from the words the checks and the agent share")
 
@@ -547,8 +561,12 @@ extension Tests {
               && found.contains { $0.text == "Allowed Sites" } && found.contains { $0.text == "None" }
               && button("Forget Allowed Sites…")?.enabled == false, "Settings has a Browser for Agents pane: on, no scripts, no sites to forget")
         check(switches() == "0 true 1 true" && place("Let Agents Use a Browser") >= 0 && place("Let Agents Use a Browser") < place("Allow Scripts in Pages")
-              && place("Allow Scripts in Pages") < place(unasked) && place(unasked) < place(devServers) && place(devServers) < place("Allowed Sites"),
-              "Under Allow Scripts in Pages: Use Browser Tools Without Asking, off, and Open Dev Servers Beside the Chat, on: \(switches())")
+              && place("Allow Scripts in Pages") < place(unasked) && place(unasked) < place(devServers) && place(devServers) < place(asking)
+              && place(asking) < place("Allowed Sites") && toggle(asking)?.value == "1" && toggle(asking)?.enabled == true,
+              "Under Allow Scripts in Pages: Use Browser Tools Without Asking, off, Open Dev Servers Beside the Chat, on, and Ask Before Taking Over, on: \(switches())")
+        check(BrowserSettings.askBeforeTakeOverHelp.contains("click or type in a page the agent is using")
+              && BrowserSettings.askBeforeTakeOverHelp.contains("Off, a click takes over at once."),
+              "Ask Before Taking Over says when it asks, and what a click does without it")
         let rows = SettingsCatalog.rows(in: .browser)
         check(rows.allSatisfy { row in found.contains { $0.text == row.detail } }
               && rows.filter { !["allowed-sites", "website-data"].contains($0.id) }.allSatisfy { row in toggle(row.title)?.help == row.help }
@@ -591,9 +609,10 @@ extension Tests {
         check(!state.browsers.policy.enabled && toggle("Let Agents Use a Browser")?.value == "0" && toggle("Allow Scripts in Pages")?.enabled == false,
               "Turning the browser off goes through the hub, and scripts cannot be allowed while it is off")
         expected.enabled = false
-        check(state.browsers.policy == expected && BrowserWiring.active == nil && switches() == "1 false 0 false"
-              && toggle(unasked)?.press() == false && toggle(devServers)?.press() == false && state.browsers.policy == expected,
-              "While the browser is off the three switches under it show what was chosen and cannot be changed, and nothing is changed for them")
+        check(state.browsers.policy == expected && BrowserWiring.active == nil && switches() == "1 false 0 false" && toggle(asking)?.enabled == false
+              && toggle(unasked)?.press() == false && toggle(devServers)?.press() == false && toggle(asking)?.press() == false
+              && state.browsers.policy == expected,
+              "While the browser is off the switches under it show what was chosen and cannot be changed, and nothing is changed for them")
         check(toggle("Let Agents Use a Browser")?.press() == true, "And on again")
         try await settle(window)
         found = elements(window)
@@ -608,6 +627,18 @@ extension Tests {
         expected.devServers = true
         check(state.browsers.policy == expected && BrowserPolicy.load(from: config) == expected && switches() == "0 true 1 true",
               "Back to asking first, with dev servers beside the chat")
+        check(toggle(asking)?.press() == true, "Ask Before Taking Over can be turned off")
+        try await settle(window)
+        found = elements(window)
+        expected.askBeforeTakeOver = false
+        check(state.browsers.policy == expected && BrowserPolicy.load(from: config) == expected && toggle(asking)?.value == "0",
+              "Turned off, it goes through the hub, which saves it")
+        check(toggle(asking)?.press() == true, "And on again")
+        try await settle(window)
+        found = elements(window)
+        expected.askBeforeTakeOver = true
+        check(state.browsers.policy == expected && BrowserPolicy.load(from: config) == expected && toggle(asking)?.value == "1",
+              "On again, it is saved so")
         check(toggle("Allow Scripts in Pages")?.press() == true, "Scripts can be allowed")
         try await settle(window)
         found = elements(window)

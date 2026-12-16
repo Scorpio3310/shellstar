@@ -395,7 +395,7 @@ struct SettingsRow: View {
     }
 
     @ViewBuilder private var browser: some View {
-        // Scripts, asking and dev servers mean nothing while the browser is off. They keep what was chosen.
+        // Scripts, asking, dev servers and taking over mean nothing while the browser is off. They keep what was chosen.
         let on = state.browsers.policy.enabled
         switch text.id {
         case "browser":
@@ -410,6 +410,9 @@ struct SettingsRow: View {
         case "browser-dev-servers":
             toggle(Binding(get: { state.browsers.policy.devServers },
                            set: { value in BrowserSettings.change(state) { $0.devServers = value } }), enabled: on)
+        case "browser-ask-take-over":
+            toggle(Binding(get: { state.browsers.policy.askBeforeTakeOver },
+                           set: { value in BrowserSettings.change(state) { $0.askBeforeTakeOver = value } }), enabled: on)
         case "website-data":
             SettingLine(text: text, explainsControl: false) { WebsiteDataControl(state: state) }
         default:

@@ -63,17 +63,19 @@ extension BrowserHub {
             throw Stop(.blocked, "\(Self.quoted(raw, 120)) is not a page on this Mac, so it does not open beside the chat. It goes to the person's own browser.", logged: true)
         }
         let id = chat.id, page = Self.display(url)
+        // While the person is asked whether to take over, the page under the question stays as it is: theirs to choose, too.
+        let persons = owner(of: id) == .user || paused.contains(id)
         withdraw(id)
         // Its page is open, or its server's and the program asks for no page of its own: a dev server that opens
         // itself again on each restart does not take a tab back to its first page.
         if let there = opened(id, url) {
             // The same address comes to the front; the server's first page asked for again changes nothing.
-            if owner(of: id) == .agent, let shown = present(there), DevServerWatch.key(shown) == DevServerWatch.key(url) { bringForward(there) }
-            if owner(of: id) == .agent || groups[id]?.front == there.name { reveal(id) }
+            if !persons, let shown = present(there), DevServerWatch.key(shown) == DevServerWatch.key(url) { bringForward(there) }
+            if !persons || groups[id]?.front == there.name { reveal(id) }
             return Outcome("\(page) is open beside the chat already.")
         }
         // The person has the browser: the page does not go over theirs, and they choose whether to open it.
-        if owner(of: id) == .user {
+        if persons {
             offers[id] = url
             reveal(id)
             return Outcome("The person has the browser, so \(page) is offered beside the chat for them to open.")

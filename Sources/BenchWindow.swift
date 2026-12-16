@@ -1460,12 +1460,14 @@ struct BenchSummaryTable: View {
                 .width(min: 70, ideal: 80)
             TableColumn("Solved", value: \.passedKey) { row in
                 HStack(spacing: 8) {
+                    // The share is never cut short, and the bars line up: "100%" in bold, the widest, is about 38 points.
                     Text(row.summary.total > 0 ? BenchFormat.share(row.summary.rate) : "–").monospacedDigit().fontWeight(mark("passed", row))
+                        .lineLimit(1).fixedSize().frame(minWidth: 40, alignment: .leading)
                     BenchIntervalBar(rate: row.summary.rate, interval: row.summary.interval)
                 }
                 .help(Self.solvedHelp(row.summary))
             }
-            .width(min: 90, ideal: 96)
+            .width(min: 104, ideal: 110)
             TableColumn("Per Solved", value: \.perSolvedKey) { row in
                 cell(BenchFormat.duration(row.summary.perSolved), "perSolved", row)
                     .help("The time of every run, those that failed too, over the tasks solved")

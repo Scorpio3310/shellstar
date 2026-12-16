@@ -20,5 +20,5 @@
     "stockroom/repo/items.py"
   ],
   "canary": "ec1ed966-2588-46bf-b2e1-2f3400bda89c",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

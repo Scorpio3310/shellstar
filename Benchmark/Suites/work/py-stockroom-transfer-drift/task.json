@@ -21,5 +21,5 @@
     "stockroom/services/transfers.py"
   ],
   "canary": "f9a85399-4045-4f0c-8199-b036adba689e",
-  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"] }
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
 }

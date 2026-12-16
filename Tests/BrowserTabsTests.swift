@@ -381,6 +381,9 @@ extension Tests {
         let blank = BrowserTabStrip.Item(name: "t4", title: "New Tab", address: "", site: "", front: false, agents: false,
                                          asking: false, live: false, paused: false, loading: false, icon: nil)
         check(file.letter == "I" && blank.site.isEmpty, "A file's tile has its name's letter, and a tab without a page has a globe")
+        let numbers = BrowserTabStrip.Item(name: "t5", title: "127.0.0.1:5999", address: "http://127.0.0.1:5999/", site: "127.0.0.1:5999",
+                                           front: false, agents: false, asking: false, live: false, paused: false, loading: false, icon: nil)
+        check(numbers.letter == "1", "An address of numbers alone, untitled, has its first digit rather than an empty tile")
     }
 
     /// A page's icon for its tab: read from the page's own origin by the engine's world, small, and not one of the

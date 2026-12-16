@@ -290,7 +290,8 @@ struct BrowserTabStrip: View {
             for source in local ? [title, name] : [name, title] {
                 if let first = source.first(where: \.isLetter) { return String(first).uppercased() }
             }
-            return ""
+            // An address of numbers alone, such as 127.0.0.1 with no title yet: its first digit, not an empty tile.
+            return name.first(where: \.isNumber).map(String.init) ?? ""
         }
         /// The tile's colour, the same for every page of a site: a hue made from its name.
         var hue: Double {

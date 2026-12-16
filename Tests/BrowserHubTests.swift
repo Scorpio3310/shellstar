@@ -1098,6 +1098,9 @@ extension Tests {
               && BrowserHub.typing(String(repeating: "long ", count: 20), into: PageTarget(x: 0, y: 0, visible: true, enabled: true, editable: true,
                                                                                            covered: false, tag: "input"))?.count ?? 99 < 40,
               "The pointer shows what is typed, cut short, and never a password")
+        check(BrowserHub.typing("4242 4242 4242 4242", into: PageTarget(x: 0, y: 0, visible: true, enabled: true, editable: true, covered: false,
+                                                                         tag: "input", type: "text", secret: true)) == nil,
+              "Nor a card's number or a one-time code, which the page marks as such")
 
         let bench = HubBench(project)
         let hub = bench.hub, id = bench.chat.id

@@ -313,6 +313,26 @@ extension Tests {
             if type == .keyDown { tab.webView.keyDown(with: event) } else { tab.webView.keyUp(with: event) }
         }
         check(record.acted == 2, "So does a key the person types")
+        // A shortcut of the app's, typed while the page has the keyboard, is the menu's: Settings opens and the agent
+        // keeps the browser. Paste changes the page: the person's doing.
+        let menuBefore = NSApp.mainMenu, menuTarget = EngineMenuTarget(), bar = NSMenu(), appMenu = NSMenu()
+        let settings = NSMenuItem(title: "Settings…", action: #selector(EngineMenuTarget.hit(_:)), keyEquivalent: ",")
+        settings.target = menuTarget
+        appMenu.addItem(settings)
+        bar.addItem(withTitle: "App", action: nil, keyEquivalent: "").submenu = appMenu
+        NSApp.mainMenu = bar
+        window.makeFirstResponder(tab.webView)
+        func shortcut(_ key: String, _ code: UInt16) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                             isARepeat: false, keyCode: code)!
+        }
+        _ = tab.webView.performKeyEquivalent(with: shortcut(",", 43))
+        check(menuTarget.hits == 1 && record.acted == 2, "⌘, in the page opens Settings, and the agent keeps the browser")
+        _ = tab.webView.performKeyEquivalent(with: shortcut("v", 9))
+        check(record.acted == 3, "⌘V in the page pastes into it: the person's doing")
+        NSApp.mainMenu = menuBefore
+        record.acted = 2
         check(record.pressed == [.button, .key(12, repeated: false)], "Each was asked about first, and went on to the page")
         let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -10, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:))!
         tab.webView.scrollWheel(with: wheel)
@@ -728,4 +748,10 @@ extension Tests {
         guard let colour = image?.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return nil }
         return colour.redComponent > 0.7 && colour.greenComponent < 0.4 && colour.blueComponent < 0.4
     }
+}
+
+/// A menu item's target in the checks: counts its clicks.
+@MainActor final class EngineMenuTarget: NSObject {
+    var hits = 0
+    @objc func hit(_ sender: Any?) { hits += 1 }
 }

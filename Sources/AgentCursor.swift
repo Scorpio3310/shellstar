@@ -719,8 +719,8 @@ struct BrowserControlStrip: View {
         /// The agent has the browser and waits for its next step.
         case waiting
         /// The agent's tab is not the one the pane shows: what it does there in a word or two, and the tab by its
-        /// title and its name.
-        case away(verb: String?, title: String, tab: String)
+        /// title and its name. `working`: it acts now or did a moment ago; else it waits there.
+        case away(verb: String?, title: String, tab: String, working: Bool = true)
         /// The person clicked in the page while the agent had it, and the agent waits for their choice.
         case paused
         /// The person took over.
@@ -735,7 +735,8 @@ struct BrowserControlStrip: View {
         if hub.paused.contains(chat) { return .paused }
         let doing = hub.doing[chat]
         if let tab = elsewhere(hub, chat) {
-            return .away(verb: doing.flatMap { $0.tab == tab ? $0.verb : nil }, title: hub.title(chat, tab), tab: tab)
+            return .away(verb: doing.flatMap { $0.tab == tab ? $0.verb : nil }, title: hub.title(chat, tab), tab: tab,
+                         working: doing != nil || live)
         }
         return doing != nil || live ? .driving : .waiting
     }
@@ -746,7 +747,9 @@ struct BrowserControlStrip: View {
         switch mode {
         case .driving: return ("\(harness) is driving this tab", "", "Take Over", takeOver)
         case .waiting: return ("\(harness) has the browser", "waiting for its next step", "Take Over", takeOver)
-        case .away(let verb, let title, _): return ("\(harness) is \(verb ?? "working") in \(title)", "", "Take Over", takeOver)
+        case .away(let verb, let title, _, let working):
+            return working ? ("\(harness) is \(verb ?? "working") in \(title)", "", "Take Over", takeOver)
+                : ("\(harness) has the browser", "waiting in \(title)", "Take Over", takeOver)
         case .paused: return ("\(harness) paused", "until you choose", "Take Over", takeOver)
         case .person: return ("You have the browser", "\(harness) waits", "Hand Back", "Let \(harness) use the browser again")
         }
@@ -755,7 +758,7 @@ struct BrowserControlStrip: View {
     static func spoken(_ mode: Mode, _ harness: String) -> String {
         let words = words(mode, harness)
         let sentence = words.aside.isEmpty ? words.text : "\(words.text), \(words.aside)"
-        if case .away(_, _, let tab) = mode { return "\(sentence), tab \(tab)" }
+        if case .away(_, _, let tab, _) = mode { return "\(sentence), tab \(tab)" }
         return sentence
     }
     /// What VoiceOver says when the browser changes hands.
@@ -786,9 +789,12 @@ struct BrowserControlStrip: View {
         // A title that changes in the agent's tab shows at once.
         let _ = hub.revision
         if hub.frontTab(chat) != nil {
-            let mode = Self.mode(hub, chat, live: live), owner = mode.owner
-            let words = Self.words(mode, harness), latest = stepped ?? hub.steps[chat]?.last?.time
-            let busy = mode == .driving || { if case .away = mode { true } else { false } }()
+            let latest = stepped ?? hub.steps[chat]?.last?.time
+            // The step a command just made counts at once: `live` follows it only a moment later, and the strip would
+            // flick to waiting between the command's end and then.
+            let mode = Self.mode(hub, chat, live: live || Self.live(since: latest)), owner = mode.owner
+            let words = Self.words(mode, harness)
+            let busy = mode == .driving || { if case .away(_, _, _, true) = mode { true } else { false } }()
             HStack(spacing: 9) {
                 Group {
                     if owner == .agent {
@@ -808,7 +814,7 @@ struct BrowserControlStrip: View {
                 Spacer(minLength: 8)
                 GlassEffectContainer(spacing: 6) {
                     HStack(spacing: 6) {
-                        if case .away(_, let title, let tab) = mode {
+                        if case .away(_, let title, let tab, _) = mode {
                             StripButton(title: "Show", symbol: "arrow.up.right.square", iconOnly: narrow) { hub.follow(chat) }
                                 .help("Show \(title) (\(tab)), where \(harness) is, and follow it from tab to tab")
                         }
@@ -855,7 +861,7 @@ struct BrowserControlStrip: View {
         var text = AttributedString(words.text)
         let strong: [String] = switch mode {
         case .person: [words.text]
-        case .away(_, let title, _): [harness, title]
+        case .away(_, let title, _, _): [harness, title]
         default: [harness]
         }
         for part in strong where !part.isEmpty {

@@ -422,6 +422,17 @@ extension PageScripts {
         if (tag === 'textarea') return !el.readOnly;
         return !!el.isContentEditable;
       }
+      // A field whose text is not for showing: a one-time code, a card's number or code, or one the page masks.
+      function hidesText(el) {
+        const tag = el.localName;
+        if (tag !== 'input' && tag !== 'textarea' && !el.isContentEditable) return false;
+        if (tag === 'input' && el.type === 'password') return true;
+        const fill = String(el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+        if (fill.some(t => t === 'one-time-code' || t.startsWith('cc-') || t.endsWith('password'))) return true;
+        const view = viewOf(el) || window, style = view.getComputedStyle ? view.getComputedStyle(el) : null;
+        const masked = style ? String(style.webkitTextSecurity || style.getPropertyValue('-webkit-text-security') || 'none') : 'none';
+        return masked !== 'none' && masked !== '';
+      }
       const controlOf = el => el.localName === 'label' && el.control ? el.control : el;
 
       // Whether an element is something to act on, and how:
@@ -720,7 +731,7 @@ extension PageScripts {
         if (isFinite(r)) radius = round(Math.max(0, Math.min(corner.endsWith('%') ? Math.min(w, h) * r / 100 : r, Math.min(w, h) / 2)));
         return {
           x: round(x), y: round(y), visible, enabled: !disabled(control), editable: editable(control), covered,
-          tag: control.localName, type: control.localName === 'input' ? control.type : '', role,
+          tag: control.localName, type: control.localName === 'input' ? control.type : '', secret: hidesText(control), role,
           name: cut(nameOf(control, role)[0], NAME), cover, width: round(w), height: round(h), radius
         };
       }

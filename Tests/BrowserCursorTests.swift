@@ -420,6 +420,9 @@ extension Tests {
               && BrowserControlStrip.words(.away(verb: nil, title: "Checkout", tab: "t2"), "Codex").text == "Codex is working in Checkout"
               && BrowserControlStrip.spoken(away, "Codex") == "Codex is typing in Checkout, tab t2",
               "While another tab shows, the bar says what the agent does in its tab, by the tab's title; VoiceOver names the tab too")
+        let idle = BrowserControlStrip.words(.away(verb: nil, title: "Checkout", tab: "t2", working: false), "Codex")
+        check(idle.text == "Codex has the browser" && idle.aside == "waiting in Checkout",
+              "While another tab shows and the agent does nothing in its own, the bar says it waits there, not that it works")
         check(BrowserControlStrip.words(.paused, "Codex") == ("Codex paused", "until you choose", "Take Over", takeOver)
               && BrowserControlStrip.spoken(.paused, "Codex") == "Codex paused, until you choose",
               "While the person chooses, the bar says that the agent paused")

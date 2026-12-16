@@ -41,7 +41,7 @@ struct BrowserTakeOverCard: View {
 
     static func title(_ harness: String) -> String { "Take over from \(harness)?" }
     static func line(_ harness: String) -> String {
-        "\(harness) paused at your click. Take over to use the page yourself; it waits until you hand the browser back."
+        "\(harness) paused when you used the page. Take over to use it yourself; \(harness) waits until you hand the browser back."
     }
 
     var body: some View {
@@ -87,7 +87,7 @@ struct BrowserTakeOverCard: View {
         .accessibilityLabel(Self.title(harness))
         .accessibilityAction(.escape, letContinue)
         .onAppear {
-            AccessibilityNotification.Announcement("\(Self.title(harness)) \(harness) paused at your click.").post()
+            AccessibilityNotification.Announcement("\(Self.title(harness)) \(harness) paused when you used the page.").post()
         }
     }
 }

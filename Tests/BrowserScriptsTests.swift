@@ -326,6 +326,18 @@ extension Tests {
         let bracketed = try await PageScripts.target(evaluate, ref: "[\(email.ref.uppercased())]")
         check(marked.visible && bracketed.visible && marked.name == "Email" && bracketed.name == "Email",
               "A ref may come with @, brackets or a capital E")
+        check(!marked.secret, "An email field's text may be shown")
+        try await bench.page("""
+            const add = (id, set) => { const f = Object.assign(document.createElement('input'), { id }); f.setAttribute('aria-label', 'Secret ' + id); set(f); document.body.append(f); };
+            add('otp', f => f.setAttribute('autocomplete', 'one-time-code'));
+            add('card', f => f.setAttribute('autocomplete', 'cc-number'));
+            add('masked', f => f.style.webkitTextSecurity = 'disc');
+            """)
+        let secrets = try await PageScripts.snapshot(evaluate).elements.filter { $0.name.hasPrefix("Secret ") }
+        var hidden = 0
+        for element in secrets where (try? await PageScripts.target(evaluate, ref: element.ref))?.secret == true { hidden += 1 }
+        check(secrets.count == 3 && hidden == 3, "A one-time code's field, a card's and a masked one are secret: \(hidden) of \(secrets.count)")
+        try await bench.page("['otp','card','masked'].forEach(id => document.getElementById(id).remove())")
         await expect(.noElement(#""Save" is not a ref: refs look like e12, from a snapshot or find."#), "A word that is not a ref is refused") {
             _ = try await PageScripts.target(evaluate, ref: "Save")
         }

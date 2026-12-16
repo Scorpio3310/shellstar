@@ -273,6 +273,7 @@ struct BrowserDoing: Sendable, Equatable {
         steps[chat] = nil
         doing[chat] = nil
         owners[chat] = nil
+        handedBack[chat] = nil
         unpause(chat)
         shown.remove(chat)
         offers[chat] = nil
@@ -305,7 +306,17 @@ struct BrowserDoing: Sendable, Equatable {
     /// The agent gets the browser back, and the pane follows its tab again.
     func handBack(_ chat: UUID) {
         owners[chat] = nil
+        handedBack[chat] = .now
         follow(chat)
+    }
+    /// When the person last handed each chat's browser back.
+    @ObservationIgnored private var handedBack: [UUID: Date] = [:]
+    /// Whether the agent is at work in the browser: a command of its runs, or its latest step, or the person handing
+    /// the browser back, came in the time the page's light rests after a step. Only then does a click in its page ask.
+    func atWork(_ chat: UUID, now: Date = .now) -> Bool {
+        if lanes[chat]?.isEmpty == false || doing[chat] != nil { return true }
+        let latest = [steps[chat]?.last?.time, handedBack[chat]].compactMap { $0 }.max()
+        return latest.map { now.timeIntervalSince($0) < BrowserGlowView.resting } == true
     }
 
     /// The person typed an address into the pane. It opens in the front tab without a question: the person chose it.
@@ -484,6 +495,9 @@ struct BrowserDoing: Sendable, Equatable {
         // lane, so that reading goes on meanwhile.
         let opener = request.command == .open && request.client == BrowserWire.openerClient
         if Self.changes(request), !opener, paused.contains(chat.id), let refused = await waited(request, chat) { return refused }
+        // A read that comes meanwhile does not wait in the lane behind a command paused there: it runs beside it, as the
+        // paused one does nothing to the page until the person answers.
+        if !Self.changes(request), paused.contains(chat.id) { return await run(request, chat) }
         let previous = lanes[chat.id]?.last?.task, arrived = ContinuousClock.now
         let work = Task { @MainActor [weak self] () -> BrowserReply in
             _ = await previous?.value
@@ -1512,7 +1526,7 @@ struct BrowserDoing: Sendable, Equatable {
     nonisolated static func curly(_ text: String, _ most: Int) -> String { "“" + clip(line(text), most) + "”" }
     /// What the pointer says while keys go into a field: the text itself, cut short. Not a password's.
     nonisolated static func typing(_ text: String, into target: PageTarget) -> String? {
-        guard target.type.lowercased() != "password", !line(text).isEmpty else { return nil }
+        guard target.type.lowercased() != "password", !target.secret, !line(text).isEmpty else { return nil }
         return "Typing " + curly(text, 24)
     }
     private func begin(_ now: BrowserDoing, _ chat: UUID, _ record: Record?, _ command: BrowserCommand) {
@@ -1939,8 +1953,11 @@ extension BrowserHub {
             "The person took over the browser while this ran, so it stopped. Wait until they hand it back, or ask them in the chat what to do."
         }
         /// The person was asked whether to take over and has not answered: what waited for them did nothing.
-        func unanswered(_ patience: Duration) -> String {
-            "The person clicked in the page and is being asked whether to take over the browser. They did not answer within \(BrowserHub.span(patience)), so nothing was done. Try again in a while, or ask them in the chat; reading the page with \(tool(.snapshot)) or \(tool(.text)) still works."
+        /// `partway`: some of the command's steps had reached the page before it waited.
+        func unanswered(_ patience: Duration, partway: Bool = false) -> String {
+            let done = partway ? "so the command stopped partway: some of it was done. Check the page with \(tool(.snapshot)) before you go on"
+                : "so nothing was done. Try again in a while, or ask them in the chat"
+            return "The person clicked in the page and is being asked whether to take over the browser. They did not answer within \(BrowserHub.span(patience)), \(done); reading the page with \(tool(.snapshot)) or \(tool(.text)) still works."
         }
         var noPage: String {
             "No page is open yet. Open one first with \(tool(.open)), for example the project's dev server (http://localhost:5173, or the port it prints)."

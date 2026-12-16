@@ -47,9 +47,12 @@ extension BrowserHub {
             return true
         }
         // The question shows over the pane: without the pane, or with the browser off, there is none to ask.
-        guard policy.enabled, policy.askBeforeTakeOver, owner(of: chat) == .agent, shown.contains(chat) else { return false }
+        // Only while the agent is at work: a page it opened long ago, or none at all, is the person's to use at once.
+        guard policy.enabled, policy.askBeforeTakeOver, owner(of: chat) == .agent, shown.contains(chat), atWork(chat) else { return false }
         paused.insert(chat)
         askedFrom[chat] = ObjectIdentifier(record)
+        // The agent's pointer goes while the person decides: it would sit over the dimmed page.
+        for each in records(chat) { each.page.hide() }
         return true
     }
 
@@ -117,6 +120,8 @@ extension BrowserHub {
         let say: Speech
         /// Set when the person did not answer in time. The rest of the command does nothing, and its reply says why.
         var stop: Stop?
+        /// A step of the command has gone to the page.
+        var stepped = false
         init(hub: BrowserHub, chat: UUID, say: Speech) {
             self.hub = hub
             self.chat = chat
@@ -131,14 +136,25 @@ extension BrowserHub {
         static func pass() async -> Bool {
             guard let turn = current else { return true }
             if turn.stop != nil || Task.isCancelled { return false }
-            guard let hub = turn.hub, hub.paused.contains(turn.chat) else { return true }
+            guard let hub = turn.hub, hub.paused.contains(turn.chat) else {
+                turn.stepped = true
+                return true
+            }
             switch await hub.awaitAnswer(turn.chat) {
-            case .goOn: return true
+            case .goOn:
+                turn.stepped = true
+                return true
             case .late:
-                turn.stop = Stop(.timeout, turn.say.unanswered(hub.patience))
+                turn.stop = Stop(.timeout, turn.say.unanswered(hub.patience, partway: turn.stepped))
                 return false
             case .takenOver, .stopped: return false
             }
+        }
+        /// Whether the command may show what it does now, without waiting: not once it was stopped or the person took
+        /// over, nor while the person is asked. True outside the agent's changing commands.
+        static var free: Bool {
+            guard let turn = current else { return true }
+            return turn.stop == nil && !Task.isCancelled && turn.hub?.paused.contains(turn.chat) != true
         }
         /// The same for a step that can fail: one that may not go on throws why.
         static func gate() async throws {

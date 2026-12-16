@@ -99,6 +99,8 @@ extension Tests {
         check(await until { hub.paused == [id] }, "The person clicks while the agent fills a field")
         try await Task.sleep(for: .milliseconds(150))
         check(page.clicks.count == 1 && page.keys.isEmpty && page.typed.isEmpty, "The fill stops after the click it had made, before its keys")
+        let reading = await bench.send(.text)
+        check(reading.ok && hub.paused == [id], "A read that comes meanwhile does not wait behind the paused fill")
         page.onClick = nil
         hub.answer(id, takingOver: false)
         let filled = await filling.value
@@ -269,10 +271,16 @@ extension Tests {
         let title = "Take over from Codex?"
         check(!elements(window).contains { $0.text == title }, "Nothing shows while the agent is not paused")
 
+        check(!hub.holds(record, .button) && hub.paused.isEmpty,
+              "While the agent has done nothing in the browser, a click is not asked about: it takes over at once")
+        // The person hands the browser back: the agent is at work again for the while its light rests.
+        hub.handBack(chat.id)
+        check(hub.atWork(chat.id) && !hub.atWork(chat.id, now: .now.addingTimeInterval(BrowserGlowView.resting + 1)),
+              "Handing the browser back counts as the agent at work, until its light would rest no more")
         check(hub.holds(record, .button), "The person clicks")
         try await settle(window)
         var found = elements(window)
-        let line = "Codex paused at your click. Take over to use the page yourself; it waits until you hand the browser back."
+        let line = "Codex paused when you used the page. Take over to use it yourself; Codex waits until you hand the browser back."
         let buttons = found.filter { $0.role == "AXButton" }.map(\.text)
         check(found.contains { $0.text == title } && found.contains { $0.text == line }
               && buttons == ["Let It Continue", "Take Over"] && found.contains { $0.role == "AXCheckBox" && $0.text == "Don't ask again" },

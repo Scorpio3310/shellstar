@@ -304,6 +304,9 @@ struct BrowserPane: View {
         }
         // A page that opened after all says more than a failure that came before it.
         .onChange(of: page.url) { problem = nil }
+        // The person went to another chat, or away from the chats: a question over this pane can no longer be seen
+        // or answered, so it goes and the agent goes on, as when the pane is hidden.
+        .onDisappear { if standIn == nil { hub.unpause(chat.id) } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Browser")
     }

@@ -205,7 +205,7 @@ enum SettingsCatalog {
                     detail: "Local pages a chat's program opens go beside it, not to your browser.",
                     help: BrowserSettings.devServersHelp, keywords: ["localhost", "Vite", "BROWSER", "preview"]),
         SettingText(id: "browser-ask-take-over", pane: .browser, section: "Browser", title: BrowserSettings.askBeforeTakeOverTitle,
-                    detail: "Clicking or typing in the agent's page asks before taking over.",
+                    detail: "While the agent is at work, clicking or typing in its browser asks before taking over.",
                     help: BrowserSettings.askBeforeTakeOverHelp, keywords: ["Take Over", "pause", "click", "interrupt", "Hand Back"]),
         SettingText(id: "allowed-sites", pane: .browser, section: "Sites", title: "Allowed Sites",
                     detail: "Sites you chose Always Allow for, in any project.",

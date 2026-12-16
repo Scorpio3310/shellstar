@@ -152,7 +152,8 @@ extension BrowserHub {
         func point(at point: CGPoint) async { await inner.point(at: point) }
         func rest() { inner.rest() }
         func say(_ words: String?) { inner.say(words) }
-        func mark(_ target: PageTarget?) { inner.mark(target) }
+        // An outline found after the person took over, or while they are asked, would stay on their page: none then.
+        func mark(_ target: PageTarget?) { if target == nil || Turn.free { inner.mark(target) } }
         func hide() { inner.hide() }
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
             var snapshot = try await inner.snapshot(scope: scope.map(own), all: all, limit: limit)

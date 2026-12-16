@@ -123,8 +123,20 @@ final class BrowserWebView: WKWebView {
         // When the menu has no use for it, it is a key like any other.
         if event.type == .keyDown, BrowserMenus.first(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
         // The window offers every shortcut to every view. Only one typed into the page is the person's doing.
-        if event.type == .keyDown, window?.firstResponder === self, !noticed(event) { return true }
+        guard event.type == .keyDown, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        // The app's own shortcuts, such as Settings, Hide or Quit, and Copy or Select All, change nothing in the page:
+        // the menu does them, and the agent keeps the browser. Cut, paste, undo and redo change the page, and a
+        // shortcut the menu has no use for is the page's own: those are the person's doing.
+        if !Self.edits(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
+        if !noticed(event) { return true }
         return super.performKeyEquivalent(with: event)
+    }
+    /// Cut, paste, undo, redo and ⌘⌫: shortcuts that change what is in the page.
+    static func edits(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == .command { return ["x", "v", "z"].contains(key) || event.keyCode == 51 }
+        return flags == [.command, .shift] && key == "z"
     }
     // A Tab past the page's last field makes WebKit move the window's focus to the view after the web view.
     // While the web view does not have the focus that is the agent's Tab, and the person's focus stays put.
@@ -628,11 +640,14 @@ private struct Unchecked: @unchecked Sendable {
     func click(at point: CGPoint) async {
         guard !closed else { return }
         ensureWindow()
-        if let pointer {
-            await pointer.glide(to: point)
-            await pointer.press()
-        }
+        if let pointer { await pointer.glide(to: point) }
         guard !closed else { return }
+        // The press shows only for a click that is made: the person may have taken over during the glide.
+        guard await proceeds(), !closed else {
+            pointer?.rest()
+            return
+        }
+        await pointer?.press()
         guard await proceeds(), !closed else {
             pointer?.rest()
             return

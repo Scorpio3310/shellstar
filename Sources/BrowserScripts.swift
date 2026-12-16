@@ -93,6 +93,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     var tag: String
     /// An input's type, lowercased: `text`, `date`, `checkbox`… Empty for other elements.
     var type = ""
+    /// A field whose text is not shown, as the page or its autocomplete says: a password, a one-time code, a card's.
+    var secret = false
     var role = ""
     /// The accessible name, for the step list and the reply: `Clicked "Add to cart"`.
     var name = ""
@@ -104,7 +106,7 @@ struct PageTarget: Codable, Sendable, Equatable {
     /// The box's corner radius, as its style rounds it. Nil when the page library did not say.
     var radius: Double? = nil
 
-    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, role, name, cover, width, height, radius }
+    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, secret, role, name, cover, width, height, radius }
 }
 
 /// The page library: JavaScript installed in every frame of every page, in a world of its own that the
@@ -326,6 +328,7 @@ extension PageTarget {
         covered = try c.decodeIfPresent(Bool.self, forKey: .covered) ?? false
         tag = try c.decodeIfPresent(String.self, forKey: .tag) ?? ""
         type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        secret = try c.decodeIfPresent(Bool.self, forKey: .secret) ?? false
         role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         cover = try c.decodeIfPresent(String.self, forKey: .cover)

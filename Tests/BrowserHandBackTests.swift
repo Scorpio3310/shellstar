@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 // Handing the browser back by writing in the chat: the person has taken the browser over and presses Return in the
-// chat's terminal. The agent, which waits for the browser, gets it back; the strip says why for a few seconds, with
-// Take Over to keep it; and the agent reads so at the end of its next reply.
+// chat's terminal. The agent, which waits for the browser, gets it back; a callout under its mark in the address says
+// why for a few seconds, with Take Over to keep it; and the agent reads so at the end of its next reply.
 extension Tests {
     static func browserHandBack(_ temp: URL) async throws {
         let root = temp.appendingPathComponent("hand-back")
@@ -11,7 +11,7 @@ extension Tests {
         handBackKeys()
         try await handBackTerminal(root)
         try await handBackReplies(root)
-        try await handBackStrip(root)
+        try await handBackCallout(root)
     }
 
     /// Which keys send what the person wrote: Return, and Enter on the keypad, alone.
@@ -117,21 +117,21 @@ extension Tests {
 
         hub.wrote(in: id)
         check(hub.owner(of: id) == .agent && hub.wroteBack == [id] && hub.owner(of: other.id) == .user,
-              "Writing in the chat hands the chat's browser back, the strip says so, and another chat's browser stays the person's")
+              "Writing in the chat hands the chat's browser back, the address says so, and another chat's browser stays the person's")
         let clicked = await bench.send(.click, BrowserArguments(ref: "e1"))
         check(clicked.ok && page.clicks.count == 1 && clicked.text.hasSuffix("\n" + BrowserHub.wroteLine),
               "The agent's next command runs, and its reply ends with the line that the person handed the browser back by writing in the chat")
-        check(hub.wroteBack.isEmpty && BrowserControlStrip.mode(hub, id, live: true) == .driving,
-              "Once the agent acts, the strip says what it does instead")
+        check(hub.wroteBack.isEmpty && BrowserTurn.mode(hub, id, live: true) == .driving,
+              "Once the agent acts, the mark says what it does instead")
         check(!(await bench.send(.status)).text.contains(BrowserHub.wroteLine), "The line is said once")
 
         hub.takeOver(id)
         hub.wrote(in: id)
-        BrowserControlStrip.act(.agent, hub, id)
+        BrowserTurn.act(.agent, hub, id)
         let kept = await bench.send(.click, BrowserArguments(ref: "e1"))
         check(hub.owner(of: id) == .user && hub.wroteBack.isEmpty && kept.error == .userControl
               && !kept.text.contains(BrowserHub.wroteLine) && page.clicks.count == 1,
-              "Take Over in the strip keeps the browser the person's, and the agent is not told it had it back")
+              "Take Over keeps the browser the person's, and the agent is not told it had it back")
         hub.handBack(id)
         let back = await bench.send(.status)
         check(hub.owner(of: id) == .agent && !back.text.contains(BrowserHub.wroteLine),
@@ -147,9 +147,9 @@ extension Tests {
         hub.notice = .milliseconds(150)
         hub.takeOver(id)
         hub.wrote(in: id)
-        check(hub.wroteBack == [id], "The strip says why the agent has the browser again")
+        check(hub.wroteBack == [id], "The address says why the agent has the browser again")
         check(await until(.seconds(3)) { hub.wroteBack.isEmpty } && hub.owner(of: id) == .agent
-              && BrowserControlStrip.mode(hub, id, live: false) == .waiting,
+              && BrowserTurn.mode(hub, id, live: false) == .waiting,
               "A few seconds later it no longer does, and the agent keeps the browser")
         _ = await bench.send(.status)
 
@@ -162,46 +162,76 @@ extension Tests {
         hub.handBack(other.id)
     }
 
-    /// The strip after the person's words in the chat: what it says, and its Take Over.
-    private static func handBackStrip(_ root: URL) async throws {
+    /// The callout under the mark after the person's words in the chat: what it says, its Take Over, and that it
+    /// leaves the keyboard where it was.
+    private static func handBackCallout(_ root: URL) async throws {
         let takeOver = "Use the page yourself. Pi can still read it, but acts in it only after you hand it back."
-        check(BrowserControlStrip.words(.wroteBack, "Pi") == ("Pi has the browser again", "you wrote in the chat", "Take Over", takeOver)
-              && BrowserControlStrip.spoken(.wroteBack, "Pi") == "Pi has the browser again, you wrote in the chat",
-              "The strip says the agent has the browser again and why, and offers Take Over")
-        let styled = BrowserControlStrip.styled(.wroteBack, "Pi")
-        check(String(styled.characters) == "Pi has the browser again  ·  you wrote in the chat"
-              && styled.runs.filter { $0[AttributeScopes.SwiftUIAttributes.FontAttribute.self] != nil }.map { String(styled[$0.range].characters) } == ["Pi"],
-              "The harness's name stands out, and why follows in grey")
+        check(BrowserTurn.words(.wroteBack, "Pi") == ("Pi has the browser again", "you wrote in the chat", "Take Over", takeOver)
+              && BrowserTurn.spoken(.wroteBack, "Pi") == "Pi has the browser again, you wrote in the chat"
+              && BrowserTurn.heading(.wroteBack, "Pi") == ("Pi has the browser again", "You wrote in the chat"),
+              "The callout says the agent has the browser again and why, and offers Take Over")
 
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }
         let hub = BrowserHub(persistent: false)
+        let state = PickerState(store: Store(root.appendingPathComponent("callout-config")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         let chat = OpenChat.still(folder: root.path, model: "m", tool: "pi", phase: .running)
         _ = hub.tab(for: chat)
         hub.shown.insert(chat.id)
         defer { hub.close(chat.id) }
         hub.takeOver(chat.id)
-        hub.wrote(in: chat.id)
-        check(BrowserControlStrip.mode(hub, chat.id, live: false) == .wroteBack && BrowserControlStrip.mode(hub, chat.id, live: true) == .wroteBack
-              && BrowserControlStrip.Mode.wroteBack.owner == .agent,
-              "Handed back by the person's words, the strip is the agent's and says why")
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: BrowserControlStrip.height), styleMask: .borderless,
-                              backing: .buffered, defer: false)
+        // The toolbar as the pane has it, with the terminal's stand-in beside it holding the keyboard.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 200), styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name))
+        let toolbar = NSHostingView(rootView: VStack(spacing: 0) {
+            BrowserToolbar(state: state, chat: chat, page: BrowserPageWatch(), go: { _ in }, submit: { _ in })
+                .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 8)
+                .zIndex(1)
+            Color.gray.frame(height: 120)
+        }
+        .environment(\.browserHub, hub))
+        toolbar.frame = NSRect(x: 0, y: 0, width: 520, height: 170)
+        let terminal = NSTextView(frame: NSRect(x: 0, y: 170, width: 520, height: 30))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 200))
+        content.addSubview(toolbar)
+        content.addSubview(terminal)
+        window.contentView = content
         defer { window.contentView = nil; window.close() }
+        check(window.makeFirstResponder(terminal), "The terminal's stand-in has the keyboard")
         try await settle(window)
         var found = elements(window)
-        check(found.contains { $0.text == "Pi has the browser again, you wrote in the chat" }
-              && found.contains { $0.role == "AXButton" && $0.text == "Take Over" } && !found.contains { $0.text == "Hand Back" },
-              "The strip drawn says so, with Take Over: \(found.map(\.text).filter { !$0.isEmpty })")
-        check(found.first { $0.role == "AXButton" && $0.text == "Take Over" }?.press() == true
-              && hub.owner(of: chat.id) == .user && hub.wroteBack.isEmpty,
-              "One click on Take Over keeps the browser the person's")
+        check(!found.contains { $0.text == "Pi has the browser again, you wrote in the chat" }
+              && found.contains { $0.role == "AXButton" && $0.text == "Hand Back" },
+              "While the person has the browser there is no callout, and the address offers Hand Back")
+
+        hub.wrote(in: chat.id)
+        check(BrowserTurn.mode(hub, chat.id, live: false) == .wroteBack && BrowserTurn.mode(hub, chat.id, live: true) == .wroteBack
+              && BrowserTurn.Mode.wroteBack.owner == .agent,
+              "Handed back by the person's words, the browser is the agent's, and the mark says why")
         try await settle(window)
         found = elements(window)
-        check(found.contains { $0.role == "AXButton" && $0.text == "Hand Back" } && found.contains { $0.text == "You have the browser, Pi waits" },
-              "And the strip is the person's again, with Hand Back")
+        let callout = found.first { $0.text == "Pi has the browser again, you wrote in the chat" && $0.role != "AXButton" }
+        let takeOvers = found.filter { $0.role == "AXButton" && $0.text == "Take Over" }
+        let mark = found.first { $0.role == "AXButton" && $0.text == "Pi has the browser again, you wrote in the chat" }
+        check(callout != nil && takeOvers.count == 2 && mark != nil && !found.contains { $0.text == "Hand Back" },
+              "A callout says so under the mark, with Take Over, and Take Over is at the address's end too: \(found.map(\.text).filter { !$0.isEmpty })")
+        if let callout, let mark {
+            check(callout.frame.minY < mark.frame.minY && callout.frame.minX < mark.frame.midX && callout.frame.maxX > mark.frame.midX,
+                  "The callout is under the mark: \(callout.frame) under \(mark.frame)")
+        }
+        let popovers = NSApp.windows.filter { String(describing: type(of: $0)).contains("Popover") }
+        check(window.firstResponder === terminal && popovers.isEmpty,
+              "It is no popover or window of its own and takes nothing: the keyboard stays in the terminal: \(String(describing: window.firstResponder)), \(popovers)")
+        // The callout's own Take Over: the one lower down.
+        let lower = takeOvers.min { $0.frame.minY < $1.frame.minY }
+        check(lower?.press() == true && hub.owner(of: chat.id) == .user && hub.wroteBack.isEmpty,
+              "One click on its Take Over keeps the browser the person's")
+        try await settle(window)
+        found = elements(window)
+        check(found.contains { $0.role == "AXButton" && $0.text == "Hand Back" } && found.contains { $0.role == "AXButton" && $0.text == "You have the browser, Pi waits" }
+              && !found.contains { $0.text == "Pi has the browser again, you wrote in the chat" } && window.firstResponder === terminal,
+              "And the callout goes: the address is the person's again, with Hand Back, and the keyboard is still in the terminal")
         hub.handBack(chat.id)
     }
 }

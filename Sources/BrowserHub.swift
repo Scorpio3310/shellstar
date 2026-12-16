@@ -42,7 +42,7 @@ struct BrowserStep: Identifiable, Sendable, Equatable {
     }
 }
 
-/// What a chat's agent does in the browser right now, in the present tense, for the control strip and the pointer.
+/// What a chat's agent does in the browser right now, in the present tense, for the mark in the address and the pointer.
 /// Set when a command starts and cleared when it ends.
 struct BrowserDoing: Sendable, Equatable {
     /// `Clicking “Place Order”`, `Typing in “Address”`, `Opening localhost:5173/cart`, `Reading the page`.
@@ -67,7 +67,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
     }
     private(set) var owners: [UUID: BrowserOwner] = [:]
-    /// The chats whose strip says, for a few seconds, that the person's words in the chat handed the browser back.
+    /// The chats whose mark says, for a few seconds, that the person's words in the chat handed the browser back.
     private(set) var wroteBack: Set<UUID> = []
     /// How long it says so.
     @ObservationIgnored var notice: Duration = .seconds(6)
@@ -340,7 +340,7 @@ struct BrowserDoing: Sendable, Equatable {
         for record in records(chat) { record.page.hide() }
         // What the agent was changing stops: its keys must not mix with the person's. Reading goes on.
         for lane in lanes[chat] ?? [] where lane.changing { lane.task.cancel() }
-        // The strip's Take Over while the question shows is the question's Take Over.
+        // Take Over in the address while the question shows is the question's Take Over.
         answered(chat)
     }
     /// The agent gets the browser back, and the pane follows its tab again.
@@ -351,7 +351,7 @@ struct BrowserDoing: Sendable, Equatable {
         follow(chat)
     }
     /// The person pressed Return in the chat's terminal while the browser was theirs: they wrote to the agent, which
-    /// waits for the browser, so it gets it back as with Hand Back. The strip says why for a few seconds, with Take
+    /// waits for the browser, so it gets it back as with Hand Back. The mark says why for a few seconds, with Take
     /// Over to keep the browser, and the agent reads so at the end of its next reply. A pane that is hidden shows
     /// nothing new. While the person is only being asked whether to take over, nothing changes: the agent has the
     /// browser still, and what it was doing waits for their answer over the page, not for words in the chat.
@@ -369,7 +369,7 @@ struct BrowserDoing: Sendable, Equatable {
     }
     /// What the agent reads after the person wrote in the chat and so handed the browser back.
     static let wroteLine = "Meanwhile the person handed the browser back to you by writing in the chat. The page may have changed while they had it."
-    /// The strip says no more that the person's words in the chat handed the browser back.
+    /// The mark says no more that the person's words in the chat handed the browser back.
     private func endNotice(_ chat: UUID) {
         noticeEnds.removeValue(forKey: chat)?.cancel()
         wroteBack.remove(chat)
@@ -660,7 +660,7 @@ struct BrowserDoing: Sendable, Equatable {
         if changing, let record, !opener, request.command != .tabs { claim(record) }
         record?.acting += changing ? 1 : 0
         defer { record?.acting -= changing ? 1 : 0 }
-        // What it does now, for the strip and the pointer. A program's own `open` is not the agent's doing.
+        // What it does now, for the mark and the pointer. A program's own `open` is not the agent's doing.
         let now = opener ? nil : Self.doing(request, request.arguments.element.flatMap { ref in record.flatMap { recalled($0, ref) } },
                                             tab: record?.name ?? "")
         if let now { begin(now, chat.id, record, request.command) }
@@ -1663,7 +1663,7 @@ struct BrowserDoing: Sendable, Equatable {
     }
     private func begin(_ now: BrowserDoing, _ chat: UUID, _ record: Record?, _ command: BrowserCommand) {
         doing[chat] = now
-        // The agent is at work again: the strip says what it does, no longer why it has the browser.
+        // The agent is at work again: the mark says what it does, no longer why it has the browser.
         endNotice(chat)
         guard let record else { return }
         // The outline is the element of the action at hand: a step that moves or changes the page otherwise takes it away.

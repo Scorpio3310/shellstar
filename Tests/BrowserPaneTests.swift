@@ -83,11 +83,11 @@ extension Tests {
         let approval = BrowserApproval(url: URL(string: "https://example.com/")!, site: "example.com")
         let none = BrowserPane.parts(tab: nil, started: false, approval: nil, steps: [])
         check(none == BrowserPane.Parts(bar: false, page: false, approval: false, steps: []),
-              "Before the chat has a tab: no control strip, the line about how pages open, no question about a site and no steps")
+              "Before the chat has a tab: nobody has the browser yet, the line about how pages open, no question about a site and no steps")
         let tab = hub.tab(for: chat)
         check(BrowserPane.parts(tab: tab, started: false, approval: approval, steps: []) == BrowserPane.Parts(bar: true, page: false, approval: true, steps: [])
               && BrowserPane.parts(tab: tab, started: true, approval: nil, steps: steps) == BrowserPane.Parts(bar: true, page: true, approval: false, steps: Array(steps.suffix(5))),
-              "With a tab: the control strip; the page once it has one; the question over it while one waits; the latest five steps, the newest last")
+              "With a tab: who has the browser; the page once it has one; the question over it while one waits; the latest five steps, the newest last")
         check(tab.webView.configuration.preferences.inactiveSchedulingPolicy == .throttle,
               "A page out of sight runs slower, but runs: a background tab's polling page stays current for the agent")
 
@@ -213,7 +213,8 @@ extension Tests {
         check(await until { !find(BrowserAddressField.self, in: detail).isEmpty }, "Shown, the pane is beside the terminal")
         let field = find(BrowserAddressField.self, in: detail)[0]
         let place = field.convert(field.bounds, to: detail)
-        // The field shares the toolbar with Back, Forward, Reload, Website Data, Point at Element, Page Size and New Tab.
+        // The field shares the toolbar with Back, Forward, the agent's mark, Website Data, Reload, Take Over, Point at
+        // Element and Page Size (folded into one menu at this width), New Tab and Expand Browser.
         check(place.minX > 550 && place.maxX <= 1001 && place.width > 150, "The pane is on the right, at 45 % of the width: \(place)")
         hub.expanded.insert(chat.id)
         check(await until { field.convert(field.bounds, to: detail).minX < 200 }, "Expanded, the pane takes the whole width")
@@ -377,6 +378,8 @@ extension Tests {
         for each in state.terminals.chats { state.terminals.close(each) }
         check(hub.tabs.isEmpty && state.terminals.chats.isEmpty, "The checks leave no tab or chat behind")
 
+        try await browserPaneToolbar(root, state: state)
+
         if ProcessInfo.processInfo.environment["SHELLSTAR_BROWSER_PICTURES"] == "1" {
             // The pictures turn the run loop themselves. Inside this task, or any block of the main queue, the
             // main queue would wait for them, and WebKit's answers come that way.
@@ -390,11 +393,106 @@ extension Tests {
         }
     }
 
+    // MARK: The toolbar
+
+    /// The toolbar at the pane's widths: who has the browser in the address, Expand Browser beside New Tab and no longer
+    /// in the window's toolbar, and Point at Element with the sizes folded into ⋯ where the address needs the room.
+    static func browserPaneToolbar(_ root: URL, state: PickerState) async throws {
+        check(BrowserToolbar.fit(1000) == BrowserToolbar.Fit() && BrowserToolbar.fit(580) == BrowserToolbar.Fit()
+              && BrowserToolbar.fit(579) == BrowserToolbar.Fit(compact: true) && BrowserToolbar.fit(480) == BrowserToolbar.Fit(compact: true)
+              && BrowserToolbar.fit(479) == BrowserToolbar.Fit(compact: true, folded: true) && BrowserToolbar.fit(380) == BrowserToolbar.Fit(compact: true, folded: true)
+              && BrowserToolbar.fit(379) == BrowserToolbar.Fit(compact: true, folded: true, least: true)
+              && BrowserToolbar.fit(300) == BrowserToolbar.Fit(compact: true, folded: true, least: true),
+              "Take Over says its words from a pane of 600 points on, Point at Element and the sizes fold into ⋯ under 500, and New Tab and Expand Browser join them under 400")
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let chat = OpenChat.still(folder: root.path, model: large, tool: "codex", phase: .running, title: "Check the cart")
+        let hub = BrowserHub(persistent: false)
+        _ = hub.tab(for: chat)
+        hub.shown.insert(chat.id)
+        defer { hub.close(chat.id) }
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        /// The toolbar in the pane's margins, in a window as wide as the pane.
+        func toolbar(_ pane: CGFloat) async throws -> (window: NSWindow, field: CGFloat, found: [Element]) {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: pane, height: 46), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: BrowserToolbar(state: state, chat: chat, page: BrowserPageWatch(),
+                                                                        site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: nil) { _ in }),
+                                                                        go: { _ in }, submit: { _ in })
+                .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 8)
+                .environment(\.browserHub, hub))
+            try await settle(window)
+            let field = all(window.contentView!).compactMap { $0 as? BrowserAddressField }.first
+            return (window, field?.bounds.width ?? 0, elements(window))
+        }
+        var widths: [CGFloat: CGFloat] = [:]
+        for pane in [BrowserSplit.pane, 380, 399, 400, 450, 499, 500, 503, 599, 600, 640, 1000] as [CGFloat] {
+            let (window, field, found) = try await toolbar(pane)
+            defer { window.contentView = nil; window.close() }
+            widths[pane] = field
+            let fit = BrowserToolbar.fit(pane - BrowserTabStrip.inset * 2)
+            // A menu's help says what it holds.
+            let more = found.contains { $0.role == "AXMenuButton" && $0.help.hasPrefix(fit.least ? BrowserMoreMenu.everything : BrowserMoreMenu.title) }
+            let point = found.contains { $0.role == "AXButton" && $0.text == BrowserPickMenu.title }
+            let size = found.contains { $0.role == "AXMenuButton" && ($0.help.hasPrefix("Lay the page out") || $0.help.hasPrefix("The page is laid out")) }
+            check(more == fit.folded && point != fit.folded && size != fit.folded,
+                  "At a pane of \(Int(pane)) points, Point at Element and Page Size are " + (fit.folded ? "folded into ⋯" : "buttons of their own")
+                  + ": \(found.map { $0.text.isEmpty ? $0.help : $0.text }.filter { !$0.isEmpty })")
+            let plus = found.first { $0.role == "AXButton" && $0.text == "New Tab" }, expand = found.first { $0.role == "AXButton" && $0.text == "Expand Browser" }
+            if fit.least {
+                check(plus == nil && expand == nil, "At a pane of \(Int(pane)) points, New Tab and Expand Browser are in ⋯ as well")
+            } else {
+                check(plus != nil && expand != nil && abs((expand?.frame.minX ?? 0) - (plus?.frame.maxX ?? -9)) < 1
+                      && abs((expand?.frame.midY ?? 0) - (plus?.frame.midY ?? -9)) < 1 && (expand?.frame.maxX ?? .infinity) <= window.frame.maxX - BrowserTabStrip.inset + 1,
+                      "At a pane of \(Int(pane)) points, Expand Browser is right after New Tab, in its capsule, and within the pane: \(String(describing: plus?.frame)) \(String(describing: expand?.frame))")
+            }
+            check(found.contains { $0.role == "AXButton" && $0.text == "Codex has the browser, waiting for its next step" }
+                  && found.contains { $0.role == "AXButton" && $0.text == "Take Over" },
+                  "At a pane of \(Int(pane)) points, the address starts with the agent's mark and ends with Take Over")
+            if pane >= 450 {
+                check(field > 150, "From a pane of 450 points up, the address field is wider than 150 points: \(Int(field)) at \(Int(pane))")
+            }
+        }
+        check(widths[BrowserSplit.pane, default: 0] > 80 && widths[380, default: 0] > 120 && widths[400, default: 0] > 100,
+              "At the narrowest the divider leaves the pane, \(Int(BrowserSplit.pane)) points, the address still shows: \(widths.sorted { $0.key < $1.key }.map { "\(Int($0.key)): \(Int($0.value))" })")
+        print("Address field by pane width: \(widths.sorted { $0.key < $1.key }.map { "\(Int($0.key)) → \(Int($0.value))" }.joined(separator: ", "))")
+
+        // Expand Browser in the pane does what View › Expand Browser does.
+        let (window, _, found) = try await toolbar(503)
+        defer { window.contentView = nil; window.close() }
+        check(found.first { $0.role == "AXButton" && $0.text == "Expand Browser" }?.help == "Give the browser the chat's whole area (⇧⌥⌘B)",
+              "Its help names the menu's key")
+        check(found.first { $0.role == "AXButton" && $0.text == "Expand Browser" }?.press() == true && hub.expanded == [chat.id],
+              "Expand Browser beside New Tab gives the browser the chat's whole area")
+        try await settle(window)
+        let back = elements(window).first { $0.role == "AXButton" && $0.text == "Show Chat Beside Browser" }
+        check(back?.help == "Show the chat beside the browser (⇧⌥⌘B)" && back?.press() == true && hub.expanded.isEmpty,
+              "Then it is Show Chat Beside Browser, which gives the terminal its share back")
+
+        // The window's toolbar keeps the Browser button, and no longer has Expand Browser beside it.
+        state.terminals.add(chat)
+        state.show(chat)
+        state.browsers.shown.insert(chat.id)
+        defer {
+            state.browsers.shown.remove(chat.id)
+            state.terminals.close(chat)
+        }
+        let launcher = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(Color.gray)),
+                                           size: LauncherLayout.browsing, appearance: nil)
+        defer { launcher.contentViewController = nil; launcher.close() }
+        launcher.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        let items = (launcher.toolbar?.items ?? []).map { [$0.label, $0.paletteLabel, $0.itemIdentifier.rawValue].joined(separator: " ") }
+        check(state.browserShown && items.contains { $0.contains("Browser") } && !items.contains { $0.contains("Expand") || $0.contains("Beside") },
+              "With the browser shown, the window's toolbar has the Browser button and not Expand Browser: \(items)")
+    }
+
     // MARK: Pictures
 
     /// The browser beside a chat, light and dark, with a page and the agent's pointer; the pane before any page;
     /// the step list, open and folded; the tabs in each of their states; the banners; the question over the page
-    /// after the person's click; and the question about a site over the page, as wide as in the window and narrow.
+    /// after the person's click; the question about a site over the page, as wide as in the window and narrow; and the top
+    /// of the pane in each turn of who has the browser, with the mark's popover.
     static func renderBrowser(_ store: Store) throws {
         _ = NSApplication.shared
         @MainActor final class Shot { var image: NSImage?; var done = false }
@@ -609,6 +707,61 @@ extension Tests {
         }
         // The site the dialog asks about first has its icon kept by a tab, as one the chat has shown; the second has none.
         hub.records(chat.id).last?.tab.keepIcon(Self.pictureIcon(), of: URL(string: "https://beans.example/")!)
+        /// The top of the pane in one of whoever-has-the-browser's turns: the toolbar with the mark in the address, the
+        /// tabs, and the top of the page from WebKit's own picture of it, at a pane's width.
+        let pageShot: NSImage = {
+            let box = Shot()
+            tab.webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
+            wait { box.done }
+            guard let image = box.image else { fatalError("FAILED: No picture of the page") }
+            return image
+        }()
+        func top(_ name: String, _ appearance: NSAppearance?, width: CGFloat = 503, stepped: Date? = nil) throws {
+            let watch = BrowserPageWatch()
+            watch.follow(tab.webView)
+            let pane = VStack(spacing: 0) {
+                BrowserToolbar(state: state, chat: chat, page: watch,
+                               site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: watch.url) { _ in }), stepped: stepped,
+                               go: { _ in }, submit: { _ in })
+                    .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 8)
+                    .zIndex(1)
+                BrowserTabStrip(hub: hub, chat: chat)
+                    .padding(.top, -BrowserTabStrip.bleed).padding(.bottom, 8 - BrowserTabStrip.bleed)
+                Image(nsImage: pageShot).resizable().aspectRatio(contentMode: .fill)
+                    .frame(width: width - BrowserPane.cardMargin * 2, height: 170, alignment: .top).clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+                    .padding(.horizontal, BrowserPane.cardMargin).padding(.bottom, BrowserPane.cardMargin)
+            }
+            .background(BrowserSurface.colour)
+            .environment(\.browserHub, hub)
+            try part(pane, name, appearance, width: width)
+        }
+        /// Each turn, light and dark: the agent working and waiting, the person with the browser, the person's words in the
+        /// chat having handed it back, and the narrowest pane while the agent works.
+        func turns(_ suffix: String, _ appearance: NSAppearance?) throws {
+            hub.handBack(chat.id)
+            try top("Browser-Top-Working-" + suffix, appearance, stepped: Date())
+            try top("Browser-Top-Waiting-" + suffix, appearance, stepped: Date(timeIntervalSinceNow: -30))
+            try top("Browser-Top-Narrowest-" + suffix, appearance, width: BrowserSplit.pane, stepped: Date())
+            try top("Browser-Top-Wide-" + suffix, appearance, width: 680, stepped: Date())
+            hub.takeOver(chat.id)
+            try top("Browser-Top-Person-" + suffix, appearance)
+            try top("Browser-Top-Person-Narrowest-" + suffix, appearance, width: BrowserSplit.pane)
+            hub.notice = .seconds(120)
+            hub.wrote(in: chat.id)
+            try top("Browser-Top-WroteBack-" + suffix, appearance, stepped: Date(timeIntervalSinceNow: -30))
+            try top("Browser-Top-WroteBack-Narrowest-" + suffix, appearance, width: BrowserSplit.pane, stepped: Date(timeIntervalSinceNow: -30))
+            hub.handBack(chat.id)
+            let last = BrowserStep(time: Date(timeIntervalSinceNow: -4), command: .click, summary: "Clicked \"Pay €46.50\"", ok: true)
+            for (mode, name) in [(BrowserTurn.Mode.waiting, "Waiting"), (.person, "Person"),
+                                 (.away(verb: "typing", title: "Brewing Guide", tab: "t3"), "Away")] {
+                let popover = BrowserTurnPopover(turn: BrowserTurnShown(mode: mode, harness: chat.harness.name, step: last), hub: hub, chat: chat.id) {}
+                    .background(Color(nsColor: .windowBackgroundColor))
+                try part(popover, "Browser-Turn-Popover-\(name)-" + suffix, appearance, width: BrowserTurnPopover.width)
+            }
+        }
         // Every way a tab shows, a row for each moment: the agent at work in front; behind the person's tab; done
         // a while ago; and waiting while the person has the browser.
         let icon = BrowserTab.icon(from: Self.pictureIcon())
@@ -680,6 +833,7 @@ extension Tests {
                 if let field = all(view).compactMap({ $0 as? BrowserAddressField }).first { view.window?.makeFirstResponder(field) }
             }
             try part(tabStates, "Browser-Tabs-" + suffix, appearance)
+            try turns(suffix, appearance)
             try part(banners, "Browser-Banners-" + suffix, appearance)
         }
         hub.close(chat.id)

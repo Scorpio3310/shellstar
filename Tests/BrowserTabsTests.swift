@@ -302,9 +302,9 @@ extension Tests {
         check(hub.groups[id]?.front == hub.groups[id]?.agent, "Hand Back shows the agent's tab again")
         // The control strip names the agent's tab while another is shown.
         hub.select(id, "t2")
-        check(BrowserControlStrip.elsewhere(hub, id) == hub.groups[id]?.agent, "The control strip says where the agent is while another tab shows")
+        check(BrowserTurn.elsewhere(hub, id) == hub.groups[id]?.agent, "The mark says where the agent is while another tab shows")
         hub.follow(id)
-        check(BrowserControlStrip.elsewhere(hub, id) == nil && hub.groups[id]?.following == true, "Show follows the agent again")
+        check(BrowserTurn.elsewhere(hub, id) == nil && hub.groups[id]?.following == true, "Show follows the agent again")
         // Pointing ends when another tab comes to the front.
         hub.picking.insert(id)
         hub.select(id, "t2")
@@ -359,7 +359,7 @@ extension Tests {
         // The agent's mark: a rim in front, a well behind, a dot while it acts, a pause while the person has the browser.
         check(items.map(\.mark) == [.well(dot: true), .none] && items.map(\.paused) == [false, false],
               "Behind the person's tab, the agent's tab is a well of its colour with a dot while it acts, and the person's has no mark")
-        let quiet = BrowserTabStrip.items(group: group, approvals: [], steps: [step], now: Date().addingTimeInterval(BrowserControlStrip.lively + 1))
+        let quiet = BrowserTabStrip.items(group: group, approvals: [], steps: [step], now: Date().addingTimeInterval(BrowserTurn.lively + 1))
         check(quiet.map(\.mark) == [.well(dot: false), .none] && quiet.map(\.live) == [false, false],
               "A moment after its last step the dot goes, and the well stays")
         hub.select(chat.id, "t1")

@@ -57,10 +57,6 @@ struct PickerView: View {
                     }
                     // At the trailing end, as the pane it opens is.
                     if state.terminals.shown != nil {
-                        // Expand Browser before it, while the browser is open: the two share one capsule.
-                        if state.browserShown {
-                            ToolbarItem(placement: .primaryAction) { BrowserExpandToggle(state: state) }
-                        }
                         ToolbarItem(placement: .primaryAction) { BrowserToggle(state: state) }
                     }
                 }

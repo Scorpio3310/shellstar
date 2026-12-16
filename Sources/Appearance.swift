@@ -43,7 +43,7 @@ enum Appearance: String, CaseIterable {
     }
 }
 
-/// The agent's own colour in the browser: its pointer, the edge of the page it drives, its tab and its strip.
+/// The agent's own colour in the browser: its pointer, the edge of the page it drives, its tab and its mark.
 /// Blue, the system accent, stays the person's: their focus rings, selection and Point at Element. Coral is one
 /// colour for every harness, whose name says which one it is. When the person's accent is close to coral (red,
 /// orange, yellow or pink), the agent's colour turns violet so that the two never meet.

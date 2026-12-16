@@ -21,7 +21,7 @@ extension Tests {
         try await cursorPointer()
         cursorMarkBalance()
         try await cursorReducedMotion()
-        try await cursorBar(temp)
+        try await cursorTurn(temp)
         try await cursorGlow(temp)
     }
 
@@ -437,152 +437,224 @@ extension Tests {
               "Typing shows the dots still, with a fade")
     }
 
-    // MARK: The bar
+    // MARK: Who has the browser, in the address
 
-    /// The bar drawn off screen in a window of a width, over white or dark grey, with the width it ended up with
-    /// and the height it asks for.
-    private static func cursorStrip(_ strip: BrowserControlStrip, width: CGFloat, dark: Bool = false) async throws -> (NSBitmapImageRep, CGSize) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 30), styleMask: .borderless, backing: .buffered, defer: false)
+    /// The address capsule drawn off screen in a window of a width, over white or dark grey, its glass painted as the
+    /// pictures paint it. The tint is a fixed blue there, so that what is drawn in the agent's colour cannot be the accent.
+    private static func cursorAddress(_ hub: BrowserHub, _ chat: OpenChat, width: CGFloat = 420, dark: Bool = false, stepped: Date? = nil,
+                                      still: Bool = false) async throws -> NSBitmapImageRep {
+        let latest = stepped ?? hub.steps[chat.id]?.last?.time
+        let turn = BrowserTurnShown.of(hub, chat, live: BrowserTurn.live(since: latest))
+        let box = Group {
+            if still, let turn {
+                // The mark as Reduce Motion draws it, where the address has it.
+                HStack(spacing: 0) {
+                    BrowserTurnOrb(mode: turn.mode, size: BrowserTurnMark.orb, turning: false).frame(width: BrowserTurnMark.side, height: BrowserTurnMark.side)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, BrowserAddressBox.inset).frame(height: BrowserToolbar.button.height)
+            } else {
+                BrowserAddressBox(page: BrowserPageWatch(), chat: chat.id, turn: turn, compact: false, hub: hub, go: { _ in }, submit: { _ in })
+            }
+        }
+            .padding(4)
+            .environment(\.browserPaintsGlass, true)
+            .tint(Color(.sRGB, red: 0, green: 0.48, blue: 1))
+            .background(dark ? Color(white: 0.12) : .white)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 38), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         defer { window.close() }
-        // The tint is the system's accent colour in the app, the person's. Here it is a fixed blue, so that what is
-        // drawn in the agent's colour cannot be the accent.
-        let host = NSHostingView(rootView: strip.tint(Color(.sRGB, red: 0, green: 0.48, blue: 1)).background(dark ? Color(white: 0.12) : .white))
+        let host = NSHostingView(rootView: box)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        // The bar's task runs, and a ring that comes fades in.
+        // A ring that comes fades in.
         try await Task.sleep(for: .milliseconds(350))
         host.layoutSubtreeIfNeeded()
         let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
         window.effectiveAppearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: rep) }
-        return (rep, CGSize(width: host.bounds.width, height: host.fittingSize.height))
+        return rep
     }
 
-    private static func cursorBar(_ temp: URL) async throws {
+    private static func cursorTurn(_ temp: URL) async throws {
         let takeOver = "Use the page yourself. Codex can still read it, but acts in it only after you hand it back."
-        check(BrowserControlStrip.words(.driving, "Codex") == ("Codex is driving this tab", "", "Take Over", takeOver)
-              && BrowserControlStrip.words(.waiting, "Codex") == ("Codex has the browser", "waiting for its next step", "Take Over", takeOver)
-              && BrowserControlStrip.words(.person, "Codex") == ("You have the browser", "Codex waits", "Hand Back", "Let Codex use the browser again"),
-              "The bar says who has the browser and offers the other one's turn")
-        let away = BrowserControlStrip.Mode.away(verb: "typing", title: "Checkout", tab: "t2")
-        check(BrowserControlStrip.words(away, "Codex").text == "Codex is typing in Checkout"
-              && BrowserControlStrip.words(.away(verb: nil, title: "Checkout", tab: "t2"), "Codex").text == "Codex is working in Checkout"
-              && BrowserControlStrip.spoken(away, "Codex") == "Codex is typing in Checkout, tab t2",
-              "While another tab shows, the bar says what the agent does in its tab, by the tab's title; VoiceOver names the tab too")
-        let idle = BrowserControlStrip.words(.away(verb: nil, title: "Checkout", tab: "t2", working: false), "Codex")
+        check(BrowserTurn.words(.driving, "Codex") == ("Codex is driving this tab", "", "Take Over", takeOver)
+              && BrowserTurn.words(.waiting, "Codex") == ("Codex has the browser", "waiting for its next step", "Take Over", takeOver)
+              && BrowserTurn.words(.person, "Codex") == ("You have the browser", "Codex waits", "Hand Back", "Let Codex use the browser again"),
+              "The words say who has the browser and offer the other one's turn")
+        let away = BrowserTurn.Mode.away(verb: "typing", title: "Checkout", tab: "t2")
+        check(BrowserTurn.words(away, "Codex").text == "Codex is typing in Checkout"
+              && BrowserTurn.words(.away(verb: nil, title: "Checkout", tab: "t2"), "Codex").text == "Codex is working in Checkout"
+              && BrowserTurn.spoken(away, "Codex") == "Codex is typing in Checkout, tab t2",
+              "While another tab shows, the words say what the agent does in its tab, by the tab's title; VoiceOver names the tab too")
+        let idle = BrowserTurn.words(.away(verb: nil, title: "Checkout", tab: "t2", working: false), "Codex")
         check(idle.text == "Codex has the browser" && idle.aside == "waiting in Checkout",
-              "While another tab shows and the agent does nothing in its own, the bar says it waits there, not that it works")
-        check(BrowserControlStrip.words(.paused, "Codex") == ("Codex paused", "until you choose", "Take Over", takeOver)
-              && BrowserControlStrip.spoken(.paused, "Codex") == "Codex paused, until you choose",
-              "While the person chooses, the bar says that the agent paused")
-        check(BrowserControlStrip.announcement(.user, "Codex") == "You have the browser"
-              && BrowserControlStrip.announcement(.agent, "Codex") == "Codex has the browser",
+              "While another tab shows and the agent does nothing in its own, the words say it waits there, not that it works")
+        check(BrowserTurn.words(.paused, "Codex") == ("Codex paused", "until you choose", "Take Over", takeOver)
+              && BrowserTurn.spoken(.paused, "Codex") == "Codex paused, until you choose",
+              "While the person chooses, the words say that the agent paused")
+        check(BrowserTurn.announcement(.user, "Codex") == "You have the browser"
+              && BrowserTurn.announcement(.agent, "Codex") == "Codex has the browser",
               "VoiceOver hears who has the browser when it changes hands")
-        var styled = BrowserControlStrip.styled(.waiting, "Codex")
-        check(String(styled.characters) == "Codex has the browser  ·  waiting for its next step"
-              && styled.runs.count == 3 && styled.runs.first?[AttributeScopes.SwiftUIAttributes.FontAttribute.self] != nil,
-              "The harness's name stands out, and the aside follows in grey")
-        styled = BrowserControlStrip.styled(away, "Codex")
-        check(styled.runs.filter { $0[AttributeScopes.SwiftUIAttributes.FontAttribute.self] != nil }.map { String(styled[$0.range].characters) }
-              == ["Codex", "Checkout"],
-              "Away, the name and the tab's title stand out")
+        check(BrowserTurn.heading(.waiting, "Codex") == ("Codex has the browser", "Waiting for its next step")
+              && BrowserTurn.heading(.driving, "Codex") == ("Codex is driving this tab", "")
+              && BrowserTurn.heading(away, "Codex") == ("Codex is typing in Checkout", "")
+              && BrowserTurn.heading(.person, "Codex") == ("You have the browser", "Codex waits")
+              && BrowserTurn.heading(.paused, "Codex") == ("Codex paused", "Until you choose")
+              && BrowserTurn.heading(.wroteBack, "Codex") == ("Codex has the browser again", "You wrote in the chat"),
+              "The popover says the same in a heading and a line under it, which starts with a capital")
+        check(BrowserTurn.Mode.driving.busy && away.busy && !BrowserTurn.Mode.away(verb: nil, title: "Checkout", tab: "t2", working: false).busy
+              && !BrowserTurn.Mode.waiting.busy && !BrowserTurn.Mode.paused.busy && !BrowserTurn.Mode.person.busy && !BrowserTurn.Mode.wroteBack.busy,
+              "A ring turns round the mark while the agent drives, or works in its tab behind another; not while it waits, pauses, or the person has the browser")
+        check(BrowserTurn.symbol(.agent) == "hand.raised" && BrowserTurn.symbol(.user) == "arrow.uturn.left",
+              "Take Over has a raised hand, Hand Back a turn back")
         let now = Date()
-        check(BrowserControlStrip.live(since: now.addingTimeInterval(-1), now: now) && !BrowserControlStrip.live(since: now.addingTimeInterval(-2.5), now: now)
-              && !BrowserControlStrip.live(since: nil, now: now),
-              "The live dot is for a step in the last two seconds")
+        check(BrowserTurn.live(since: now.addingTimeInterval(-1), now: now) && !BrowserTurn.live(since: now.addingTimeInterval(-2.5), now: now)
+              && !BrowserTurn.live(since: nil, now: now),
+              "The agent is at work for two seconds after a step")
 
         let folder = temp.appendingPathComponent("cursor-project")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let chat = OpenChat.still(folder: folder.path, model: "m", tool: "codex", phase: .running)
-        let state = PickerState(store: Store(temp.appendingPathComponent("cursor-config")), handoff: { _ in }, chats: { _ in [] },
-                                fetch: { _, _ in fatalError("Unexpected request to oMLX") }, services: inert)
         let hub = BrowserHub(persistent: false)
-        let strip = BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name)
-        check(BrowserControlStrip.mode(hub, chat.id, live: false) == .waiting || hub.frontTab(chat.id) == nil, "A hub without a tab is no one's yet")
-        check(NSHostingView(rootView: BrowserControlBar(state: state, chat: chat)).fittingSize.height == 0
-              && NSHostingView(rootView: strip).fittingSize.height == 0 && state.browsers.tabs.isEmpty,
-              "A chat without a tab has no bar")
-
+        check(BrowserTurnShown.of(hub, chat, live: true) == nil, "A chat without a tab is no one's yet: the address shows no mark")
         _ = hub.tab(for: chat)
         defer { hub.close(chat.id) }
-        check(BrowserControlStrip.mode(hub, chat.id, live: false) == .waiting && BrowserControlStrip.mode(hub, chat.id, live: true) == .driving,
-              "With the agent's tab in front the bar says it drives it after a step, and that it has the browser between steps")
+        check(BrowserTurn.mode(hub, chat.id, live: false) == .waiting && BrowserTurn.mode(hub, chat.id, live: true) == .driving
+              && BrowserTurnShown.of(hub, chat, live: false) == BrowserTurnShown(mode: .waiting, harness: "Codex"),
+              "With the agent's tab in front it drives it after a step, and has the browser between steps")
         hub.paused.insert(chat.id)
-        check(BrowserControlStrip.mode(hub, chat.id, live: true) == .paused, "While the person chooses, the bar says the agent paused")
+        check(BrowserTurn.mode(hub, chat.id, live: true) == .paused, "While the person chooses, the agent is paused")
         hub.paused.remove(chat.id)
-        func colour(_ rep: NSBitmapImageRep, _ x: Int, _ y: Int) -> NSColor { rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) ?? .clear }
+
+        func colour(_ rep: NSBitmapImageRep, _ point: CGPoint) -> NSColor {
+            let scale = CGFloat(rep.pixelsWide) / rep.size.width
+            return rep.colorAt(x: Int(point.x * scale), y: Int(point.y * scale))?.usingColorSpace(.sRGB) ?? .clear
+        }
         func vivid(_ colour: NSColor) -> CGFloat {
             max(colour.redComponent, colour.greenComponent, colour.blueComponent) - min(colour.redComponent, colour.greenComponent, colour.blueComponent)
         }
-        /// The most colourful pixel in a band of points from the left, the full height of the bar.
-        func vividest(_ rep: NSBitmapImageRep, _ from: CGFloat, _ to: CGFloat) -> CGFloat {
+        // The capsule is 4 points in; its round end's middle, which is the mark's, 4 + 3 + 12 points from the left.
+        let middle = CGPoint(x: 4 + BrowserAddressBox.inset + BrowserTurnMark.side / 2, y: 4 + BrowserToolbar.button.height / 2)
+        /// The most colourful pixel at a distance from the mark's middle.
+        func band(_ rep: NSBitmapImageRep, _ near: CGFloat, _ far: CGFloat) -> CGFloat {
             let scale = CGFloat(rep.pixelsWide) / rep.size.width
             var most: CGFloat = 0
-            for x in Int(from * scale) ..< Int(to * scale) { for y in 0 ..< rep.pixelsHigh { most = max(most, vivid(colour(rep, x, y))) } }
-            return most
-        }
-        let busyStrip = BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: Date())
-        let (agent, agentSize) = try await cursorStrip(busyStrip, width: 420)
-        hub.takeOver(chat.id)
-        check(BrowserControlStrip.mode(hub, chat.id, live: true) == .person, "Taken over, the bar is the person's")
-        let (person, personSize) = try await cursorStrip(strip, width: 420)
-        hub.handBack(chat.id)
-        hub.paused.insert(chat.id)
-        let (paused, _) = try await cursorStrip(busyStrip, width: 420)
-        hub.paused.remove(chat.id)
-        let tint = AgentTint.ns.usingColorSpace(.sRGB)!
-        /// Whether a colour over white leans to the agent's: its strongest channel is the agent's strongest, its weakest the agent's
-        /// weakest. Coral and violet differ in both.
-        func leans(_ colour: NSColor) -> Bool {
-            let mine = [colour.redComponent, colour.greenComponent, colour.blueComponent], its = [tint.redComponent, tint.greenComponent, tint.blueComponent]
-            return mine.firstIndex(of: mine.max()!) == its.firstIndex(of: its.max()!) && mine.firstIndex(of: mine.min()!) == its.firstIndex(of: its.min()!)
-        }
-        let corner = colour(agent, 2, 2), plain = colour(person, 2, 2), dim = colour(paused, 2, 2)
-        check(agentSize.height == BrowserControlStrip.height && personSize.height == BrowserControlStrip.height && BrowserControlStrip.height == 36,
-              "The bar is one row of 36 points whoever has the browser")
-        check(leans(corner) && cursorDistance(corner, .white) > 0.08 && leans(dim) && cursorDistance(dim, .white) < cursorDistance(corner, .white) - 0.02
-              && cursorDistance(plain, .white) < 0.01,
-              "While the agent drives, the bar starts with a wash of its colour; fainter while it waits, plain while the person has the browser")
-        let edge = colour(agent, 200, agent.pixelsHigh - 1), line = colour(person, 200, person.pixelsHigh - 1)
-        check(vivid(edge) > vivid(corner) && cursorDistance(line, .white) > 0.03 && vivid(line) < 0.05,
-              "Its edge underneath is the agent's colour while the agent has the browser, a grey hairline while the person has it")
-        check(vividest(agent, 8, 32) > 0.35 && vividest(person, 8, 32) < 0.15,
-              "It leads with the agent's orb in its colour, or with the person's hand in grey")
-        let (narrow, narrowSize) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: "A harness with a long name"), width: 320)
-        /// How many pixels in a band of points from the left are not the white under the bar.
-        func inked(_ rep: NSBitmapImageRep, _ from: CGFloat, _ to: CGFloat) -> Int {
-            let scale = CGFloat(rep.pixelsWide) / rep.size.width
-            var count = 0
-            for x in Int(from * scale) ..< Int(to * scale) { for y in 0 ..< rep.pixelsHigh where cursorDistance(colour(rep, x, y), .white) > 0.2 { count += 1 } }
-            return count
-        }
-        check(narrowSize.width == 320 && vividest(narrow, 8, 32) > 0.35 && inked(narrow, 246, 318) > inked(agent, 346, 418) / 2
-              && inked(agent, 346, 418) > 50,
-              "At the narrowest pane the bar keeps to its width: the words give way, and the mark and the button stay whole")
-
-        // The ring round the orb while the agent is at work: just outside the orb, in the agent's colour.
-        func ringed(_ rep: NSBitmapImageRep) -> CGFloat {
-            let scale = CGFloat(rep.pixelsWide) / rep.size.width, middle = CGPoint(x: 20, y: rep.size.height / 2)
-            var most: CGFloat = 0
-            for x in 0 ..< Int(40 * scale) {
-                for y in 0 ..< rep.pixelsHigh {
+            for x in Int((middle.x - far) * scale) ... Int((middle.x + far) * scale) {
+                for y in Int((middle.y - far) * scale) ... Int((middle.y + far) * scale) {
                     let distance = hypot(CGFloat(x) / scale - middle.x, CGFloat(y) / scale - middle.y)
-                    if distance > 11, distance < 13.5 { most = max(most, vivid(colour(rep, x, y))) }
+                    if distance >= near, distance <= far, let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) { most = max(most, vivid(pixel)) }
                 }
             }
             return most
         }
-        let (quiet, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: Date().addingTimeInterval(-5)), width: 420)
-        check(ringed(agent) > 0.3 && ringed(quiet) < 0.15 && ringed(paused) < 0.15,
-              "A ring in the agent's colour turns round the orb after a step, and not long after it, nor while it is paused")
+        let working = try await cursorAddress(hub, chat, stepped: Date())
+        let waiting = try await cursorAddress(hub, chat, stepped: Date().addingTimeInterval(-10))
+        let still = try await cursorAddress(hub, chat, stepped: Date(), still: true)
+        hub.paused.insert(chat.id)
+        let paused = try await cursorAddress(hub, chat, stepped: Date())
+        hub.paused.remove(chat.id)
+        hub.takeOver(chat.id)
+        let person = try await cursorAddress(hub, chat)
+        let personDark = try await cursorAddress(hub, chat, dark: true)
+        hub.handBack(chat.id)
+        let tint = AgentTint.ns.usingColorSpace(.sRGB)!
+        /// Whether a colour leans to the agent's: its strongest channel is the agent's strongest, its weakest the agent's weakest.
+        func leans(_ colour: NSColor) -> Bool {
+            let mine = [colour.redComponent, colour.greenComponent, colour.blueComponent], its = [tint.redComponent, tint.greenComponent, tint.blueComponent]
+            return mine.firstIndex(of: mine.max()!) == its.firstIndex(of: its.max()!) && mine.firstIndex(of: mine.min()!) == its.firstIndex(of: its.min()!)
+        }
+        check(band(working, 0, 8) > 0.35 && band(waiting, 0, 8) > 0.3 && band(paused, 0, 8) > 0.35 && band(person, 0, 8.5) < 0.15
+              && band(personDark, 0, 8.5) < 0.15,
+              "The address starts with the agent's orb in its colour, or with the person's hand in grey")
+        // The ring is just outside the orb, inside the capsule's end and its outline.
+        check(band(working, 10.6, 12.4) > 0.3 && band(waiting, 10.6, 12.4) < 0.15 && band(paused, 10.6, 12.4) < 0.15,
+              "A ring in the agent's colour turns round the mark while the agent works, and not while it waits or is paused: \(band(working, 10.6, 12.4)), \(band(waiting, 10.6, 12.4))")
+        check(band(still, 10.6, 12.4) > 0.3, "With Reduce Motion the ring is there all the same, still")
+        let white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        // The dart covers the orb's middle; the pause sign has its gap there.
+        check(cursorDistance(colour(working, CGPoint(x: middle.x + 0.6, y: middle.y)), white) < 0.2 && leans(colour(paused, middle)) && vivid(colour(paused, middle)) > 0.3,
+              "The orb shows the agent's dart, or a pause while it waits for the person's choice")
+        // The capsule's top edge, half-way along, inside the outline.
+        let edge = CGPoint(x: 210, y: 4.7)
+        check(leans(colour(waiting, edge)) && vivid(colour(waiting, edge)) > 0.3 && leans(colour(paused, edge)) && vivid(colour(person, edge)) < 0.06,
+              "The capsule is outlined in the agent's colour while the agent has the browser, and plain while the person has it: \(colour(waiting, edge)) \(colour(person, edge))")
 
-        BrowserControlStrip.act(.agent, hub, chat.id)
+        BrowserTurn.act(.agent, hub, chat.id)
         check(hub.owner(of: chat.id) == .user, "Take Over gives the browser to the person")
-        BrowserControlStrip.act(.agent, hub, chat.id)
-        check(hub.owner(of: chat.id) == .user, "A second Take Over, drawn before the bar changed, does not hand it back")
-        BrowserControlStrip.act(.user, hub, chat.id)
+        BrowserTurn.act(.agent, hub, chat.id)
+        check(hub.owner(of: chat.id) == .user, "A second Take Over, drawn before the address changed, does not hand it back")
+        BrowserTurn.act(.user, hub, chat.id)
         check(hub.owner(of: chat.id) == .agent, "Hand Back gives it to the agent again")
+        BrowserTurn.act(.user, hub, chat.id)
+        check(hub.owner(of: chat.id) == .agent, "And a Hand Back drawn before does not take it over")
+
+        // The button at the address's end, as VoiceOver and a click find it.
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        func address() -> some View {
+            BrowserAddressBox(page: BrowserPageWatch(), chat: chat.id, turn: BrowserTurnShown.of(hub, chat, live: false), compact: false, hub: hub,
+                              go: { _ in }, submit: { _ in })
+        }
+        let host = NSHostingView(rootView: AnyView(address()))
+        window.contentView = host
+        try await settle(window)
+        var found = elements(window)
+        let mark = found.first { $0.role == "AXButton" && $0.text == "Codex has the browser, waiting for its next step" }
+        check(mark != nil && mark?.help == "Codex has the browser, waiting for its next step"
+              && found.contains { $0.role == "AXButton" && $0.text == "Take Over" } && !found.contains { $0.text == "Hand Back" },
+              "The mark says who has the browser, to VoiceOver and as help, and Take Over is at the address's end: \(found.map(\.text).filter { !$0.isEmpty })")
+        let drawnForAgent = found.first { $0.role == "AXButton" && $0.text == "Take Over" }
+        check(drawnForAgent?.press() == true && hub.owner(of: chat.id) == .user, "One click on Take Over gives the person the browser")
+        // A second click before the address is drawn again, as when the person's click in the page took the browser
+        // over just before.
+        _ = drawnForAgent?.press()
+        check(hub.owner(of: chat.id) == .user, "A click on the Take Over drawn for the agent does not hand the browser back")
+        host.rootView = AnyView(address())
+        try await settle(window)
+        found = elements(window)
+        check(found.contains { $0.role == "AXButton" && $0.text == "Hand Back" } && found.contains { $0.role == "AXButton" && $0.text == "You have the browser, Codex waits" },
+              "Then the button is Hand Back, and the mark the person's")
+        check(found.first { $0.role == "AXButton" && $0.text == "Hand Back" }?.press() == true && hub.owner(of: chat.id) == .agent,
+              "Hand Back gives it to the agent again")
+        host.rootView = AnyView(BrowserAddressBox(page: BrowserPageWatch(), chat: chat.id, turn: BrowserTurnShown.of(hub, chat, live: false), compact: true,
+                                                  hub: hub, go: { _ in }, submit: { _ in }))
+        try await settle(window)
+        found = elements(window)
+        check(found.first { $0.role == "AXButton" && $0.text == "Take Over" }?.help == "Take Over: " + takeOver,
+              "Its symbol alone in a narrow pane, it says its words to VoiceOver and as help")
+
+        // The popover the mark opens: who has the browser, the latest step, and the other one's turn.
+        let step = BrowserStep(time: Date(), command: .click, summary: "Clicked \"Add to Cart\"", ok: true)
+        @MainActor final class Closed { var count = 0 }
+        let closed = Closed()
+        func popover(_ mode: BrowserTurn.Mode) -> some View {
+            BrowserTurnPopover(turn: BrowserTurnShown(mode: mode, harness: "Codex", step: step), hub: hub, chat: chat.id) { closed.count += 1 }
+        }
+        host.rootView = AnyView(popover(.waiting))
+        window.setContentSize(NSSize(width: BrowserTurnPopover.width, height: 200))
+        try await settle(window)
+        found = elements(window)
+        check(found.contains { $0.text == "Codex has the browser" } && found.contains { $0.text == "Waiting for its next step" }
+              && found.contains { $0.text == "Latest step: Clicked \"Add to Cart\"" } && found.contains { $0.role == "AXButton" && $0.text == "Take Over" },
+              "The popover says who has the browser and what the agent waits for, its latest step, and offers Take Over: \(found.map(\.text).filter { !$0.isEmpty })")
+        check(found.first { $0.role == "AXButton" && $0.text == "Take Over" }?.press() == true && hub.owner(of: chat.id) == .user && closed.count == 1,
+              "Take Over there gives the person the browser and closes the popover")
+        host.rootView = AnyView(popover(.person))
+        try await settle(window)
+        found = elements(window)
+        check(found.contains { $0.text == "You have the browser" } && found.contains { $0.text == "Codex waits" }
+              && found.first { $0.role == "AXButton" && $0.text == "Hand Back" }?.press() == true && hub.owner(of: chat.id) == .agent && closed.count == 2,
+              "While the person has it, it says so and offers Hand Back")
+        host.rootView = AnyView(popover(away))
+        try await settle(window)
+        found = elements(window)
+        check(found.contains { $0.text == "Codex is typing in Checkout" } && found.contains { $0.role == "AXButton" && $0.text == "Show Checkout" }
+              && found.contains { $0.role == "AXButton" && $0.text == "Take Over" },
+              "While the agent works in another tab it says where, and offers Show beside Take Over")
     }
 
     // MARK: The glow
@@ -702,27 +774,18 @@ extension Tests {
         let hub = BrowserHub(persistent: false)
         _ = hub.tab(for: chat)
         defer { hub.close(chat.id) }
+        // The address in each of its turns, light and dark: the agent working, waiting and paused; the person.
         for (name, dark) in [("Light", false), ("Dark", true)] {
-            for state in ["driving", "waiting", "paused", "person"] {
+            for state in ["working", "waiting", "paused", "person"] {
                 if state == "person" { hub.takeOver(chat.id) } else { hub.handBack(chat.id) }
                 if state == "paused" { hub.paused.insert(chat.id) } else { hub.paused.remove(chat.id) }
                 let stepped = state == "waiting" ? Date().addingTimeInterval(-10) : Date()
-                let (bar, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: stepped),
-                                                     width: 640, dark: dark)
-                try bar.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("Bar-\(state)-\(name).png"))
+                let address = try await cursorAddress(hub, chat, width: 460, dark: dark, stepped: stepped)
+                try address.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("Address-\(state)-\(name).png"))
             }
         }
         hub.handBack(chat.id)
         hub.paused.remove(chat.id)
-        let (narrow, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: "A harness with a long name"), width: 320)
-        try narrow.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("Bar-Narrow.png"))
-        // The agent in a tab the pane does not show: wide, and narrow, where Show is its symbol alone.
-        if hub.newTab(chat) != nil {
-            for width in [640, 500] as [CGFloat] {
-                let (bar, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: Date()), width: width)
-                try bar.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("Bar-away-\(Int(width)).png"))
-            }
-        }
         // The page's glow, working and resting.
         for (name, colour) in [("Light", NSColor.white), ("Dark", NSColor(srgbRed: 0.1, green: 0.1, blue: 0.11, alpha: 1))] {
             for level in [BrowserGlowView.Level.working, .resting] {

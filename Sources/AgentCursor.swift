@@ -669,7 +669,7 @@ final class AgentCursorView: NSView, BrowserPointer {
         return styled
     }
 
-    /// The dart in the mark's circle, as the strip's round mark has it: centred by its weight, about half the circle tall.
+    /// The dart in the mark's circle, as the round mark in the address has it: centred by its weight, about half the circle tall.
     static func emblemDart(in rect: CGRect) -> CGPath {
         let dart = AgentMark.dart(), box = dart.boundingBoxOfPath, weight = AgentMark.weight
         let scale = min(rect.width * 0.42 / box.width, rect.height * 0.5 / box.height)
@@ -774,7 +774,7 @@ final class AgentCursorView: NSView, BrowserPointer {
     }
 }
 
-/// The agent's mark in SwiftUI, for the strip above the page: the same arrowhead as the pointer.
+/// The agent's mark in SwiftUI, for its round marks in the pane: the same arrowhead as the pointer.
 struct AgentMarkShape: Shape {
     /// The dart is put with its weight in the middle, not its box: centred by its box, it looks pushed to the left in
     /// a circle. It is as large as the box it is given would hold it.
@@ -805,221 +805,8 @@ struct PauseMarkShape: Shape {
     }
 }
 
-/// The strip above the page that says who has the browser and what the agent does in it: "Codex is driving this
-/// tab · Take Over", "You have the browser · Hand Back", or for a few seconds after the person wrote in the chat,
-/// "Codex has the browser again · you wrote in the chat · Take Over".
-struct BrowserControlBar: View {
-    let state: PickerState
-    let chat: OpenChat
-    /// The checks' and the pictures' hub, in place of the window's.
-    @Environment(\.browserHub) private var standIn
-    var body: some View {
-        BrowserControlStrip(hub: standIn ?? state.browsers, chat: chat.id, harness: chat.harness.name)
-    }
-}
-
-/// The bar with its hub handed in, so that the checks can draw it with a hub that keeps nothing on disk.
-struct BrowserControlStrip: View {
-    let hub: BrowserHub
-    let chat: UUID
-    let harness: String
-    /// When the agent's latest step came. Nil reads the hub's steps; the pictures set it.
-    var stepped: Date? = nil
-    @State private var live = false
-    @State private var narrow = false
-    @Environment(\.accessibilityReduceMotion) private var still
-
-    /// How long after a step the strip says the agent is at work.
-    static let lively: TimeInterval = 2
-    static let height: CGFloat = 36
-    /// Under this width the Show button is its symbol alone, after the sentence has given what it can.
-    nonisolated static let narrowest: CGFloat = 560
-
-    /// What the strip says.
-    enum Mode: Equatable {
-        /// The agent acts in the tab the pane shows.
-        case driving
-        /// The agent has the browser and waits for its next step.
-        case waiting
-        /// The agent's tab is not the one the pane shows: what it does there in a word or two, and the tab by its
-        /// title and its name. `working`: it acts now or did a moment ago; else it waits there.
-        case away(verb: String?, title: String, tab: String, working: Bool = true)
-        /// The person clicked in the page while the agent had it, and the agent waits for their choice.
-        case paused
-        /// The person took over.
-        case person
-        /// The person wrote in the chat while they had the browser, which handed it back a moment ago. Take Over
-        /// keeps it theirs.
-        case wroteBack
-
-        var owner: BrowserOwner { self == .person ? .user : .agent }
-    }
-
-    /// What the strip is about now: whoever has the browser, and what the agent does.
-    static func mode(_ hub: BrowserHub, _ chat: UUID, live: Bool) -> Mode {
-        if hub.owner(of: chat) == .user { return .person }
-        if hub.paused.contains(chat) { return .paused }
-        let doing = hub.doing[chat]
-        if let tab = elsewhere(hub, chat) {
-            return .away(verb: doing.flatMap { $0.tab == tab ? $0.verb : nil }, title: hub.title(chat, tab), tab: tab,
-                         working: doing != nil || live)
-        }
-        // For a few seconds after the person's words in the chat handed the browser back, and until the agent acts, the
-        // strip says why the agent has it.
-        if hub.wroteBack.contains(chat) { return .wroteBack }
-        return doing != nil || live ? .driving : .waiting
-    }
-
-    /// What the strip says in a mode: its sentence, what follows it in grey, its button and the button's help.
-    static func words(_ mode: Mode, _ harness: String) -> (text: String, aside: String, button: String, help: String) {
-        let takeOver = "Use the page yourself. \(harness) can still read it, but acts in it only after you hand it back."
-        switch mode {
-        case .driving: return ("\(harness) is driving this tab", "", "Take Over", takeOver)
-        case .waiting: return ("\(harness) has the browser", "waiting for its next step", "Take Over", takeOver)
-        case .away(let verb, let title, _, let working):
-            return working ? ("\(harness) is \(verb ?? "working") in \(title)", "", "Take Over", takeOver)
-                : ("\(harness) has the browser", "waiting in \(title)", "Take Over", takeOver)
-        case .paused: return ("\(harness) paused", "until you choose", "Take Over", takeOver)
-        case .person: return ("You have the browser", "\(harness) waits", "Hand Back", "Let \(harness) use the browser again")
-        case .wroteBack: return ("\(harness) has the browser again", "you wrote in the chat", "Take Over", takeOver)
-        }
-    }
-    /// The sentence as VoiceOver reads it and its help shows it, with the agent's tab by its name too.
-    static func spoken(_ mode: Mode, _ harness: String) -> String {
-        let words = words(mode, harness)
-        let sentence = words.aside.isEmpty ? words.text : "\(words.text), \(words.aside)"
-        if case .away(_, _, let tab, _) = mode { return "\(sentence), tab \(tab)" }
-        return sentence
-    }
-    /// What VoiceOver says when the browser changes hands.
-    static func announcement(_ owner: BrowserOwner, _ harness: String) -> String {
-        owner == .user ? "You have the browser" : "\(harness) has the browser"
-    }
-    /// What the button drawn for an owner does. It is the owner it was drawn for that counts, not the one at the
-    /// time of the click: a Take Over that the person clicks just after clicking into the page must not hand back.
-    static func act(_ owner: BrowserOwner, _ hub: BrowserHub, _ chat: UUID) {
-        switch owner {
-        case .agent: hub.takeOver(chat)
-        case .user: hub.handBack(chat)
-        }
-    }
-    /// Whether a step came in the last two seconds.
-    static func live(since last: Date?, now: Date = .now) -> Bool {
-        guard let last else { return false }
-        return now.timeIntervalSince(last) < lively
-    }
-
-    /// The agent's tab while the pane shows another one, so that the bar can say where the agent is.
-    static func elsewhere(_ hub: BrowserHub, _ chat: UUID) -> String? {
-        guard let group = hub.groups[chat], group.order.count > 1, group.agentRecord != nil, group.agent != group.front else { return nil }
-        return group.agent
-    }
-
-    var body: some View {
-        // A title that changes in the agent's tab shows at once.
-        let _ = hub.revision
-        if hub.frontTab(chat) != nil {
-            let latest = stepped ?? hub.steps[chat]?.last?.time
-            // The step a command just made counts at once: `live` follows it only a moment later, and the strip would
-            // flick to waiting between the command's end and then.
-            let mode = Self.mode(hub, chat, live: live || Self.live(since: latest)), owner = mode.owner
-            let words = Self.words(mode, harness)
-            let busy = mode == .driving || { if case .away(_, _, _, true) = mode { true } else { false } }()
-            HStack(spacing: 9) {
-                Group {
-                    if owner == .agent {
-                        AgentOrb(working: busy, paused: mode == .paused, turning: !still)
-                            .opacity(busy || mode == .paused ? 1 : 0.85)
-                    } else {
-                        PersonOrb()
-                    }
-                }
-                .accessibilityElement()
-                .accessibilityLabel("At work")
-                .accessibilityHidden(!busy)
-                Text(Self.styled(mode, harness))
-                    .lineLimit(1).truncationMode(.tail)
-                    .help(Self.spoken(mode, harness))
-                    .accessibilityLabel(Self.spoken(mode, harness))
-                Spacer(minLength: 8)
-                GlassEffectContainer(spacing: 6) {
-                    HStack(spacing: 6) {
-                        if case .away(_, let title, let tab, _) = mode {
-                            StripButton(title: "Show", symbol: "arrow.up.right.square", iconOnly: narrow) { hub.follow(chat) }
-                                .help("Show \(title) (\(tab)), where \(harness) is, and follow it from tab to tab")
-                        }
-                        // While the person has the browser the agent waits, so giving it back is the thing to do next.
-                        StripButton(title: words.button, symbol: owner == .agent ? "hand.raised" : "arrow.uturn.left", prominent: owner == .user) {
-                            Self.act(owner, hub, chat)
-                        }
-                        .help(words.help)
-                    }
-                }
-                .fixedSize()
-            }
-            .font(.system(size: 12))
-            .padding(.leading, 10).padding(.trailing, 7)
-            .frame(maxWidth: .infinity, minHeight: Self.height, maxHeight: Self.height)
-            .background { Self.wash(mode) }
-            .overlay(alignment: .bottom) {
-                // The strip's own edge: the agent's colour while it has the browser, a hairline while the person has it.
-                Rectangle().fill(owner == .agent ? AnyShapeStyle(AgentTint.color.opacity(0.35)) : AnyShapeStyle(.separator))
-                    .frame(height: 0.5)
-            }
-            .onGeometryChange(for: Bool.self) { $0.size.width < Self.narrowest } action: { narrow = $0 }
-            .animation(.easeOut(duration: 0.2), value: mode)
-            .onChange(of: owner) { _, now in
-                AccessibilityNotification.Announcement(mode == .wroteBack ? Self.spoken(mode, harness) : Self.announcement(now, harness)).post()
-            }
-            .task(id: latest) { await follow(latest) }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Browser control")
-        }
-    }
-
-    /// The agent's colour, strong at the start and almost gone at the end; fainter while it waits. Nothing while the
-    /// person has the browser.
-    @ViewBuilder static func wash(_ mode: Mode) -> some View {
-        if mode != .person {
-            let strong = [.waiting, .paused, .wroteBack].contains(mode) ? 0.10 : 0.17
-            LinearGradient(colors: [AgentTint.color.opacity(strong), AgentTint.color.opacity(0.03)], startPoint: .leading, endPoint: .trailing)
-        }
-    }
-
-    /// The sentence with the harness's name, the tab's title and the person's own part in semibold, and the aside
-    /// after it in grey.
-    static func styled(_ mode: Mode, _ harness: String) -> AttributedString {
-        let words = words(mode, harness)
-        var text = AttributedString(words.text)
-        let strong: [String] = switch mode {
-        case .person: [words.text]
-        case .away(_, let title, _, _): [harness, title]
-        default: [harness]
-        }
-        for part in strong where !part.isEmpty {
-            if let range = text.range(of: part, options: part == harness ? [] : .backwards) { text[range].font = .system(size: 12, weight: .semibold) }
-        }
-        if !words.aside.isEmpty {
-            var aside = AttributedString("  ·  " + words.aside)
-            aside.foregroundColor = .secondary
-            text += aside
-        }
-        return text
-    }
-
-    /// The ring comes with a step and goes two seconds after the last one: one wait per step, no timer that ticks.
-    private func follow(_ latest: Date?) async {
-        let left = latest.map { Self.lively - Date.now.timeIntervalSince($0) } ?? 0
-        withAnimation(.easeOut(duration: 0.15)) { live = left > 0 }
-        guard left > 0 else { return }
-        try? await Task.sleep(for: .seconds(left))
-        guard !Task.isCancelled else { return }
-        withAnimation(.easeOut(duration: 0.4)) { live = false }
-    }
-}
-
-/// The agent's round mark at the start of the strip: its dart in white on its colour. While it works a ring turns
-/// slowly round it, and while it waits for the person's choice it shows a pause sign.
+/// The agent's round mark, at the start of the address and in its popover: its dart in white on its colour. While it
+/// works a ring turns slowly round it, and while it waits for the person's choice it shows a pause sign.
 struct AgentOrb: View {
     var size: CGFloat = 20
     var working = false
@@ -1044,7 +831,7 @@ struct AgentOrb: View {
         .shadow(color: tint.opacity(working ? 0.5 : 0), radius: 4)
     }
 
-    /// Three quarters of a ring, once round in three seconds.
+    /// Three quarters of a ring, once round in three seconds; still where Reduce Motion asks for it.
     private struct TurningRing: View {
         let width: CGFloat
         let turning: Bool
@@ -1060,7 +847,7 @@ struct AgentOrb: View {
     }
 }
 
-/// The person's round mark at the start of the strip while they have the browser: a raised hand on grey.
+/// The person's round mark, at the start of the address while they have the browser: a raised hand on grey.
 struct PersonOrb: View {
     var size: CGFloat = 20
     @Environment(\.colorScheme) private var scheme
@@ -1070,40 +857,5 @@ struct PersonOrb: View {
             Image(systemName: "hand.raised.fill").font(.system(size: size * 0.48)).foregroundStyle(.primary.opacity(0.8))
         }
         .frame(width: size, height: size)
-    }
-}
-
-/// A button of the strip: a symbol and a word on Liquid Glass. The prominent one is filled with the agent's deeper colour.
-struct StripButton: View {
-    let title: String
-    let symbol: String
-    var prominent = false
-    /// The symbol alone, in a narrow pane. VoiceOver still says the word.
-    var iconOnly = false
-    let action: () -> Void
-
-    var body: some View {
-        let deep = AgentTint.deep
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
-                if !iconOnly { Text(title).font(.system(size: 12, weight: .medium)) }
-            }
-            .padding(.horizontal, iconOnly ? 7 : 11)
-            .frame(height: 24)
-            // The label's own colours: glass otherwise makes them vibrant, which it can only work out on screen.
-            .foregroundStyle(prominent ? Color.white : Color(nsColor: .labelColor))
-            .background {
-                if prominent {
-                    Capsule().fill(LinearGradient(colors: [deep.mix(with: .white, by: 0.12), deep], startPoint: .top, endPoint: .bottom))
-                        .shadow(color: deep.opacity(0.35), radius: 3, y: 1)
-                }
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        // The prominent one's colour is its fill: a tinted glass draws nothing at all off screen, in the checks' pictures.
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .accessibilityLabel(title)
     }
 }

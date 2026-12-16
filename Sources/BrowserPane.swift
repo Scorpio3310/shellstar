@@ -61,21 +61,6 @@ struct BrowserToggle: View {
     }
 }
 
-/// The toolbar's Expand Browser button, beside the Browser button while the shown chat's browser is open: the browser
-/// takes the chat's whole area, and gives the terminal its share back. In the window's toolbar, not the pane's, whose
-/// address needs every point the pane has at its narrowest.
-struct BrowserExpandToggle: View {
-    let state: PickerState
-
-    var body: some View {
-        let on = state.browserExpanded
-        Toggle(state.expandTitle, systemImage: on ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-               isOn: Binding(get: { on }, set: { _ in state.toggleExpanded() }))
-            .disabled(!state.expandEnabled)
-            .help(on ? "Show the chat beside the browser (⇧⌥⌘B)" : "Give the browser the chat's whole area (⇧⌥⌘B)")
-    }
-}
-
 // MARK: The terminal and the pane side by side
 
 /// How a chat's detail area is shared between its terminal and its browser.
@@ -227,8 +212,8 @@ struct BrowserRoom: NSViewRepresentable {
 
 // MARK: The pane
 
-/// The browser beside a chat's terminal: its control strip, the toolbar with the address, the tabs, the page with
-/// the agent's pointer over it as a rounded card and any question over it, and the agent's latest steps.
+/// The browser beside a chat's terminal: the toolbar with the address and whoever has the browser, the tabs, the page
+/// with the agent's pointer over it as a rounded card and any question over it, and the agent's latest steps.
 struct BrowserPane: View {
     let state: PickerState
     let chat: OpenChat
@@ -251,7 +236,7 @@ struct BrowserPane: View {
 
     /// What the pane shows, from top to bottom.
     struct Parts: Equatable {
-        /// `BrowserControlBar`, which says who has the browser: there is something to have once the chat has a tab.
+        /// Who has the browser, in the address: there is something to have once the chat has a tab.
         var bar: Bool
         /// `BrowserTabStrip`, from the second tab on.
         var strip = false
@@ -277,16 +262,15 @@ struct BrowserPane: View {
         let parts = Self.parts(tab: tab, started: page.started, approval: hub.approvals[chat.id], steps: hub.steps[chat.id] ?? [],
                                tabs: hub.records(chat.id).count)
         VStack(spacing: 0) {
-            // The strip draws its own edge under it, in the agent's colour while the agent has the browser.
-            BrowserControlBar(state: state, chat: chat)
-            // Under the control strip, one surface without lines: the toolbar, the tabs, the page as a card on it,
-            // and the rows under the page.
+            // One surface without lines: the toolbar, the tabs, the page as a card on it, and the rows under the page.
             VStack(spacing: 0) {
                 BrowserToolbar(state: state, chat: chat, page: page, focus: hub.addressFocus[chat.id] ?? 0,
                                site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: page.url,
                                                                settings: { state.openSettings(pane: .browser) }) { notice = $0 }),
                                go: { go($0, hub: hub) }, submit: { open($0, hub: hub) })
                     .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 8)
+                    // In front of the tabs and the page, for the callout under the agent's mark.
+                    .zIndex(1)
                 if parts.strip {
                     // The strip's room for shadows and glows reaches into the margins round it.
                     BrowserTabStrip(hub: hub, chat: chat)

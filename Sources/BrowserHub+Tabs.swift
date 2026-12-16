@@ -298,7 +298,7 @@ extension BrowserHub {
         setFront(group, record.chat, record.name)
         group.following = record.name == group.agent
     }
-    /// The pane shows the agent's tab again and follows it: Show in the control strip, and Hand Back.
+    /// The pane shows the agent's tab again and follows it: Show in the mark's popover, and Hand Back.
     func follow(_ chat: UUID) {
         guard let group = groups[chat] else { return }
         group.following = true

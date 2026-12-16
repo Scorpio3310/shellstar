@@ -1,9 +1,10 @@
 import SwiftUI
 import AppKit
 
-// The browser pane's chrome, in the manner of Safari's toolbar on macOS 26: Back and Forward, the address, Point at
-// Element and Page Size, and New Tab in capsules of glass; the tabs under them, with their icons and the agent's mark;
-// the banners about a dev server, a problem or a notice; and the pane before any page.
+// The browser pane's chrome, in the manner of Safari's toolbar on macOS 26: Back and Forward, the address with whoever
+// has the browser in it, Point at Element and Page Size, and New Tab and Expand Browser in capsules of glass; the tabs
+// under them, with their icons and the agent's mark; the banners about a dev server, a problem or a notice; and the
+// pane before any page.
 
 extension EnvironmentValues {
     /// The checks' pictures paint the chrome's glass: Liquid Glass draws nothing off screen.
@@ -45,8 +46,8 @@ extension View {
     func browserGlass<S: InsettableShape>(_ shape: S, on: Bool = true) -> some View { modifier(BrowserGlass(shape: shape, on: on)) }
 }
 
-/// The surface of the pane under the control strip: the toolbar, the tabs, the margin round the page and the rows
-/// under it, with no line between them.
+/// The surface of the pane: the toolbar, the tabs, the margin round the page and the rows under it, with no line
+/// between them.
 enum BrowserSurface {
     static var colour: Color { Color(nsColor: .windowBackgroundColor) }
 }
@@ -79,8 +80,11 @@ struct BrowserChromeButtonStyle: ButtonStyle {
 
 // MARK: The toolbar
 
-/// The row above the tabs: Back and Forward, the address, Point at Element and Page Size, and New Tab, each group in
-/// a capsule of glass.
+/// The row above the tabs: Back and Forward, the address with whoever has the browser in it, Point at Element and
+/// Page Size, and New Tab with Expand Browser, each group in a capsule of glass. In a narrow pane Take Over or Hand
+/// Back is its symbol alone; narrower still Point at Element and the sizes fold into one menu, ⋯, and the buttons
+/// close up a little; and at the narrowest New Tab and Expand Browser join them there, so that the address keeps
+/// its room.
 struct BrowserToolbar: View {
     enum Step { case back, forward, reload, stop }
     let state: PickerState
@@ -90,85 +94,196 @@ struct BrowserToolbar: View {
     var focus = 0
     /// The site button at the start of the address: what the project's browser keeps, and Clear Website Data….
     var site: AnyView? = nil
+    /// When the agent's latest step came. Nil reads the hub's steps; the pictures set it.
+    var stepped: Date? = nil
     let go: (Step) -> Void
     let submit: (String) -> Void
+    @Environment(\.browserHub) private var standIn
+    /// The ring on the agent's mark: a step came a moment ago.
+    @State private var live = false
+    /// The toolbar's own width, which is the pane's less its margins.
+    @State private var width: CGFloat = 1000
 
     /// A button in the toolbar's capsules is as wide as Safari's, and as tall as the capsule.
-    static let button = CGSize(width: 34, height: 30)
+    nonisolated static let button = CGSize(width: 34, height: 30)
+    nonisolated static let spacing: CGFloat = 8
 
-    var body: some View {
-        GlassEffectContainer(spacing: 4) {
-            HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    button("Back", "chevron.backward", "Show the previous page", .back).disabled(!page.back)
-                    button("Forward", "chevron.forward", "Show the next page", .forward).disabled(!page.forward)
-                }
-                .browserGlass(Capsule())
-                BrowserAddressBox(page: page, focus: focus, chat: chat.id, site: site, go: go, submit: submit)
-                HStack(spacing: 0) {
-                    BrowserPickButton(state: state, chat: chat)
-                    BrowserViewportMenu(state: state, chat: chat)
-                }
-                .browserGlass(Capsule())
-                BrowserNewTabButton(state: state, chat: chat)
-                    .browserGlass(Circle())
-            }
-        }
+    /// How the toolbar fits its width.
+    struct Fit: Equatable {
+        /// Take Over or Hand Back as its symbol alone.
+        var compact = false
+        /// Point at Element and Page Size in one menu, ⋯, and Back, Forward and ⋯ a little narrower, closer together.
+        var folded = false
+        /// New Tab and Expand Browser in ⋯ too.
+        var least = false
+        /// Back's and Forward's width, and ⋯'s.
+        var step: CGFloat { folded ? 30 : BrowserToolbar.button.width }
+        /// The room between the capsules.
+        var gap: CGFloat { folded ? 6 : BrowserToolbar.spacing }
+    }
+    /// Take Over and Hand Back say their words from this width of the toolbar on, a pane of 600 points.
+    nonisolated static let wordsFrom: CGFloat = 580
+    /// Point at Element and the sizes fold into ⋯ under this width of the toolbar, a pane of 500 points.
+    nonisolated static let foldUnder: CGFloat = 480
+    /// New Tab and Expand Browser join them under this width, a pane of 400 points.
+    nonisolated static let leastUnder: CGFloat = 380
+    nonisolated static func fit(_ width: CGFloat) -> Fit {
+        Fit(compact: width < wordsFrom, folded: width < foldUnder, least: width < leastUnder)
     }
 
-    private func button(_ title: String, _ symbol: String, _ help: String, _ step: Step) -> some View {
+    var body: some View {
+        let hub = standIn ?? state.browsers
+        // A title that changes in the agent's tab shows at once.
+        let _ = hub.revision
+        let latest = stepped ?? hub.steps[chat.id]?.last?.time
+        // The step a command just made counts at once: `live` follows it only a moment later, and the mark would
+        // flick to waiting between the command's end and then.
+        let turn = BrowserTurnShown.of(hub, chat, live: live || BrowserTurn.live(since: latest))
+        let fit = Self.fit(width)
+        GlassEffectContainer(spacing: 4) {
+            HStack(spacing: fit.gap) {
+                HStack(spacing: 0) {
+                    button("Back", "chevron.backward", "Show the previous page", .back, width: fit.step).disabled(!page.back)
+                    button("Forward", "chevron.forward", "Show the next page", .forward, width: fit.step).disabled(!page.forward)
+                }
+                .browserGlass(Capsule())
+                BrowserAddressBox(page: page, focus: focus, chat: chat.id, site: site, turn: turn, compact: fit.compact, hub: hub,
+                                  go: go, submit: submit)
+                if fit.folded {
+                    BrowserMoreMenu(state: state, chat: chat, all: fit.least, width: fit.step)
+                        .browserGlass(Capsule())
+                } else {
+                    HStack(spacing: 0) {
+                        BrowserPickButton(state: state, chat: chat)
+                        BrowserViewportMenu(state: state, chat: chat)
+                    }
+                    .browserGlass(Capsule())
+                }
+                if !fit.least {
+                    HStack(spacing: 0) {
+                        BrowserNewTabButton(state: state, chat: chat)
+                        BrowserExpandButton(state: state, chat: chat)
+                    }
+                    .browserGlass(Capsule())
+                }
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            // For a few seconds after the person's words in the chat handed the browser back: under the mark, over
+            // the tabs and the page (the pane puts the toolbar in front of them), within the toolbar's width.
+            if let turn, turn.mode == .wroteBack {
+                let mark = fit.step * 2 + fit.gap + BrowserAddressBox.inset + BrowserTurnMark.side / 2
+                BrowserTurnCallout(turn: turn, hub: hub, chat: chat.id, arrow: mark - 4)
+                    .frame(maxWidth: width, alignment: .leading)
+                    .fixedSize(horizontal: width >= 360, vertical: true)
+                    .offset(x: -4, y: Self.button.height + 3)
+                    .transition(.opacity.combined(with: .offset(y: -4)))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: turn?.mode == .wroteBack)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onChange(of: turn?.mode.owner) { was, now in
+            // VoiceOver hears who has the browser when it changes hands, and why after the person's words in the chat.
+            guard let was, let now, let turn, was != now else { return }
+            AccessibilityNotification.Announcement(turn.mode == .wroteBack ? BrowserTurn.spoken(turn.mode, turn.harness)
+                                                   : BrowserTurn.announcement(now, turn.harness)).post()
+        }
+        .task(id: latest) { await follow(latest) }
+    }
+
+    private func button(_ title: String, _ symbol: String, _ help: String, _ step: Step, width: CGFloat) -> some View {
         Button { go(step) } label: {
             Label(title, systemImage: symbol).labelStyle(.iconOnly)
-                .frame(width: Self.button.width, height: Self.button.height)
+                .frame(width: width, height: Self.button.height)
         }
         .buttonStyle(BrowserChromeButtonStyle())
         .help(help)
     }
+
+    /// The ring comes with a step and goes two seconds after the last one: one wait per step, no timer that ticks.
+    private func follow(_ latest: Date?) async {
+        let left = latest.map { BrowserTurn.lively - Date.now.timeIntervalSince($0) } ?? 0
+        withAnimation(.easeOut(duration: 0.15)) { live = left > 0 }
+        guard left > 0 else { return }
+        try? await Task.sleep(for: .seconds(left))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.4)) { live = false }
+    }
 }
 
-/// The address in its capsule: the site button at its start, Reload or Stop at its end, and the loading line along
-/// its lower edge. Not being edited, it shows the page's host, and the rest of the address dimmer, in the middle, as
+/// The address in its capsule: whoever has the browser and the site button at its start, Reload or Stop and Take Over
+/// or Hand Back at its end, and the loading line along its lower edge. Outlined in the agent's colour while the agent
+/// has the browser. Not being edited, it shows the page's host, and the rest of the address dimmer, in the middle, as
 /// Safari does. Being edited, it shows the whole address from the start.
 struct BrowserAddressBox: View {
     let page: BrowserPageWatch
     var focus = 0
     var chat: UUID?
     var site: AnyView? = nil
+    /// Who has the browser. Nil before the chat has a tab: no one yet, and the capsule is as it always was.
+    var turn: BrowserTurnShown? = nil
+    /// Take Over or Hand Back as its symbol alone.
+    var compact = false
+    var hub: BrowserHub? = nil
     let go: (BrowserToolbar.Step) -> Void
     let submit: (String) -> Void
     @State private var editing = false
 
+    /// The room at the capsule's ends. The mark's middle is the middle of the capsule's round end.
+    static let inset: CGFloat = 3
+    /// The agent's outline round the capsule.
+    static let outline: CGFloat = 1.5
+
     var body: some View {
-        ZStack {
+        let height = BrowserToolbar.button.height
+        HStack(spacing: 0) {
+            if let turn, let hub, let chat {
+                BrowserTurnMark(turn: turn, hub: hub, chat: chat)
+            }
+            if let site { site }
             BrowserAddress(shown: BrowserPane.display(page.url), full: page.url?.absoluteString ?? "", focus: focus, chat: chat,
                            editing: { editing = $0 }, submit: submit)
-                .padding(.horizontal, 32)
-            HStack(spacing: 0) {
-                if let site { site }
-                Spacer(minLength: 0)
-                // One place for both, so that the address does not move when a page starts or stops loading.
-                if !editing {
-                    if page.loading {
-                        button("Stop Loading", "xmark", "Stop loading this page", .stop)
-                    } else {
-                        button("Reload Page", "arrow.clockwise", "Reload this page", .reload).disabled(page.url == nil)
-                    }
+            // One place for both, kept while the address is edited, so that the address does not move when a page
+            // starts or stops loading, nor when the person starts typing.
+            Group {
+                if page.loading {
+                    button("Stop Loading", "xmark", "Stop loading this page", .stop)
+                } else {
+                    button("Reload Page", "arrow.clockwise", "Reload this page", .reload).disabled(page.url == nil)
                 }
             }
-            .padding(.horizontal, 3)
+            .opacity(editing ? 0 : 1)
+            .allowsHitTesting(!editing)
+            .accessibilityHidden(editing)
+            if let turn, let hub, let chat {
+                BrowserTurnButton(turn: turn, compact: compact, hub: hub, chat: chat)
+                    .fixedSize()
+                    .padding(.leading, 1)
+            }
         }
+        .padding(.horizontal, Self.inset)
         .frame(maxWidth: .infinity)
-        .frame(height: BrowserToolbar.button.height)
+        .frame(height: height)
         .browserGlass(Capsule())
         .overlay { BrowserLoadingBar(page: page) }
+        .overlay {
+            // The agent's colour round the address while the agent has the browser; nothing extra while the person has it.
+            if turn?.mode.owner == .agent {
+                // As round as a capsule: a capsule's own stroke has flat bits at its ends.
+                RoundedRectangle(cornerRadius: height / 2, style: .circular)
+                    .strokeBorder(AgentTint.color.opacity(0.8), lineWidth: Self.outline).allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .overlay {
             // The field has no focus ring of its own: the capsule has one round it while the address is edited. A
             // rounded rectangle as round as a capsule, which draws its stroke's ends evenly.
             if editing {
-                RoundedRectangle(cornerRadius: BrowserToolbar.button.height / 2 + 3, style: .circular)
+                RoundedRectangle(cornerRadius: height / 2 + 3, style: .circular)
                     .strokeBorder(.tint.opacity(0.5), lineWidth: 3).padding(-3).allowsHitTesting(false)
             }
         }
+        .animation(.easeOut(duration: 0.2), value: turn?.mode.owner)
     }
 
     private func button(_ title: String, _ symbol: String, _ help: String, _ step: BrowserToolbar.Step) -> some View {
@@ -218,6 +333,101 @@ struct BrowserNewTabButton: View {
         .buttonStyle(BrowserChromeButtonStyle())
         .disabled(!room)
         .help(room ? "Open a new tab (⌘T)" : BrowserHub.limitWords)
+    }
+}
+
+/// Expand Browser beside New Tab: the browser takes the chat's whole area, or gives the terminal its share back, as
+/// View › Expand Browser does.
+struct BrowserExpandButton: View {
+    let state: PickerState
+    let chat: OpenChat
+    @Environment(\.browserHub) private var standIn
+
+    static func title(_ on: Bool) -> String { on ? "Show Chat Beside Browser" : "Expand Browser" }
+    static func help(_ on: Bool) -> String { on ? "Show the chat beside the browser (⇧⌥⌘B)" : "Give the browser the chat's whole area (⇧⌥⌘B)" }
+    static func symbol(_ on: Bool) -> String { on ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right" }
+
+    /// Expands the chat's browser, or puts the terminal beside it again.
+    static func toggle(_ hub: BrowserHub, _ chat: OpenChat) {
+        // Set aside, the terminal cannot keep the keyboard: when it had it, the page gets it.
+        let keys = chat.view.window?.firstResponder as? NSView
+        hub.expand(chat.id, !hub.expanded.contains(chat.id), keysInTerminal: keys.map { $0 === chat.view || $0.isDescendant(of: chat.view) } ?? false)
+    }
+
+    var body: some View {
+        let hub = standIn ?? state.browsers
+        let on = hub.expanded.contains(chat.id)
+        Button { Self.toggle(hub, chat) } label: {
+            Label(Self.title(on), systemImage: Self.symbol(on))
+                .labelStyle(.iconOnly)
+                .font(.system(size: 12.5, weight: .medium))
+                .frame(width: BrowserToolbar.button.height, height: BrowserToolbar.button.height)
+        }
+        .buttonStyle(BrowserChromeButtonStyle())
+        .help(Self.help(on))
+        .accessibilityLabel(Self.title(on))
+    }
+}
+
+/// Point at Element and the sizes in one menu, in a pane too narrow for both buttons: the address needs the room. At
+/// the narrowest, New Tab and Expand Browser are there too.
+struct BrowserMoreMenu: View {
+    let state: PickerState
+    let chat: OpenChat
+    /// New Tab and Expand Browser as well.
+    var all = false
+    var width: CGFloat = BrowserToolbar.button.width
+    @Environment(\.browserHub) private var standIn
+    @State private var choosing = false
+
+    static let title = "Point at Element and Page Size"
+    static let everything = "Point at Element, Page Size, New Tab and Expand Browser"
+
+    var body: some View {
+        let hub = standIn ?? state.browsers
+        // A page that opens or goes changes whether there is anything to point at; the agent's `resize` changes the size.
+        let _ = hub.revision
+        let on = hub.picking.contains(chat.id)
+        let tab = hub.tabs[chat.id]
+        let layout = tab?.layout ?? .fit
+        Menu {
+            Toggle(isOn: Binding(get: { on }, set: { hub.point(chat, $0) })) {
+                Label(BrowserPickMenu.title, systemImage: "scope")
+            }
+            .disabled(!on && !hub.pointable(chat.id))
+            Section("Page Size") {
+                ForEach(BrowserViewportMenu.items(layout)) { item in
+                    if item.divided { Divider() }
+                    Toggle(isOn: Binding(get: { item.checked }, set: { _ in
+                        if BrowserViewportMenu.choose(item.action, hub: hub, chat: chat) { choosing = true }
+                    })) {
+                        Label(item.title, systemImage: item.symbol)
+                    }
+                }
+            }
+            if all {
+                Divider()
+                Button { hub.newTab(chat) } label: { Label("New Tab", systemImage: "plus") }
+                    .disabled(!hub.roomForTab(chat.id))
+                let expanded = hub.expanded.contains(chat.id)
+                Button { BrowserExpandButton.toggle(hub, chat) } label: {
+                    Label(BrowserExpandButton.title(expanded), systemImage: BrowserExpandButton.symbol(expanded))
+                }
+            }
+        } label: {
+            Label(all ? Self.everything : Self.title, systemImage: "ellipsis").labelStyle(.iconOnly)
+                .frame(width: width, height: BrowserToolbar.button.height).contentShape(Rectangle())
+        }
+        // In the accent colour while the person points, as Point at Element is.
+        .menuStyle(.button).buttonStyle(BrowserChromeButtonStyle(on: on)).menuIndicator(.hidden).fixedSize()
+        .help((all ? Self.everything : Self.title) + (layout.size.map { _ in ": the page is laid out at \(layout.label)" } ?? ""))
+        .accessibilityLabel(all ? Self.everything : Self.title)
+        .popover(isPresented: $choosing, arrowEdge: .bottom) {
+            BrowserCustomSize(start: BrowserCustomSize.start(layout, tab: tab)) { size in
+                choosing = false
+                if let size { BrowserViewportMenu.choose(.size(size), hub: hub, chat: chat) }
+            }
+        }
     }
 }
 
@@ -314,7 +524,7 @@ struct BrowserTabStrip: View {
             let agents = record.name == group.agent
             return Item(name: record.name, title: title, address: BrowserPane.display(page.url), site: site, front: record.name == group.front,
                         agents: agents, asking: approvals.contains { $0.tab == record.name },
-                        live: BrowserControlStrip.live(since: latest, now: now), paused: agents && (owner == .user || waiting),
+                        live: BrowserTurn.live(since: latest, now: now), paused: agents && (owner == .user || waiting),
                         loading: page.loading, icon: record.tab.icon)
         }
     }
@@ -354,7 +564,7 @@ struct BrowserTabStrip: View {
             .task(id: steps.last?.time) {
                 // The agent's rim stops glowing, and its dot goes, once its latest step is no longer live.
                 guard let latest = steps.last?.time else { return }
-                let left = BrowserControlStrip.lively - Date.now.timeIntervalSince(latest)
+                let left = BrowserTurn.lively - Date.now.timeIntervalSince(latest)
                 guard left > 0 else { return }
                 try? await Task.sleep(for: .seconds(left + 0.05))
                 if !Task.isCancelled { tick += 1 }

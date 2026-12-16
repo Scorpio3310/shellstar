@@ -74,7 +74,7 @@ extension BrowserHub {
         if takingOver { takeOver(chat) } else { answered(chat) }
     }
 
-    /// The question was answered, either way, by the question itself or by the strip's Take Over: the agent is no longer
+    /// The question was answered, either way, by the question itself or by Take Over in the address: the agent is no longer
     /// paused. Don't Ask Again, if it was ticked, turns Ask Before Taking Over off.
     func answered(_ chat: UUID) {
         guard paused.contains(chat) else { return }

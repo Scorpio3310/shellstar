@@ -82,7 +82,7 @@ final class BrowserGlowView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
 
-    /// Follows a chat's agent in a tab: the level comes from the hub, as the strip's does, and changes as it does.
+    /// Follows a chat's agent in a tab: the level comes from the hub, as the mark's ring does, and changes as it does.
     func follow(_ tab: BrowserTab?, chat: UUID?, hub: BrowserHub?) {
         guard tab !== self.tab || chat != self.chat || hub !== self.hub else { return }
         (self.tab, self.chat, self.hub) = (tab, chat, hub)

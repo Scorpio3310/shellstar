@@ -1,0 +1,627 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -21,6 +21,9 @@
+ - `stock history SKU`: an item's movements with the running balance, overall or per warehouse or bin.
+ - `stock label item/bin/lot`: labels as framed text or ZPL.
+ - Schema step 5.
++- Schema step 6: bins get `aisle`, `rack` and `level`, and their codes one standard form (`B-03-2`), also in the
++  stock, lots, ledger and transfers. `stock db migrate [--dry-run]`; migrations are now all or nothing.
++- `stock bin list --aisle`; bin lists, bin labels and stocktake sheets follow the walking order.
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -10,7 +10,7 @@
+ 
+ ```
+ $ stock init
+-database stockroom.db is ready (schema 5)
++database stockroom.db is ready (schema 6)
+ $ stock warehouse add MAIN --name "Main warehouse"
+ added warehouse MAIN (Main warehouse)
+ $ stock bin add MAIN/A-01
+diff --git a/docs/commands.md b/docs/commands.md
+--- a/docs/commands.md
++++ b/docs/commands.md
+@@ -39,8 +39,17 @@
+ `stock warehouse add CODE --name NAME`, `stock warehouse list`
+ : Warehouses, listed with how many bins each has.
+ 
+-`stock bin add WAREHOUSE/BIN [--note TEXT]`, `stock bin list [--warehouse CODE]`
+-: Bins, listed with how many different items and how many units each holds.
++`stock bin add WAREHOUSE/BIN [--note TEXT]`, `stock bin list [--warehouse CODE] [--aisle A]`
++: Bins, listed with how many different items and how many units each holds, in the order a picker walks them
++  (aisle, rack, level; bins without a place, like `TRANSIT`, come last). `--aisle` keeps one aisle.
++
++### Bin codes
++
++A bin code is an aisle of one or two letters, a rack number from 1 to 999 and, optionally, a level from 1 to 9.
++Parts are separated by `-`, `/` or spaces (aisle and rack may also be written together), and case does not
++matter, so `b3/2`, `B 03 2` and `B-03-2` are one bin. Codes are stored and printed as `B-03-2`: capital aisle,
++two-digit rack (or three, `B-120`), level. Letters alone (`TRANSIT`, `DOCK`) make a bin outside the aisles.
++Other codes are refused.
+ 
+ ## Changing stock
+ 
+@@ -238,6 +247,14 @@
+   label for a sheet printer, the barcode as `*CODE*` for a Code 39 font; `zpl` is for a Zebra label printer
+   (50 mm wide, 203 dpi, Code 128), each label printed `--copies` times (1 to 500).
+ 
++## Database
++
++`stock db migrate [--dry-run]`
++: Applies whatever schema steps the database has not had, all at once, and lists the bins whose codes were put
++  in standard form (`renamed bin MAIN/b3/2 to MAIN/B-03-2`). With `--dry-run` it only says what it would do.
++  If a bin code cannot be read, or two bins of a warehouse would end up with the same code, it lists them, exits
++  with status 2 and leaves the database alone. Any other command migrates the database it opens the same way.
++
+ ## Settings
+ 
+ `stock config show [--section S]`, `stock config check`
+diff --git a/docs/design.md b/docs/design.md
+--- a/docs/design.md
++++ b/docs/design.md
+@@ -64,6 +64,7 @@
+ | 3 | items.active, bins.note, movements.reference |
+ | 4 | purchase orders and their lines |
+ | 5 | lots (items.lot_tracked, lots, lot_stock, movements.lot), supplier_prices, transfers and their lines |
++| 6 | bins.aisle, bins.rack, bins.level; bin codes in standard form wherever they appear |
+ 
+ `stock init` (and opening any database) applies the steps a database has not had yet. A database from a newer
+ stockroom is refused.
+diff --git a/stockroom/cli/app.py b/stockroom/cli/app.py
+--- a/stockroom/cli/app.py
++++ b/stockroom/cli/app.py
+@@ -14,12 +14,12 @@
+ from .. import __version__
+ from ..config import loader
+ from ..errors import ImportFailed, StockError
+-from . import (config_cmd, history, items, labels, locations, lots, maintenance, prices, purchasing, reports, stock,
+-               transfer, transfers)
++from . import (config_cmd, history, items, labels, locations, lots, maintenance, prices, purchasing, reports, schema,
++               stock, transfer, transfers)
+ from .context import Context
+ 
+ MODULES = (items, locations, stock, lots, transfers, purchasing, prices, reports, history, transfer, maintenance,
+-           labels, config_cmd)
++           labels, config_cmd, schema)
+ 
+ 
+ class Parser(argparse.ArgumentParser):
+diff --git a/stockroom/cli/locations.py b/stockroom/cli/locations.py
+--- a/stockroom/cli/locations.py
++++ b/stockroom/cli/locations.py
+@@ -33,6 +33,7 @@
+     add_bin.set_defaults(run=run_add_bin)
+     list_bins = bin_actions.add_parser("list", help="list bins with what they hold")
+     list_bins.add_argument("--warehouse")
++    list_bins.add_argument("--aisle", help="only the bins of this aisle")
+     list_bins.set_defaults(run=run_list_bins)
+ 
+ 
+@@ -67,7 +68,7 @@
+     contents = stock_repo.bin_contents(conn, warehouse)
+     table = tabletext.Table([tabletext.Column("bin"), tabletext.Column("items", align="right"),
+                              tabletext.Column("units", align="right"), tabletext.Column("note")])
+-    for found in location_repo.bins(conn, warehouse):
++    for found in location_repo.bins(conn, warehouse, aisle=args.aisle):
+         held, units = contents.get((found.warehouse, found.code), (0, 0))
+         table.add_row([str(found.location), held, units, found.note])
+     print(tabletext.render(table, style="simple"), file=ctx.out)
+diff --git a/stockroom/cli/schema.py b/stockroom/cli/schema.py
+new file mode 100644
+--- /dev/null
++++ b/stockroom/cli/schema.py
+@@ -0,0 +1,42 @@
++"""`stock db migrate`: the schema migration, run on its own and reported."""
++
++from __future__ import annotations
++
++import argparse
++
++from .. import db
++from ..db import migrations
++from ..util import text
++from .context import Context
++
++
++def register(commands: argparse._SubParsersAction) -> None:
++    parser = commands.add_parser("db", help="the database itself: migrate it")
++    actions = parser.add_subparsers(dest="action", metavar="ACTION", parser_class=type(parser))
++    actions.required = True
++    migrate = actions.add_parser("migrate", help="bring the database up to the latest schema")
++    migrate.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
++    migrate.set_defaults(run=run_migrate)
++
++
++def run_migrate(ctx: Context, args: argparse.Namespace) -> int:
++    conn = db.connect(ctx.db_path, timeout=ctx.config["store.timeout"], upgrade=False)
++    try:
++        outcome = migrations.migrate(conn, dry_run=args.dry_run)
++    except migrations.Blocked as blocked:
++        for problem in blocked.problems:
++            ctx.warn(problem)
++        ctx.warn("nothing changed: %s cannot be migrated" % text.plural(len(blocked.problems), "bin"))
++        return 2
++    finally:
++        conn.close()
++    if outcome.before == outcome.after:
++        ctx.say("%s is up to date (schema %d)" % (ctx.db_path, outcome.after))
++        return 0
++    prefix = "would " if args.dry_run else ""
++    ctx.say("%s%s %s from schema %d to %d" % (prefix, "migrate" if args.dry_run else "migrated", ctx.db_path,
++                                             outcome.before, outcome.after))
++    for warehouse, old, new in outcome.renamed:
++        ctx.say("%s%s bin %s/%s to %s/%s" % (prefix, "rename" if args.dry_run else "renamed", warehouse, old,
++                                             warehouse, new))
++    return 0
+diff --git a/stockroom/db/connection.py b/stockroom/db/connection.py
+--- a/stockroom/db/connection.py
++++ b/stockroom/db/connection.py
+@@ -13,7 +13,7 @@
+ MEMORY = ":memory:"
+ 
+ 
+-def connect(path: str, *, create: bool = False, timeout: int = 5) -> sqlite3.Connection:
++def connect(path: str, *, create: bool = False, timeout: int = 5, upgrade: bool = True) -> sqlite3.Connection:
+     """A connection to the database at ``path``, migrated to the latest schema.
+ 
+     A database that does not exist is made only when ``create`` is true (``stock init``); otherwise it is an
+@@ -34,8 +34,13 @@
+         raise DatabaseError("cannot open %s: %s" % (path, error))
+     conn.row_factory = sqlite3.Row
+     conn.execute("PRAGMA foreign_keys = ON")
++    if not upgrade:
++        return conn
+     try:
+         migrations.migrate(conn)
++    except migrations.Blocked as blocked:
++        conn.close()
++        raise DatabaseError("cannot migrate %s: %s (`stock db migrate --dry-run` lists them)" % (path, blocked))
+     except sqlite3.DatabaseError as error:
+         conn.close()
+         raise DatabaseError("cannot use %s: %s" % (path, error))
+diff --git a/stockroom/db/migrations.py b/stockroom/db/migrations.py
+--- a/stockroom/db/migrations.py
++++ b/stockroom/db/migrations.py
+@@ -1,5 +1,6 @@
+ """The database's schema, as the steps that build it. A database records the last step it has had in
+-``meta.schema_version``; opening it applies the steps it lacks, each in a transaction of its own.
++``meta.schema_version``; opening it applies the steps it lacks, all of them in a single transaction, so a database
++is never left between two steps.
+ 
+ Never change a step that has shipped: add a new one.
+ """
+@@ -7,8 +8,10 @@
+ from __future__ import annotations
+ 
+ import sqlite3
+-
+-from ..errors import DatabaseError
++from typing import NamedTuple
++
++from ..errors import DatabaseError, StockError
++from ..util import text
+ 
+ STEPS: tuple = (
+     # 1: items, locations and stock.
+@@ -145,6 +148,13 @@
+     );
+     CREATE INDEX movements_by_reference ON movements (reference);
+     """,
++    # 6: where each bin is, read from its code (util.text.place); codes are rewritten in standard form, together
++    # with every row that names them (see _standard_bins, run right after this step's SQL).
++    """
++    ALTER TABLE bins ADD COLUMN aisle TEXT;
++    ALTER TABLE bins ADD COLUMN rack INTEGER;
++    ALTER TABLE bins ADD COLUMN level INTEGER;
++    """,
+ )
+ 
+ LATEST = len(STEPS)
+@@ -162,15 +172,96 @@
+     return int(row[0]) if row else 0
+ 
+ 
+-def migrate(conn: sqlite3.Connection) -> int:
+-    """Applies the steps a database lacks. Returns how many it applied."""
++class Blocked(StockError):
++    """Bins whose codes keep a database from being migrated: ``problems`` has a line for each."""
++
++    def __init__(self, problems: list):
++        super().__init__("%s cannot be migrated" % text.plural(len(problems), "bin"))
++        self.problems = problems
++
++
++class Outcome(NamedTuple):
++    """What a migration did, or would have done: the schema before and after, and the renamed bins as
++    (warehouse, old code, new code)."""
++
++    before: int
++    after: int
++    renamed: list
++
++
++def _statements(script: str) -> list:
++    statements, pending = [], ""
++    for line in script.splitlines(keepends=True):
++        pending += line
++        if sqlite3.complete_statement(pending):
++            statements.append(pending.strip())
++            pending = ""
++    if pending.strip():
++        statements.append(pending.strip())
++    return statements
++
++
++def _standard_bins(conn: sqlite3.Connection) -> list:
++    """Fills in every bin's place and gives it its standard code, moving what names the bin along with it."""
++    rows = conn.execute("SELECT warehouse, code FROM bins").fetchall()
++    places = {(row[0], row[1]): text.place(row[1]) for row in rows}
++    taken: dict = {}
++    for (warehouse, code), found in places.items():
++        if found is not None:
++            taken.setdefault((warehouse, found.code), []).append(code)
++    problems = []
++    for (warehouse, code), found in sorted(places.items()):
++        if found is None:
++            problems.append("%s/%s: not a bin code" % (warehouse, code))
++        elif len(taken[(warehouse, found.code)]) > 1:
++            problems.append("%s/%s: clashes with another bin as %s" % (warehouse, code, found.code))
++    if problems:
++        raise Blocked(problems)
++    renamed = []
++    for (warehouse, code), found in sorted(places.items()):
++        if found.code == code:
++            conn.execute("UPDATE bins SET aisle = ?, rack = ?, level = ? WHERE warehouse = ? AND code = ?",
++                         (found.aisle, found.rack, found.level, warehouse, code))
++            continue
++        # A new row first, then everything moved over to it, then the old row: the foreign keys hold all along.
++        conn.execute("INSERT INTO bins (warehouse, code, note, aisle, rack, level) "
++                     "SELECT warehouse, ?, note, ?, ?, ? FROM bins WHERE warehouse = ? AND code = ?",
++                     (found.code, found.aisle, found.rack, found.level, warehouse, code))
++        for table in ("stock", "lot_stock"):
++            conn.execute("UPDATE %s SET bin = ? WHERE warehouse = ? AND bin = ?" % table, (found.code, warehouse, code))
++        for end in ("from", "to"):
++            conn.execute("UPDATE movements SET {0}_bin = ? WHERE {0}_warehouse = ? AND {0}_bin = ?".format(end),
++                         (found.code, warehouse, code))
++        conn.execute("UPDATE transfer_lines SET bin = ? WHERE bin = ? AND "
++                     "(SELECT source FROM transfers WHERE transfers.number = transfer_lines.number) = ?",
++                     (found.code, code, warehouse))
++        conn.execute("DELETE FROM bins WHERE warehouse = ? AND code = ?", (warehouse, code))
++        renamed.append((warehouse, code, found.code))
++    return renamed
++
++
++AFTER = {6: _standard_bins}
++
++
++def migrate(conn: sqlite3.Connection, *, dry_run: bool = False) -> Outcome:
++    """Applies the steps a database lacks in one transaction, which a dry run rolls back. Raises Blocked, having
++    changed nothing, when bins are in the way."""
+     current = version(conn)
+     if current > LATEST:
+         raise DatabaseError("the database is from a newer stockroom (schema %d, this one knows %d)" % (current, LATEST))
+-    for number in range(current + 1, LATEST + 1):
+-        # executescript commits first and runs outside the connection's transaction handling, so the step and
+-        # its version are written in one explicit transaction of their own.
+-        conn.executescript(
+-            "BEGIN;\n" + STEPS[number - 1] +
+-            "\nINSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '%d');\nCOMMIT;" % number)
+-    return LATEST - current
++    if current == LATEST:
++        return Outcome(current, current, [])
++    renamed: list = []
++    conn.execute("BEGIN IMMEDIATE")
++    try:
++        for number in range(current + 1, LATEST + 1):
++            for statement in _statements(STEPS[number - 1]):
++                conn.execute(statement)
++            if number in AFTER:
++                renamed = AFTER[number](conn)
++        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)", (str(LATEST),))
++    except BaseException:
++        conn.execute("ROLLBACK")
++        raise
++    conn.execute("ROLLBACK" if dry_run else "COMMIT")
++    return Outcome(current, LATEST, renamed)
+diff --git a/stockroom/model.py b/stockroom/model.py
+--- a/stockroom/model.py
++++ b/stockroom/model.py
+@@ -29,7 +29,7 @@
+         warehouse, slash, bin_code = value.strip().partition("/")
+         if not slash or not warehouse or not bin_code:
+             raise ValidationError("not a location (WAREHOUSE/BIN): %r" % value, field)
+-        return cls(text.code(warehouse, "warehouse"), text.code(bin_code, "bin"))
++        return cls(text.code(warehouse, "warehouse"), text.bin_code(bin_code).code)
+ 
+ 
+ @dataclass
+@@ -82,6 +82,13 @@
+     warehouse: str
+     code: str
+     note: Optional[str] = None
++    aisle: Optional[str] = None
++    rack: Optional[int] = None
++    level: Optional[int] = None
++
++    @property
++    def place(self) -> text.Place:
++        return text.Place(self.code, self.aisle, self.rack, self.level)
+ 
+     @property
+     def location(self) -> Location:
+diff --git a/stockroom/repo/locations.py b/stockroom/repo/locations.py
+--- a/stockroom/repo/locations.py
++++ b/stockroom/repo/locations.py
+@@ -31,10 +31,14 @@
+     return [Warehouse(row["code"], row["name"]) for row in conn.execute("SELECT code, name FROM warehouses ORDER BY code")]
+ 
+ 
++def _row(row: sqlite3.Row) -> Bin:
++    return Bin(row["warehouse"], row["code"], row["note"], row["aisle"], row["rack"], row["level"])
++
++
+ def find_bin(conn: sqlite3.Connection, location: Location) -> Optional[Bin]:
+-    row = conn.execute("SELECT warehouse, code, note FROM bins WHERE warehouse = ? AND code = ?",
++    row = conn.execute("SELECT * FROM bins WHERE warehouse = ? AND code = ?",
+                        (location.warehouse, location.bin)).fetchone()
+-    return Bin(row["warehouse"], row["code"], row["note"]) if row else None
++    return _row(row) if row else None
+ 
+ 
+ def get_bin(conn: sqlite3.Connection, location: Location) -> Bin:
+@@ -50,15 +54,19 @@
+     get_warehouse(conn, new.warehouse)
+     if find_bin(conn, new.location) is not None:
+         raise AlreadyExists("bin", str(new.location))
+-    conn.execute("INSERT INTO bins (warehouse, code, note) VALUES (?, ?, ?)", (new.warehouse, new.code, new.note))
++    conn.execute("INSERT INTO bins (warehouse, code, note, aisle, rack, level) VALUES (?, ?, ?, ?, ?, ?)",
++                 (new.warehouse, new.code, new.note, new.aisle, new.rack, new.level))
+ 
+ 
+-def bins(conn: sqlite3.Connection, warehouse: Optional[str] = None) -> list[Bin]:
+-    if warehouse is None:
+-        rows = conn.execute("SELECT warehouse, code, note FROM bins ORDER BY warehouse, code")
+-    else:
+-        rows = conn.execute("SELECT warehouse, code, note FROM bins WHERE warehouse = ? ORDER BY code", (warehouse,))
+-    return [Bin(row["warehouse"], row["code"], row["note"]) for row in rows]
++def bins(conn: sqlite3.Connection, warehouse: Optional[str] = None, aisle: Optional[str] = None) -> list[Bin]:
++    """Bins by warehouse, and in each warehouse in the order a picker walks them."""
++    rows = conn.execute("SELECT * FROM bins")
++    found = [_row(row) for row in rows]
++    if warehouse is not None:
++        found = [one for one in found if one.warehouse == warehouse]
++    if aisle is not None:
++        found = [one for one in found if one.aisle == aisle.strip().upper()]
++    return sorted(found, key=lambda one: (one.warehouse, one.place.walking_key()))
+ 
+ 
+ def bin_counts(conn: sqlite3.Connection) -> dict[str, int]:
+diff --git a/stockroom/services/catalog.py b/stockroom/services/catalog.py
+--- a/stockroom/services/catalog.py
++++ b/stockroom/services/catalog.py
+@@ -100,8 +100,10 @@
+ 
+ 
+ def add_bin(conn: sqlite3.Connection, location: str, note: Optional[str] = None) -> Bin:
+-    place = Location.parse(location)
+-    new = Bin(place.warehouse, place.bin, " ".join((note or "").split()) or None)
++    where = Location.parse(location)
++    found = text.bin_code(where.bin)
++    new = Bin(where.warehouse, found.code, " ".join((note or "").split()) or None, found.aisle, found.rack,
++              found.level)
+     with transaction(conn):
+         location_repo.add_bin(conn, new)
+     return new
+diff --git a/stockroom/services/stocktake.py b/stockroom/services/stocktake.py
+--- a/stockroom/services/stocktake.py
++++ b/stockroom/services/stocktake.py
+@@ -45,7 +45,8 @@
+              if not names[level.sku].lot_tracked]
+     found += [(level.location, level.sku, level.lot.code, level.qty)
+               for level in lot_repo.levels(conn, warehouse=code)]
+-    found.sort(key=lambda row: (row[0].bin, row[1], row[2]))
++    places = {one.code: one.place.walking_key() for one in location_repo.bins(conn, code)}
++    found.sort(key=lambda row: (places[row[0].bin], row[1], row[2]))
+     if any(lot for _, _, lot, _ in found):
+         return LOT_SHEET_COLUMNS, [[str(place), sku, lot, names[sku].name, names[sku].unit, qty, ""]
+                                    for place, sku, lot, qty in found]
+diff --git a/stockroom/services/transfers.py b/stockroom/services/transfers.py
+--- a/stockroom/services/transfers.py
++++ b/stockroom/services/transfers.py
+@@ -35,7 +35,7 @@
+ 
+ def _in(warehouse: str, value: str, field: str) -> Location:
+     """A bin of ``warehouse``, given as BIN or WAREHOUSE/BIN."""
+-    place = Location.parse(value, field) if "/" in value else Location(warehouse, text.code(value, "bin"))
++    place = Location.parse(value, field) if "/" in value else Location(warehouse, text.bin_code(value).code)
+     if place.warehouse != warehouse:
+         raise ValidationError("%s is not in %s" % (place, warehouse), field)
+     return place
+diff --git a/stockroom/util/text.py b/stockroom/util/text.py
+--- a/stockroom/util/text.py
++++ b/stockroom/util/text.py
+@@ -27,6 +27,100 @@
+     return cleaned
+ 
+ 
++class Place(tuple):
++    """A bin code in standard form with the place it names: (code, aisle, rack, level); the last three are None
++    for a bin with no place in the aisles, such as TRANSIT."""
++
++    __slots__ = ()
++
++    def __new__(cls, code: str, aisle, rack, level):
++        return super().__new__(cls, (code, aisle, rack, level))
++
++    @property
++    def code(self) -> str:
++        return self[0]
++
++    @property
++    def aisle(self):
++        return self[1]
++
++    @property
++    def rack(self):
++        return self[2]
++
++    @property
++    def level(self):
++        return self[3]
++
++    def walking_key(self) -> tuple:
++        """Aisles A to Z, racks and levels by number (no level first), bins with no place last by code."""
++        if self.aisle is None:
++            return (1, "", 0, -1, self.code)
++        return (0, self.aisle, self.rack, 0 if self.level is None else self.level, self.code)
++
++
++def _separator(value: str, at: int):
++    """Where a separator starting at ``at`` ends: spaces, or one - or / with spaces around it. None if there is
++    none."""
++    end = at
++    while end < len(value) and value[end] == " ":
++        end += 1
++    if end < len(value) and value[end] in "-/":
++        end += 1
++        while end < len(value) and value[end] == " ":
++            end += 1
++        return end
++    return end if end > at else None
++
++
++def _ascii_letter(ch: str) -> bool:
++    return ("A" <= ch <= "Z") or ("a" <= ch <= "z")
++
++
++def _ascii_digit(ch: str) -> bool:
++    return "0" <= ch <= "9"
++
++
++def place(value: str):
++    """The place a bin code names, or None when it is not a bin code: AISLE [sep] RACK [sep LEVEL], or letters
++    only for a bin with no place."""
++    value = value.strip()
++    if value and all(_ascii_letter(ch) for ch in value):
++        return Place(value.upper(), None, None, None)
++    at = 0
++    while at < len(value) and _ascii_letter(value[at]):
++        at += 1
++    if not 1 <= at <= 2:
++        return None
++    aisle = value[:at].upper()
++    after = _separator(value, at)
++    if after is not None:
++        at = after
++    start = at
++    while at < len(value) and _ascii_digit(value[at]):
++        at += 1
++    if not 1 <= at - start <= 3 or int(value[start:at]) == 0:
++        return None
++    rack = int(value[start:at])
++    level = None
++    if at < len(value):
++        after = _separator(value, at)
++        if after is None or after != len(value) - 1 or value[after] not in "123456789":
++            return None
++        level = int(value[after])
++    code = "%s-%02d%s" % (aisle, rack, "" if level is None else "-%d" % level)
++    return Place(code, aisle, rack, level)
++
++
++def bin_code(value: str) -> "Place":
++    """A bin code read by the rules above, or a ValidationError."""
++    found = place(value)
++    if found is None:
++        raise ValidationError("not a bin code: %r (an aisle, a rack and maybe a level, such as A-03-2)" % value,
++                              "bin")
++    return found
++
++
+ def lot(text: str) -> str:
+     """A lot (batch) number as the supplier prints it, upper-cased: 1 to 24 letters, digits, dots, dashes and
+     underscores."""
+diff --git a/tests/test_catalog.py b/tests/test_catalog.py
+--- a/tests/test_catalog.py
++++ b/tests/test_catalog.py
+@@ -95,8 +95,9 @@
+     def test_warehouses_and_bins(self):
+         catalog.add_warehouse(self.conn, "north", "North yard")
+         catalog.add_bin(self.conn, "NORTH/Y-1", "  open  air ")
+-        found = location_repo.get_bin(self.conn, Location("NORTH", "Y-1"))
++        found = location_repo.get_bin(self.conn, Location("NORTH", "Y-01"))
+         self.assertEqual(found.note, "open air")
++        self.assertEqual((found.aisle, found.rack, found.level), ("Y", 1, None))
+         self.assertEqual(location_repo.bin_counts(self.conn), {"EAST": 2, "MAIN": 3, "NORTH": 1})
+         with self.assertRaises(AlreadyExists):
+             catalog.add_bin(self.conn, "north/y-1")
+@@ -106,6 +107,8 @@
+     def test_location_parsing(self):
+         self.assertEqual(Location.parse(" main/a-01 "), Location("MAIN", "A-01"))
+         self.assertEqual(str(Location("MAIN", "A-01")), "MAIN/A-01")
+-        for text in ("MAIN", "/A-01", "MAIN/", "MAIN/A 01"):
++        self.assertEqual(Location.parse("MAIN/A 01"), Location("MAIN", "A-01"))
++        self.assertEqual(Location.parse("main/b3/2"), Location("MAIN", "B-03-2"))
++        for text in ("MAIN", "/A-01", "MAIN/", "MAIN/A 0", "MAIN/A-01-10", "MAIN/ABC-1"):
+             with self.assertRaises(ValidationError, msg=text):
+                 Location.parse(text)
+diff --git a/tests/test_cli_basics.py b/tests/test_cli_basics.py
+--- a/tests/test_cli_basics.py
++++ b/tests/test_cli_basics.py
+@@ -26,7 +26,7 @@
+     def test_init_makes_a_database(self):
+         path = os.path.join(self.folder, "new.db")
+         code, out, _ = run(["--db", path, "init"])
+-        self.assertEqual((code, out), (0, "database %s is ready (schema 5)\n" % path))
++        self.assertEqual((code, out), (0, "database %s is ready (schema 6)\n" % path))
+         self.assertTrue(os.path.exists(path))
+ 
+     def test_other_commands_need_one(self):
+diff --git a/tests/test_db.py b/tests/test_db.py
+--- a/tests/test_db.py
++++ b/tests/test_db.py
+@@ -88,3 +88,39 @@
+         self.addCleanup(conn.close)
+         with self.assertRaises(sqlite3.IntegrityError):
+             conn.execute("INSERT INTO bins (warehouse, code) VALUES ('NOPE', 'A-1')")
++
++
++class BinPlaceMigrationTest(unittest.TestCase):
++    """Step 6: bin codes in standard form, with their aisle, rack and level, all in one transaction."""
++
++    def setUp(self):
++        self.folder = tempfile.mkdtemp(prefix="stockroom-db-")
++        self.addCleanup(shutil.rmtree, self.folder, True)
++        self.path = os.path.join(self.folder, "stock.db")
++        conn = sqlite3.connect(self.path, isolation_level=None)
++        conn.executescript("BEGIN;" + migrations.STEPS[0] +
++                           "INSERT INTO meta VALUES ('schema_version', '1');"
++                           "INSERT INTO warehouses VALUES ('MAIN', 'Main');"
++                           "INSERT INTO items (sku, name, category, created_at) VALUES ('NUT', 'Nut', 'misc', 'x');"
++                           "INSERT INTO bins VALUES ('MAIN', 'c7/1');"
++                           "INSERT INTO stock VALUES ('NUT', 'MAIN', 'c7/1', 3);"
++                           "COMMIT;")
++        conn.close()
++
++    def test_codes_move_with_what_names_them(self):
++        conn = db.connect(self.path)
++        self.addCleanup(conn.close)
++        self.assertEqual(tuple(conn.execute("SELECT code, aisle, rack, level FROM bins").fetchone()), ("C-07-1", "C", 7, 1))
++        self.assertEqual(conn.execute("SELECT bin FROM stock").fetchone()[0], "C-07-1")
++
++    def test_a_dry_run_changes_nothing_and_a_bad_code_stops_everything(self):
++        conn = db.connect(self.path, upgrade=False)
++        self.addCleanup(conn.close)
++        outcome = migrations.migrate(conn, dry_run=True)
++        self.assertEqual(outcome, (1, migrations.LATEST, [("MAIN", "c7/1", "C-07-1")]))
++        self.assertEqual(db.version(conn), 1)
++        conn.execute("INSERT INTO bins VALUES ('MAIN', '7')")
++        with self.assertRaises(migrations.Blocked):
++            migrations.migrate(conn)
++        self.assertEqual(db.version(conn), 1)
++        self.assertIsNone(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'suppliers'").fetchone())

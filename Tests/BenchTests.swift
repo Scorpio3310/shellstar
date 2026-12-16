@@ -14,6 +14,7 @@ extension Tests {
         let suite = try BenchSuite.load(suites.appendingPathComponent("core"))
         benchSuite(suite, suites: suites)
         benchToolchains()
+        benchLeftOut()
         try benchParsers()
         try benchNewStreams()
         benchOutcomes()
@@ -30,6 +31,21 @@ extension Tests {
         try benchResults(root)
         try await benchCoordinator(root, suite: suite)
         try await benchWindow(root, suites: suites)
+    }
+
+    /// The harnesses chats can use that the benchmark can't run, as the window names them under its list: one line for
+    /// each reason, whichever of them are left out.
+    private static func benchLeftOut() {
+        let hermes = "Hermes Agent is not in the benchmark: it runs its tools in a separate background service, outside the benchmark's sandbox."
+        check(BenchHarness.named("hermes") == nil && BenchHarness.reason([]) == "" && BenchHarness.reason(["hermes"]) == hermes
+              && BenchHarness.reason(["openclaw"]) == "OpenClaw is not in the benchmark yet: the app can't start it headless."
+              && BenchHarness.reason(["copilot", "openclaw"]) == "Copilot CLI and OpenClaw are not in the benchmark yet: the app can't start them headless."
+              && BenchHarness.reason(["copilot", "hermes"]) == hermes + "\nCopilot CLI is not in the benchmark yet: the app can't start it headless.",
+              "A harness left out says why, Hermes Agent for its background service outside the sandbox; none left out, nothing")
+        let out = Harness.known.filter { BenchHarness.named($0.id) == nil }, lines = BenchHarness.reason(out.map(\.id)).split(separator: "\n")
+        check(out.allSatisfy { BenchHarness.reason([$0.id]).hasPrefix($0.name + " is not in the benchmark") }
+              && out.allSatisfy { harness in lines.contains { $0.contains(harness.name) } } && lines.count <= out.count,
+              "Every harness that chats can use and the benchmark can't run is named, with its reason")
     }
 
     // MARK: The suite
@@ -1621,7 +1637,7 @@ extension Tests {
         var services = inert
         let listed = Harness.parse("  claude  Claude Code (installed)\n  copilot  Copilot CLI (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"
                                    + "\n  codex  Codex (not installed)\n  qwen  Qwen Code (not installed)\n  omp  Oh My Pi (not installed)"
-                                   + "\n  goose  Goose (not installed)\n  vibe  Mistral Vibe (not installed)")
+                                   + "\n  goose  Goose (not installed)\n  vibe  Mistral Vibe (not installed)\n  hermes  Hermes Agent (not installed)")
         services.harnesses = { _, _ in listed }
         let picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: services)
         picker.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
@@ -1642,8 +1658,10 @@ extension Tests {
         let offers = model.offers
         let offered = offers.map(\.id) == ["pi", "claude", "opencode", "codex", "qwen", "omp", "goose", "vibe"] && offers[0].available
             && offers[1].reason == "Needs \(Catalog.size(Catalog.minimum)) context" && offers.dropFirst(2).allSatisfy { $0.reason == "Not installed" }
-            && model.others == "Copilot CLI is not in the benchmark yet." && model.harnesses.map(\.id) == ["pi"]
-        check(offered, "The window offers what can run first, and greys the rest with why: Claude Code needs more context than this model has"
+            && model.others == BenchHarness.reason(["copilot", "hermes"]) && model.others.hasPrefix("Hermes Agent is not in the benchmark:")
+            && model.harnesses.map(\.id) == ["pi"]
+        check(offered, "The window offers what can run first, and greys the rest with why: Claude Code needs more context than this model has;"
+              + " under the list, the harnesses it can't run, installed or not, each with its reason"
               + (offered ? "" : ": \(offers.map { "\($0.id) \($0.reason ?? "-")" }) | \(model.others) | \(model.harnesses.map(\.id))"))
         model.model = large
         let plan = model.plan

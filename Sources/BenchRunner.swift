@@ -122,13 +122,33 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
         (try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys, .withoutEscapingSlashes]))
             .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
-    /// Why a harness that chats can use is not in the benchmark, in a few words.
-    static func reason(_ id: String) -> String {
-        switch id {
-        case "hermes": "Can't run headless through oMLX yet"
-        case "openclaw": "Can't run headless through oMLX yet"
-        default: "Not in the benchmark yet"
+    /// Why harnesses that chats can use are not in the benchmark, as the window says it under its list: a sentence for
+    /// each reason, one to a line, the harnesses that share one named together. Empty for none.
+    ///
+    /// Hermes Agent 1.0.4 answers even `hermes chat -q --oneshot` through its gateway, and runs its tools there. On macOS
+    /// the gateway is a one-off launchd job (`com.nousresearch.hermes.runtime.*`, through `osascript`), so its tools run
+    /// outside the sandbox the run was started in. Inside the sandbox launchd refuses the job; the gateway Hermes then
+    /// starts as its own child can't open its control socket, a Unix socket in its home; and the client would reach the
+    /// gateway on a loopback port the gateway picks, which the sandbox closes. A port nobody knows in advance can be let
+    /// through only with every port on the Mac, the engine's own included. The others have no headless start of the
+    /// app's yet.
+    static func reason(_ ids: [String]) -> String {
+        var lines: [String] = [], waiting: [String] = []
+        for id in ids {
+            let name = Harness.named(id).name
+            switch id {
+            case "hermes":
+                lines.append("\(name) is not in the benchmark: it runs its tools in a separate background service, outside the benchmark's sandbox.")
+            default:
+                waiting.append(name)
+            }
         }
+        if !waiting.isEmpty {
+            let one = waiting.count == 1
+            lines.append(BenchAdvisor.list(waiting) + (one ? " is" : " are") + " not in the benchmark yet: the app can't start "
+                         + (one ? "it" : "them") + " headless.")
+        }
+        return lines.joined(separator: "\n")
     }
 }
 

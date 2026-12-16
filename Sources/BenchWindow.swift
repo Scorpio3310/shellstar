@@ -220,11 +220,11 @@ final class BenchWindowModel {
             return rank(a) < rank(b)
         }
     }
-    /// The harnesses this Mac lists that the benchmark can't run yet, in a sentence. Empty when there are none.
+    /// The harnesses this Mac lists that the benchmark can't run, with why (see `BenchHarness.reason`). Empty when there
+    /// are none.
     var others: String {
         let listed = (state?.harnesses ?? Harness.known).filter { !Harness.apps.contains($0.id) && BenchHarness.named($0.id) == nil }
-        guard !listed.isEmpty else { return "" }
-        return BenchAdvisor.list(listed.map(\.name)) + (listed.count == 1 ? " is" : " are") + " not in the benchmark yet."
+        return BenchHarness.reason(listed.map(\.id))
     }
     var harnesses: [BenchHarness] {
         let open = Set(offers.filter(\.available).map(\.id))

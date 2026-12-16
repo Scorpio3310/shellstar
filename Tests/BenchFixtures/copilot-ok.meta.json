@@ -1,0 +1,22 @@
+{
+ "name": "copilot-ok",
+ "harness": "copilot",
+ "version": "GitHub Copilot CLI 1.0.127",
+ "model": "Qwen3-4B-Instruct-2507-4bit (MLX 4-bit)",
+ "engine": "oMLX 0.8.6rc2, through the benchmark's proxy, Copilot CLI started with the app's own recipe (wireApi responses, window 32768, reply limit 8192)",
+ "machine": "macOS 27.3 VM",
+ "task": "warm-up",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 1,
+  "prompt": 13843,
+  "completion": 1,
+  "cached": 0
+ },
+ "stdoutLines": 16,
+ "nonJSONLines": [],
+ "stderrTail": "",
+ "command": "copilot --model shellstar/Qwen3-4B-Instruct-2507-4bit -p <prompt> --output-format json --yolo --no-ask-user",
+ "stdin": "/dev/null",
+ "note": "The warm-up, \"Reply with OK.\": one request through the proxy to /v1/responses, with Copilot CLI's own prompt and 19 tools. The events of a token each are left out, as the app's log leaves them out."
+}

@@ -1,0 +1,22 @@
+{
+ "name": "copilot-task",
+ "harness": "copilot",
+ "version": "GitHub Copilot CLI 1.0.127",
+ "model": "Qwen3-4B-Instruct-2507-4bit (MLX 4-bit)",
+ "engine": "oMLX 0.8.6rc2, through the benchmark's proxy, Copilot CLI started with the app's own recipe (wireApi responses, window 32768, reply limit 8192)",
+ "machine": "macOS 27.3 VM",
+ "task": "py-stockroom-red-ci",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 9,
+  "prompt": 125386,
+  "completion": 1403,
+  "cached": 107776
+ },
+ "stdoutLines": 92,
+ "nonJSONLines": [],
+ "stderrTail": "",
+ "command": "copilot --model shellstar/Qwen3-4B-Instruct-2507-4bit -p <prompt> --output-format json --yolo --no-ask-user",
+ "stdin": "/dev/null",
+ "note": "The Quick tier's first task. Its first request was aborted twice by oMLX's memory guard mid-prefill (prefill_memory_aborted, the VM short of memory), and Copilot CLI tried again. The model then read the vendored library's notes, edited stockroom/reports/output.py four times (two edits changed nothing), ran no tests and ended of itself; its edits broke the module, and the hidden tests scored 0 of 34. Its messages' output tokens add up to the proxy's count, 1,403. The events of a token each are left out, as the app's log leaves them out."
+}

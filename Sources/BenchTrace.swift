@@ -113,10 +113,13 @@ struct BenchParser: Sendable {
     private var replies = Set<String>()
     private var opencodeError = false
     /// Vibe's tool calls, by id: an effect's entry comes again as it settles. Goose's calls it could not read, whose
-    /// answer is not counted again.
+    /// answer is not counted again. Copilot CLI's, which come in the model's message and again as they start.
     private var vibeCalls = Set<String>()
     /// Whether Vibe's last entry was the model's own message, which it settled.
     private var vibeEnded = false
+    /// Copilot CLI's requests answered and the tokens they wrote, by its messages, for when it gives no usage of its own.
+    private var copilotCalls = 0
+    private var copilotOutput: Int?
     /// The task's `testCommands`.
     private let tests: [String]
     /// The last tool call, and how many times in a row it came.
@@ -129,11 +132,14 @@ struct BenchParser: Sendable {
         self.tests = tests
     }
 
-    /// Events that only repeat what is coming, many times over: Pi sends the whole reply so far with every token.
+    /// Events that only repeat what is coming, many times over: Pi sends the whole reply so far with every token, and
+    /// Copilot CLI each token of the reply, of its reasoning and of a tool's call, which its whole message has again.
     /// They are not kept, so that a run's log stays small.
     static func repeats(_ line: Substring) -> Bool {
         let head = line.prefix(48)
         return head.hasPrefix(#"{"type":"message_update""#) || head.hasPrefix(#"{"type":"tool_execution_update""#)
+            || head.hasPrefix(#"{"type":"assistant.message_delta""#) || head.hasPrefix(#"{"type":"assistant.reasoning_delta""#)
+            || head.hasPrefix(#"{"type":"assistant.tool_call_delta""#) || head.hasPrefix(#"{"type":"assistant.streaming_delta""#)
     }
 
     mutating func feed(_ line: Substring, at seconds: Double = 0) {
@@ -155,6 +161,7 @@ struct BenchParser: Sendable {
         case "codex": codex(type, object, at: seconds)
         case "goose": goose(type, object, at: seconds)
         case "vibe": vibe(type, object, at: seconds)
+        case "copilot": copilot(type, object, at: seconds)
         case "oracle": oracle(type, object, at: seconds)
         default: break
         }
@@ -177,6 +184,12 @@ struct BenchParser: Sendable {
             // It ended of itself on the model's own message; out of turns, or on an error, it ended too.
             if vibeEnded || result.failed || result.stop != nil { result.finished = true }
             if vibeEnded && result.stop == nil && !result.failed { result.stop = "completed" }
+        case "copilot":
+            // Without its usage, its messages say how many requests were answered and what they wrote.
+            if result.reported.calls == nil && copilotCalls > 0 {
+                result.reported.calls = copilotCalls
+                result.reported.output = copilotOutput
+            }
         default: break
         }
         if result.steps.count > BenchTrace.kept { result.steps = Array(result.steps.suffix(BenchTrace.kept)) }
@@ -311,7 +324,7 @@ struct BenchParser: Sendable {
                        "unexpected parameter", "failed to parse", "could not parse", "malformed", "invalid json", "invalid tool", "invalid call"]
         if invalid.contains(where: text.contains) { return .invalid }
         let edits = ["edit", "multiedit", "write", "patch", "apply_patch", "str_replace", "notebookedit", "file_change", "search_replace",
-                     "replace", "write_file", "edit_file"]
+                     "replace", "write_file", "edit_file", "create"]
         let missed = ["not found", "could not find", "no match", "found multiple", "multiple matches", "matches of the string",
                       "has not been read", "must read", "modified since", "has been modified", "no changes", "oldstring",
                       "old_string", "oldtext", "old text", "is identical", "failed to apply", "did not apply", "rejected"]
@@ -346,7 +359,7 @@ struct BenchParser: Sendable {
             return (.ran, "Ran `" + line(command, 80) + "`")
         case "edit", "multiedit", "str_replace", "apply_patch", "patch", "replace", "search_replace":
             return (.edited, "Edited " + (path("file_path", "filePath", "path") ?? "a file"))
-        case "write", "write_file":
+        case "write", "write_file", "create":
             return (.edited, "Wrote " + (path("file_path", "filePath", "path") ?? "a file"))
         case "read", "view", "cat", "read_file", "read_many_files":
             return (.read, "Read " + (path("file_path", "filePath", "path", "absolute_path") ?? "a file"))
@@ -659,6 +672,91 @@ struct BenchParser: Sendable {
             trace.error = Self.line(message, 200)
         default: break
         }
+    }
+
+    // MARK: Copilot CLI
+
+    /// Copilot CLI's `--output-format json`: its session's events, one a line, each with its `data`, the model's
+    /// reply and its reasoning token by token (which `repeats` leaves out), each whole message of the model's with the
+    /// tools it called, each tool as it starts and as it completes, by the call's id, and at the end one `result`
+    /// with the exit status. A request's prompt tokens come only in `assistant.usage`, where it sends that; a
+    /// message says what it wrote, and a compaction what its own requests wrote. A sub-agent it hands the task to, in
+    /// the background, sends its own events too, with its `agentId`: its turns, requests and tools are the run's as
+    /// much as the main agent's.
+    private mutating func copilot(_ type: String, _ object: [String: Any], at seconds: Double) {
+        let data = object["data"] as? [String: Any] ?? [:]
+        switch type {
+        case "assistant.turn_start":
+            trace.turns = (trace.turns ?? 0) + 1
+        case "assistant.message_start":
+            if trace.firstReply == nil { trace.firstReply = seconds }
+        case "assistant.message":
+            if trace.firstReply == nil { trace.firstReply = seconds }
+            // A reply comes in parts, each a message with the request's id and the tokens of its own part.
+            let request = data["apiCallId"] as? String ?? data["messageId"] as? String ?? UUID().uuidString
+            if replies.insert(request).inserted { copilotCalls += 1 }
+            if let output = Self.int(data["outputTokens"]) { copilotOutput = (copilotOutput ?? 0) + output }
+            for case let request as [String: Any] in data["toolRequests"] as? [Any] ?? [] {
+                copilotStep(request["toolCallId"] as? String, name: request["name"] as? String, arguments: request["arguments"], at: seconds)
+            }
+        case "tool.execution_start":
+            // Started without the model's message before it: one of its own, or a sub-agent's it passed on.
+            copilotStep(data["toolCallId"] as? String, name: data["toolName"] as? String, arguments: data["arguments"], at: seconds)
+        case "tool.execution_complete":
+            let id = data["toolCallId"] as? String
+            let outcome = data["result"] as? [String: Any] ?? [:]
+            // Its shell gives the exit status in the result, and in the words it gives the model: "<exited with exit code 1>".
+            var exit = Self.int((data["shellExecution"] as? [String: Any])?["exitCode"])
+            for case let part as [String: Any] in outcome["contents"] as? [Any] ?? [] where exit == nil && part["type"] as? String == "shell_exit" {
+                exit = Self.int(part["exitCode"])
+            }
+            if exit == nil, let said = outcome["content"] as? String, let range = said.range(of: "<exited with exit code ") {
+                exit = Int(said[range.upperBound...].prefix { $0.isNumber || $0 == "-" })
+            }
+            let failed = data["success"] as? Bool == false
+            let error = (data["error"] as? [String: Any]).map { error in
+                [error["code"] as? String, error["message"] as? String].compactMap { $0 }.joined(separator: ": ")
+            }
+            result(of: id, error: failed && (exit ?? 0) == 0 ? (error.flatMap { $0.isEmpty ? nil : $0 } ?? "error") : nil, exit: exit)
+        case "assistant.usage":
+            let input = Self.int(data["inputTokens"]), read = Self.int(data["cacheReadTokens"]), write = Self.int(data["cacheWriteTokens"])
+            // Its input tokens count those read from the cache and written to it.
+            call(prompt: input, at: seconds)
+            add(input.map { max($0 - (read ?? 0) - (write ?? 0), 0) }, to: \.input)
+            add(read, to: \.cacheRead)
+            add(write, to: \.cacheWrite)
+            add(Self.int(data["outputTokens"]), to: \.output)
+        case "assistant.turn_retry":
+            trace.retries += 1
+        case "session.compaction_complete":
+            // Its summary is asked of the model in requests of its own, which no message tells.
+            if data["success"] as? Bool == true { trace.compactions += 1 }
+            if let used = data["compactionTokensUsed"] as? [String: Any] {
+                copilotCalls += Self.int(used["requestCount"]) ?? 1
+                if let output = Self.int(used["outputTokens"]) { copilotOutput = (copilotOutput ?? 0) + output }
+            }
+        case "session.error":
+            // A sub-agent's error ends the sub-agent: the main agent goes on, and its tool for the sub-agent says so.
+            guard object["agentId"] == nil else { return }
+            trace.failed = true
+            trace.error = Self.line(data["message"] as? String ?? data["errorCode"] as? String ?? "error", 200)
+            if let status = Self.int(data["statusCode"]) { trace.errorStatus = status }
+        case "result":
+            trace.finished = true
+            let status = Self.int(object["exitCode"]) ?? 0
+            if status != 0 { trace.failed = true }
+            trace.stop = status == 0 ? "completed" : "error"
+        default: break
+        }
+    }
+    /// A tool the model called, once: it comes in the model's message and again as it starts.
+    private mutating func copilotStep(_ id: String?, name: String?, arguments: Any?, at seconds: Double) {
+        if let id, !vibeCalls.insert(id).inserted { return }
+        let name = name ?? "tool"
+        // Its arguments are an object, or the model's own words where they were not JSON.
+        let input = arguments as? [String: Any] ?? [:]
+        let (kind, text) = Self.describe(name, input)
+        step(kind, text, at: seconds, id: id, name: name, input: arguments ?? input, command: kind == .ran ? Self.command(input) : nil)
     }
 
     // MARK: The oracle

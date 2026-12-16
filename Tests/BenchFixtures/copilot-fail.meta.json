@@ -1,0 +1,22 @@
+{
+ "name": "copilot-fail",
+ "harness": "copilot",
+ "version": "GitHub Copilot CLI 1.0.127",
+ "model": "Qwen3-4B-Instruct-2507-4bit (MLX 4-bit)",
+ "engine": "oMLX 0.8.6rc2, through the benchmark's proxy, Copilot CLI started with the app's own recipe (wireApi responses, a window of 16384 given to the benchmark, reply limit 4096)",
+ "machine": "macOS 27.3 VM",
+ "task": "py-stockroom-red-ci",
+ "sandbox": true,
+ "proxyUsage": {
+  "requests": 0,
+  "prompt": 0,
+  "completion": 0,
+  "cached": 0
+ },
+ "stdoutLines": 12,
+ "nonJSONLines": [],
+ "stderrTail": "",
+ "command": "copilot --model shellstar/Qwen3-4B-Instruct-2507-4bit -p <prompt> --output-format json --yolo --no-ask-user",
+ "stdin": "/dev/null",
+ "note": "Copilot CLI with a window of 16K, too small for its own prompt and 19 tools (about 13,800 tokens) once a quarter is kept for a reply: it warned and ended with static_context_blocked and exit 1 before it sent any request; the proxy saw none. The benchmark counts it as did not start."
+}

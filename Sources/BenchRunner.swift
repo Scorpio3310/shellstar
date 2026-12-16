@@ -4,7 +4,7 @@ import Synchronization
 /// What the benchmark knows of a harness beyond what chats know: how it is run headless, with its own JSON events
 /// and every permission, and what it needs at a small context. The words were tried in the macOS 26 VM on
 /// Claude Code 2.1.346, OpenCode 1.19.6, Pi 1.10.0, Codex, Qwen Code 0.30.1, Oh My Pi 19.6.1, Goose 1.63.0 and
-/// Mistral Vibe 3.2.3 (Tests/BenchFixtures has their streams).
+/// Mistral Vibe 3.2.3, and in the macOS 27 VM on Copilot CLI 1.0.127 (Tests/BenchFixtures has their streams).
 struct BenchHarness: Identifiable, Equatable, Sendable {
     let id: String
     /// Whether it takes a limit of turns. The others are bounded by time alone.
@@ -44,6 +44,10 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
              "-t", prompt]
         case "vibe":
             ["-p", prompt, "--output", "streaming", "--max-turns", String(turns), "--auto-approve"]
+        case "copilot":
+            // Headless, Copilot CLI asks nothing: without --yolo a tool that needs a permission is refused, and
+            // --no-ask-user takes its question form away. The launch names the model; it takes no limit of turns.
+            ["-p", prompt, "--output-format", "json", "--yolo", "--no-ask-user"]
         default: []
         }
     }
@@ -66,6 +70,12 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
             // Its key is in its environment: it asks the Keychain for none of its own providers' (Vibe's own switch,
             // named for its tests and scripts), and sends no usage to Mistral, whichever engine starts it.
             ["VIBE_TEST_DISABLE_KEYRING": "1", "VIBE_ENABLE_TELEMETRY": "false"]
+        case "copilot":
+            // Its offline mode, which a provider of one's own allows: no GitHub sign-in, telemetry, web tools, GitHub's
+            // MCP server or update, none of which would get through. No plugin updates as it starts. Its shell commands
+            // get the run's environment as it is, not what a login shell of bash exports on top, which would put back
+            // what the run's own variables move.
+            ["COPILOT_OFFLINE": "true", "COPILOT_AUTO_UPDATE": "false", "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1"]
         default: [:]
         }
     }
@@ -78,6 +88,12 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
         guard id == "omp" else { return [:] }
         let folder = home.appendingPathComponent("omp")
         return ["PI_CONFIG_DIR": BenchHarness.relative(folder.path, from: user), "PI_NATIVES_DIR": folder.appendingPathComponent("natives").path]
+    }
+    /// Folders of the run's home that hold only the harness's own program, unpacked as it starts: they are removed
+    /// once the run is over, kept or not. Copilot CLI unpacks itself, about 330 MB, into its cache folder whenever
+    /// that folder does not have it yet, which a run's never does.
+    func unpacked(home: URL) -> [URL] {
+        id == "copilot" ? [home.appendingPathComponent("cache/copilot/pkg")] : []
     }
     /// `path` from the folder `base`, with `..` where it leaves it.
     static func relative(_ path: String, from base: String) -> String {
@@ -99,6 +115,7 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
         BenchHarness(id: "omp"),
         BenchHarness(id: "goose", takesTurns: true),
         BenchHarness(id: "vibe", takesTurns: true),
+        BenchHarness(id: "copilot"),
     ]
 
     /// The options of a harness's headless command that only some versions have, as its help lists them: Codex's
@@ -703,8 +720,10 @@ struct BenchRunner: Sendable {
         let wall = clock.now - began
         watch.cancel()
         let trace = await stream.finish()
+        for folder in harness.unpacked(home: folders.home) { BenchSandbox.remove(folder) }
         var result = Execution(ending: ending, trace: trace, wall: Self.seconds(wall), memory: peaks.memory, server: nil,
-                               errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "", launcher: launch.first)
+                               errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "",
+                               launcher: Self.launcher(launch, of: harness.id))
         if let proxy = engine.proxy {
             // A reply's usage comes in its last events: the requests under way are let finish first.
             await proxy.settled()
@@ -991,6 +1010,13 @@ struct BenchRunner: Sendable {
             return (asked ? .crashed : .unstarted, asked ? why : "It ended before it asked the model anything. " + why)
         }
         return (.failed, verdict.problem)
+    }
+
+    /// The program that starts a harness, when it is not the harness itself: oMLX's launcher or the app's helper, which
+    /// not there is a setup problem. Codex and Copilot CLI on oMLX start by their own name, with the app's recipe: not
+    /// there, the harness did not start, and that is its own.
+    static func launcher(_ launch: [String], of harness: String) -> String? {
+        launch.first == harness ? nil : launch.first
     }
 
     /// Whether a shell said it could not find or run a program, by its path or its name, as zsh and bash say it.

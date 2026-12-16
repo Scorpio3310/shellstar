@@ -99,7 +99,8 @@ struct BenchEngine: Sendable {
             name: engine.name,
             port: engine.port(),
             launch: { tool, model in
-                guard Harness.valid(tool), printable(model), !model.hasPrefix("-"), EngineRun.refusal(tool, on: engine) == nil else { return nil }
+                guard Harness.valid(tool), printable(model), !model.hasPrefix("-"),
+                      EngineRun.refusal(tool, on: engine, benchmark: !direct) == nil else { return nil }
                 return engine.runner + ["launch", tool, "--model", model, "--"]
             },
             // The app's recipes name their provider for every harness that is told one. Codex is told the model alone.
@@ -159,17 +160,20 @@ struct BenchEngine: Sendable {
 
     /// Writes the files of the app's own that its helper writes as it starts Pi, Oh My Pi or Qwen Code, before the
     /// run, which can't write them: the helper inside the run finds them as it would write them, and writes nothing.
+    /// Copilot CLI's providers file, which goes in the run's own folder, is written here too, the same way.
     /// The start is worked out as the helper works it out, with the run's environment, and only its files are kept.
     @concurrent static func ready(_ tool: String, _ model: String, engine given: any Engine, environment: [String: String],
                                   folder: URL = Store().dir) async {
         // On oMLX only those its own launcher does not start: it writes theirs as it starts them.
-        guard ["pi", "omp", "qwen"].contains(tool), !(given.kind == .omlx && Harness.named(tool).integrated) else { return }
-        var engine = EngineRun.proxied(given, environment: environment) ?? given
+        guard ["pi", "omp", "qwen", "copilot"].contains(tool), !(given.kind == .omlx && Harness.named(tool).integrated) else { return }
+        let run = EngineRun.proxied(given, environment: environment)
+        var engine = run ?? given
         if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
         let catalog = await engine.catalog(for: tool)
         guard catalog.state == .ready else { return }
         _ = EngineRun.plan(EngineRun.Launch(tool: tool, model: model), on: engine, context: catalog.model(model)?.limit,
-                           models: catalog.models.map { ($0.id, $0.limit) }, folder: folder, environment: environment)
+                           models: catalog.models.map { ($0.id, $0.limit) }, folder: folder, environment: environment,
+                           benchmark: run != nil)
     }
 
     /// oMLX: its command-line tool starts the harnesses it has an integration for as chats do, the app's helper the
@@ -213,8 +217,9 @@ struct BenchEngine: Sendable {
         proxied.secrets = [LocalSettings.location().file.path, found.base.appendingPathComponent("settings.json").path]
             .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         proxied.launch = { tool, model in
-            // Codex starts with the app's own recipe and a catalog of the app's (see `codexStart`).
-            if tool == "codex" { return made.launch(tool, model) == nil ? nil : ["codex"] }
+            // Codex starts with the app's own recipe and a catalog of the app's (see `codexStart`), and Copilot CLI with
+            // the app's recipe (see `copilotStart`).
+            if tool == "codex" || tool == "copilot" { return made.launch(tool, model) == nil ? nil : [tool] }
             return made.launch(tool, model)
         }
         proxied.prepare = { tool, model, window, cell, environment in
@@ -225,6 +230,10 @@ struct BenchEngine: Sendable {
                                                          environment: inside, instructions: instructions)
                 start.words = codex.words
                 start.environment.merge(codex.environment) { $1 }
+            } else if tool == "copilot" {
+                let copilot = BenchEngine.copilotStart(model: model, window: window, port: proxy.port, token: proxy.token, environment: inside)
+                start.words = copilot.words
+                start.environment.merge(copilot.environment) { $1 }
             } else {
                 _ = await made.prepare(tool, model, window, cell, inside)
             }
@@ -247,6 +256,18 @@ struct BenchEngine: Sendable {
         }
         return ["OMLX_BASE_PATH": folder.path, "SHELLSTAR_OMLX_SETTINGS": file.path, "OMLX_HOST": "127.0.0.1", "OMLX_PORT": String(port)]
     }
+    /// Copilot CLI on oMLX, as a chat on another engine starts it: the app's own recipe, at the proxy, with its providers
+    /// file in the run's own COPILOT_HOME, which holds the run's token. oMLX's launcher tells Copilot to keep oMLX's
+    /// reply limit free for a reply, and at oMLX's own settings that limit is the whole window, 32,768 of 32,768: Copilot
+    /// then ends before it asks anything. The recipe keeps a quarter of the window, as Claude Code's limit does.
+    static func copilotStart(model: String, window: Int?, port: Int, token: String, environment: [String: String]) -> BenchStart {
+        let target = Recipe.Target(base: "http://127.0.0.1:\(port)", name: "oMLX", key: token)
+        guard let plan = try? Recipe.plan(EngineRun.Launch(tool: "copilot", model: model), target: target, context: window,
+                                          models: [(model, window)], folder: Store().dir, environment: environment,
+                                          benchmark: true) else { return BenchStart() }
+        return BenchStart(words: plan.arguments, environment: plan.environment)
+    }
+
     // MARK: Codex on oMLX
 
     /// Codex on oMLX, as a chat on another engine starts it: the app's own recipe, at the proxy, with a catalog of the

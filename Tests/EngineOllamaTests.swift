@@ -136,6 +136,29 @@ extension Tests {
         check(other == .say(hermes?.unavailable ?? "-", 1), "A harness Ollama cannot start is refused, and says why")
         let absent = await EngineRun.step(["launch", "codex", "--model", "gemma4:31b"], engine: engine, store: Store(dir), environment: values)
         check(absent == .say("Codex is not installed.", 127), "A harness that is not on the PATH is not started")
+        // Copilot CLI in a benchmark run, as the app's helper starts it there: at the proxy, with the run's token in a
+        // providers file in the run's own folder. In a chat, with no key, its file is the app's.
+        let copilot = bin.appendingPathComponent("copilot"), runHome = dir.appendingPathComponent("bench-run/home/copilot")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: copilot)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: copilot.path)
+        var inRun = values
+        inRun[BenchEngine.proxyVariable] = "http://127.0.0.1:\(stub.port)"
+        inRun[Recipe.keyVariable] = "tok-run"
+        inRun["COPILOT_HOME"] = runHome.path
+        let benched = await EngineRun.step(["launch", "copilot", "--model", "gemma4:31b", "--", "-p", "x"], engine: engine,
+                                           store: Store(dir), environment: inRun)
+        let runFile = runHome.appendingPathComponent("providers.json")
+        let written = (try? JSONSerialization.jsonObject(with: Data(contentsOf: runFile))) as? [String: Any]
+        let provider = (written?["providers"] as? [[String: Any]])?.first
+        let chatted = await EngineRun.step(["launch", "copilot", "--model", "gemma4:31b"], engine: engine, store: Store(dir), environment: values)
+        guard case .become(let copilotProgram, let copilotWords, let copilotValues) = benched,
+              case .become(_, _, let chatValues) = chatted else { check(false, "Copilot CLI starts on Ollama, in a run and in a chat"); return }
+        check(copilotProgram == copilot.path && copilotWords.suffix(4) == ["--model", "shellstar/gemma4:31b", "-p", "x"]
+              && copilotValues["COPILOT_PROVIDERS_CONFIG"] == runFile.path && provider?["bearerToken"] as? String == "tok-run"
+              && provider?["baseUrl"] as? String == "http://127.0.0.1:\(stub.port)/v1"
+              && (try? FileManager.default.attributesOfItem(atPath: runFile.path)[.posixPermissions] as? Int) == 0o600
+              && chatValues["COPILOT_PROVIDERS_CONFIG"]?.hasPrefix(dir.path + "/copilot-providers-") == true,
+              "In a benchmark run the helper starts Copilot CLI at the proxy with the run's token in a file of the run's own folder")
         // A window that is only an estimate: the model is loaded first, and the harness gets the window Ollama then says.
         stub.asked.withLock { $0 = [] }
         stub.bodies.withLock { $0 = [] }

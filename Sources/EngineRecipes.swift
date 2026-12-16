@@ -5,7 +5,8 @@ import Foundation
 /// environment and arguments, and through files in the app's own folder: none writes a file of the
 /// harness's, and none holds the engine's key. In a chat in the window a harness that can run a command for its key
 /// asks the app for it through its helper (see `asks`); the other harnesses, and a benchmark run, get it in their
-/// environment. Never in their arguments, which any program of the account can read.
+/// environment. Never in their arguments, which any program of the account can read. Copilot CLI reads a key only
+/// from its providers file: a benchmark run's, which holds the run's token, is in the run's own folder.
 enum Recipe {
     /// The ways of asking an engine for a reply that the harnesses use.
     struct Wires: OptionSet, Sendable, Hashable {
@@ -108,8 +109,9 @@ enum Recipe {
     }
 
     /// The harnesses a recipe can start, given what the engine answers, or why not. The reason goes in a line of
-    /// `launch list` that ends in a bracket, so it has none of its own.
-    static func refusal(_ tool: String, target: Target) -> String? {
+    /// `launch list` that ends in a bracket, so it has none of its own. `benchmark`: for a run of the Harness Benchmark,
+    /// whose key is the run's token for the benchmark's proxy, never the engine's own.
+    static func refusal(_ tool: String, target: Target, benchmark: Bool = false) -> String? {
         let name = Harness.named(tool).name
         switch tool {
         case "claude":
@@ -122,7 +124,7 @@ enum Recipe {
             return target.wires.contains(.chat) ? nil
                 : "\(name) needs chat completions at /v1/chat/completions, which \(target.name) does not answer."
         case "copilot":
-            if !target.key.isEmpty {
+            if !target.key.isEmpty && !benchmark {
                 return "\(name) reads a provider's key only from its own file, and \(appName) keeps the key in the Keychain alone."
             }
             return target.wires.isDisjoint(with: [.chat, .responses]) ? "\(name) needs chat completions or OpenAI's Responses API." : nil
@@ -134,7 +136,7 @@ enum Recipe {
     /// The plan for a harness that `refusal` lets through. `context` is the model's context window,
     /// `models` every model the engine lists with its window, and `folder` the app's own folder.
     static func plan(_ launch: EngineRun.Launch, target: Target, context: Int?, models: [(id: String, limit: Int?)],
-                     folder: URL, environment: [String: String]) throws -> EngineRun.Plan {
+                     folder: URL, environment: [String: String], benchmark: Bool = false) throws -> EngineRun.Plan {
         let model = launch.model
         let key = target.key.isEmpty ? noKey : target.key
         switch launch.tool {
@@ -207,10 +209,19 @@ enum Recipe {
                 entries.append(entry)
             }
             let wire = target.wires.contains(.responses) ? "responses" : "completions"
-            let registry: [String: Any] = ["providers": [["name": provider, "type": "openai", "baseUrl": target.openAI, "wireApi": wire]],
-                                           "models": entries]
+            var described: [String: Any] = ["name": provider, "type": "openai", "baseUrl": target.openAI, "wireApi": wire]
+            var file = folder.appendingPathComponent("copilot-providers-\(digest(target.base)).json")
+            if benchmark {
+                // A benchmark run's key is its token, which opens the benchmark's proxy alone and only while it runs. It
+                // goes in the file, as oMLX's launcher writes it, in the run's own Copilot folder, which the run alone reads.
+                guard let home = environment["COPILOT_HOME"], home.hasPrefix("/") else {
+                    throw EngineRun.Refusal("\(Harness.named("copilot").name) needs a folder of its own for the run's key.")
+                }
+                if !target.key.isEmpty { described["bearerToken"] = target.key }
+                file = URL(fileURLWithPath: home).appendingPathComponent("providers.json")
+            }
+            let registry: [String: Any] = ["providers": [described], "models": entries]
             let data = try JSONSerialization.data(withJSONObject: registry, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-            let file = folder.appendingPathComponent("copilot-providers-\(digest(target.base)).json")
             try write(data, to: file)
             // Its older variables would name another provider, and a model of its own another model.
             let removed = environment.keys.filter { $0.hasPrefix("COPILOT_PROVIDER_") || $0 == "COPILOT_MODEL" }.sorted()

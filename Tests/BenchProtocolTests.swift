@@ -157,6 +157,10 @@ extension Tests {
               "Infrastructure: the engine or the proxy not answering, the model not there or not loaded, the engine's launcher or the sandbox not starting")
         check(outcome(silent, 127, errors: "zsh: command not found: pi", requests: [], launcher: "/opt/omlx/bin/omlx-cli")
                 == (.unstarted, "zsh: command not found: pi")
+              && outcome(silent, 127, errors: "zsh: command not found: copilot", requests: [],
+                         launcher: BenchRunner.launcher(["copilot", "--model", "shellstar/m"], of: "copilot"))
+                == (.unstarted, "zsh: command not found: copilot")
+              && BenchRunner.launcher(["/opt/omlx/bin/omlx-cli", "launch", "copilot"], of: "copilot") == "/opt/omlx/bin/omlx-cli"
               && outcome(silent, errors: "Error: unknown option --mode\n", requests: [models])
                 == (.unstarted, "It ended before it asked the model anything. Ended without a result. It said: Error: unknown option --mode")
               && outcome(trace { $0.failed = true; $0.error = "boom" }, requests: [reply]) == (.crashed, "boom")

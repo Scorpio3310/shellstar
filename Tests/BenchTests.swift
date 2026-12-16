@@ -241,6 +241,69 @@ extension Tests {
         check(omp.finished && !omp.failed && omp.tools.calls == 1 && omp.steps.first?.kind == .edited && omp.reported.calls == 2
               && omp.firstPrompt == 15904 && omp.reported.output == 33,
               "Oh My Pi's stream is read as Pi's: its warm-up, where the model wrote a file before it said OK")
+        try benchCopilot()
+    }
+
+    /// Copilot CLI 1.0.127, as it ran a warm-up and py-stockroom-red-ci on Qwen3-4B-Instruct-2507 in the macOS 27 VM
+    /// (oMLX, through the proxy, in the app's sandbox), and as a window too small for it ended it there.
+    private static func benchCopilot() throws {
+        let ok = try fixture("copilot-ok")
+        check(ok.finished && !ok.failed && ok.stop == "completed" && ok.turns == 1 && ok.reported.calls == 1 && ok.reported.output == 1
+              && ok.reported.prompt == nil && ok.firstReply != nil && ok.tools.calls == 0 && ok.noise == 0,
+              "Copilot CLI's warm-up is read: one request, which wrote OK, and its result ended it well")
+        let task = try fixture("copilot-task")
+        check(task.finished && !task.failed && task.stop == "completed" && task.turns == 7 && task.reported.calls == 7
+              && task.reported.output == 1403 && task.reported.prompt == nil && task.retries == 2 && task.tools.calls == 8
+              && task.tools.errors == 0 && task.testRuns == 0
+              && task.steps.map(\.kind) == [.read, .read, .searched, .read, .edited, .edited, .edited, .edited]
+              && task.steps.first?.text == "Read README.md" && task.steps.last?.text == "Edited output.py",
+              "Copilot CLI's run of a task is read: a request a part at a time, its tokens those the proxy counted, the requests "
+              + "oMLX aborted and it tried again as retries, and each tool once, in the model's message and as it starts")
+        let delta = #"{"type":"assistant.message_delta","data":{"messageId":"m","deltaContent":"O"},"ephemeral":true}"#
+        check(BenchParser.repeats(delta[...]) && BenchParser.repeats(#"{"type":"assistant.reasoning_delta","data":{}}"#[...])
+              && BenchParser.repeats(#"{"type":"assistant.tool_call_delta","data":{}}"#[...])
+              && !BenchParser.repeats(#"{"type":"assistant.message","data":{}}"#[...]),
+              "Copilot CLI's events of a token each are not kept: its whole message says them again")
+        var run = BenchParser(harness: "copilot", tests: ["python3 -m unittest"])
+        run.feed(#"{"type":"assistant.turn_start","data":{"turnId":"0"}}"#)
+        run.feed(#"{"type":"assistant.message","data":{"messageId":"m1","apiCallId":"c1","content":"","outputTokens":40,"toolRequests":[{"toolCallId":"t1","name":"bash","arguments":{"command":"python3 -m unittest","description":"Run the tests"}},{"toolCallId":"t2","name":"edit","arguments":{"path":"/w/calc.py","old_str":"a","new_str":"b"}}]}}"#)
+        run.feed(#"{"type":"tool.execution_start","data":{"toolCallId":"t1","toolName":"bash","arguments":{"command":"python3 -m unittest"}}}"#)
+        run.feed(#"{"type":"tool.execution_complete","data":{"toolCallId":"t1","success":true,"result":{"content":"FAILED (failures=2)\n<exited with exit code 1>"}}}"#)
+        run.feed(#"{"type":"tool.execution_complete","data":{"toolCallId":"t2","success":false,"error":{"message":"No match found for old_str in /w/calc.py"}}}"#)
+        run.feed(#"{"type":"assistant.turn_start","data":{"turnId":"1"}}"#)
+        run.feed(#"{"type":"model.call_failure","data":{"statusCode":500,"source":"top_level"},"ephemeral":true}"#)
+        run.feed(#"{"type":"assistant.turn_retry","data":{"turnId":"1","reason":"api_error"},"ephemeral":true}"#)
+        run.feed(#"{"type":"assistant.message","data":{"messageId":"m2","apiCallId":"c2","content":"Done","outputTokens":5,"chunkIndex":0,"chunkCount":2}}"#)
+        run.feed(#"{"type":"assistant.message","data":{"messageId":"m3","apiCallId":"c2","content":".","outputTokens":5,"chunkIndex":1,"chunkCount":2}}"#)
+        run.feed(#"{"type":"session.compaction_complete","data":{"success":false,"outcome":"failed","error":"compaction model call failed"}}"#)
+        run.feed(#"{"type":"session.compaction_complete","data":{"success":true,"outcome":"applied","compactionTokensUsed":{"requestCount":1,"inputTokens":15567,"outputTokens":906}}}"#)
+        run.feed(#"{"type":"assistant.turn_start","data":{"turnId":"0"},"agentId":"a1"}"#)
+        run.feed(#"{"type":"tool.execution_start","data":{"toolCallId":"t9","toolName":"view","arguments":{"path":"/w/README.md"}},"agentId":"a1"}"#)
+        run.feed(#"{"type":"tool.execution_complete","data":{"toolCallId":"t9","success":false,"error":{"code":"denied","message":"Permission denied and could not request permission from user"}},"agentId":"a1"}"#)
+        run.feed(#"{"type":"session.error","data":{"errorType":"query","message":"Failed to get response from the AI model; retried 5 times"},"agentId":"a1"}"#)
+        run.feed(#"{"type":"result","timestamp":"2026-12-16T20:40:07.600Z","sessionId":"s","exitCode":0,"usage":{"premiumRequests":0}}"#)
+        let done = run.finished()
+        check(done.finished && !done.failed && done.error == nil && done.stop == "completed" && done.turns == 3 && done.reported.calls == 3
+              && done.reported.output == 956 && done.compactions == 1
+              && done.reported.prompt == nil && done.retries == 1 && done.tools.calls == 3 && done.steps.map(\.kind) == [.ran, .edited, .read]
+              && done.steps.map(\.result) == ["exit 1", "not applied", "denied: Permission denied and could not request permission from user"]
+              && done.testRuns == 1 && done.tools.commandFailed == 1 && done.tools.editFailed == 1 && done.tools.denied == 1,
+              "Copilot CLI's stream is read: a call in the model's message and again as it starts is one step, a reply in parts is one "
+              + "request with the tokens of every part, a compaction's own request counts, a request it tried again is a retry, a sub-agent's "
+              + "turns are the run's and its error not")
+        var usage = BenchParser(harness: "copilot")
+        usage.feed(#"{"type":"assistant.usage","data":{"model":"m","inputTokens":15000,"cacheReadTokens":12000,"cacheWriteTokens":0,"outputTokens":30},"ephemeral":true}"#)
+        usage.feed(#"{"type":"assistant.message","data":{"messageId":"m1","apiCallId":"c1","content":"OK","outputTokens":30}}"#)
+        let counted = usage.finished()
+        check(counted.reported.calls == 1 && counted.reported.input == 3000 && counted.reported.cacheRead == 12000 && counted.reported.output == 30
+              && counted.firstPrompt == 15000 && !counted.finished,
+              "Where it sends its usage, a request's prompt tokens are read from it, and its message counts no second request")
+        let refused = try fixture("copilot-fail")
+        let bad = BenchVerdict(passed: false, tests: 8, total: 34, problem: "8 of 34 tests passed.")
+        check(refused.finished && refused.failed && refused.stop == "error" && refused.reported.calls == nil && refused.firstReply == nil
+              && refused.error?.hasPrefix("No response was returned because static system messages") == true
+              && BenchRunner.outcome(trace: refused, ending: .init(status: 1), verdict: bad, errors: "", requests: []).0 == .unstarted,
+              "A window too small for its own prompt and tools ends it before it asks anything: it did not start")
     }
 
     private static func benchParsers() throws {
@@ -346,7 +409,7 @@ extension Tests {
               && BenchHarness.named("claude")!.arguments(prompt: "P", model: "omlx/m", turns: 80).starts(with: ["-p", "P", "--output-format", "stream-json"])
               && BenchHarness.named("opencode")!.arguments(prompt: "P", model: "omlx/m", turns: 80) == ["run", "--format", "json", "--auto", "-m", "omlx/m", "P"]
               && BenchHarness.named("pi")!.arguments(prompt: "-P", model: "omlx/m", turns: 80).last == "-P"
-              && BenchHarness.supported.map(\.id) == ["claude", "opencode", "pi", "codex", "qwen", "omp", "goose", "vibe"]
+              && BenchHarness.supported.map(\.id) == ["claude", "opencode", "pi", "codex", "qwen", "omp", "goose", "vibe", "copilot"]
               && BenchHarness.named("codex")!.arguments(prompt: "P", model: "m", turns: 80)
                 == ["exec", "--json", "-m", "m", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "P"]
               && BenchHarness.named("codex")!.arguments(prompt: "P", model: "m", turns: 80, options: ["--ephemeral", "--other"])
@@ -358,6 +421,11 @@ extension Tests {
                 == ["run", "--with-builtin", "developer", "--no-session", "--output-format", "stream-json", "--max-turns", "40", "-t", "P"]
               && BenchHarness.named("goose")!.environment(window: nil) == ["GOOSE_MODE": "auto", "GOOSE_DISABLE_KEYRING": "1"]
               && BenchHarness.named("vibe")!.arguments(prompt: "P", model: "m", turns: 40) == ["-p", "P", "--output", "streaming", "--max-turns", "40", "--auto-approve"]
+              && BenchHarness.named("copilot")!.arguments(prompt: "P", model: "m", turns: 40) == ["-p", "P", "--output-format", "json", "--yolo", "--no-ask-user"]
+              && BenchHarness.named("copilot")!.environment(window: nil)
+                == ["COPILOT_OFFLINE": "true", "COPILOT_AUTO_UPDATE": "false", "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1"]
+              && BenchHarness.named("copilot")!.unpacked(home: URL(fileURLWithPath: "/r/home")).map(\.path) == ["/r/home/cache/copilot/pkg"]
+              && BenchHarness.named("vibe")!.unpacked(home: URL(fileURLWithPath: "/r/home")).isEmpty
               && BenchHarness.supported.filter(\.takesTurns).map(\.id) == ["claude", "qwen", "goose", "vibe"]
               && BenchHarness.named("omp")!.folders(home: URL(fileURLWithPath: "/Users/a/Library/S/run/home"), user: "/Users/a")
                 == ["PI_CONFIG_DIR": "Library/S/run/home/omp", "PI_NATIVES_DIR": "/Users/a/Library/S/run/home/omp/natives"]
@@ -403,7 +471,7 @@ extension Tests {
               + "open no app, send no Apple event, and reach only the engine's port")
         let environment = BenchSandbox.environment(cell)
         check(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "npm_config_cache",
-               "PI_CODING_AGENT_DIR"].allSatisfy { environment[$0]?.hasPrefix(cell.home.path + "/") == true }
+               "PI_CODING_AGENT_DIR", "COPILOT_HOME", "COPILOT_CACHE_HOME"].allSatisfy { environment[$0]?.hasPrefix(cell.home.path + "/") == true }
               && environment["TMPDIR"] == cell.temporary.path + "/" && environment["CLAUDE_CODE_TMPDIR"] == cell.temporary.path
               && environment["TMPPREFIX"]?.hasPrefix(cell.temporary.path) == true && environment["HOME"] == nil
               && environment["OPENCODE_TEST_HOME"] == cell.home.path,
@@ -987,8 +1055,9 @@ extension Tests {
         check(claude.prefix(5) == ["/opt/omlx-cli", "launch", "claude", "--model", "m"] && !claude.contains("--api-key") && !claude.contains("--port")
               && omlx.launch("qwen", "m") == ["/opt/Shellstar/Launcher", "--run", "omlx", "launch", "qwen", "--model", "m", "--"]
               && omlx.launch("goose", "m")?.first == "/opt/Shellstar/Launcher" && omlx.launch("vibe", "m")?.first == "/opt/omlx-cli"
+              && omlx.launch("copilot", "m") == ["copilot"]
               && omlx.launch("codex", "m") == ["codex"] && omlx.reference("codex", "m") == "m" && omlx.reference("pi", "m") == "omlx/m",
-              "On oMLX its launcher starts the harnesses it knows without the key in its words, the app's helper the others, the app Codex")
+              "On oMLX its launcher starts the harnesses it knows without the key in its words, the app's helper the others, the app Codex and Copilot CLI")
         check(omlx.secrets.contains(settings.path), "and oMLX's settings, which hold its key, are among what a run can't read")
         let run = BenchSandbox.Cell(folder: base.appendingPathComponent("omlx-cell"))
         try BenchSandbox.makeFolders(run)
@@ -1005,6 +1074,18 @@ extension Tests {
         check(codex.words.contains("model_providers.shellstar.base_url=\"http://127.0.0.1:\(proxy.port)/v1\"")
               && codex.environment[Recipe.keyVariable] == proxy.token && codex.environment["OMLX_BASE_PATH"] != nil,
               "and Codex is told the proxy")
+        let copilot = await omlx.prepare("copilot", "m", 32768, run, BenchSandbox.environment(run))
+        let providers = run.home.appendingPathComponent("copilot/providers.json")
+        let registry = (try? JSONSerialization.jsonObject(with: Data(contentsOf: providers))) as? [String: Any]
+        let provider = (registry?["providers"] as? [[String: Any]])?.first, entry = (registry?["models"] as? [[String: Any]])?.first
+        let mode = (try? FileManager.default.attributesOfItem(atPath: providers.path))?[.posixPermissions] as? Int
+        check(copilot.words == ["--model", "shellstar/m"] && copilot.environment["COPILOT_PROVIDERS_CONFIG"] == providers.path
+              && provider?["baseUrl"] as? String == "http://127.0.0.1:\(proxy.port)/v1" && provider?["bearerToken"] as? String == proxy.token
+              && provider?["wireApi"] as? String == "responses" && entry?["id"] as? String == "m" && entry?["maxPromptTokens"] as? Int == 32768
+              && entry?["maxOutputTokens"] as? Int == 8192 && mode == 0o600 && !copilot.words.contains(proxy.token)
+              && !((try? String(contentsOf: providers, encoding: .utf8)) ?? "").contains("omlx-secret"),
+              "Copilot CLI is told the proxy in a providers file of the run's own, with the run's token and a quarter of the window kept "
+              + "for a reply: oMLX's launcher keeps oMLX's reply limit, which at its own settings is the whole window")
         let profile = try BenchSandbox.agentProfile(cell: run, port: proxy.port, hidden: omlx.secrets.map { URL(fileURLWithPath: $0) }, root: base)
         let rules = run.folder.appendingPathComponent("secrets.sb")
         try profile.write(to: rules, atomically: true, encoding: .utf8)
@@ -1635,7 +1716,7 @@ extension Tests {
               "A harness starts through the app's engine, as a chat does, and an engine without a count of tokens says so")
         let store = Store(root.appendingPathComponent("window-store"))
         var services = inert
-        let listed = Harness.parse("  claude  Claude Code (installed)\n  copilot  Copilot CLI (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"
+        let listed = Harness.parse("  claude  Claude Code (installed)\n  copilot  Copilot CLI (not installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"
                                    + "\n  codex  Codex (not installed)\n  qwen  Qwen Code (not installed)\n  omp  Oh My Pi (not installed)"
                                    + "\n  goose  Goose (not installed)\n  vibe  Mistral Vibe (not installed)\n  hermes  Hermes Agent (not installed)")
         services.harnesses = { _, _ in listed }
@@ -1656,9 +1737,9 @@ extension Tests {
         await model.look()
         model.model = "mini"
         let offers = model.offers
-        let offered = offers.map(\.id) == ["pi", "claude", "opencode", "codex", "qwen", "omp", "goose", "vibe"] && offers[0].available
+        let offered = offers.map(\.id) == ["pi", "claude", "opencode", "codex", "qwen", "omp", "goose", "vibe", "copilot"] && offers[0].available
             && offers[1].reason == "Needs \(Catalog.size(Catalog.minimum)) context" && offers.dropFirst(2).allSatisfy { $0.reason == "Not installed" }
-            && model.others == BenchHarness.reason(["copilot", "hermes"]) && model.others.hasPrefix("Hermes Agent is not in the benchmark:")
+            && model.others == BenchHarness.reason(["hermes"]) && model.others.hasPrefix("Hermes Agent is not in the benchmark:")
             && model.harnesses.map(\.id) == ["pi"]
         check(offered, "The window offers what can run first, and greys the rest with why: Claude Code needs more context than this model has;"
               + " under the list, the harnesses it can't run, installed or not, each with its reason"
@@ -1711,6 +1792,28 @@ extension Tests {
               && !behindProxy.outside("claude").environment.values.contains("sk-bench"),
               "A run on the custom endpoint gets a key in the environment, since the app's socket is out of its reach: the proxy's "
               + "token, and the endpoint's own only where it is reached directly, for checks")
+        // Copilot CLI reads a key only from its providers file: a run's, with the run's token, is in the run's own folder.
+        let copilotHome = root.appendingPathComponent("copilot-run/copilot"), proxyTarget = Recipe.Target(base: "http://127.0.0.1:41235", name: "Ollama", key: "tok-2")
+        let planned = try Recipe.plan(EngineRun.Launch(tool: "copilot", model: "m"), target: proxyTarget, context: 65536, models: [("m", 65536)],
+                                      folder: root, environment: ["COPILOT_HOME": copilotHome.path], benchmark: true)
+        let runProviders = (try? JSONSerialization.jsonObject(with: Data(contentsOf: copilotHome.appendingPathComponent("providers.json")))) as? [String: Any]
+        var homeless = false
+        do {
+            _ = try Recipe.plan(EngineRun.Launch(tool: "copilot", model: "m"), target: proxyTarget, context: 65536, models: [], folder: root,
+                                environment: [:], benchmark: true)
+        } catch is EngineRun.Refusal { homeless = true }
+        let chatting = EndpointSettings(url: "http://127.0.0.1:8080", wires: ["chat"])
+        let keyedChat = BenchEngine.make(EndpointEngine(settings: chatting, key: "sk-bench", helper: "/nowhere", live: EndpointLive()), direct: true)
+        let proxiedChat = BenchEngine.make(EndpointEngine(settings: chatting, key: "sk-bench", helper: "/nowhere", live: EndpointLive()))
+        check(Recipe.refusal("copilot", target: proxyTarget)?.contains("Keychain") == true && Recipe.refusal("copilot", target: proxyTarget, benchmark: true) == nil
+              && proxiedChat.launch("copilot", "m")?.suffix(5) == ["launch", "copilot", "--model", "m", "--"] && keyedChat.launch("copilot", "m") == nil
+              && keyedChat.launch("pi", "m") != nil
+              && planned.arguments == ["--model", "shellstar/m"]
+              && planned.environment == ["COPILOT_PROVIDERS_CONFIG": copilotHome.appendingPathComponent("providers.json").path]
+              && ((runProviders?["providers"] as? [[String: Any]])?.first?["bearerToken"] as? String) == "tok-2" && homeless
+              && !FileManager.default.fileExists(atPath: root.appendingPathComponent("copilot-providers-\(Recipe.digest(proxyTarget.base)).json").path),
+              "Copilot CLI runs behind the proxy with the run's token in a providers file of the run's own; reached directly, "
+              + "with the endpoint's own key, it is refused, as in a chat")
 
         // History: a result is shown, exported, run again and deleted.
         let sample = benchShippedSample(suites[0], model: large)

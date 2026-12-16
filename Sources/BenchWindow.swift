@@ -206,7 +206,8 @@ final class BenchWindowModel {
         return BenchHarness.supported.map { bench in
             let harness = state?.harness(bench.id) ?? Harness.named(bench.id)
             var reason: String?
-            if let engine = state?.engine, engine.kind != .omlx, let why = EngineRun.refusal(bench.id, on: engine) { reason = why }
+            if let engine = state?.engine, engine.kind != .omlx,
+               let why = EngineRun.refusal(bench.id, on: engine, benchmark: !BenchEngine.direct) { reason = why }
             else if !harness.installed { reason = "Not installed" }
             else if let minimum = harness.minimum, let window, window < minimum {
                 reason = "Needs \(Catalog.size(minimum)) context" + (lineup.count > 1 ? ", more than \(smallest?.id ?? "a model") has" : "")

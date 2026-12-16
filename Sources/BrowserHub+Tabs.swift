@@ -135,6 +135,9 @@ extension BrowserHub {
         func takeRequests() -> BrowserTraffic.Taken { inner.takeRequests() }
         func point(at point: CGPoint) async { await inner.point(at: point) }
         func rest() { inner.rest() }
+        func say(_ words: String?) { inner.say(words) }
+        func mark(_ target: PageTarget?) { inner.mark(target) }
+        func hide() { inner.hide() }
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
             var snapshot = try await inner.snapshot(scope: scope.map(own), all: all, limit: limit)
             snapshot.elements = snapshot.elements.map(named)

@@ -712,10 +712,16 @@ extension PageScripts {
           }
         }
         const role = roleOf(control);
+        // The box and its rounding, for the outline the agent's pointer draws round what it acts on.
+        const w = rect ? rect.width : 0, h = rect ? rect.height : 0;
+        let radius = null;
+        const corner = style ? String(style.borderTopLeftRadius || '').trim().split(/\s+/)[0] : '';
+        const r = parseFloat(corner);
+        if (isFinite(r)) radius = round(Math.max(0, Math.min(corner.endsWith('%') ? Math.min(w, h) * r / 100 : r, Math.min(w, h) / 2)));
         return {
           x: round(x), y: round(y), visible, enabled: !disabled(control), editable: editable(control), covered,
           tag: control.localName, type: control.localName === 'input' ? control.type : '', role,
-          name: cut(nameOf(control, role)[0], NAME), cover
+          name: cut(nameOf(control, role)[0], NAME), cover, width: round(w), height: round(h), radius
         };
       }
 

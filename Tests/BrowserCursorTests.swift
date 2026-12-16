@@ -21,6 +21,7 @@ extension Tests {
         try await cursorPointer()
         try await cursorReducedMotion()
         try await cursorBar(temp)
+        try await cursorGlow(temp)
     }
 
     // MARK: The pointer
@@ -73,10 +74,24 @@ extension Tests {
         return (darker, lighter)
     }
 
-    private static func cursorAccent(_ view: NSView) -> NSColor {
-        var accent = NSColor.systemBlue
-        view.effectiveAppearance.performAsCurrentDrawingAppearance { accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue }
-        return accent
+    /// Swatches of colours in a page's corner, drawn as the pointer is: an off-screen picture is in the colour space of
+    /// no particular display, so a colour drawn is compared with a swatch of it rather than with its components.
+    private static func cursorSwatches(_ page: NSView, _ colours: [CGColor]) -> [NSColor] {
+        for (index, colour) in colours.enumerated() {
+            let swatch = CALayer()
+            swatch.frame = CGRect(x: 4 + CGFloat(index) * 14, y: 4, width: 10, height: 10)
+            swatch.backgroundColor = colour
+            page.layer?.addSublayer(swatch)
+        }
+        let drawn = cursorPixels(page), height = page.bounds.height
+        return colours.indices.map { drawn(CGPoint(x: 9 + CGFloat($0) * 14, y: height - 9)) }
+    }
+
+    /// The agent's colour as a view's appearance has it.
+    private static func cursorTint(_ view: NSView) -> NSColor {
+        var tint = NSColor.systemOrange
+        view.effectiveAppearance.performAsCurrentDrawingAppearance { tint = AgentTint.ns.usingColorSpace(.sRGB) ?? .systemOrange }
+        return tint
     }
 
     private static func cursorPointer() async throws {
@@ -84,7 +99,7 @@ extension Tests {
         let (window, page, cursor) = cursorStage(white)
         defer { window.close() }
         cursor.idle = .milliseconds(500)
-        let accent = cursorAccent(cursor)
+        let tint = cursorTint(cursor)
 
         // A person's click on the page while the pointer is over it.
         check(cursor.hitTest(NSPoint(x: 100, y: 60)) == nil && page.hitTest(NSPoint(x: 100, y: 60)) === page && !cursor.isAccessibilityElement(),
@@ -128,15 +143,15 @@ extension Tests {
         check(glide?.timingFunction == AgentCursorView.glideTiming && glide?.calculationMode == .paced,
               "It eases in and out along the curve")
 
-        // Where it is drawn, and that it reads on a white page. The accent colour is compared with a swatch of it
+        // Where it is drawn, and that it reads on a white page. The agent's colour is compared with a swatch of it
         // drawn the same way, since an off-screen picture is in the colour space of no particular display.
         let swatch = CALayer()
         swatch.frame = CGRect(x: 440, y: 10, width: 20, height: 20)
-        swatch.backgroundColor = accent.cgColor
+        swatch.backgroundColor = tint.cgColor
         page.layer?.addSublayer(swatch)
         let drawn = cursorPixels(page), paint = drawn(CGPoint(x: 450, y: 300))
-        check(cursorDistance(paint, accent) < 0.3 && cursorDistance(drawn(CGPoint(x: first.x + 3.2, y: first.y + 5.1)), paint) < 0.04,
-              "The arrow is drawn in the accent colour just below and to the right of the tip, so the overlay's origin is its top left")
+        check(cursorDistance(paint, tint) < 0.3 && cursorDistance(drawn(CGPoint(x: first.x + 3.2, y: first.y + 5.1)), paint) < 0.04,
+              "The arrow is drawn in the agent's colour just below and to the right of the tip, so the overlay's origin is its top left")
         check(cursorDistance(drawn(CGPoint(x: first.x - 6, y: first.y - 6)), white) < 0.03
               && cursorDistance(drawn(CGPoint(x: first.x + 3, y: first.y - 8)), white) < 0.03
               && cursorDistance(drawn(CGPoint(x: first.x - 8, y: first.y + 10)), white) < 0.03,
@@ -145,7 +160,7 @@ extension Tests {
         check(onWhite.darker > 0.45, "On a white page the pointer has a dark outline that stands out")
         let badge = CGPoint(x: first.x + AgentCursorView.badgeOffset.x + 3.5, y: first.y + AgentCursorView.badgeOffset.y + 9)
         check(cursorDistance(drawn(badge), paint) < 0.04 && cursor.badge.bounds.width > 40 && !cursor.badge.isHidden,
-              "The harness's name is beside the pointer, below and to its right, in the accent colour")
+              "The harness's name is beside the pointer, below and to its right, on the agent's colour")
 
         // A glide while it is up, and the durations.
         let second = CGPoint(x: 300, y: 200)
@@ -248,12 +263,94 @@ extension Tests {
         let onBlack = cursorContrast(cursorPixels(nightPage), tip: first, page: black)
         check(onBlack.lighter > 0.6, "On a dark page the pointer has a light rim that stands out")
 
-        // Ink on the accent colours macOS offers.
-        let dark10 = CGColor(gray: 0.1, alpha: 1)
-        check(AgentCursorView.ink(on: .systemBlue) == .white && AgentCursorView.ink(on: .systemPurple) == .white
-              && AgentCursorView.ink(on: .systemRed) == .white && AgentCursorView.ink(on: .systemGray) == .white
-              && AgentCursorView.ink(on: NSColor(srgbRed: 1, green: 0.8, blue: 0, alpha: 1)) == dark10,
-              "The name is white on the accent colours, and dark on yellow, where white would not read")
+        try await cursorWords()
+        try await cursorOutline()
+    }
+
+    /// What the agent does, after its name in the badge.
+    private static func cursorWords() async throws {
+        let white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        let (window, page, cursor) = cursorStage(white)
+        defer { window.close() }
+        cursor.idle = .seconds(30)
+        cursor.afterwords = .milliseconds(150)
+        cursor.label = "Codex"
+        let named = cursor.badge.bounds.width
+        await cursor.glide(to: CGPoint(x: 60, y: 50))
+        cursor.say("Clicking “Place Order”")
+        let grow = cursor.badge.animation(forKey: "grow") as? CABasicAnimation
+        check(cursor.caption == "Clicking “Place Order”" && cursor.badge.bounds.width > named + 80
+              && cursor.badge.bounds.height == AgentCursorView.badgeHeight && (grow?.duration ?? 0) > 0.1,
+              "What the agent does goes after its name, and the badge grows to it")
+        let swatches = cursorSwatches(page, [cursorTint(cursor).cgColor, CGColor(gray: 0.14, alpha: 0.94)])
+        let drawn = cursorPixels(page)
+        let action = drawn(CGPoint(x: 60 + AgentCursorView.badgeOffset.x + named + 3, y: 50 + AgentCursorView.badgeOffset.y + 4))
+        let name = drawn(CGPoint(x: 60 + AgentCursorView.badgeOffset.x + 4, y: 50 + AgentCursorView.badgeOffset.y + 10))
+        check(cursorDistance(action, swatches[1]) < 0.05 && cursorDistance(name, swatches[0]) < 0.05 && cursor.badge.borderWidth == 1.25
+              && cursor.badge.borderColor?.alpha ?? 0 > 0.9,
+              "The name is on the agent's colour and the action on near black, in one capsule with a white rim")
+        let wide = cursor.badge.bounds.width
+        cursor.say("Clicking “Place Order”")
+        check(cursor.badge.bounds.width == wide && cursor.caption == "Clicking “Place Order”", "The same words again change nothing")
+        cursor.say("A sentence much longer than any badge should ever carry across the page the agent works in")
+        check(cursor.badge.bounds.width <= named + AgentCursorView.captionWidest + 0.5, "Long words are cut short, not the page covered")
+        cursor.say(nil)
+        check(!cursor.caption.isEmpty, "When a command ends its words stay a moment, for the next command's to take their place")
+        check(await until(.seconds(2)) { cursor.caption.isEmpty } && abs(cursor.badge.bounds.width - named) < 0.5,
+              "Then the badge is the name alone again")
+        cursor.say("Typing “hello”")
+        cursor.typing()
+        check(cursor.keying && cursor.keys.opacity == 0, "A badge that says what is typed shows no typing dots")
+        cursor.say(nil)
+        cursor.rest()
+        let (other, _, still) = cursorStage(white)
+        defer { other.close() }
+        still.reduceMotion = { true }
+        await still.glide(to: CGPoint(x: 60, y: 50))
+        still.say("Reading the page")
+        check(still.badge.animation(forKey: "grow") == nil && still.badge.bounds.width > named + 40,
+              "With Reduce Motion the badge takes its width at once")
+    }
+
+    /// The outline round the element the agent acts on.
+    private static func cursorOutline() async throws {
+        let white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        let (window, page, cursor) = cursorStage(white)
+        defer { window.close() }
+        cursor.idle = .seconds(30)
+        let box = CGRect(x: 100, y: 80, width: 120, height: 32)
+        cursor.mark(box, corner: 8)
+        await cursor.glide(to: CGPoint(x: box.midX, y: box.midY))
+        let path = cursor.outline.path?.boundingBoxOfPath ?? .zero
+        check(cursor.marked == box && cursor.outline.opacity == 1 && cursor.outline.lineWidth == AgentCursorView.outlineWidth
+              && path == box.insetBy(dx: -AgentCursorView.outlineGap, dy: -AgentCursorView.outlineGap),
+              "The element the agent acts on is outlined 4 points outside its box, in a 2-point line")
+        let tint = cursorSwatches(page, [cursorTint(cursor).cgColor])[0]
+        let drawn = cursorPixels(page)
+        check(cursorDistance(drawn(CGPoint(x: box.midX + 30, y: box.minY - 4)), tint) < 0.15
+              && cursorDistance(drawn(CGPoint(x: box.midX + 30, y: box.minY + 12)), white) < 0.02,
+              "The outline is in the agent's colour, apart from the element, which it leaves as it is")
+        let corner = drawn(CGPoint(x: box.minX - 3.5, y: box.minY - 3.5))
+        check(cursorDistance(corner, tint) > 0.2, "It is rounded as the element is, plus its gap")
+        await cursor.glide(to: CGPoint(x: box.maxX - 4, y: box.minY + 2))
+        check(cursor.marked == box, "Moving within the element keeps the outline")
+        await cursor.glide(to: CGPoint(x: 400, y: 280))
+        check(cursor.marked == nil && cursor.outline.opacity == 0, "Gliding away from the element takes it away")
+        cursor.mark(box, corner: nil)
+        cursor.magnify = 2
+        check(cursor.outline.lineWidth == 4 && cursor.outline.path?.boundingBoxOfPath == box.insetBy(dx: -8, dy: -8),
+              "On a page shown at half its size the outline keeps its line and gap on screen")
+        cursor.magnify = 1
+        cursor.mark(nil, corner: nil)
+        check(cursor.marked == nil && cursor.outline.opacity == 0, "Nil takes the outline away")
+        cursor.mark(box, corner: 4)
+        cursor.say("Typing in “Address”")
+        await cursor.glide(to: CGPoint(x: box.midX, y: box.midY))
+        cursor.hide()
+        let fade = cursor.pointer.animation(forKey: "fade") as? CABasicAnimation
+        check(!cursor.showing && cursor.pointer.opacity == 0 && cursor.marked == nil && cursor.outline.opacity == 0
+              && (fade?.duration ?? 1) <= 0.15 && fade?.toValue as? Float == 0,
+              "Hide takes the pointer and its outline away at once, as when the person takes over")
     }
 
     private static func cursorReducedMotion() async throws {
@@ -290,12 +387,12 @@ extension Tests {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         defer { window.close() }
-        // The tint is the system's accent colour in the app. Here it is fixed, so that the pixels do not depend on
-        // the accent colour chosen on this Mac.
+        // The tint is the system's accent colour in the app, the person's. Here it is a fixed blue, so that what is
+        // drawn in the agent's colour cannot be the accent.
         let host = NSHostingView(rootView: strip.tint(Color(.sRGB, red: 0, green: 0.48, blue: 1)).background(dark ? Color(white: 0.12) : .white))
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        // The bar's task runs, and a dot that comes fades in.
+        // The bar's task runs, and a ring that comes fades in.
         try await Task.sleep(for: .milliseconds(350))
         host.layoutSubtreeIfNeeded()
         let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
@@ -304,10 +401,30 @@ extension Tests {
     }
 
     private static func cursorBar(_ temp: URL) async throws {
-        check(BrowserControlStrip.words(.agent, "Codex") == ("Codex is using the browser", "Take Over",
-                                                             "Use the page yourself. Codex can still read it, but acts in it only after you hand it back.")
-              && BrowserControlStrip.words(.user, "Codex") == ("You have the browser. Codex waits.", "Hand Back", "Let Codex use the browser again"),
+        let takeOver = "Use the page yourself. Codex can still read it, but acts in it only after you hand it back."
+        check(BrowserControlStrip.words(.driving, "Codex") == ("Codex is driving this tab", "", "Take Over", takeOver)
+              && BrowserControlStrip.words(.waiting, "Codex") == ("Codex has the browser", "waiting for its next step", "Take Over", takeOver)
+              && BrowserControlStrip.words(.person, "Codex") == ("You have the browser", "Codex waits", "Hand Back", "Let Codex use the browser again"),
               "The bar says who has the browser and offers the other one's turn")
+        let away = BrowserControlStrip.Mode.away(verb: "typing", title: "Checkout", tab: "t2")
+        check(BrowserControlStrip.words(away, "Codex").text == "Codex is typing in Checkout"
+              && BrowserControlStrip.words(.away(verb: nil, title: "Checkout", tab: "t2"), "Codex").text == "Codex is working in Checkout"
+              && BrowserControlStrip.spoken(away, "Codex") == "Codex is typing in Checkout, tab t2",
+              "While another tab shows, the bar says what the agent does in its tab, by the tab's title; VoiceOver names the tab too")
+        check(BrowserControlStrip.words(.paused, "Codex") == ("Codex paused", "until you choose", "Take Over", takeOver)
+              && BrowserControlStrip.spoken(.paused, "Codex") == "Codex paused, until you choose",
+              "While the person chooses, the bar says that the agent paused")
+        check(BrowserControlStrip.announcement(.user, "Codex") == "You have the browser"
+              && BrowserControlStrip.announcement(.agent, "Codex") == "Codex has the browser",
+              "VoiceOver hears who has the browser when it changes hands")
+        var styled = BrowserControlStrip.styled(.waiting, "Codex")
+        check(String(styled.characters) == "Codex has the browser  ·  waiting for its next step"
+              && styled.runs.count == 3 && styled.runs.first?[AttributeScopes.SwiftUIAttributes.FontAttribute.self] != nil,
+              "The harness's name stands out, and the aside follows in grey")
+        styled = BrowserControlStrip.styled(away, "Codex")
+        check(styled.runs.filter { $0[AttributeScopes.SwiftUIAttributes.FontAttribute.self] != nil }.map { String(styled[$0.range].characters) }
+              == ["Codex", "Checkout"],
+              "Away, the name and the tab's title stand out")
         let now = Date()
         check(BrowserControlStrip.live(since: now.addingTimeInterval(-1), now: now) && !BrowserControlStrip.live(since: now.addingTimeInterval(-2.5), now: now)
               && !BrowserControlStrip.live(since: nil, now: now),
@@ -320,12 +437,18 @@ extension Tests {
                                 fetch: { _, _ in fatalError("Unexpected request to oMLX") }, services: inert)
         let hub = BrowserHub(persistent: false)
         let strip = BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name)
+        check(BrowserControlStrip.mode(hub, chat.id, live: false) == .waiting || hub.frontTab(chat.id) == nil, "A hub without a tab is no one's yet")
         check(NSHostingView(rootView: BrowserControlBar(state: state, chat: chat)).fittingSize.height == 0
               && NSHostingView(rootView: strip).fittingSize.height == 0 && state.browsers.tabs.isEmpty,
               "A chat without a tab has no bar")
 
         _ = hub.tab(for: chat)
         defer { hub.close(chat.id) }
+        check(BrowserControlStrip.mode(hub, chat.id, live: false) == .waiting && BrowserControlStrip.mode(hub, chat.id, live: true) == .driving,
+              "With the agent's tab in front the bar says it drives it after a step, and that it has the browser between steps")
+        hub.paused.insert(chat.id)
+        check(BrowserControlStrip.mode(hub, chat.id, live: true) == .paused, "While the person chooses, the bar says the agent paused")
+        hub.paused.remove(chat.id)
         func colour(_ rep: NSBitmapImageRep, _ x: Int, _ y: Int) -> NSColor { rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) ?? .clear }
         func vivid(_ colour: NSColor) -> CGFloat {
             max(colour.redComponent, colour.greenComponent, colour.blueComponent) - min(colour.redComponent, colour.greenComponent, colour.blueComponent)
@@ -337,17 +460,33 @@ extension Tests {
             for x in Int(from * scale) ..< Int(to * scale) { for y in 0 ..< rep.pixelsHigh { most = max(most, vivid(colour(rep, x, y))) } }
             return most
         }
-        let (agent, agentSize) = try await cursorStrip(strip, width: 420)
+        let busyStrip = BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: Date())
+        let (agent, agentSize) = try await cursorStrip(busyStrip, width: 420)
         hub.takeOver(chat.id)
+        check(BrowserControlStrip.mode(hub, chat.id, live: true) == .person, "Taken over, the bar is the person's")
         let (person, personSize) = try await cursorStrip(strip, width: 420)
         hub.handBack(chat.id)
-        let corner = colour(agent, 2, 2), plain = colour(person, 2, 2)
-        check((28 ... 36).contains(agentSize.height) && (28 ... 36).contains(personSize.height),
-              "The bar is one short row whoever has the browser")
-        check(corner.blueComponent > corner.redComponent + 0.02 && cursorDistance(plain, .white) < 0.01,
-              "While the agent has the browser the bar is tinted with the accent colour, and plain while the person has it")
-        check(vividest(agent, 6, 26) > 0.5 && vividest(person, 6, 26) < 0.15,
-              "It leads with the agent's arrowhead in the accent colour, or with the person's hand in grey")
+        hub.paused.insert(chat.id)
+        let (paused, _) = try await cursorStrip(busyStrip, width: 420)
+        hub.paused.remove(chat.id)
+        let tint = AgentTint.ns.usingColorSpace(.sRGB)!
+        /// Whether a colour over white leans to the agent's: its strongest channel is the agent's strongest, its weakest the agent's
+        /// weakest. Coral and violet differ in both.
+        func leans(_ colour: NSColor) -> Bool {
+            let mine = [colour.redComponent, colour.greenComponent, colour.blueComponent], its = [tint.redComponent, tint.greenComponent, tint.blueComponent]
+            return mine.firstIndex(of: mine.max()!) == its.firstIndex(of: its.max()!) && mine.firstIndex(of: mine.min()!) == its.firstIndex(of: its.min()!)
+        }
+        let corner = colour(agent, 2, 2), plain = colour(person, 2, 2), dim = colour(paused, 2, 2)
+        check(agentSize.height == BrowserControlStrip.height && personSize.height == BrowserControlStrip.height && BrowserControlStrip.height == 36,
+              "The bar is one row of 36 points whoever has the browser")
+        check(leans(corner) && cursorDistance(corner, .white) > 0.08 && leans(dim) && cursorDistance(dim, .white) < cursorDistance(corner, .white) - 0.02
+              && cursorDistance(plain, .white) < 0.01,
+              "While the agent drives, the bar starts with a wash of its colour; fainter while it waits, plain while the person has the browser")
+        let edge = colour(agent, 200, agent.pixelsHigh - 1), line = colour(person, 200, person.pixelsHigh - 1)
+        check(vivid(edge) > vivid(corner) && cursorDistance(line, .white) > 0.03 && vivid(line) < 0.05,
+              "Its edge underneath is the agent's colour while the agent has the browser, a grey hairline while the person has it")
+        check(vividest(agent, 8, 32) > 0.35 && vividest(person, 8, 32) < 0.15,
+              "It leads with the agent's orb in its colour, or with the person's hand in grey")
         let (narrow, narrowSize) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: "A harness with a long name"), width: 320)
         /// How many pixels in a band of points from the left are not the white under the bar.
         func inked(_ rep: NSBitmapImageRep, _ from: CGFloat, _ to: CGFloat) -> Int {
@@ -356,15 +495,25 @@ extension Tests {
             for x in Int(from * scale) ..< Int(to * scale) { for y in 0 ..< rep.pixelsHigh where cursorDistance(colour(rep, x, y), .white) > 0.2 { count += 1 } }
             return count
         }
-        check(narrowSize.width == 320 && vividest(narrow, 6, 26) > 0.5 && inked(narrow, 246, 318) > inked(agent, 346, 418) / 2
+        check(narrowSize.width == 320 && vividest(narrow, 8, 32) > 0.35 && inked(narrow, 246, 318) > inked(agent, 346, 418) / 2
               && inked(agent, 346, 418) > 50,
               "At the narrowest pane the bar keeps to its width: the words give way, and the mark and the button stay whole")
 
-        // The live dot, between the words and the button.
-        let (busy, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: Date()), width: 420)
+        // The ring round the orb while the agent is at work: just outside the orb, in the agent's colour.
+        func ringed(_ rep: NSBitmapImageRep) -> CGFloat {
+            let scale = CGFloat(rep.pixelsWide) / rep.size.width, middle = CGPoint(x: 20, y: rep.size.height / 2)
+            var most: CGFloat = 0
+            for x in 0 ..< Int(40 * scale) {
+                for y in 0 ..< rep.pixelsHigh {
+                    let distance = hypot(CGFloat(x) / scale - middle.x, CGFloat(y) / scale - middle.y)
+                    if distance > 11, distance < 13.5 { most = max(most, vivid(colour(rep, x, y))) }
+                }
+            }
+            return most
+        }
         let (quiet, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: Date().addingTimeInterval(-5)), width: 420)
-        check(vividest(busy, 150, 330) > 0.4 && vividest(quiet, 150, 330) < 0.15,
-              "A live dot in the accent colour shows after a step, and not long after it")
+        check(ringed(agent) > 0.3 && ringed(quiet) < 0.15 && ringed(paused) < 0.15,
+              "A ring in the agent's colour turns round the orb after a step, and not long after it, nor while it is paused")
 
         BrowserControlStrip.act(.agent, hub, chat.id)
         check(hub.owner(of: chat.id) == .user, "Take Over gives the browser to the person")
@@ -372,6 +521,90 @@ extension Tests {
         check(hub.owner(of: chat.id) == .user, "A second Take Over, drawn before the bar changed, does not hand it back")
         BrowserControlStrip.act(.user, hub, chat.id)
         check(hub.owner(of: chat.id) == .agent, "Hand Back gives it to the agent again")
+    }
+
+    // MARK: The glow
+
+    private static func cursorGlow(_ temp: URL) async throws {
+        let now = Date()
+        func level(_ owner: BrowserOwner = .agent, agents: Bool = true, paused: Bool = false, acting: Bool = false, here: TimeInterval? = nil,
+                   latest: TimeInterval? = nil) -> BrowserGlowView.Level {
+            BrowserGlowView.level(owner: owner, agents: agents, paused: paused, acting: acting, here: here.map { now.addingTimeInterval(-$0) },
+                                  latest: latest.map { now.addingTimeInterval(-$0) }, now: now)
+        }
+        check(level(acting: true) == .working && level(here: 1, latest: 1) == .working && level(here: 3, latest: 3) == .resting
+              && level(here: 40, latest: 20) == .resting && level(here: 40, latest: 31) == .off && level() == .off,
+              "The glow is full while the agent acts in the page and two seconds after, dim for half a minute after its latest step, then off")
+        check(level(.user, acting: true, here: 0, latest: 0) == .off && level(agents: false, acting: true, here: 0, latest: 0) == .off,
+              "It is off while the person has the browser, and on a tab that is not the agent's")
+        check(level(paused: true, acting: true, here: 0, latest: 0) == .resting && level(paused: true) == .resting,
+              "While the agent waits for the person's choice it dims")
+        check(BrowserGlowView.Level.working.opacity == 1 && BrowserGlowView.Level.resting.opacity == 0.35 && BrowserGlowView.Level.off.opacity == 0,
+              "Full, about a third, or nothing")
+
+        let glow = BrowserGlowView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        glow.reduceMotion = { false }
+        check(glow.hitTest(NSPoint(x: 200, y: 150)) == nil && !glow.isAccessibilityElement() && glow.isHidden && glow.level == .off,
+              "The glow takes no clicks, is nothing to VoiceOver, and is not there while off")
+        glow.corner = BrowserPageContainer.corner
+        glow.set(.working, over: 0.3)
+        let fade = glow.layer?.animation(forKey: "fade") as? CABasicAnimation, turn = glow.colours.animation(forKey: "turn") as? CABasicAnimation
+        check(!glow.isHidden && glow.layer?.opacity == 1 && fade?.duration == 0.3 && turn?.duration == BrowserGlowView.turn && turn?.repeatCount == .infinity
+              && glow.colours.type == .conic && glow.colours.colors?.count == 5 && glow.layer?.mask?.contents != nil,
+              "Working, it fades in and its colours turn once every six seconds in Core Animation")
+        check(glow.colours.bounds.width >= hypot(400, 300) && glow.colours.position == CGPoint(x: 200, y: 150),
+              "The turning colours cover the page's corners whatever their angle")
+        glow.set(.resting, over: 0.6)
+        check(glow.layer?.opacity == 0.35, "Resting, it dims")
+        glow.set(.off, over: 0.05)
+        check(await until(.seconds(2)) { glow.isHidden } && glow.colours.animation(forKey: "turn") == nil && glow.layer?.opacity == 0,
+              "Off, it fades out, and then nothing of it turns or is drawn")
+        let still = BrowserGlowView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        still.reduceMotion = { true }
+        still.set(.working, over: 0)
+        check(still.colours.animation(forKey: "turn") == nil && still.layer?.opacity == 1, "With Reduce Motion the colours stand still")
+
+        // The edge's mask: a line along the edge, a glow inside that fades, and nothing in the middle.
+        let mask = BrowserGlowView.mask(corner: 12, scale: 2, glow: 0.55)
+        let rep = NSBitmapImageRep(cgImage: mask)
+        let middle = mask.width / 2
+        func alpha(_ x: Int, _ y: Int) -> CGFloat { rep.colorAt(x: x, y: y)?.alphaComponent ?? 0 }
+        check(alpha(middle, 1) > 0.9 && alpha(middle, 10) > alpha(middle, 20) && alpha(middle, 20) > 0.01 && alpha(middle, middle) < 0.01
+              && alpha(0, 0) < 0.05,
+              "The mask is the edge's line, a glow that fades inwards, nothing in the middle and nothing outside the rounded corner")
+
+        // In the pane: over the stage, as large as it, and rounded as the page card is.
+        let container = BrowserPageContainer(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
+        container.layoutSubtreeIfNeeded()
+        let order = container.subviews
+        check(order.firstIndex { $0 === container.glow }.map { at in order.firstIndex { $0 === container.stage }.map { at > $0 } ?? false } == true
+              && container.glow.frame == container.stage.frame && container.glow.corner == BrowserPageContainer.corner,
+              "The glow is over the page, of its frame, with the page card's corners")
+
+        // Fed by the hub, as the strip is.
+        let folder = temp.appendingPathComponent("glow-project")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let chat = OpenChat.still(folder: folder.path, model: "m", tool: "codex", phase: .running)
+        let hub = BrowserHub(persistent: false)
+        let tab = hub.tab(for: chat)
+        defer { hub.close(chat.id) }
+        let fed = BrowserGlowView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        fed.reduceMotion = { true }
+        fed.follow(tab, chat: chat.id, hub: hub)
+        check(fed.level == .off, "Before the agent steps there is no glow")
+        hub.takeOver(chat.id)
+        // The person's turn is seen before it ends, as it is between two clicks.
+        try await Task.sleep(for: .milliseconds(100))
+        hub.handBack(chat.id)
+        check(await until(.seconds(2)) { fed.level == .resting }, "Handed back, the page the agent has glows again")
+        hub.takeOver(chat.id)
+        check(await until(.seconds(2)) { fed.level == .off }, "Taken over, it goes")
+        hub.handBack(chat.id)
+        hub.paused.insert(chat.id)
+        check(await until(.seconds(2)) { fed.level == .resting }, "Paused, it rests")
+        hub.paused.remove(chat.id)
+        fed.follow(nil, chat: nil, hub: nil)
+        check(fed.level == .off, "Let go, it is off")
     }
 
     // MARK: Pictures, for looking at the design
@@ -408,14 +641,62 @@ extension Tests {
         _ = hub.tab(for: chat)
         defer { hub.close(chat.id) }
         for (name, dark) in [("Light", false), ("Dark", true)] {
-            for owner in [BrowserOwner.agent, .user] {
-                if owner == .user { hub.takeOver(chat.id) } else { hub.handBack(chat.id) }
-                let (bar, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: Date()),
-                                                     width: 460, dark: dark)
-                try bar.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("Bar-\(owner.rawValue)-\(name).png"))
+            for state in ["driving", "waiting", "paused", "person"] {
+                if state == "person" { hub.takeOver(chat.id) } else { hub.handBack(chat.id) }
+                if state == "paused" { hub.paused.insert(chat.id) } else { hub.paused.remove(chat.id) }
+                let stepped = state == "waiting" ? Date().addingTimeInterval(-10) : Date()
+                let (bar, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: stepped),
+                                                     width: 640, dark: dark)
+                try bar.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("Bar-\(state)-\(name).png"))
             }
         }
+        hub.handBack(chat.id)
+        hub.paused.remove(chat.id)
         let (narrow, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: "A harness with a long name"), width: 320)
         try narrow.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("Bar-Narrow.png"))
+        // The agent in a tab the pane does not show: wide, and narrow, where Show is its symbol alone.
+        if hub.newTab(chat) != nil {
+            for width in [640, 500] as [CGFloat] {
+                let (bar, _) = try await cursorStrip(BrowserControlStrip(hub: hub, chat: chat.id, harness: chat.harness.name, stepped: Date()), width: width)
+                try bar.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("Bar-away-\(Int(width)).png"))
+            }
+        }
+        // The page's glow, working and resting.
+        for (name, colour) in [("Light", NSColor.white), ("Dark", NSColor(srgbRed: 0.1, green: 0.1, blue: 0.11, alpha: 1))] {
+            for level in [BrowserGlowView.Level.working, .resting] {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 260), styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.appearance = NSAppearance(named: name == "Dark" ? .darkAqua : .aqua)
+                defer { window.close() }
+                let page = CursorPage(frame: NSRect(x: 0, y: 0, width: 420, height: 260), colour: colour)
+                let glow = BrowserGlowView(frame: page.bounds)
+                glow.reduceMotion = { true }
+                glow.corner = BrowserPageContainer.corner
+                page.addSubview(glow)
+                window.contentView = page
+                glow.set(level, over: 0)
+                try write(page, "Glow-\(level == .working ? "Working" : "Resting")-" + name)
+            }
+        }
+        // The pointer saying what it does, with its outline round a field.
+        for (name, colour) in [("Light", NSColor.white), ("Dark", NSColor(srgbRed: 0.1, green: 0.1, blue: 0.11, alpha: 1))] {
+            let (window, page, cursor) = cursorStage(colour, size: CGSize(width: 420, height: 200),
+                                                     appearance: NSAppearance(named: name == "Dark" ? .darkAqua : .aqua))
+            defer { window.close() }
+            cursor.idle = .seconds(30)
+            cursor.reduceMotion = { true }
+            cursor.label = "Claude Code"
+            // A field 40 points from the top left: the page is not flipped, the pointer is.
+            let field = CALayer()
+            field.frame = CGRect(x: 40, y: 200 - 40 - 34, width: 220, height: 34)
+            field.cornerRadius = 8
+            field.borderWidth = 1
+            field.borderColor = CGColor(gray: 0.5, alpha: 0.5)
+            page.layer?.addSublayer(field)
+            cursor.mark(CGRect(x: 40, y: 40, width: 220, height: 34), corner: 8)
+            await cursor.glide(to: CGPoint(x: 150, y: 57))
+            cursor.say("Typing “12 Market Street”")
+            try write(page, "Cursor-Typing-" + name)
+        }
     }
 }

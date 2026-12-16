@@ -55,6 +55,10 @@ import WebKit
     var setValues: [String: String] = [:]
     var pointed: [CGPoint] = []
     var rests = 0
+    /// What the pointer was told to say beside the name, and the boxes it outlined, nil for none.
+    var captions: [String?] = []
+    var marks: [CGRect?] = []
+    var hides = 0
     var log: [String] = []
     var worlds: [WKContentWorld] = []
     private var history: [URL] = []
@@ -139,6 +143,9 @@ import WebKit
     }
     func point(at point: CGPoint) async { pointed.append(point) }
     func rest() { rests += 1 }
+    func say(_ words: String?) { captions.append(words) }
+    func mark(_ target: PageTarget?) { marks.append(target?.box) }
+    func hide() { hides += 1 }
     func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
         if let scope, stale.contains(scope) { throw BrowserError.staleRef(scope) }
         var found = elements
@@ -260,6 +267,7 @@ extension Tests {
         try await hubReports(project)
         try await hubOutputs(project, root)
         try await hubSteps(project)
+        try await hubDoing(project)
         try await hubLifetime(project, root)
         check(BrowserWiring.active == nil, "The hub's checks leave no browser set up for the chats of later checks")
     }
@@ -1060,6 +1068,94 @@ extension Tests {
         _ = await bench.send(.press, BrowserArguments(key: ""))
         check(bench.hub.steps[bench.chat.id]?.last?.summary == "Could not press a key" && bench.hub.steps[bench.chat.id]?.last?.ok == false,
               "A command that failed is a step that says so")
+    }
+
+    /// What the agent does now, for the strip and the pointer: set while a command runs, in the words the steps use.
+    static func hubDoing(_ project: URL) async throws {
+        func words(_ command: BrowserCommand, _ arguments: BrowserArguments = BrowserArguments(), _ element: PageElement? = nil) -> String? {
+            BrowserHub.doing(BrowserRequest(id: 1, command: command, arguments: arguments, client: "Codex"), element, tab: "t1")?.words
+        }
+        check(words(.open, BrowserArguments(url: "localhost:5173/cart")) == "Opening localhost:5173/cart" && words(.snapshot) == "Reading the page"
+              && words(.find, BrowserArguments(role: "button")) == "Reading the page" && words(.text) == "Reading the page"
+              && words(.wait, BrowserArguments(text: "Saved")) == "Waiting for “Saved”" && words(.press, BrowserArguments(key: "Enter")) == "Pressing Enter"
+              && words(.scroll) == "Scrolling down" && words(.scroll, BrowserArguments(direction: "up")) == "Scrolling up"
+              && words(.click, BrowserArguments(x: 10, y: 20.5)) == "Clicking at 10, 20.5" && words(.back) == "Going back"
+              && words(.tabs, BrowserArguments(action: "new")) == "Opening a tab",
+              "Each command says what it does in the present tense")
+        check(words(.status) == nil && words(.show) == nil && words(.tabs) == nil && words(.tabs, BrowserArguments(action: "list")) == nil,
+              "Status, show and the tab list do nothing the person would watch")
+        check(words(.click, BrowserArguments(ref: "e1"), PageElement(ref: "e1", role: "button", name: "Place Order")) == "Clicking “Place Order”"
+              && words(.fill, BrowserArguments(ref: "e2", text: "x"), PageElement(ref: "e2", role: "textbox", name: "Address")) == "Typing in “Address”"
+              && words(.click, BrowserArguments(ref: "e3"), PageElement(ref: "e3", role: "link", name: "")) == "Clicking e3 (link)"
+              && words(.click, BrowserArguments(ref: "e4")) == "Clicking e4"
+              && words(.select, BrowserArguments(ref: "e5", value: "Express"), PageElement(ref: "e5", role: "combobox", name: "Shipping"))
+                == "Choosing “Express” in “Shipping”",
+              "Elements are named as the steps name them, in quotes as type sets them")
+        check(BrowserHub.typing("12 Market Street", into: PageTarget(x: 0, y: 0, visible: true, enabled: true, editable: true, covered: false, tag: "input"))
+              == "Typing “12 Market Street”"
+              && BrowserHub.typing("secret", into: PageTarget(x: 0, y: 0, visible: true, enabled: true, editable: true, covered: false, tag: "input",
+                                                             type: "password")) == nil
+              && BrowserHub.typing(String(repeating: "long ", count: 20), into: PageTarget(x: 0, y: 0, visible: true, enabled: true, editable: true,
+                                                                                           covered: false, tag: "input"))?.count ?? 99 < 40,
+              "The pointer shows what is typed, cut short, and never a password")
+
+        let bench = HubBench(project)
+        let hub = bench.hub, id = bench.chat.id
+        await bench.shop()
+        let page = bench.page
+        _ = await bench.send(.reload)
+        check(hub.doing[id] == nil && page.marks == [nil] && page.captions == ["Reloading the page", nil],
+              "Between commands the agent does nothing, and a step that loads the page outlines nothing")
+        page.elements = [PageElement(ref: "e1", role: "button", name: "Place Order"), PageElement(ref: "e2", role: "textbox", name: "Address"),
+                         PageElement(ref: "e3", role: "textbox", name: "Password")]
+        _ = await bench.send(.snapshot)
+        page.targets["e1"] = PageTarget(x: 120, y: 340, visible: true, enabled: true, editable: false, covered: false, tag: "button", role: "button",
+                                        name: "Place Order", width: 80, height: 24, radius: 6)
+        var during: [BrowserDoing?] = []
+        page.onClick = { _ in during.append(hub.doing[id]) }
+        page.captions = []
+        _ = await bench.send(.click, BrowserArguments(ref: "e1"))
+        check(during == [BrowserDoing(words: "Clicking “Place Order”", verb: "clicking", tab: "t1")] && hub.doing[id] == nil,
+              "While a click runs the hub says what the agent clicks, and nothing once it is done")
+        check(page.captions.first == "Clicking “Place Order”" && page.captions.last == .some(nil)
+              && page.marks.last == .some(CGRect(x: 80, y: 328, width: 80, height: 24)),
+              "The pointer says it beside the name, outlines the element's box, and has only the name again afterwards")
+        page.targets["e2"] = PageTarget(x: 100, y: 100, visible: true, enabled: true, editable: true, covered: false, tag: "input", role: "textbox",
+                                        name: "Address", width: 200, height: 30)
+        page.targets["e3"] = PageTarget(x: 100, y: 160, visible: true, enabled: true, editable: true, covered: false, tag: "input", type: "password",
+                                        role: "textbox", name: "Password", width: 200, height: 30)
+        page.transform = { _, value in
+            during.append(hub.doing[id])
+            return value
+        }
+        during = []
+        page.captions = []
+        _ = await bench.send(.fill, BrowserArguments(ref: "e2", text: "12 Market Street"))
+        check(during.first == BrowserDoing(words: "Typing in “Address”", verb: "typing", tab: "t1") && page.captions.contains("Typing “12 Market Street”")
+              && page.marks.last == .some(CGRect(x: 0, y: 85, width: 200, height: 30)),
+              "Filling a field says which field, and the pointer shows what goes into it")
+        page.captions = []
+        _ = await bench.send(.fill, BrowserArguments(ref: "e3", text: "hunter2"))
+        check(!page.captions.contains { $0?.contains("hunter2") == true } && page.captions.contains("Typing in “Password”"),
+              "A password is never shown at the pointer")
+        page.transform = nil
+        page.onClick = nil
+        _ = await bench.send(.scroll, BrowserArguments(direction: "down"))
+        check(page.marks.last == .some(nil), "A step that moves the page takes the outline away")
+        hub.takeOver(id)
+        check(page.hides == 1, "Take Over hides the agent's pointer at once")
+        hub.handBack(id)
+
+        // The Steps row names a tab by its title; the summary, for help and VoiceOver, by its name.
+        let step = BrowserStep(time: .now, command: .click, summary: #"t2 · Clicked "Place Order""#, ok: true, tab: "t2", title: "Checkout")
+        check(step.line == "Checkout · Clicked “Place Order”" && BrowserStep.curled(#"Typed "a" into "b (c)""#) == "Typed “a” into “b (c)”"
+              && BrowserStep(time: .now, command: .click, summary: #"Clicked "Save""#, ok: true, tab: "t1").line == "Clicked “Save”",
+              "A step row names its tab by its title, with quotes as type sets them")
+        bench.sites["http://localhost:5173/stats"] = "Stats"
+        _ = await bench.send(.tabs, BrowserArguments(url: "localhost:5173/stats", action: "new"))
+        let opened = hub.steps[id]?.last
+        check(opened?.summary == "t2 · Opened t2 at localhost:5173/stats" && opened?.title == "Stats" && opened?.line == "Stats · Opened t2 at localhost:5173/stats",
+              "With two tabs, a step keeps its tab's title for the row")
     }
 
     static func hubLifetime(_ project: URL, _ root: URL) async throws {

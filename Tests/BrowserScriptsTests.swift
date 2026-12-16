@@ -240,6 +240,8 @@ extension Tests {
               "A snapshot without the optional fields still reads")
         let target = try JSONDecoder().decode(PageTarget.self, from: Data(#"{"x":1,"y":2,"visible":true,"enabled":true,"editable":false,"covered":false,"tag":"input","type":"date"}"#.utf8))
         check(target.keyless && target.cover == nil, "A date field is one that keys cannot fill")
+        check(target.width == 0 && target.height == 0 && target.radius == nil && target.box == nil,
+              "A target without its size has no box for the pointer to outline")
     }
 
     static func scriptSnapshot(_ bench: ScriptBench, _ evaluate: PageScripts.Evaluate) async throws {
@@ -371,6 +373,8 @@ extension Tests {
         check(near.x == 70 && near.y == 30 && near.visible && near.enabled && !near.covered && !near.editable,
               "A button's target is the middle of its box, visible, enabled and not covered")
         check(near.tag == "button" && near.role == "button" && near.name == "Near", "A target says what it is")
+        check(near.width == 120 && near.height == 40 && near.radius == 8 && near.box == CGRect(x: 10, y: 10, width: 120, height: 40),
+              "A target has its box and its rounding, for the outline the agent's pointer draws round it")
         check(try await bench.number("return scrollY") == 0, "A target already in view does not scroll the page")
         let far = try await PageScripts.target(evaluate, ref: ref("Far"))
         let scrolled = try await bench.number("return scrollY")
@@ -653,7 +657,7 @@ enum ScriptFixtures {
         <!doctype html><html><head><title>Targets</title>
         <style>body { margin: 0; font: 14px -apple-system; height: 3000px } button { position: absolute; width: 120px; height: 40px }</style>
         </head><body>
-        <button id="near" style="left: 10px; top: 10px">Near</button>
+        <button id="near" style="left: 10px; top: 10px; border-radius: 8px">Near</button>
         <button id="far" style="left: 200px; top: 2000px">Far</button>
         <button style="left: 10px; top: 100px">Under</button>
         <div id="veil" style="position: absolute; left: 0; top: 90px; width: 400px; height: 60px; background: rgba(0,0,0,.5)">Cookie notice</div>

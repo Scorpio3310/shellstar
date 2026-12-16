@@ -238,6 +238,12 @@ struct Tests {
     ]
 
     static func main() throws {
+        // A stand-in for another program: a check starts a copy of this one under another name, with that program's
+        // words, to see how the app tells processes apart by what they run (see `hermesGateway`). It only waits.
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "wait" {
+            sleep(120)
+            exit(0)
+        }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("shellstar-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
         scratch.append(temp)
@@ -2489,19 +2495,71 @@ struct Tests {
               "An OpenCode chat in a project that uses Codex goes on in OpenCode, by its id, and its row is called what OpenCode calls it")
         // Codex's own Continue takes the folder's newest, so Continue asks it for that.
         check(later.lastChat == nil && later.newestOwnChat?.id == named, "Continue in a project that uses Codex is Codex's own")
-        // Hermes Agent's own Continue takes the repository's newest, which may be another folder's. So Continue opens the folder's newest by its id.
+        // Hermes Agent's own Continue takes the repository's newest, which may be another folder's. So Continue opens the
+        // folder's newest by its id, read from the folder as Continue is pressed: before the list is read too.
+        check(Harness.named("hermes").continuesByID && Harness.named("copilot").continuesByID && Harness.named("goose").continuesByID
+              && !Harness.named("claude").continuesByID && Harness.named("claude").continuesItself && !Harness.named("hermes").continuesItself
+              && !Harness.named("openclaw").continuesByID && !Harness.named("openclaw").continuesItself,
+              "Hermes Agent, Copilot CLI and Goose go on with the folder's newest chat by its id. Claude Code with its own Continue")
+        let looked = asks.get().filter { $0 == "hermes:blog" }.count
         later.select(Project(path: blog.path))
-        check(await until { later.tool == "hermes" && later.lastChat?.id == told } && later.enabled(.continueChat),
-              "In a project that uses Hermes Agent, Continue is the folder's newest Hermes chat")
+        check(later.tool == "hermes" && later.lastChat == nil && later.enabled(.continueChat),
+              "While the list of a project that uses Hermes Agent is read, Continue is there")
+        let open = later.terminals.chats.count
         later.perform(.continueChat)
-        await later.settled()
+        check(await until { later.terminals.chats.count == open + 1 }, "A Hermes chat opens")
         guard let continued = later.terminals.chats.last, continued !== crossed else { fatalError("FAILED: A Hermes chat opens") }
         check(await until { screen(continued).contains("RAN:resume:hermes:" + told) } && continued.mode == .resume
-              && continued.subtitle == "Hello, and does the search work?",
-              "and it is asked for by Hermes's own id")
+              && !screen(continued).contains("RAN:continue") && continued.subtitle == "Hello, and does the search work?"
+              && asks.get().filter { $0 == "hermes:blog" }.count > looked,
+              "Continue reads the folder's newest Hermes chat then, and asks Hermes for it by its own id, never with Hermes's own --continue")
+        check(await until { later.lastChat?.id == told } && later.enabled(.continueChat), "Once the list is read, Continue names that chat")
         later.terminals.endAll()
         _ = await until { !later.terminals.busy }
+
+        // An ended Hermes or Copilot chat whose conversation is not known: Resume goes on with the folder's newest of its
+        // harness by its id, and with none it starts nothing. Neither harness's own --continue runs.
+        try store.keep(chats: [KeptChat(folder: blog.path, harness: "hermes", model: large), KeptChat(folder: blog.path, harness: "copilot", model: large)])
+        let last = opened()
+        check(await until { last.chatsRestored && last.terminals.chats.count == 2 }, "The kept chats are listed")
+        let hermesRow = last.terminals.chats[0], copilotRow = last.terminals.chats[1]
+        check(!last.resumes(hermesRow) && last.goesOn(hermesRow) && !last.resumes(copilotRow) && last.goesOn(copilotRow),
+              "Without a known conversation, Resume is still offered under them")
+        last.resume(in: hermesRow)
+        check(await until { screen(hermesRow).contains("RAN:resume:hermes:" + told) } && !screen(hermesRow).contains("RAN:continue")
+              && hermesRow.mode == .resume && hermesRow.session == told,
+              "Resume under the ended Hermes chat goes on with the folder's newest Hermes chat by its id")
+        last.resume(in: copilotRow)
+        check(await until { last.notice == "There is no earlier Copilot CLI chat in this folder to continue." }
+              && copilotRow.dormant && !screen(copilotRow).contains("RAN:"),
+              "Under the ended Copilot chat, with no Copilot chat in the folder, nothing starts and the window says why")
+        last.terminals.endAll()
+        _ = await until { !last.terminals.busy }
         try store.keep(chats: [])
+
+        // A list read again for another folder stops between two harnesses: what is left of the one before is not read.
+        let gate = DispatchSemaphore(value: 0), slow = Shared<[String]>([]), once = Shared(true)
+        var held = inert
+        held.history = { tool, path in
+            let place = URL(fileURLWithPath: path).lastPathComponent
+            slow.update { $0.append(tool + ":" + place) }
+            // The first of them waits until the checks let it go.
+            if tool == "codex" && place == "shop" && once.get() { once.set(false); gate.wait() }
+            return []
+        }
+        let blocked = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] },
+                                  fetch: { _, _ in result }, services: held, setup: setup)
+        blocked.catalog = result
+        blocked.reload()
+        blocked.select(Project(path: shop.path))
+        check(await until { slow.get().contains("codex:shop") }, "The list's readers start")
+        blocked.select(Project(path: notes.path))
+        gate.signal()
+        let all = Set(Histories.readable.subtracting(["claude"]).map { $0 + ":notes" })
+        let done = await until { all.isSubset(of: Set(slow.get())) }
+        try? await Task.sleep(for: .milliseconds(200))
+        check(done && !slow.get().contains { $0.hasSuffix(":shop") && $0 != "codex:shop" },
+              "The readers that had not begun for the folder before do not run, and every one runs for the folder chosen since")
     }
 
     // MARK: The other harnesses' records
@@ -2574,6 +2632,43 @@ struct Tests {
               && PiStore.pi.list(for: shop.path, in: pi).map(\.id) == [first, second],
               "Not an empty one, a helper's, one begun in another folder or one without an id. A folder Pi never ran in has none, and a second look reads the same")
 
+        // A long conversation: its name is looked for in the last 4 MiB of its file, then in the first 2 MiB, never in all
+        // of it, as a file without one would be searched whole for every list.
+        let big = root.appendingPathComponent("Projects/big")
+        try fm.createDirectory(at: big, withIntermediateDirectories: true)
+        let piBig = pi.appendingPathComponent(PiStore.pi.folderName(big.path))
+        let pad = json(["type": "custom", "pad": String(repeating: "x", count: 1 << 20)])
+        func padding(_ megabytes: Int) -> [String] { Array(repeating: pad, count: megabytes) }
+        let late = "019b2a00-0000-7000-8000-000000000011", early = "019b2a00-0000-7000-8000-000000000012"
+        let middle = "019b2a00-0000-7000-8000-000000000013"
+        try write(piBig.appendingPathComponent("2026-12-16T10-00-00-000Z_\(late).jsonl"),
+                  [header(late, big), said("user", "First words")] + padding(7) + [json(["type": "session_info", "name": "Named at the end"])],
+                  time: 1_797_400_000)
+        try write(piBig.appendingPathComponent("2026-12-16T09-00-00-000Z_\(early).jsonl"),
+                  [header(early, big), said("user", "First words"), json(["type": "session_info", "name": "Named at the start"])] + padding(7),
+                  time: 1_797_390_000)
+        try write(piBig.appendingPathComponent("2026-12-16T08-00-00-000Z_\(middle).jsonl"),
+                  [header(middle, big), said("user", "Only its first words")] + padding(3)
+                  + [json(["type": "session_info", "name": "Named in the middle"])] + padding(5), time: 1_797_380_000)
+        check(PiStore.pi.list(for: big.path, in: pi).map(\.title) == ["Named at the end", "Named at the start", "Only its first words"],
+              "In a long Pi conversation the name is found near its end or its start. One only in the middle is not looked for")
+        check(Histories.before(10 ..< 20, within: 0 ..< 5) == 0 ..< 5 && Histories.before(3 ..< 20, within: 0 ..< 5) == 0 ..< 3
+              && Histories.before(0 ..< 20, within: 0 ..< 5).isEmpty,
+              "The start is read only as far as the end part has not read it already")
+
+        // Where Pi and Oh My Pi keep them.
+        let user = "/Users/someone"
+        check(PiStore.pi.root(environment: [:], home: user).path == user + "/.pi/agent/sessions"
+              && PiStore.omp.root(environment: [:], home: user).path == user + "/.omp/agent/sessions"
+              && PiStore.pi.root(environment: ["PI_CODING_AGENT_DIR": "/elsewhere/agent"], home: user).path == "/elsewhere/agent/sessions"
+              && PiStore.pi.root(environment: ["PI_CODING_AGENT_DIR": ""], home: user).path == user + "/.pi/agent/sessions",
+              "Pi's sessions are in ~/.pi/agent, or in the folder PI_CODING_AGENT_DIR names")
+        check(PiStore.omp.root(environment: ["PI_CONFIG_DIR": ".omp-work"], home: user).path == user + "/.omp-work/agent/sessions"
+              && PiStore.pi.root(environment: ["PI_CONFIG_DIR": ".omp-work"], home: user).path == user + "/.pi/agent/sessions"
+              && PiStore.omp.root(environment: ["PI_CODING_AGENT_DIR": "/elsewhere/agent", "PI_CONFIG_DIR": ".omp-work"], home: user).path
+                  == "/elsewhere/agent/sessions",
+              "Oh My Pi's are in ~/.omp/agent, in the folder of the home folder PI_CONFIG_DIR names, or where PI_CODING_AGENT_DIR says, as Oh My Pi reads both. Pi reads only its own")
+
         let omp = root.appendingPathComponent("omp/sessions"), ompShop = omp.appendingPathComponent(PiStore.omp.folderName(shop.path, home: root.path))
         try write(ompShop.appendingPathComponent("2026-12-16T09-00-00-000Z_\(first).jsonl"), [
             json(["type": "title", "v": 1, "title": "Draft the release notes", "pad": String(repeating: " ", count: 40)]),
@@ -2614,6 +2709,18 @@ struct Tests {
         try write(chats.appendingPathComponent(first + "-agent-tester.jsonl"), [prompt("A helper")], time: 1_797_410_000)
         try write(chats.appendingPathComponent("archive/" + fifth + ".jsonl"), [prompt("Put away")], time: 1_797_410_000)
         try write(chats.appendingPathComponent(sixth + ".jsonl"), [prompt("Elsewhere", folder: notes)], time: 1_797_410_000)
+        let qwenBig = qwen.appendingPathComponent("projects/\(Sessions.folderName(big.path))/chats")
+        func titled(_ title: String) -> String {
+            record("system", ["subtype": "custom_title", "systemPayload": ["customTitle": title]], folder: big)
+        }
+        try write(qwenBig.appendingPathComponent(late + ".jsonl"), [prompt("First words", folder: big)] + padding(7) + [titled("Titled at the end")],
+                  time: 1_797_400_000)
+        try write(qwenBig.appendingPathComponent(early + ".jsonl"), [prompt("First words", folder: big), titled("Titled at the start")] + padding(7),
+                  time: 1_797_390_000)
+        try write(qwenBig.appendingPathComponent(middle + ".jsonl"),
+                  [prompt("Only its first words", folder: big)] + padding(3) + [titled("Titled in the middle")] + padding(5), time: 1_797_380_000)
+        check(QwenStore.list(for: big.path, in: qwen).map(\.title) == ["Titled at the end", "Titled at the start", "Only its first words"],
+              "In a long Qwen Code conversation the title is found near its end or its start, and not looked for in all of it")
         let qwens = QwenStore.list(for: shop.path, in: qwen)
         check(qwens.map(\.id) == [first, second, fourth] && qwens.map(\.title) == ["Speed up the image pipeline", "Quicker checks", "Named beside it"]
               && qwens[0].model == "demo-model" && QwenStore.list(for: notes.path, in: qwen).isEmpty,
@@ -2706,6 +2813,23 @@ struct Tests {
               "Hermes Agent's chats begun in a terminal in a folder. One that went on after it was compacted is listed once, with the time of its newest part")
         check(HermesStore.list(for: shop.path, at: root.appendingPathComponent("gone.db")).isEmpty && !fm.fileExists(atPath: root.path + "/gone.db"),
               "Not a chat app's, a put-away one, an empty one, a branch or a scheduled job's. Without the database there are none, and none is made")
+        // The list reads the database of the home the browser's skill goes to: HERMES_HOME, else ~/.hermes, or there the
+        // profile active_profile names.
+        let person = root.appendingPathComponent("person"), standard = person.appendingPathComponent(".hermes")
+        try fm.createDirectory(at: standard.appendingPathComponent("profiles/work"), withIntermediateDirectories: true)
+        func stateDB(_ environment: [String: String]) -> String {
+            HermesStore.database(home: HermesBrowser.home(environment: environment, user: person.path)).path
+        }
+        check(stateDB([:]) == standard.path + "/state.db" && stateDB(["HERMES_HOME": hermes.deletingLastPathComponent().path]) == hermes.path,
+              "Hermes's chats are read from ~/.hermes/state.db, or from the home HERMES_HOME names")
+        try Data("work\n".utf8).write(to: standard.appendingPathComponent("active_profile"))
+        let active = HermesBrowser.home(environment: [:], user: person.path)
+        check(active == standard.path + "/profiles/work" && stateDB([:]) == active + "/state.db"
+              && HermesBrowser.skillFolder(home: active).hasPrefix(active + "/skills/"),
+              "With a profile made the active one, from that profile's own database, the home the skill goes to")
+        check(HermesStore.database == HermesStore.database(home: HermesBrowser.current)
+              && HermesBrowser.current == HermesBrowser.home(environment: ProcessInfo.processInfo.environment, user: NSHomeDirectory()),
+              "The app reads both from one place")
 
         // MARK: Goose
 

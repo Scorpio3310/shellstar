@@ -98,6 +98,11 @@ extension Histories {
         guard end - data.startIndex <= limit else { return nil }
         return try? JSONSerialization.jsonObject(with: Data(data[data.startIndex ..< end])) as? [String: Any]
     }
+    /// The part of a file's opening that comes before its end part: what is left to look at after the end, at most
+    /// the opening's size. Empty when the end part takes in the whole file.
+    static func before(_ recent: Range<Data.Index>, within opening: Range<Data.Index>) -> Range<Data.Index> {
+        opening.lowerBound ..< max(opening.lowerBound, min(opening.upperBound, recent.lowerBound))
+    }
     /// A small JSON file, read whole.
     static func object(at url: URL, limit: Int = 1 << 20) -> [String: Any]? {
         guard let stamp = stamp(url), stamp.size <= limit, let data = try? Data(contentsOf: url) else { return nil }
@@ -110,8 +115,10 @@ extension Histories {
 /// Pi's conversations, and those of Oh My Pi, which keeps Pi's layout: a JSONL file a conversation, in a folder of its
 /// own for each working folder. The first record that is a `session` says the conversation's id and the folder it ran
 /// in. Pi keeps them in `~/.pi/agent/sessions`, which `PI_CODING_AGENT_DIR` moves and `PI_CODING_AGENT_SESSION_DIR`
-/// replaces with one folder for all of them; Oh My Pi in `~/.omp/agent/sessions`. A folder named in Pi's settings
-/// instead is not looked for.
+/// replaces with one folder for all of them; Oh My Pi in `~/.omp/agent/sessions`. Oh My Pi reads the same
+/// `PI_CODING_AGENT_DIR` for its own agent folder, and `PI_CONFIG_DIR` names its folder in the home folder in place
+/// of `.omp` (packages/utils/src/dirs.ts, Oh My Pi 19.7). A folder named in Pi's settings instead is not looked for,
+/// and neither is one of Oh My Pi's profiles or its XDG folders.
 enum PiStore: Sendable {
     case pi, omp
 
@@ -119,11 +126,12 @@ enum PiStore: Sendable {
     private static let head = 2 << 20, tail = 4 << 20
 
     /// The folder that holds a folder of conversations for each working folder.
-    var root: URL {
-        let agent = env["PI_CODING_AGENT_DIR"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
-        let folder = agent.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? homeURL.appendingPathComponent(self == .pi ? ".pi/agent" : ".omp/agent", isDirectory: true)
-        return folder.appendingPathComponent("sessions", isDirectory: true)
+    var root: URL { root(environment: env, home: home) }
+    func root(environment: [String: String], home: String) -> URL {
+        func given(_ name: String) -> String? { environment[name].flatMap { $0.isEmpty ? nil : $0 } }
+        let agent = given("PI_CODING_AGENT_DIR").map { ($0 as NSString).expandingTildeInPath }
+            ?? (home as NSString).appendingPathComponent((self == .pi ? ".pi" : given("PI_CONFIG_DIR") ?? ".omp") + "/agent")
+        return URL(fileURLWithPath: agent, isDirectory: true).appendingPathComponent("sessions", isDirectory: true)
     }
     /// Pi's one folder for every conversation, when it is told to keep them so.
     var single: URL? {
@@ -185,8 +193,11 @@ enum PiStore: Sendable {
             // Oh My Pi writes its title in a slot at the head of the file, and in the header when the file was begun.
             named = Sessions.tidy(Sessions.record("title", in: data, range: start ..< min(end, start + 4096), newest: false)?["title"])
                 ?? Sessions.tidy(header["title"])
-        } else if let info = Sessions.record("session_info", in: data, range: start ..< end, newest: true) {
-            // The newest name counts, and an empty one takes the name away again.
+        } else if let info = Sessions.record("session_info", in: data, range: recent, newest: true)
+                    ?? Sessions.record("session_info", in: data, range: Histories.before(recent, within: opening), newest: true) {
+            // The newest name counts, and an empty one takes the name away again. Pi adds the record as the conversation
+            // is named, most often near its start or its end, so the end of the file is looked at and then its start,
+            // never all of it: a file without the record would be searched whole, many megabytes for every list.
             named = Sessions.tidy(info["name"])
         }
         guard named != nil || prompt != nil || reply != nil else { return nil }
@@ -208,7 +219,7 @@ enum PiStore: Sendable {
 /// named in Qwen Code's settings instead is not looked for. Every record says the folder it was written in.
 enum QwenStore {
     private static let cache = RecordCache<FoundChat>()
-    private static let head = 2 << 20
+    private static let head = 2 << 20, tail = 4 << 20
 
     static var root: URL {
         let custom = [env["QWEN_RUNTIME_DIR"], env["QWEN_HOME"]].lazy.compactMap { $0 }.first { !$0.isEmpty }
@@ -240,19 +251,24 @@ enum QwenStore {
               let first = Histories.firstRecord(in: data), first["type"] as? String != "managed_session_header_v1",
               let folder = first["cwd"] as? String else { return nil }
         let start = data.startIndex, end = data.endIndex, opening = start ..< min(end, start + head)
+        let recent = max(start, end - tail) ..< end
         func payload(_ record: [String: Any]) -> [String: Any]? { record["systemPayload"] as? [String: Any] }
         let source = Sessions.record("system", in: data, range: opening, newest: false) { $0["subtype"] as? String == "session_source" }
         if let kind = source.flatMap(payload)?["sourceType"] as? String, ["agent", "agent-host"].contains(kind) { return nil }
         let prompt = Sessions.record("user", in: data, range: opening, newest: false) { $0["subtype"] == nil }.flatMap { record in
             Histories.text(of: (record["message"] as? [String: Any])?["parts"]) ?? Sessions.tidy(payload(record)?["displayText"])
         }
-        // The newest title counts. A title that was only kept beside the file is the next best.
-        let named = Sessions.record("system", in: data, range: start ..< end, newest: true) { $0["subtype"] as? String == "custom_title" }
+        // The newest title counts. A title that was only kept beside the file is the next best. Qwen Code adds the record
+        // as the conversation is named, so the end of the file is looked at and then its start, never all of it: a file
+        // without the record would be searched whole, many megabytes for every list.
+        func titled(_ record: [String: Any]) -> Bool { record["subtype"] as? String == "custom_title" }
+        let named = (Sessions.record("system", in: data, range: recent, newest: true, where: titled)
+                     ?? Sessions.record("system", in: data, range: Histories.before(recent, within: opening), newest: true, where: titled))
             .flatMap { Sessions.tidy(payload($0)?["customTitle"]) }
             ?? Sessions.tidy(Histories.object(at: url.deletingPathExtension().appendingPathExtension("title.json"))?["displayName"])
         guard named != nil || prompt != nil else { return nil }
         var chat = Chat(id: id, title: named ?? prompt ?? "Untitled chat", time: time)
-        if let reply = Sessions.record("assistant", in: data, range: max(start, end - (4 << 20)) ..< end, newest: true) {
+        if let reply = Sessions.record("assistant", in: data, range: recent, newest: true) {
             chat.model = Histories.word(reply["model"], limit: 120)
             chat.tokens = Histories.count((reply["usageMetadata"] as? [String: Any])?["promptTokenCount"])
                 + Histories.count((reply["usageMetadata"] as? [String: Any])?["candidatesTokenCount"])
@@ -400,17 +416,16 @@ enum VibeStore {
 
 // MARK: Hermes Agent
 
-/// Hermes Agent's conversations, which it keeps in one database: `~/.hermes/state.db`, which `HERMES_HOME` moves.
+/// Hermes Agent's conversations, which it keeps in one database in its home: `~/.hermes/state.db`, which `HERMES_HOME`
+/// moves, or the one of the profile that `active_profile` names. The home is found as the browser's skill finds it
+/// (`HermesBrowser.home`), so the list and the skill never read two different ones.
 /// The same database holds what its messaging gateway and its scheduled jobs say, so only the sessions begun in a
 /// terminal count (persistence/sqlite/_schema_ddl.py, schema 35). When a conversation grows too long Hermes goes on
 /// with it in a session of its own, one that names the first as its parent, and goes back to the newest of them when
 /// the first is resumed. The list shows the first, with the time of the newest.
 enum HermesStore {
-    static var database: URL {
-        let custom = env["HERMES_HOME"].flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
-        return (custom.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? homeURL.appendingPathComponent(".hermes", isDirectory: true))
-            .appendingPathComponent("state.db")
-    }
+    static var database: URL { database(home: HermesBrowser.current) }
+    static func database(home: String) -> URL { URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent("state.db") }
     /// Whether this could be Hermes's name for a conversation begun in a terminal: the date and time, then a few
     /// letters and digits, as in `20261216_101500_a1b2c3`.
     static func names(_ id: String) -> Bool {

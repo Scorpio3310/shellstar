@@ -35,7 +35,7 @@ extension Tests {
         BrowserWiring.activate(previous)
         check(activated == setup && deactivated == nil, "What new chats are started with is set and taken back")
         for tool in ["openclaw", "newcomer"] {
-            check(BrowserWiring.environment(tool: tool, setup: setup, base: [:], project: odd.path) == both,
+            check(BrowserWiring.environment(tool: tool, setup: setup, base: [:], hermes: HermesBrowser.pass(in: setup.files)) == both,
                   "\(tool) gets the socket and the helper, and nothing it would have to understand")
         }
         var broken = setup
@@ -46,7 +46,7 @@ extension Tests {
         marked.helper += "\u{7}"
         check([broken, unlined, marked].allSatisfy { bad in
                   ["claude", "codex", "copilot", "opencode", "vibe", "pi", "hermes"].allSatisfy {
-                      BrowserWiring.environment(tool: $0, setup: bad, base: [:], project: odd.path).isEmpty } },
+                      BrowserWiring.environment(tool: $0, setup: bad, base: [:], hermes: HermesBrowser.pass(in: bad.files)).isEmpty } },
               "A helper that is not an absolute path, or a path with a line break or control character in it, tells no harness anything")
 
         // MARK: Claude Code

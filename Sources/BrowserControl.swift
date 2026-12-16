@@ -8,6 +8,8 @@ import Foundation
     private let leaders: @MainActor () -> [Shell]
     /// The hub, for a chat known by its id. Nil when that chat is no longer in the window.
     private let serve: @MainActor (BrowserRequest, UUID) async -> BrowserReply?
+    /// Whether a process is a gateway of Hermes Agent's, where Hermes runs its chats' commands. Asked off the main actor.
+    nonisolated let gateway: @Sendable (ProcessEntry) -> Bool
 
     private var listener: Int32 = -1
     private var acceptor: DispatchSourceRead?
@@ -33,8 +35,6 @@ import Foundation
     /// Which chat a request is for.
     enum Route: Equatable, Sendable {
         case chat(UUID)
-        /// The pass names more than one chat, and none of them is taken.
-        case shared
         case none
     }
 
@@ -43,18 +43,21 @@ import Foundation
         self.socket = socket
         leaders = {
             chats().compactMap { chat in
-                chat.process.map { Shell(id: chat.id, pid: $0.pid, started: $0.started, pass: HermesBrowser.pass(for: chat)) }
+                chat.process.map { Shell(id: chat.id, pid: $0.pid, started: $0.started, pass: chat.browserPass?.code) }
             }
         }
         serve = { request, id in
             guard let chat = chats().first(where: { $0.id == id }) else { return nil }
             return await perform(request, chat)
         }
+        gateway = { HermesBrowser.gateway($0) }
     }
     /// Chats as their ids and their shells' numbers, and the hub as a function of the id. For the checks,
-    /// which have processes to stand for chats but no terminals. `passes` gives a chat its pass, by its id.
+    /// which have processes to stand for chats but no terminals. `passes` gives a chat its pass, by its id, and
+    /// `gateway` says which processes stand for Hermes's gateway.
     init(socket: URL, leaders: @escaping @MainActor () -> [(id: UUID, leader: pid_t)],
          passes: @escaping @MainActor () -> [UUID: String] = { [:] },
+         gateway: @escaping @Sendable (ProcessEntry) -> Bool = { _ in false },
          perform: @escaping @MainActor (BrowserRequest, UUID) async -> BrowserReply) {
         self.socket = socket
         self.leaders = {
@@ -62,6 +65,7 @@ import Foundation
             return leaders().map { Shell(id: $0.id, pid: $0.leader, started: nil, pass: given[$0.id]) }
         }
         serve = { request, id in await perform(request, id) }
+        self.gateway = gateway
     }
     isolated deinit { stop() }
 
@@ -180,17 +184,36 @@ import Foundation
             table.contains { $0.pid == shell.pid && !$0.zombie && (shell.started == nil || $0.started == shell.started) }
         }
     }
-    /// The chat a request is for. The process that sent it decides first: a process below a chat's shell is that chat's,
-    /// whatever pass it carries. Only a process outside every chat is taken at its pass, and then only when one living
-    /// chat was given that pass. Hermes Agent's commands run in its gateway, which launchd started, so they are outside
-    /// every chat; two Hermes chats in one project have the same pass, and the app cannot tell which one is asking.
-    nonisolated static func route(_ pid: pid_t?, pass: String?, shells: [Shell], table: [ProcessEntry]) -> Route {
+    /// The chat a request is for. The process that sent it decides: a process below a chat's shell is that chat's,
+    /// whatever pass it carries. Hermes Agent runs its chats' commands in a gateway of its own, which launchd started,
+    /// so they are outside every chat and carry their chat's pass instead. A pass counts only for a process outside
+    /// every chat that is `served`: its parents lead up to such a gateway. Then it names the one living chat that was
+    /// given it. A process whose number is not known names no chat, whatever it carries: the pass alone never decides.
+    nonisolated static func route(_ pid: pid_t?, pass: String?, served: Bool, shells: [Shell], table: [ProcessEntry]) -> Route {
+        guard let pid else { return .none }
         let living = alive(shells, in: table)
-        if let pid, let id = chat(owning: pid, leaders: living.map { ($0.id, $0.pid) }, table: table) { return .chat(id) }
-        guard let pass, !pass.isEmpty else { return .none }
+        if let id = chat(owning: pid, leaders: living.map { ($0.id, $0.pid) }, table: table) { return .chat(id) }
+        guard served, let pass, !pass.isEmpty else { return .none }
+        // A pass is made at random for one chat. Should two chats ever have the same, it names neither.
         let given = Set(living.filter { $0.pid > 1 && $0.pass == pass }.map(\.id))
-        guard let id = given.first else { return .none }
-        return given.count == 1 ? .chat(id) : .shared
+        guard given.count == 1, let id = given.first else { return .none }
+        return .chat(id)
+    }
+    /// Whether a process descends from a gateway of Hermes Agent's: one of its parents, walked up in `table`, is one.
+    /// Not the process itself, and not when it or a parent on the way is not in the table: then nothing is known of
+    /// where it came from, as of a process that has gone. One that launchd took over when its parent ended has
+    /// launchd for its parent, and is served by nothing.
+    nonisolated static func served(_ pid: pid_t, table: [ProcessEntry], gateway: (ProcessEntry) -> Bool) -> Bool {
+        var entries: [pid_t: ProcessEntry] = [:]
+        for entry in table where !entry.zombie { entries[entry.pid] = entry }
+        guard pid > 1, var current = entries[pid]?.parent else { return false }
+        // The kernel's parents make no loops. A table that did would still end here.
+        for _ in 0 ... entries.count {
+            guard current > 1, let entry = entries[current] else { return false }
+            if gateway(entry) { return true }
+            current = entry.parent
+        }
+        return false
     }
     /// Whether the process with this number started before the connection came in. If it did and still runs,
     /// it is the one that connected, and not a later process that got the number of one that has gone.
@@ -363,14 +386,16 @@ import Foundation
         let table = ProcessTree.table()
         // Asked after the table was read: a process that started before the connection and runs now, ran then.
         let pid = peer.pid.flatMap { started($0, before: peer.accepted) ? $0 : nil }
-        return encode(await control.answer(request, from: pid, table: table))
+        // Where a pass came, whether its process runs below Hermes's gateway. The processes' words are read here, off the main actor.
+        let gateway = control.gateway
+        let below = request.pass != nil && pid.map { BrowserControl.served($0, table: table, gateway: gateway) } == true
+        return encode(await control.answer(request, from: pid, served: below, table: table))
     }
-    private func answer(_ request: BrowserRequest, from pid: pid_t?, table: [ProcessEntry]) async -> BrowserReply {
+    private func answer(_ request: BrowserRequest, from pid: pid_t?, served: Bool, table: [ProcessEntry]) async -> BrowserReply {
         guard pool != nil else { return .failure(request.id, .failed, Words.stopped) }
         let id: UUID
-        switch Self.route(pid, pass: request.pass, shells: leaders(), table: table) {
+        switch Self.route(pid, pass: request.pass, served: served, shells: leaders(), table: table) {
         case .chat(let chat): id = chat
-        case .shared: return .failure(request.id, .notChat, Words.shared)
         case .none: return .failure(request.id, .notChat, Words.notChat)
         }
         guard var reply = await serve(request, id) else { return .failure(request.id, .notChat, Words.notChat) }
@@ -415,8 +440,6 @@ enum BrowserControlError: LocalizedError, Equatable {
 
 private enum Words {
     static let notChat = "This process is not part of a chat in \(appName)'s window. The browser works only in chats started there."
-    static let shared = "Two Hermes Agent chats are open in this project in \(appName)'s window, and Hermes runs their commands "
-        + "outside both, so \(appName) cannot tell which chat's browser this is for. Ask the person to close the other chat."
     static let stopped = "\(appName)'s browser has stopped."
 }
 

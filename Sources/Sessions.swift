@@ -141,6 +141,7 @@ enum Sessions {
                        where accept: ([String: Any]) -> Bool = { _ in true }) -> [String: Any]? {
         let needle = Data(("\"type\":\"" + type + "\"").utf8)
         var range = range
+        guard !range.isEmpty else { return nil }
         for _ in 0 ..< 48 {
             guard let hit = data.range(of: needle, options: newest ? .backwards : [], in: range) else { return nil }
             let from = data[data.startIndex ..< hit.lowerBound].lastIndex(of: 0x0A).map { $0 + 1 } ?? data.startIndex

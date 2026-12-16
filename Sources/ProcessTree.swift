@@ -90,17 +90,36 @@ enum ProcessTree {
     }
     /// The same with a buffer that one look at many processes makes once.
     private static func environment(of pid: pid_t, buffer: inout [UInt8]) -> [String] {
-        guard pid > 1 else { return [] }
+        started(pid, buffer: &buffer)?.environment ?? []
+    }
+    /// The words a process was started with, its program's first, as the kernel keeps them: whatever the program
+    /// changed of them since. Empty for one that has gone, belongs to someone else, or whose words macOS does not
+    /// show, as it does not show those of a program that is part of macOS.
+    static func arguments(of pid: pid_t) -> [String] {
+        var buffer: [UInt8] = []
+        return started(pid, buffer: &buffer)?.arguments ?? []
+    }
+    /// The program a process runs, as the kernel has it: the file, whatever its words call it. Nil for one that has gone.
+    static func executable(of pid: pid_t) -> String? {
+        guard pid > 1 else { return nil }
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+    /// What KERN_PROCARGS2 holds of a process. Nil when the kernel does not say.
+    private static func started(_ pid: pid_t, buffer: inout [UInt8]) -> (arguments: [String], environment: [String])? {
+        guard pid > 1 else { return nil }
         if buffer.isEmpty {
             var most: Int32 = 0, size = MemoryLayout<Int32>.size
             var name = [CTL_KERN, KERN_ARGMAX]
-            guard sysctl(&name, 2, &most, &size, nil, 0) == 0, most > 0 else { return [] }
+            guard sysctl(&name, 2, &most, &size, nil, 0) == 0, most > 0 else { return nil }
             buffer = [UInt8](repeating: 0, count: Int(most))
         }
         var size = buffer.count
         var name = [CTL_KERN, KERN_PROCARGS2, pid]
-        guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0 else { return [] }
-        return arguments(Array(buffer.prefix(size))).environment
+        guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0 else { return nil }
+        return arguments(Array(buffer.prefix(size)))
     }
     /// What KERN_PROCARGS2 holds: the number of arguments, the path the program was started from, padding, the
     /// arguments and then the environment, each ending in a zero byte, and after the environment an empty string

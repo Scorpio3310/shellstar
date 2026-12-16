@@ -33,6 +33,30 @@ enum Histories {
         return found.map { var chat = $0; chat.harness = tool; return chat }
     }
 
+    /// Where the records are read: one reader at a time, on a queue of its own. A reader waits on files and databases,
+    /// and on the concurrency pool, whose threads are few, it would keep them from the work that waits for them, such
+    /// as the browser's answers to the chats (`BrowserControl`).
+    nonisolated static let queue = DispatchQueue(label: "shellstar.histories", qos: .userInitiated)
+    /// Runs a reader on that queue. Nil when the task that asked was cancelled before the reader began, which then
+    /// does not run: a list asked for again, for another folder, does not wait for the readers of the one before.
+    /// A reader that has begun runs to its end.
+    static func reading<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T? {
+        let cancelled = Flag()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (done: CheckedContinuation<T?, Never>) in
+                queue.async { done.resume(returning: cancelled.isSet ? nil : work()) }
+            }
+        } onCancel: {
+            cancelled.set()
+        }
+    }
+    /// A flag that is set once, from any thread.
+    final class Flag: Sendable {
+        private let value = Mutex(false)
+        var isSet: Bool { value.withLock { $0 } }
+        func set() { value.withLock { $0 = true } }
+    }
+
     /// The ways one folder may be written in somebody else's records: as it was opened, as the
     /// file system resolves it, and with its accents composed either way.
     static func spellings(_ path: String) -> [String] {

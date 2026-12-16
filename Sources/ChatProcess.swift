@@ -121,6 +121,8 @@ struct ChatLaunch: Equatable, Sendable {
     /// Where the shell and the launcher script start: the home folder, as in Terminal. Only the tool
     /// enters the project, so nothing in a project folder runs before the tool asks whether to trust it.
     let start: String
+    /// A Hermes Agent chat's pass for the browser, whose folder is written already. The chat keeps it while it runs.
+    var browserPass: HermesBrowser.Pass? = nil
 
     /// The checks are the ones the hand-off to Terminal makes, and the ones the script makes itself.
     /// `tool` is the harness. One that cannot be asked for `mode`, or for one conversation by its id, starts nothing.
@@ -133,8 +135,13 @@ struct ChatLaunch: Equatable, Sendable {
         guard folder(path) else { throw LauncherError.missing }
         let command = [script, "--native", mode.rawValue, path, model, tool] + (session.map { [$0] } ?? [])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
+        var pass: HermesBrowser.Pass?
         if let browser = setup.browser() {
-            values.merge(BrowserWiring.environment(tool: tool, setup: browser, base: values, project: path)) { $1 }
+            // A Hermes chat's own pass, new for each run of a chat.
+            pass = tool == HermesBrowser.tool ? HermesBrowser.pass(in: browser.files) : nil
+            let wired = BrowserWiring.environment(tool: tool, setup: browser, base: values, hermes: pass)
+            values.merge(wired) { $1 }
+            if let made = pass, wired[HermesBrowser.pathVariable] != made.folder { HermesBrowser.discard(made); pass = nil }
         }
         // After the browser's: OpenCode's inline configuration then has both.
         if let hooks = setup.hooks() {
@@ -142,7 +149,7 @@ struct ChatLaunch: Equatable, Sendable {
         }
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
-                          environment: ChatEnvironment.list(values), directory: path, start: home)
+                          environment: ChatEnvironment.list(values), directory: path, start: home, browserPass: pass)
     }
     /// A harness's own update command, in the shell a chat starts in: that shell's `PATH` is where the
     /// program is. It runs in the home folder, since an update is about the program and not about a

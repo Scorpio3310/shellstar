@@ -470,7 +470,7 @@ extension Tests {
                                  program: script.path)
         check(scripted.status == 0 && scripted.out == "did click\n" && app.count == counted + 1 && app.last?.pass == "from-script"
               && app.last?.arguments.ref == "e3" && app.last?.client == "shellstar-browser",
-              "Hermes's command reaches the app's socket with the project's pass and its words, whatever the gateway had before")
+              "Hermes's command reaches the app's socket with the chat's pass and its words, whatever the gateway had before")
 
         // MARK: Replies that are failures, and an app that is not there
 

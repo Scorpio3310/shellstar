@@ -403,7 +403,12 @@ final class PickerState {
     /// The harness of the chat a pending launch goes on with, when that is not the project's own.
     private var requestedTool: String?
     private var chatsPath = ""
+    /// The folder whose earlier chats the list holds, once they have been read. A list read again for the same folder
+    /// keeps it meanwhile.
+    private var chatsRead = ""
     private var loading: Task<Void, Never>?
+    /// Continue's look for the newest chat of a folder, for a harness whose own way to continue is not run.
+    private var seeking: Task<Void, Never>?
     private var looking = false
     private var work: Task<Void, Never>?
     private var pending = 0
@@ -514,11 +519,19 @@ final class PickerState {
     }
     /// What Continue goes on with: the newest chat of the project's harness in this folder, by its id, when the
     /// harness's own way to continue could take another folder's chat or it has none. Nil when the harness's own
-    /// way is as good, and while the list is not this project's yet.
+    /// way is as good, and while the list has not been read for this project. Continue reads the folder again as it starts.
     var lastChat: Chat? {
         let harness = harness
-        guard chatsPath == path, !(harness.continuesHere && !harness.continues.isEmpty) else { return nil }
+        guard chatsRead == path, harness.continuesByID else { return nil }
         return chats.first { $0.harness == harness.id && harness.arguments(.resume, session: $0.id) != nil }
+    }
+    /// Whether Continue can start a chat in a folder: with the harness's own way, or with the folder's newest chat by its
+    /// id. That one is known once the list is read for the selected project; before that, Continue looks for it.
+    func continues(in folder: String) -> Bool {
+        let harness = harness(in: folder)
+        if harness.continuesItself { return true }
+        guard harness.continuesByID else { return false }
+        return folder != path || chatsRead != path || lastChat != nil
     }
     /// The newest chat of the project's harness in this folder, as far as the list knows. Continue's help names it.
     var newestOwnChat: Chat? { chatsPath == path ? chats.first { $0.harness == tool } : nil }
@@ -753,23 +766,24 @@ final class PickerState {
     nonisolated static let chatLimit = 200
     /// Reads the earlier chats of every harness whose records can be read, whichever one the project uses now: a
     /// folder may have been worked in with several. Transcripts can be large, so they are read away from the main
-    /// thread, each harness's at the same time as the others'.
+    /// thread, one harness's after another's (see `Histories.reading`). A list asked for again stops the one before
+    /// between two harnesses.
     func loadChats() {
         loading?.cancel()
         let target = path, sources = Histories.readable.sorted().map { ($0, chatSource(for: $0)) }
-        if chatsPath != target { chats = []; chatsPath = target }
+        if chatsPath != target { chats = []; chatsPath = target; chatsRead = "" }
         guard !target.isEmpty else { chats = []; return }
         loading = Task { [weak self] in
-            let found = await Task.detached(priority: .userInitiated) { () -> [Chat] in
-                await withTaskGroup(of: [Chat].self) { group in
-                    for (_, source) in sources { group.addTask { source(target) } }
-                    var all: [Chat] = []
-                    for await part in group { all += part }
-                    return PickerState.newestFirst(all)
-                }
-            }.value
+            var all: [Chat] = []
+            for (_, source) in sources {
+                guard !Task.isCancelled, let part = await Histories.reading({ source(target) }) else { return }
+                all += part
+            }
+            let gathered = all
+            guard let found = await Histories.reading({ PickerState.newestFirst(gathered) }) else { return }
             guard let self, !Task.isCancelled, self.path == target else { return }
             if self.chats != found { self.chats = found }
+            if self.chatsRead != target { self.chatsRead = target }
             if self.screen == .chats && !self.chatOptions.contains(where: { $0.key == self.highlightedChat }) {
                 self.highlightedChat = self.chatOptions.first?.key ?? ""
             }
@@ -1904,10 +1918,9 @@ final class PickerState {
         launch("resume", chat: chat.id, tool: chat.harness, topic: chat.title)
     }
     /// Continue: the newest chat of the project's harness in this folder. Where the harness's own way to go on could
-    /// take another folder's chat, or it has none, that chat is opened by its id, as the list shows it.
-    func continueLast() {
-        if let chat = lastChat { launch("resume", chat: chat.id, tool: chat.harness, topic: chat.title) } else { launch("continue") }
-    }
+    /// take another folder's chat, or it has none, that chat is read from the folder as Continue starts and opened by
+    /// its id (see `launch`).
+    func continueLast() { launch("continue") }
     /// `chat` resumes that session. Without it, "resume" opens the harness's own list.
     /// `tool` is the harness to start, when it is not the project's own: an earlier chat goes on in the harness it
     /// ran in. `topic` is what that chat is called, for its row until the harness names its terminal.
@@ -1919,6 +1932,12 @@ final class PickerState {
         let harness = tool.map { harness($0) } ?? harness
         guard harness.unavailable.isEmpty else { notice = harness.unavailable; return }
         guard harness.installed else { installRequest = harness; return }
+        // The harness's own way to continue could take another folder's chat, or it has none: the folder's newest is
+        // read now and opened by its id. The list may be out of date or not read yet, and its own way never runs.
+        if mode == "continue", chat == nil, harness.continuesByID {
+            seek(harness, in: project.path, replacing: replacing?.id)
+            return
+        }
         guard let kind = ChatMode(rawValue: mode), harness.arguments(kind, session: chat) != nil else {
             notice = "\(harness.name) cannot \(mode) a chat \(Self.unfit)"
             return
@@ -1970,6 +1989,25 @@ final class PickerState {
                     leave()
                 }
             } catch { notice = error.localizedDescription }
+        }
+    }
+    /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
+    /// Continue says so, as its button is not offered in a folder whose list has none.
+    private func seek(_ harness: Harness, in folder: String, replacing: UUID?) {
+        guard seeking == nil else { return }
+        let read = chatSource(for: harness.id), asked = touched
+        seeking = Task { [weak self] in
+            let found = await Histories.reading { read(folder) }
+            guard let self else { return }
+            self.seeking = nil
+            // Another project or sheet was chosen meanwhile: what was asked for is no longer what is shown.
+            guard self.touched == asked, self.path == folder, let found else { return }
+            guard let newest = PickerState.newestFirst(found).first(where: { harness.arguments(.resume, session: $0.id) != nil }) else {
+                self.notice = "There is no earlier \(harness.name) chat in this folder to continue."
+                return
+            }
+            self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title,
+                        replacing: self.terminals.chats.first { $0.id == replacing })
         }
     }
     func openTerminal() {
@@ -2278,9 +2316,11 @@ final class PickerState {
         guard adopt(chat) else { return }
         if let own { launch("resume", chat: own, tool: tool, replacing: chat) } else { launch("continue", tool: tool, replacing: chat) }
     }
-    /// Whether Resume under an ended chat can start anything: its own conversation, or the folder's newest of its harness.
+    /// Whether Resume under an ended chat can start anything: its own conversation, or the folder's newest of its harness,
+    /// with the harness's own way to continue or by its id.
     func goesOn(_ chat: OpenChat) -> Bool {
-        chat.mode != .update && (resumes(chat) || !harness(chat.tool).continues.isEmpty)
+        let harness = harness(chat.tool)
+        return chat.mode != .update && (resumes(chat) || harness.continuesItself || harness.continuesByID)
     }
     func restart(_ chat: OpenChat) { if adopt(chat) { launch("new", replacing: chat) } }
 
@@ -2472,7 +2512,7 @@ final class PickerState {
         switch command {
         case .newChat: return usable
         // What the project's harness can be asked for. A chat's project is the one that would start.
-        case .continueChat: return usable && (!harness(in: target).continues.isEmpty || (chat == nil && lastChat != nil))
+        case .continueChat: return usable && continues(in: target)
         // The list of earlier chats, or the harness's own when the launcher cannot read its chats.
         case .resume: return usable && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
         case .changeModel, .pin, .remove, .launchOptions: return selected != nil && chat == nil

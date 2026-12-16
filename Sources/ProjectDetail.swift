@@ -484,7 +484,7 @@ struct ProjectDetail: View {
                 Button("Resume…") { state.perform(.resume) }
                     .help("Choose an earlier chat in \(harness.name)'s own list (R)")
             }
-            if !harness.continues.isEmpty || state.lastChat != nil {
+            if state.continues(in: state.path) {
                 Button("Continue") { state.continueLast() }
                     .help(continueHelp)
             }

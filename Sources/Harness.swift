@@ -145,6 +145,11 @@ struct Harness: Identifiable, Equatable, Sendable {
     /// the newest of the folder's git repository, and Copilot CLI's the best match of repository and branch, so either
     /// may go on with another folder's. Continue then opens the folder's newest one by its id (see `PickerState.lastChat`).
     var continuesHere: Bool { !["hermes", "copilot"].contains(id) }
+    /// Whether Continue runs its own way to continue, which takes the folder's newest conversation.
+    var continuesItself: Bool { continuesHere && !continues.isEmpty }
+    /// Whether Continue goes on with the folder's newest conversation by its id instead, as the launcher reads it from
+    /// the harness's records: its own way could take another folder's, or it has none. Its own is never run then.
+    var continuesByID: Bool { !continuesItself && keepsTranscripts && !opens.isEmpty }
 
     /// What follows `--` when oMLX starts it: nothing for a new conversation, nil when it has no such way.
     /// One conversation is asked for by its id, and only by something that can be one.

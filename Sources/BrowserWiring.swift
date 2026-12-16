@@ -33,7 +33,12 @@ enum BrowserWiring {
     private static let current = Mutex<Setup?>(nil)
     /// What new chats are started with. Nil while the browser is off, and in the checks unless one sets it.
     static var active: Setup? { current.withLock { $0 } }
-    static func activate(_ setup: Setup?) { current.withLock { $0 = setup } }
+    /// Tells new chats of the browser. The first time in this run, the Hermes chats' folders that an earlier run left
+    /// are removed: no chat could have been given one in this run before its chats were told of the browser.
+    static func activate(_ setup: Setup?) {
+        if let setup { HermesBrowser.sweepOnce(files: setup.files) }
+        current.withLock { $0 = setup }
+    }
 
     /// The server's name where a name may have a dash in it.
     static let server = "shellstar-browser"
@@ -68,9 +73,9 @@ enum BrowserWiring {
     /// script, `SHELLSTAR_BROWSER_WORDS` for what follows "--", and the harness's own variables where it reads
     /// its MCP servers from one. A harness that cannot be told gets nothing. With `unasked` the harness is
     /// also told to use the browser's tools without asking, and with `devServers` the programs in the chat
-    /// get a `BROWSER` that opens pages on this Mac beside the chat. `project` is the chat's folder, which
-    /// Hermes Agent's commands are told through a script of their own.
-    static func environment(tool: String, setup: Setup, base: [String: String], project: String? = nil) -> [String: String] {
+    /// get a `BROWSER` that opens pages on this Mac beside the chat. `hermes` is a Hermes Agent chat's pass, which its
+    /// commands are given through a script of their own.
+    static func environment(tool: String, setup: Setup, base: [String: String], hermes: HermesBrowser.Pass? = nil) -> [String: String] {
         // Each path ends up in a JSON or TOML string and in one line of the words, so none may break a line.
         guard plain(setup.helper), plain(setup.socket) else { return [:] }
         var result = [BrowserWire.socketVariable: setup.socket, BrowserWire.helperVariable: setup.helper]
@@ -93,7 +98,7 @@ enum BrowserWiring {
             if let folder = skillFolder(setup) { words = ["--skill", folder] }
         case HermesBrowser.tool:
             // Its skill is in its own folder, where the person put it, so no word names it here.
-            result.merge(HermesBrowser.environment(setup, project: project, base: base)) { $1 }
+            result.merge(HermesBrowser.environment(setup, pass: hermes, base: base)) { $1 }
         case "opencode":
             if let content = opencode(setup, existing: base[opencodeVariable]) { result[opencodeVariable] = content }
         case "vibe":

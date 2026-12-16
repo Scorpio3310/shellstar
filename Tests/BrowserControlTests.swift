@@ -55,28 +55,52 @@ extension Tests {
         check(living.map(\.id) == [a, c] && living.allSatisfy { $0.leader == 600 },
               "Only shells that still run count: not one whose number a later process has, one that exited, or one not listed")
 
-        // A Hermes chat's commands run outside its shell, and carry its project's pass instead.
+        // A Hermes chat's commands run outside its shell, below Hermes's gateway, and carry their chat's pass instead.
         let h1 = UUID(), h2 = UUID()
         let passing = [BrowserControl.Shell(id: a, pid: 100, started: nil), BrowserControl.Shell(id: h1, pid: 200, started: nil, pass: "p1"),
                        BrowserControl.Shell(id: h2, pid: 400, started: nil, pass: "p2")]
-        func route(_ pid: pid_t?, _ pass: String?, _ shells: [BrowserControl.Shell] = passing) -> BrowserControl.Route {
-            BrowserControl.route(pid, pass: pass, shells: shells, table: table)
+        func route(_ pid: pid_t?, _ pass: String?, served: Bool = true, _ shells: [BrowserControl.Shell] = passing) -> BrowserControl.Route {
+            BrowserControl.route(pid, pass: pass, served: served, shells: shells, table: table)
         }
-        check(route(301, "p1") == .chat(h1) && route(301, "p2") == .chat(h2) && route(nil, "p1") == .chat(h1),
-              "A process outside every chat that carries a pass is the chat that was given it")
-        check(route(102, "p2") == .chat(a) && route(201, "p2") == .chat(h1),
-              "A process below a chat's shell is that chat's, whatever pass it carries")
-        check(route(301, "p3") == .none && route(301, nil) == .none && route(301, "") == .none && route(nil, nil) == .none,
+        check(route(301, "p1") == .chat(h1) && route(301, "p2") == .chat(h2),
+              "A process outside every chat, below Hermes's gateway, that carries a pass is the chat that was given it")
+        check(route(301, "p1", served: false) == .none && route(301, "p2", served: false) == .none,
+              "The same process with the same pass is no chat's when it is not below Hermes's gateway")
+        check(route(nil, "p1") == .none && route(nil, "p1", served: false) == .none && route(nil, nil) == .none,
+              "A process whose number cannot be read is no chat's, whatever pass it carries")
+        check(route(102, "p2") == .chat(a) && route(201, "p2") == .chat(h1) && route(102, nil, served: false) == .chat(a),
+              "A process below a chat's shell is that chat's by its parents, whatever pass it carries")
+        check(route(301, "p3") == .none && route(301, nil) == .none && route(301, "") == .none,
               "A pass no chat was given, or none, is no chat's")
         check(route(301, "p1", passing + [BrowserControl.Shell(id: c, pid: 300, started: nil, pass: "p1")]) == .chat(c),
               "The process's own chat comes before the pass")
-        check(route(301, "p1", passing + [BrowserControl.Shell(id: c, pid: 100, started: nil, pass: "p1")]) == .shared
+        check(route(301, "p1", passing + [BrowserControl.Shell(id: c, pid: 100, started: nil, pass: "p1")]) == .none
               && route(301, "p1", passing + [BrowserControl.Shell(id: h1, pid: 100, started: nil, pass: "p1")]) == .chat(h1),
-              "A pass two chats were given, as two Hermes chats in one project are, names neither of them")
+              "A pass that two chats were given names neither of them")
         check(route(301, "p1", passing + [BrowserControl.Shell(id: c, pid: 999, started: nil, pass: "p1")]) == .chat(h1)
               && route(301, "p1", [BrowserControl.Shell(id: h1, pid: 999, started: nil, pass: "p1")]) == .none
               && route(301, "p1", [BrowserControl.Shell(id: h1, pid: 1, started: nil, pass: "p1")]) == .none,
               "A chat whose shell has gone, or that launchd stands for, is given nothing at its pass")
+
+        // Below Hermes's gateway: one of the process's parents is one, as far up as the table goes.
+        let hermes = [
+            ProcessEntry(pid: 1, parent: 0, group: 1),
+            // launchd, osascript, the gateway, the shell its terminal tool runs, and the helper.
+            ProcessEntry(pid: 700, parent: 1, group: 700), ProcessEntry(pid: 701, parent: 700, group: 700),
+            ProcessEntry(pid: 702, parent: 701, group: 702), ProcessEntry(pid: 703, parent: 702, group: 703),
+            // A process whose parent is not listed, one launchd took over, and one whose parent has exited.
+            ProcessEntry(pid: 710, parent: 999, group: 710), ProcessEntry(pid: 711, parent: 1, group: 711),
+            ProcessEntry(pid: 720, parent: 721, group: 720), ProcessEntry(pid: 721, parent: 701, group: 721, zombie: true),
+            // A loop that no kernel makes.
+            ProcessEntry(pid: 730, parent: 731, group: 730), ProcessEntry(pid: 731, parent: 730, group: 730),
+        ]
+        func served(_ pid: pid_t) -> Bool { BrowserControl.served(pid, table: hermes) { $0.pid == 701 } }
+        check(served(703) && served(702), "A command the gateway ran, and what that command ran, are below the gateway")
+        check(!served(701) && !served(700) && !served(1), "Not the gateway itself, what started it, or launchd")
+        check(!served(710) && !served(711) && !served(720) && !served(999) && !served(730),
+              "Nor a process whose parents cannot be followed up to the gateway: not listed, taken over by launchd, or a loop")
+        check(!BrowserControl.served(703, table: hermes) { _ in false } && !BrowserControl.served(0, table: hermes) { _ in true },
+              "Without a gateway nothing is below one")
 
         var pair: [Int32] = [0, 0]
         check(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 && BrowserControl.peer(of: pair[0]) == getpid(),
@@ -173,7 +197,8 @@ extension Tests {
               "A chat that has gone gets no more answers on a connection it opened")
         own.close()
 
-        // A Hermes chat's commands run outside its shell, in a process launchd started, with their project's pass.
+        // A Hermes chat's commands run outside its shell, below Hermes's gateway, with their chat's pass. Here this
+        // process's parent stands for the gateway, and this process for a command the gateway ran.
         func sleeper() throws -> Process {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sleep")
@@ -183,32 +208,35 @@ extension Tests {
         }
         let shellA = try sleeper(), shellB = try sleeper()
         let hermes = UUID(), twin = UUID()
-        fakes.leaders = [(hermes, shellA.processIdentifier)]
-        fakes.passes = [hermes: "project-pass"]
-        guard let outside = ControlStream.connect(path.path) else { return check(false, "A client connects to the control") }
-        check(await outside.ask(controlLine(9, .status, pass: "project-pass"))?.text == "status for \(hermes)",
-              "A process outside every chat that carries a living chat's pass is that chat")
-        let another = await outside.ask(controlLine(10, .status, pass: "another")), passless = await outside.ask(controlLine(11, .status))
-        check(another?.error == .notChat && passless?.error == .notChat, "With another pass or none the same process is in no chat")
+        let parent = getppid()
+        fakes.gateway.set(parent)
         fakes.leaders = [(hermes, shellA.processIdentifier), (twin, shellB.processIdentifier)]
-        fakes.passes = [hermes: "project-pass", twin: "project-pass"]
-        let shared = await outside.ask(controlLine(12, .status, pass: "project-pass"))
-        check(shared?.error == .notChat && shared?.text.contains("Two Hermes Agent chats are open in this project") == true
-              && shared?.text.contains("close the other chat") == true,
-              "Two Hermes chats in one project: the command is told why neither of them is its chat")
+        fakes.passes = [hermes: "chat-pass", twin: "twin-pass"]
+        guard let outside = ControlStream.connect(path.path) else { return check(false, "A client connects to the control") }
+        if parent > 1 {
+            let mine = await outside.ask(controlLine(9, .status, pass: "chat-pass")), theirs = await outside.ask(controlLine(10, .status, pass: "twin-pass"))
+            check(mine?.text == "status for \(hermes)" && theirs?.text == "status for \(twin)",
+                  "A process below Hermes's gateway that carries a living chat's pass is that chat, and two Hermes chats each have their own")
+        }
+        let another = await outside.ask(controlLine(11, .status, pass: "another")), passless = await outside.ask(controlLine(12, .status))
+        check(another?.error == .notChat && passless?.error == .notChat, "With another pass or none the same process is in no chat")
+        fakes.gateway.set(-1)
+        check(await outside.ask(controlLine(13, .status, pass: "chat-pass"))?.error == .notChat,
+              "A process with a chat's pass that is not below Hermes's gateway is in no chat")
+        fakes.gateway.set(parent)
         fakes.leaders = [(me, getpid()), (hermes, shellA.processIdentifier)]
-        check(await outside.ask(controlLine(13, .status, pass: "project-pass"))?.text == "status for \(me)",
+        check(await outside.ask(controlLine(14, .status, pass: "chat-pass"))?.text == "status for \(me)",
               "A process in a chat is that chat's, whatever pass it carries")
         fakes.leaders = [(hermes, shellA.processIdentifier)]
         shellA.terminate(); shellB.terminate()
         shellA.waitUntilExit(); shellB.waitUntilExit()
-        check(await outside.ask(controlLine(14, .status, pass: "project-pass"))?.error == .notChat,
+        check(await outside.ask(controlLine(15, .status, pass: "chat-pass"))?.error == .notChat,
               "A chat whose shell has ended is given nothing at its pass")
-        check(!fakes.seen.contains { $0.id == 10 || $0.id == 11 || $0.id == 12 || $0.id == 14 },
-              "The hub hears of no request that is no chat's")
+        check(!fakes.seen.contains { [11, 12, 13, 15].contains($0.id) }, "The hub hears of no request that is no chat's")
         outside.close()
         fakes.leaders = []
         fakes.passes = [:]
+        fakes.gateway.set(-1)
 
         try await controlProcesses(path, fakes)
 
@@ -479,13 +507,17 @@ private func controlLine(_ id: Int, _ command: BrowserCommand, _ arguments: Brow
 @MainActor private final class ControlFakes {
     var leaders: [(id: UUID, leader: pid_t)] = []
     var passes: [UUID: String] = [:]
+    /// The process that stands for Hermes's gateway. Read off the main actor, as the control asks.
+    let gateway = Shared<pid_t>(-1)
     var seen: [(id: Int, command: BrowserCommand, chat: UUID, client: String?)] = []
     var released = true
     var waiting = 0
     var cancelled = 0
 
     func control(_ socket: URL) -> BrowserControl {
-        BrowserControl(socket: socket, leaders: { [unowned self] in self.leaders }, passes: { [unowned self] in self.passes }) { [unowned self] request, chat in
+        let gateway = gateway
+        return BrowserControl(socket: socket, leaders: { [unowned self] in self.leaders }, passes: { [unowned self] in self.passes },
+                              gateway: { $0.pid == gateway.get() }) { [unowned self] request, chat in
             self.seen.append((request.id, request.command, chat, request.client))
             switch request.command {
             case .wait:

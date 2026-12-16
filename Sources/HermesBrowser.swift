@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import Synchronization
 
 /// The browser for Hermes Agent, which is told of it in another way than every other harness. Its own source
 /// gives two reasons:
@@ -14,9 +14,9 @@ import Foundation
 ///   Settings › Browser for Agents › Browser Skill for Hermes Agent, and goes again when they turn it off. Hermes
 ///   lists it with its other skills, and loads it when a page is to be seen. It is not loaded with `-s`, so that a
 ///   skill the person turned off in Hermes never keeps a chat from starting.
-/// - Each Hermes chat gets a folder of the app's own at the front of `PATH`, with a `shellstar-browser` script in it
-///   that runs the helper with the socket and the project's pass. The app takes that pass for the one living Hermes
-///   chat in the project (see `BrowserControl.route`).
+/// - Each Hermes chat gets a folder of its own at the front of `PATH`, with a `shellstar-browser` script in it that
+///   runs the helper with the socket and the chat's pass. The app takes that pass only from a process below a gateway
+///   of Hermes's, and only for the one living chat that was given it (see `BrowserControl.route`).
 enum HermesBrowser {
     static let tool = "hermes"
     /// The skill's name and folder in Hermes's skills folder, and the command the skill teaches.
@@ -27,6 +27,8 @@ enum HermesBrowser {
     /// The line in the skill's head that says the app wrote it. A skill of the same name without it is the
     /// person's own, and the app neither changes nor removes it.
     static let mark = "author: Shellstar"
+    /// The folder of the chats' folders, in the app's own folder for the harnesses' files.
+    static let chats = "hermes"
 
     /// Whether Hermes has the app's skill.
     enum Skill: Equatable, Sendable {
@@ -38,33 +40,43 @@ enum HermesBrowser {
 
     // MARK: Each chat
 
-    /// The variables a Hermes chat starts with beside the socket and the helper: `PATH` with the project's folder
-    /// in front, and the folder for the launcher. Nothing when the script cannot be written, or the folder's path
-    /// would break `PATH`.
-    static func environment(_ setup: BrowserWiring.Setup, project: String?, base: [String: String]) -> [String: String] {
-        guard let project, project.hasPrefix("/"), printable(project), setup.files.hasPrefix("/") else { return [:] }
-        let commands = scriptFolder(for: project, in: setup.files)
-        let text = script(helper: setup.helper, socket: setup.socket, pass: pass(for: project))
-        guard printable(commands), !commands.contains(":"),
-              BrowserWiring.save(Data(text.utf8), as: name, in: commands, mode: 0o700) != nil else { return [:] }
-        let path = base["PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        return ["PATH": commands + ":" + path, pathVariable: commands]
+    /// A Hermes chat's pass, and the folder of its script. Both are made at random as the chat starts: a pass names one
+    /// chat and no other, says nothing another program could work out, and goes with the folder when the chat ends.
+    struct Pass: Equatable, Sendable {
+        let code: String
+        let folder: String
+    }
+    /// A new pass, its folder in `files`. Nil when the folder's path would break `PATH`.
+    static func pass(in files: String) -> Pass? {
+        let folder = (files as NSString).appendingPathComponent(chats + "/" + random(8))
+        guard files.hasPrefix("/"), printable(folder), !folder.contains(":") else { return nil }
+        return Pass(code: random(16), folder: folder)
+    }
+    /// Hex of `count` bytes from the system's random source, which is fit for a secret.
+    private static func random(_ count: Int) -> String {
+        var generator = SystemRandomNumberGenerator()
+        return (0 ..< count).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator)) }.joined()
     }
 
-    /// The project's folder for the script, in the app's own folder for the harnesses' files. One per project and
-    /// not per chat: Hermes keeps a session's `PATH` as it was when the session began, and a chat that goes on with
-    /// an earlier conversation still finds the script there, written again for it.
-    static func scriptFolder(for project: String, in files: String) -> String {
-        let digest = SHA256.hash(data: Data(BrowserHub.standard(project).utf8))
-        let tag = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
-        return (files as NSString).appendingPathComponent("hermes/" + tag)
+    /// The variables a Hermes chat starts with beside the socket and the helper: `PATH` with the chat's folder in
+    /// front, and the folder for the launcher. Nothing without a pass, or when the script cannot be written.
+    static func environment(_ setup: BrowserWiring.Setup, pass: Pass?, base: [String: String]) -> [String: String] {
+        guard let pass, setup.files.hasPrefix("/"), pass.folder.hasPrefix(setup.files + "/"), printable(pass.folder),
+              !pass.folder.contains(":") else { return [:] }
+        let text = script(helper: setup.helper, socket: setup.socket, pass: pass.code)
+        guard BrowserWiring.save(Data(text.utf8), as: name, in: pass.folder, mode: 0o700) != nil else {
+            discard(pass)
+            return [:]
+        }
+        let path = base["PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        return ["PATH": pass.folder + ":" + path, pathVariable: pass.folder]
     }
 
     /// The `shellstar-browser` command a Hermes chat's commands find first on `PATH`: the helper, with the socket and
     /// the pass, which the gateway does not hand on from the chat.
     static func script(helper: String, socket: String, pass: String) -> String {
         "#!/bin/sh\n"
-            + "# Shellstar's browser for Hermes Agent. Shellstar writes this file again each time it starts Hermes Agent in this project.\n"
+            + "# Shellstar's browser for one Hermes Agent chat. It goes when the chat ends.\n"
             + "export \(BrowserWire.socketVariable)=\(quoted(socket))\n"
             + "export \(BrowserWire.passVariable)=\(quoted(pass))\n"
             + "exec \(quoted(helper)) \"$@\"\n"
@@ -72,21 +84,119 @@ enum HermesBrowser {
     /// A word for `sh` in single quotes, which keep every character but the single quote as it is.
     static func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
 
-    /// A key of this run of the app. The passes are made from it, so another program cannot know one in advance,
-    /// and a script from an earlier run names no chat until a Hermes chat in its project starts and writes it again.
-    private static let secret: [UInt8] = (0 ..< 32).map { _ in UInt8.random(in: .min ... .max) }
-    /// The pass of a project's Hermes chats: the same for the same folder, however its path is written.
-    static func pass(for project: String) -> String {
-        let code = HMAC<SHA256>.authenticationCode(for: Data(BrowserHub.standard(project).utf8), using: SymmetricKey(data: secret))
-        return code.prefix(16).map { String(format: "%02x", $0) }.joined()
+    /// Removes a chat's folder and its script, once the chat has ended or was never started. Only a folder of the
+    /// app's own for the chats: never one a link leads to.
+    static func discard(_ pass: Pass) {
+        let parent = (pass.folder as NSString).deletingLastPathComponent
+        guard (parent as NSString).lastPathComponent == chats, own(pass.folder) else { return }
+        try? fm.removeItem(atPath: pass.folder)
     }
-    /// A chat's pass: a Hermes chat's alone.
-    @MainActor static func pass(for chat: OpenChat) -> String? {
-        chat.tool == tool ? pass(for: chat.folder) : nil
+    /// Removes every chat's folder in `files`. As the app starts, none of them belongs to a chat that runs: the
+    /// passes in them were of an earlier run, or of chats that ended without the app.
+    static func sweep(files: String) {
+        let parent = (files as NSString).appendingPathComponent(chats)
+        guard files.hasPrefix("/"), own(parent) else { return }
+        for item in (try? fm.contentsOfDirectory(atPath: parent)) ?? [] {
+            try? fm.removeItem(atPath: (parent as NSString).appendingPathComponent(item))
+        }
+    }
+    /// The folders whose chats the app has looked for in this run. Each is swept once, as the browser is first told of it.
+    private static let swept = Mutex<Set<String>>([])
+    static func sweepOnce(files: String) {
+        if swept.withLock({ $0.insert(files).inserted }) { sweep(files: files) }
+    }
+    /// A folder, not a link, of this account's.
+    private static func own(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == getuid()
+    }
+
+    // MARK: Where Hermes runs its commands
+
+    /// Whether a process is a gateway of Hermes Agent's that runs its sessions: this account's, a Python interpreter by
+    /// the file it runs, and started with the words of Hermes's gateway. It is asked again whether it is the same process
+    /// afterwards, so that a number that went to another meanwhile counts for nothing.
+    ///
+    /// The words only say how a process was started. A program of this account's could start a Python with the same
+    /// words, and so could make a gateway of its own: this keeps a chat's pass from counting outside Hermes, not from
+    /// someone who can already run anything as this account.
+    static func gateway(_ entry: ProcessEntry) -> Bool {
+        guard entry.pid > 1, entry.user == getuid(), !entry.zombie,
+              let program = ProcessTree.executable(of: entry.pid), python((program as NSString).lastPathComponent),
+              gateway(ProcessTree.arguments(of: entry.pid)) else { return false }
+        return ProcessTree.alive(entry)
+    }
+    /// Whether these are the words of Hermes's gateway: `gateway run` given to Hermes's own program, which is Python
+    /// running its `hermes_cli.main`. Hermes 1.0.4 starts it that way for a chat, with `-m hermes_cli.main`
+    /// (`spawn_unmanaged_gateway` in `hermes_cli/gateway_runtime_start.py`); its launchd service through its `hermes`
+    /// launcher, Python with code of its own for `-c` that runs the program in the same process (`_launcher_script` and
+    /// `runtime_command` in `hermes_cli/_launchers.py`); and an older install through a `hermes` script. These are the
+    /// shapes Hermes itself takes for its gateway (`_gateway_command_subcommand` in `gateway/status.py`). Any other is
+    /// not taken for one: Python's own code for `-c` is matched whole at both ends, as Hermes matches it, and the words
+    /// after code of anyone else's are that code's, not the process's.
+    static func gateway(_ words: [String]) -> Bool {
+        guard let program = words.first, python((program as NSString).lastPathComponent) else { return false }
+        var index = 1, rest: ArraySlice<String>?
+        while index < words.count, rest == nil {
+            let word = words[index]
+            switch word {
+            case "-m":
+                guard index + 1 < words.count, words[index + 1] == "hermes_cli.main" else { return false }
+                rest = words[(index + 2)...]
+            case "-c":
+                guard index + 1 < words.count, launches(words[index + 1]) else { return false }
+                rest = words[(index + 2)...]
+            // Python's own options that take the next word.
+            case "-X", "-W", "-Q", "--check-hash-based-pycs", "--jit": index += 2
+            case "-", "--": return false
+            default:
+                guard !word.hasPrefix("-") else { index += 1; continue }
+                // A script run by the interpreter: Hermes's own, by its name.
+                guard (word as NSString).lastPathComponent == "hermes" else { return false }
+                rest = words[(index + 1)...]
+            }
+        }
+        // The launcher's own switches run something else than Hermes's program.
+        guard let rest, rest.first != "--run-module", rest.first != "--print-runtime-command" else { return false }
+        // Hermes takes a profile anywhere in its words, and drops it before it reads the command.
+        var command: [String] = [], skip = false
+        for word in rest {
+            if skip { skip = false; continue }
+            if word == "--profile" || word == "-p" { skip = true; continue }
+            if word.hasPrefix("--profile=") || word.hasPrefix("-p=") { continue }
+            command.append(word)
+        }
+        // The command is `gateway`, and what it does is `run`: named, or left out, as `hermes gateway` runs too.
+        let named = command.filter { !$0.hasPrefix("-") }
+        guard named.first == "gateway", !command.contains("--run-module"), !command.contains("-h"), !command.contains("--help") else { return false }
+        return named.count == 1 || named[1] == "run"
+    }
+    /// `python`, `python3`, `python3.14`, and `Python`, the program in a framework's Python.app: an interpreter.
+    static func python(_ name: String) -> Bool {
+        let name = name.lowercased()
+        guard name.hasPrefix("python") else { return false }
+        let version = name.dropFirst(6)
+        return version.isEmpty || version == "w"
+            || (version.first?.isNumber == true && version.allSatisfy { $0.isASCII && ($0.isNumber || $0 == ".") })
+    }
+    /// Whether code for `-c` is Hermes's own start of its program in the same process. Its runtime command begins
+    /// with `import os, sys, runpy;`, loads `hermes_bootstrap` and ends by running `hermes_cli.main`; its launcher begins
+    /// with `import os, re, sys`, loads `hermes_bootstrap`, imports `main` from `hermes_cli.main` and ends by calling it.
+    static func launches(_ code: String) -> Bool {
+        let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if code.hasPrefix("import os, sys, runpy;") {
+            return code.contains("import hermes_bootstrap;")
+                && code.hasSuffix("runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)")
+        }
+        return code.hasPrefix("import os, re, sys\n") && code.contains("\n    import hermes_bootstrap\n")
+            && code.contains("\nfrom hermes_cli.main import main\n") && code.hasSuffix("\nsys.exit(main())")
     }
 
     // MARK: The skill
 
+    /// Hermes's home for this app: where the skill goes, and where the list of earlier chats reads Hermes's sessions
+    /// (`HermesStore`). Both read it here, so that they never take two different homes.
+    static var current: String { home(environment: env, user: NSHomeDirectory()) }
     /// Hermes's home, as a plain `hermes` finds it: `HERMES_HOME`, else `~/.hermes`. There the profile that
     /// `active_profile` names is used instead, unless `HERMES_HOME` already names a profile's own folder.
     static func home(environment: [String: String], user: String) -> String {
@@ -109,14 +219,15 @@ enum HermesBrowser {
     }
     static func skillFolder(home: String) -> String { (home as NSString).appendingPathComponent("skills/" + name) }
 
-    /// Whether the skill in Hermes's folder is there, and whose it is. A folder of the skill's name that is a link
-    /// counts as the person's.
+    /// Whether the skill in Hermes's folder is there, and whose it is. A folder of the skill's name that is a link,
+    /// or that holds no `SKILL.md`, counts as the person's: the app makes the folder with the file and takes them away
+    /// together, so one without it is someone else's, and nothing is written into it.
     static func state(home: String) -> Skill {
         let skill = skillFolder(home: home)
         var info = stat()
         guard lstat(skill, &info) == 0 else { return .absent }
         guard info.st_mode & S_IFMT == S_IFDIR else { return .theirs }
-        guard lstat(skill + "/SKILL.md", &info) == 0 else { return .absent }
+        guard lstat(skill + "/SKILL.md", &info) == 0 else { return .theirs }
         guard info.st_mode & S_IFMT == S_IFREG, let text = try? String(contentsOfFile: skill + "/SKILL.md", encoding: .utf8),
               ours(text) else { return .theirs }
         return .ours

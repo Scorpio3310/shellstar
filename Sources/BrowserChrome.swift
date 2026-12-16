@@ -10,34 +10,39 @@ extension EnvironmentValues {
     @Entry var browserPaintsGlass = false
 }
 
-/// Liquid Glass behind a part of the chrome, in its shape. The part is drawn over the glass rather than in it, so that
-/// its symbols keep the colours they are given, and so that the checks' pictures show them: off screen, glass draws
-/// nothing, and what is in it neither. The pictures paint a stand-in: a light fill, a bright rim and a soft shadow.
+/// Liquid Glass for a part of the chrome, in its shape, as Apple's guide has it: the glass is the part's own, so that
+/// it draws behind what the part shows, lends it its vibrancy and answers the pointer. Glass put behind a part as a
+/// view of its own is drawn over the part on screen, inside a `GlassEffectContainer`, and blurs it. `on` false leaves
+/// the part bare. Off screen, glass draws nothing, and what is in it neither: the checks' pictures paint a stand-in
+/// behind the part, a light fill, a bright rim and a soft shadow.
 struct BrowserGlass<S: InsettableShape>: ViewModifier {
     let shape: S
+    var on = true
     @Environment(\.browserPaintsGlass) private var painted
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
-        content.background {
-            if painted {
-                let dark = scheme == .dark
-                shape.fill(LinearGradient(colors: dark ? [Color(white: 1, opacity: 0.15), Color(white: 1, opacity: 0.095)]
-                                                       : [Color(white: 1, opacity: 0.98), Color(white: 1, opacity: 0.84)],
-                                          startPoint: .top, endPoint: .bottom))
-                    .overlay(shape.strokeBorder(LinearGradient(colors: dark ? [Color(white: 1, opacity: 0.26), Color(white: 1, opacity: 0.06)]
-                                                                              : [Color(white: 1, opacity: 1), Color(white: 0, opacity: 0.13)],
-                                                                startPoint: .top, endPoint: .bottom), lineWidth: 0.6))
-                    .shadow(color: .black.opacity(dark ? 0.5 : 0.11), radius: 2.5, y: 1)
-            } else {
-                shape.fill(.clear).glassEffect(.regular, in: shape)
+        if painted {
+            content.background {
+                if on {
+                    let dark = scheme == .dark
+                    shape.fill(LinearGradient(colors: dark ? [Color(white: 1, opacity: 0.15), Color(white: 1, opacity: 0.095)]
+                                                           : [Color(white: 1, opacity: 0.98), Color(white: 1, opacity: 0.84)],
+                                              startPoint: .top, endPoint: .bottom))
+                        .overlay(shape.strokeBorder(LinearGradient(colors: dark ? [Color(white: 1, opacity: 0.26), Color(white: 1, opacity: 0.06)]
+                                                                                  : [Color(white: 1, opacity: 1), Color(white: 0, opacity: 0.13)],
+                                                                    startPoint: .top, endPoint: .bottom), lineWidth: 0.6))
+                        .shadow(color: .black.opacity(dark ? 0.5 : 0.11), radius: 2.5, y: 1)
+                }
             }
+        } else {
+            content.glassEffect(on ? .regular.interactive() : .identity, in: shape)
         }
     }
 }
 
 extension View {
-    func browserGlass<S: InsettableShape>(_ shape: S) -> some View { modifier(BrowserGlass(shape: shape)) }
+    func browserGlass<S: InsettableShape>(_ shape: S, on: Bool = true) -> some View { modifier(BrowserGlass(shape: shape, on: on)) }
 }
 
 /// The surface of the pane under the control strip: the toolbar, the tabs, the margin round the page and the rows
@@ -415,9 +420,11 @@ struct BrowserTabButton: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: BrowserTabStrip.height)
+        // The front tab is raised in glass; the others lie flat on the strip.
+        .browserGlass(shape, on: item.front)
         .background {
             if item.front {
-                Color.clear.browserGlass(shape)
+                EmptyView()
             } else if case .well = mark {
                 shape.fill(AgentTint.color.opacity(scheme == .dark ? 0.16 : 0.12))
             } else {

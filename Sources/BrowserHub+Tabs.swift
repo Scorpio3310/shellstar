@@ -459,7 +459,7 @@ extension BrowserHub {
         var request = request
         guard ![.status, .tabs].contains(request.command) else { return (request, nil) }
         let group = groups[chat.id]
-        let named = try Self.word(request.arguments.tab).map { try self.named($0, chat.id) }
+        let named = try Self.word(request.arguments.tab).flatMap { try self.named($0, chat.id, lenient: true) }
         var owner: Record?
         for path in [\BrowserArguments.ref, \.scope] {
             guard let given = Self.word(request.arguments[keyPath: path]) else { continue }
@@ -495,10 +495,14 @@ extension BrowserHub {
         let agent = groups[chat]?.agent ?? ""
         return agent.isEmpty ? "The browser has no tab now" : "Your tab is \(agent)"
     }
-    /// The tab the agent named, or a refusal that lists the tabs.
-    private func named(_ given: String, _ chat: UUID) throws -> Record {
+    /// The tab the agent named, or a refusal that lists the tabs. Leniently, for a page command, with one tab or
+    /// none there is nothing to choose, and a tab that is not there counts as none given: a small model fills in
+    /// `tab` on every call, often with t1 before the first page, and would otherwise send the same refused call
+    /// until it runs out of time. `tabs select` and `tabs close` name a tab on purpose, and are refused.
+    private func named(_ given: String, _ chat: UUID, lenient: Bool = false) throws -> Record? {
         let names = groups[chat]?.names ?? []
         guard let name = Self.tabName(given), let record = groups[chat]?.record(name) else {
+            if lenient, names.count < 2 { return nil }
             throw Stop(.badRequest, "There is no tab \(Self.quoted(given, 20)). \(Self.listing(names))")
         }
         return record
@@ -564,7 +568,7 @@ extension BrowserHub {
             guard let given = Self.word(arguments.tab) else {
                 throw Stop(.badRequest, "Say which tab, such as t2. \(Self.listing(records(id).map(\.name)))")
             }
-            let record = try named(given, id)
+            guard let record = try named(given, id) else { throw Stop(.badRequest, "There is no tab \(Self.quoted(given, 20)).") }
             let group = groups[id]
             group?.agent = record.name
             if group?.following == true, owner(of: id) == .agent, let group { setFront(group, id, record.name) }
@@ -576,7 +580,7 @@ extension BrowserHub {
             }
             return Outcome(text, step: "Switched to \(record.name)", record: record)
         case "close":
-            let record = try Self.word(arguments.tab).map { try named($0, id) } ?? groups[id]?.agentRecord
+            let record = try Self.word(arguments.tab).flatMap { try named($0, id) } ?? groups[id]?.agentRecord
             guard let record else { throw Stop(.failed, "The browser has no tab to close.") }
             closeTab(record, by: .agent)
             let agent = groups[id]?.agent ?? ""

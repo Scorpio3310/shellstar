@@ -525,8 +525,11 @@ struct BrowserTabButton: View {
         .font(.callout)
         .padding(.leading, 8).padding(.trailing, 4)
         .frame(maxHeight: .infinity)
-        .background(item.front ? AnyShapeStyle(.background) : AnyShapeStyle(.clear))
-        .overlay(alignment: .trailing) { if !item.front { Divider().padding(.vertical, 6) } }
+        // The tab beside the chat is as light as the page; the others are a shade darker, with a line between them.
+        .background(item.front ? AnyShapeStyle(.background) : AnyShapeStyle(.primary.opacity(0.06)))
+        .overlay(alignment: .trailing) {
+            if !item.front { Rectangle().fill(.separator).frame(width: 1).padding(.vertical, 6) }
+        }
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
         .onHover { hovered = $0 }

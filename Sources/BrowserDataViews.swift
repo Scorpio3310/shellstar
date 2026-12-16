@@ -82,6 +82,10 @@ struct BrowserClearPopover: View {
             let pages = everySite ? "Its open pages reload." : record.map { "Its pages of \($0) reload." } ?? "Its open pages reload."
             return "Every chat of \(name) shares this data. " + pages
         }
+        /// The popover opens on the page's site when that site keeps something, else on every site.
+        static func startsWithEverySite(page: URL?, sites: [BrowserSiteData], project: String) -> Bool {
+            Model(site: site(of: page), sites: sites, project: project).record == nil
+        }
         /// The site of a page that has website data of its own: none for a file or a blank page.
         static func site(of page: URL?) -> String? {
             guard let page, ["http", "https"].contains(page.scheme?.lowercased() ?? "") else { return nil }
@@ -114,7 +118,7 @@ struct BrowserClearPopover: View {
                         Toggle(isOn: Binding(get: { kinds.contains(kind) }, set: { if $0 { kinds.insert(kind) } else { kinds.remove(kind) } })) {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(kind.title).frame(width: 60, alignment: .leading)
-                                Text(kind.line).font(.caption).foregroundStyle(.secondary)
+                                Text(kind.line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
@@ -137,8 +141,10 @@ struct BrowserClearPopover: View {
         .padding(14)
         .frame(width: 300)
         .task {
-            sites = await hub.websiteData(of: chat.folder)
-            everySite = model.record == nil
+            let found = await hub.websiteData(of: chat.folder)
+            sites = found
+            // From the list just found: the state set above is not read back until the next update.
+            everySite = Model.startsWithEverySite(page: page, sites: found, project: chat.folder)
         }
     }
 
@@ -330,11 +336,13 @@ struct WebsiteDataSheet: View {
                     Table(Self.rows(entries, search: search), children: \.children, selection: $selection) {
                         TableColumn("Name") { row in
                             HStack(spacing: 6) {
-                                Text(row.name)
+                                Text(row.name).lineLimit(1).layoutPriority(1)
                                 if !row.note.isEmpty { Text(row.note).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                             }
+                            .help(row.note.isEmpty ? row.name : row.name + " — " + row.note)
                         }
-                        TableColumn("Kept", value: \.kept).width(min: 120, ideal: 160)
+                        .width(min: 240, ideal: 420)
+                        TableColumn("Kept", value: \.kept).width(min: 110, ideal: 150, max: 220)
                     }
                 }
             } else {
@@ -350,7 +358,7 @@ struct WebsiteDataSheet: View {
             }
         }
         .padding(16)
-        .frame(minWidth: 520, minHeight: 360)
+        .frame(minWidth: 640, minHeight: 380)
         .task { await load() }
         .alert(Self.question, isPresented: $asking) {
             Button("Clear All", role: .destructive) {

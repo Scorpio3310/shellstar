@@ -59,9 +59,13 @@ extension Tests {
         let hub = bench.hub, id = bench.chat.id
         var reply = await bench.send(.tabs)
         check(reply.ok && reply.text == "The browser has no tab yet. Open a page with browser_open.", "Without a tab, the list says how to begin")
-        await bench.shop()
+        // A small model names a tab on every call, t1 or any other, before there is one.
+        reply = await bench.send(.open, BrowserArguments(url: "localhost:5173"), tab: "t3")
+        check(reply.ok && reply.tab == "t1", "With no tab yet, a tab named in open counts as none: \(reply.text)")
         check(hub.records(id).map(\.name) == ["t1"] && hub.groups[id]?.agent == "t1" && hub.groups[id]?.front == "t1",
               "The first page opens in t1, the agent's tab and the one beside the chat")
+        reply = await bench.send(.reload, tab: "t2")
+        check(reply.ok && reply.tab == "t1", "With one tab, a tab that is not there is the one there is: \(reply.text)")
         let first = bench.page("t1")!
         first.elements = [PageElement(ref: "e1", role: "button", name: "Add to cart")]
         first.targets["e1"] = PageTarget(x: 10, y: 10, visible: true, enabled: true, editable: false, covered: false, tag: "button")

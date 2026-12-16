@@ -356,6 +356,11 @@ extension Tests {
         check(BrowserClearPopover.Model.site(of: URL(fileURLWithPath: "/tmp/a.html")) == nil
               && BrowserClearPopover.Model.site(of: URL(string: "about:blank")) == nil,
               "A file or a blank page has no site of its own")
+        check(!BrowserClearPopover.Model.startsWithEverySite(page: URL(string: "http://127.0.0.1:5199/help.html"),
+                                                             sites: [BrowserSiteData(name: "127.0.0.1", kinds: [.cookies])], project: shop.path)
+              && BrowserClearPopover.Model.startsWithEverySite(page: URL(string: "http://example.org/"), sites: sites, project: shop.path)
+              && BrowserClearPopover.Model.startsWithEverySite(page: nil, sites: sites, project: shop.path),
+              "The popover opens on the page's site when it keeps something, else on every site")
         let empty = BrowserClearPopover.Model(site: "localhost", sites: [], project: shop.path)
         check(empty.record == nil && !empty.canClear(everySite: true, kinds: Set(WebsiteDataKind.allCases)), "With no data, nothing can be cleared")
         check(BrowserSiteButton.help(URL(string: "http://localhost:5173")) == "What this project's browser keeps for localhost, and Clear Website Data…"

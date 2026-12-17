@@ -182,6 +182,9 @@ struct SidebarProjectRow: View {
         HStack(spacing: 4) {
             Label(project.name, systemImage: available ? "folder" : "externaldrive.badge.exclamationmark")
                 .lineLimit(1).truncationMode(.middle)
+                // On the folder and its name alone. Over the whole row it was the only tooltip, also over the buttons
+                // that come under the pointer, which have their own.
+                .help(shortened(project.path))
             Spacer(minLength: 4)
             if over {
                 if let newChat {
@@ -196,7 +199,7 @@ struct SidebarProjectRow: View {
                     }
                     .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
                     .rotationEffect(.degrees(group.folded ? 0 : 90))
-                    .help(group.folded ? "Expand (Option-click expands every project)" : "Collapse (Option-click collapses every project)")
+                    .help(group.folded ? "Expand (Option-click to expand all)" : "Collapse (Option-click to collapse all)")
                 }
             } else {
                 if group.hidden > 0 {
@@ -209,7 +212,6 @@ struct SidebarProjectRow: View {
             }
         }
         .onHover { hovering = $0 }
-        .help(shortened(project.path))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(project.name)
         .accessibilityValue(words)
@@ -233,19 +235,24 @@ struct SidebarChatRow: View {
     let chat: OpenChat
     let close: () -> Void
     @State private var hovering = false
+    /// Where the middle of the mark is, from where the chat's words begin under its project's name.
+    @State private var markCentre: CGFloat = 0
     @Environment(\.colorScheme) private var scheme
     @Environment(\.sidebarRowSize) private var size
 
     var body: some View {
         let mood = SidebarMood.of(chat), title = SidebarWords.title(chat), words = SidebarWords.words(chat)
         let branch = SidebarWorktree.of(chat.folder)?.branch, small = SidebarText.small(size)
+        // What a chat waits for or why it stopped can be longer than the row. The tooltip has all of it. It is on the
+        // row's words and mark, not on the whole row, where it would be the only one, also over the close button.
+        let help = tooltip(title: title, branch: branch, words: mood.needs ? words : nil)
         // The outer label's place for an icon stays empty: it is as wide as a project's folder, so that the chat's mark
         // stands under its project's name, a level in, at every sidebar size.
         Label {
             Label {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(title).lineLimit(1).truncationMode(.tail)
+                        Text(title).lineLimit(1).truncationMode(.tail).help(help)
                         Spacer(minLength: 4)
                         if chat.wakeful {
                             Image(systemName: KeepAwakeToggle.symbol(on: true)).font(small).foregroundStyle(.secondary)
@@ -256,16 +263,26 @@ struct SidebarChatRow: View {
                                 .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
                                 .imageScale(.small).help("Close Chat")
                         } else {
-                            Text(chat.harness.short).font(small).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                            Text(chat.harness.short).font(small).foregroundStyle(.secondary).lineLimit(1).fixedSize().help(help)
                         }
                     }
                     if let second = second(mood, branch: branch) {
-                        second.font(small).lineLimit(1).truncationMode(.tail)
+                        second.font(small).lineLimit(1).truncationMode(.tail).help(help)
                     }
                 }
             } icon: {
                 SidebarMark(chat: chat)
+                    .help(help)
+                    // In whole points, and only for a real change: the shift itself moves the mark by a fraction of a
+                    // pixel, and following that would lay the row out again and again.
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(SidebarChatRow.space)).midX } action: { centre in
+                        if abs(centre - markCentre) > 0.75 { markCentre = centre.rounded() }
+                    }
             }
+            .coordinateSpace(.named(SidebarChatRow.space))
+            // The place for a label's icon is wider than the mark, and the mark would stand a step further in than its
+            // project's name. It stands under the name's first letter, and the title has the room.
+            .padding(.leading, -markCentre)
         } icon: {
             Image(systemName: "folder").hidden()
         }
@@ -274,9 +291,8 @@ struct SidebarChatRow: View {
         .accessibilityLabel("\(title), \(chat.harness.name), \(words)")
         .accessibilityValue(chat.wakeful ? chat.status + ", keeps the Mac awake" : chat.status)
         .accessibilityAction(named: "Close Chat", close)
-        // What a chat waits for or why it stopped can be longer than the row. The tooltip has all of it.
-        .help(tooltip(title: title, branch: branch, words: mood.needs ? words : nil))
     }
+    private nonisolated static let space = "SidebarChatRow"
 
     private func tooltip(title: String, branch: String?, words: String?) -> String {
         var parts = [title, shortened(chat.folder), chat.harness.name]

@@ -415,8 +415,8 @@ struct SidebarCapsule: View {
 
 /// Follows which rows of the sidebar's list are in view: the outline view behind the list, found from a row, is asked
 /// whenever it scrolls or changes size, and whenever rows come, go or fold. What it says is the first and the last row in
-/// view, by their ids in `PickerState.sidebarRows`. Rows partly under the search field or the bars at the edges count as
-/// in view when half of them shows.
+/// view, by their ids in `PickerState.sidebarRows`. A row partly under the search field or the bar at the bottom counts
+/// as in view while a line of it shows, or half of a row of one line.
 @MainActor final class SidebarWatch {
     var changed: (SidebarSpan?) -> Void = { _ in }
     private weak var table: NSTableView?
@@ -488,15 +488,19 @@ struct SidebarCapsule: View {
         let found = table.rows(in: visible)
         guard found.length > 0 else { changed(nil); return }
         var first = found.location, last = found.location + found.length - 1
-        func half(_ row: Int) -> Bool {
+        // The second line of a chat that stopped, alone under the search field, is in view: its words are there to read,
+        // and a capsule must not count it as out of view.
+        func shows(_ row: Int) -> Bool {
             let rect = table.rect(ofRow: row)
-            return rect.height == 0 || rect.intersection(visible).height * 2 >= rect.height
+            return rect.height == 0 || rect.intersection(visible).height >= min(rect.height / 2, Self.line)
         }
-        if first < last && !half(first) { first += 1 }
-        if last > first && !half(last) { last -= 1 }
+        if first < last && !shows(first) { first += 1 }
+        if last > first && !shows(last) { last -= 1 }
         guard first >= 0, last < ids.count else { return }
         changed(SidebarSpan(first: ids[first], last: ids[last]))
     }
+    /// How much of a row shows for it to be in view: a line of the smaller words, as a chat's second line has them.
+    static let line: CGFloat = 12
     isolated deinit {
         later?.cancel()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }

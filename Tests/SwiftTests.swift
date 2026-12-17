@@ -7864,6 +7864,57 @@ extension Tests {
               "Many new chats above push the chats that wait out of view, and the capsule counts them at once")
         for chat in terminals.chats { terminals.close(chat) }
 
+        // A row partly under the search field or the bar at the bottom is in view while a line of it shows: the second line
+        // of a chat that waits is enough, and a sliver is not. A new window lays out its rows of two lines from the start.
+        window.contentViewController = nil
+        window.close()
+        func waiter(_ title: String) -> OpenChat {
+            OpenChat.still(folder: at("india"), model: large, phase: .running, title: title, attention: true,
+                           call: ChatCall(headline: "Claude Code asks for permission", text: "approve Edit"))
+        }
+        let top = waiter("Waits on top"), lower = waiter("Waits lower")
+        let filler = (0 ..< 30).map { OpenChat.still(folder: at("india"), model: large, phase: .running, title: "Filler \($0)") }
+        // Newest first: the one on top is india's first chat, and the lower one has 22 chats above it.
+        for chat in filler.prefix(8) + [lower] + filler.dropFirst(8) + [top] { terminals.add(chat) }
+        state.select(project("india"))
+        state.sidebarSpan = nil
+        let framed = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(Color.gray)),
+                                         size: LauncherLayout.chat, appearance: nil)
+        defer { framed.contentViewController = nil; framed.close() }
+        framed.contentView?.layoutSubtreeIfNeeded()
+        guard await until(.seconds(5), { state.sidebarInView != nil }),
+              let list = views(framed.contentView!.superview ?? framed.contentView!).compactMap({ $0 as? NSOutlineView }).first,
+              let clip = list.enclosingScrollView else { fatalError("FAILED: no sidebar list in the second window") }
+        func row(_ id: UUID) -> (index: Int, rect: NSRect) {
+            let index = state.sidebarRows.firstIndex { $0.id == SidebarRow.tag(id) } ?? 0
+            return (index, list.convert(list.rect(ofRow: index), to: clip.contentView))
+        }
+        func scrolled(to y: CGFloat) {
+            clip.contentView.scroll(to: NSPoint(x: 0, y: y))
+            clip.reflectScrolledClipView(clip.contentView)
+        }
+        let (topRow, high) = row(top.id)
+        scrolled(to: high.maxY - 14 - clip.contentInsets.top)
+        let secondLine = await until(.seconds(5)) { state.sidebarInView?.lowerBound == topRow }
+        check(high.height > 30 && secondLine && !PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above.any,
+              "With only its second line under the search field, a chat that waits is in view, and no capsule counts it")
+        scrolled(to: high.maxY - 5 - clip.contentInsets.top)
+        check(await until(.seconds(5)) { state.sidebarInView?.lowerBound == topRow + 1 }
+              && PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above.waiting == 1,
+              "With less than a line of it there, it is out of view above")
+        func bottom() -> CGFloat { clip.contentView.bounds.height - clip.contentInsets.bottom }
+        let (lowRow, low) = row(lower.id)
+        scrolled(to: low.minY + 14 - bottom())
+        check(await until(.seconds(5)) { state.sidebarInView?.contains(lowRow) == true
+                  && !PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below.any },
+              "With only its first line over the bar at the bottom, a chat that waits is in view too")
+        try? await Task.sleep(for: .milliseconds(300))
+        scrolled(to: low.minY + 5 - bottom())
+        check(await until(.seconds(5)) { state.sidebarInView.map { $0.upperBound - 1 } == lowRow - 1
+                  && PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below.waiting == 1 },
+              "And with less than a line of it there, it is out of view below")
+        for chat in terminals.chats { terminals.close(chat) }
+
         // Until the conversation has a title, a new chat's row says so, not the name its program gives its terminal.
         let named = [("✳ Claude Code", "claude"), ("Claude Code", "claude"), ("codex", "codex"), ("OpenCode", "opencode"),
                      ("Hermes Agent", "hermes"), ("π - alpha", "pi"), ("Codex · alpha", "codex")].map { title, tool in

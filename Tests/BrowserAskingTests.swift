@@ -15,6 +15,7 @@ extension Tests {
         try await askingCleanup(project)
         try await askingWindowKeys(root)
         try await askingQuestion(root)
+        try await askingScroll(project)
     }
 
     /// A bench whose pane shows, with the shop open and a button and a field on it.
@@ -304,4 +305,67 @@ extension Tests {
         check(hub.paused.isEmpty && hub.owner(of: chat.id) == .user && !hub.policy.askBeforeTakeOver,
               "It gives the person the browser, and with Don't ask again ticked turns asking off")
     }
+
+    /// The person's scroll in a page the agent works in is kept from it, takes nothing over and asks nothing; the page
+    /// says why for a moment, with Take Over. Taken over, the page scrolls as ever. The agent's own scroll always goes.
+    private static func askingScroll(_ project: URL) async throws {
+        check(BrowserWebView.startsScroll([], momentum: []) && BrowserWebView.startsScroll(.began, momentum: [])
+              && BrowserWebView.startsScroll(.mayBegin, momentum: []) && !BrowserWebView.startsScroll(.changed, momentum: [])
+              && !BrowserWebView.startsScroll(.ended, momentum: []) && !BrowserWebView.startsScroll([], momentum: .began)
+              && !BrowserWebView.startsScroll([], momentum: .changed),
+              "A mouse wheel's notch and a trackpad's touch start a scroll; the rest of a gesture and its momentum follow its start")
+        let bench = await askingBench(project)
+        let hub = bench.hub, id = bench.chat.id
+        guard let tab = hub.tabs[id] else { return check(false, "The bench has a tab") }
+        hub.scrollNotice = .milliseconds(200)
+        check(tab.userScrolled?() == true && hub.owner(of: id) == .agent && hub.paused.isEmpty && hub.scrollHeld == [id],
+              "While the agent works in the page, the person's scroll is kept from it, takes nothing over and asks nothing; the page says so")
+        check(await until { hub.scrollHeld.isEmpty }, "For a moment only")
+        askingPress(bench)
+        check(tab.userScrolled?() == true && hub.scrollHeld.isEmpty,
+              "While the question shows, a scroll is kept from the page too, and the question says enough")
+        hub.answer(id, takingOver: true)
+        check(tab.userScrolled?() == false && hub.scrollHeld.isEmpty, "Taken over, the page scrolls for the person")
+        hub.handBack(id)
+        check(tab.userScrolled?() == true && hub.scrollHeld == [id], "Handed back, the agent works there again")
+        hub.takeOver(id)
+        check(hub.scrollHeld.isEmpty, "Take Over takes the word away at once")
+        hub.handBack(id)
+        var policy = hub.policy
+        policy.enabled = false
+        hub.update(policy)
+        check(tab.userScrolled?() == false, "With the browser off, nothing is kept")
+        policy.enabled = true
+        hub.update(policy)
+        hub.close(id)
+        check(hub.scrollHeld.isEmpty, "The chat's end takes it away too")
+
+        // A page the agent opened and left alone is the person's to scroll.
+        let quiet = BrowserHub(persistent: false)
+        let chat = OpenChat.still(folder: project.path, model: "m", tool: "codex", phase: .running)
+        _ = quiet.front(chat)
+        quiet.shown.insert(chat.id)
+        check(!quiet.holdsScroll(chat.id) && quiet.scrollHeld.isEmpty, "While the agent has done nothing in the browser, a scroll goes to the page")
+
+        // The word at the page's foot: who uses the page, and Take Over.
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        quiet.handBack(chat.id)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BrowserScrollHint(hub: quiet, chat: chat))
+        defer { window.contentView = nil; window.close(); quiet.close(chat.id) }
+        try await settle(window)
+        check(!elements(window).contains { $0.text == BrowserScrollHint.line("Codex") }, "Nothing shows before a scroll is kept")
+        check(quiet.holdsScroll(chat.id), "The person scrolls while the agent works")
+        try await settle(window)
+        let found = elements(window)
+        check(found.contains { $0.text == "Codex is using this page." } && found.contains { $0.role == "AXButton" && $0.text == "Take Over" },
+              "The page says who uses it, with Take Over")
+        check(found.first { $0.role == "AXButton" && $0.text == "Take Over" }?.press() == true, "Take Over can be pressed")
+        try await settle(window)
+        check(quiet.owner(of: chat.id) == .user && !elements(window).contains { $0.text == "Codex is using this page." },
+              "It takes the browser over, and the word goes")
+    }
+
 }

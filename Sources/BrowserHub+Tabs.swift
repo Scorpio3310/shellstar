@@ -226,6 +226,7 @@ extension BrowserHub {
             guard let self, let record else { return false }
             return self.holds(record, press)
         }
+        tab.userScrolled = { [weak self] in self?.holdsScroll(chat) ?? false }
         tab.proceeds = { await Turn.pass() }
         // An offer goes once its server's page is open in a tab anyway.
         tab.changed = { [weak self] in

@@ -680,6 +680,21 @@ extension Tests {
             .frame(height: 520)
             try part(question, name, appearance)
         }
+        /// The word at the page's foot after the person's scroll was kept from it, over the top of the page.
+        func scrollHinted(_ name: String, _ appearance: NSAppearance?) throws {
+            let box = Shot()
+            tab.webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
+            wait { box.done }
+            guard let page = box.image else { fatalError("FAILED: No picture of the page") }
+            hub.scrollHeld = [chat.id]
+            defer { hub.scrollHeld = [] }
+            let hint = ZStack {
+                Image(nsImage: page).resizable().aspectRatio(contentMode: .fill).frame(width: 503, height: 300, alignment: .topLeading).clipped()
+                BrowserScrollHint(hub: hub, chat: chat)
+            }
+            .frame(height: 300)
+            try part(hint, name, appearance)
+        }
         /// The question about a site over the page, from the hub, as the agent's step leaves it: the page from WebKit's own
         /// picture, as `asked` has it, in its card on the pane's surface, with the time left at 1:52. `width`: the pane's.
         func siteAsked(_ name: String, _ appearance: NSAppearance?, address: String, width: CGFloat) throws {
@@ -826,6 +841,7 @@ extension Tests {
             try part(BrowserSteps(steps: steps, expanded: .constant(true)), "Browser-Steps-" + suffix, appearance)
             try part(BrowserSteps(steps: steps, expanded: .constant(false)), "Browser-Steps-Folded-" + suffix, appearance)
             try asked("Browser-Ask-" + suffix, appearance)
+            try scrollHinted("Browser-Scroll-" + suffix, appearance)
             try siteAsked("Browser-Site-" + suffix, appearance, address: "https://beans.example/checkout?cart=2", width: 503)
             try siteAsked("Browser-Site-Narrow-" + suffix, appearance, address: "https://www.24ur.com/novice/slovenija", width: BrowserSplit.pane)
             try part(toolbar, "Browser-Toolbar-" + suffix, appearance)

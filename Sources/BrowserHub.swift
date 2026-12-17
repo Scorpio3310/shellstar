@@ -72,6 +72,11 @@ struct BrowserDoing: Sendable, Equatable {
     /// How long it says so.
     @ObservationIgnored var notice: Duration = .seconds(6)
     @ObservationIgnored private var noticeEnds: [UUID: Task<Void, Never>] = [:]
+    /// The chats whose page says, for a moment, that the person's scroll was kept from it while the agent works there.
+    var scrollHeld: Set<UUID> = []
+    /// How long it says so after the person's latest scroll.
+    @ObservationIgnored var scrollNotice: Duration = .seconds(3)
+    @ObservationIgnored private var scrollNoticeEnds: [UUID: Task<Void, Never>] = [:]
     /// The chats whose agent is paused while the person answers whether to take over: they clicked or typed in
     /// the page while the agent had the browser. The agent's changing commands wait; reading goes on.
     var paused: Set<UUID> = []
@@ -309,6 +314,7 @@ struct BrowserDoing: Sendable, Equatable {
         owners[chat] = nil
         handedBack[chat] = nil
         endNotice(chat)
+        endScrollNotice(chat)
         unpause(chat)
         shown.remove(chat)
         expanded.remove(chat)
@@ -335,6 +341,7 @@ struct BrowserDoing: Sendable, Equatable {
         owners[chat] = .user
         // Taken again after the person wrote in the chat: the agent does not have it back after all.
         endNotice(chat)
+        endScrollNotice(chat)
         if let lines = notes[chat]?.filter({ $0 != Self.wroteLine }) { notes[chat] = lines.isEmpty ? nil : lines }
         // The agent's pointer goes at once: the page is the person's to look at.
         for record in records(chat) { record.page.hide() }
@@ -373,6 +380,28 @@ struct BrowserDoing: Sendable, Equatable {
     private func endNotice(_ chat: UUID) {
         noticeEnds.removeValue(forKey: chat)?.cancel()
         wroteBack.remove(chat)
+    }
+    /// The person scrolled in one of the chat's pages. True keeps it from the page: while the agent is at work in the
+    /// browser, or waits for the person's answer, its next step must find the page where it left it. A scroll takes
+    /// nothing over; a click, a key or Take Over does, and then the page scrolls as ever. While the question shows, it
+    /// says enough; otherwise the page says for a moment why it did not move.
+    func holdsScroll(_ chat: UUID) -> Bool {
+        guard policy.enabled, owner(of: chat) == .agent, paused.contains(chat) || atWork(chat) else { return false }
+        if !paused.contains(chat), shown.contains(chat) {
+            scrollHeld.insert(chat)
+            scrollNoticeEnds[chat]?.cancel()
+            scrollNoticeEnds[chat] = Task { @MainActor [weak self, length = scrollNotice] in
+                try? await Task.sleep(for: length)
+                guard !Task.isCancelled else { return }
+                self?.endScrollNotice(chat)
+            }
+        }
+        return true
+    }
+    /// The page says no more that the person's scroll was kept from it.
+    private func endScrollNotice(_ chat: UUID) {
+        scrollNoticeEnds.removeValue(forKey: chat)?.cancel()
+        scrollHeld.remove(chat)
     }
     /// When the person last handed each chat's browser back.
     @ObservationIgnored private var handedBack: [UUID: Date] = [:]

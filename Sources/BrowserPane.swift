@@ -317,6 +317,9 @@ struct BrowserPane: View {
                             .allowsHitTesting(!parts.approval)
                             .accessibilityHidden(parts.approval)
                         BrowserSiteQuestion(hub: hub, chat: chat)
+                        BrowserScrollHint(hub: hub, chat: chat)
+                            .opacity(parts.approval ? 0 : 1)
+                            .allowsHitTesting(!parts.approval)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
                 }

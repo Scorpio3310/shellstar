@@ -56,13 +56,19 @@ struct BrowserConsoleLine: Codable, Sendable, Equatable {
 
 /// The web view of a tab. It tells the person's own clicks and keys from the engine's, so that the person taking
 /// the page into their own hands hands the browser to them, and the agent's events never do. A scroll is no step
-/// in the page: it never does.
+/// in the page: it never does. While the agent works in the page, the person's scroll is kept from it, so that the
+/// agent's next step finds the page where it left it; the agent's own scroll always goes.
 final class BrowserWebView: WKWebView {
     /// The person clicked or typed in the page.
     var personActed: (() -> Void)?
     /// Asked first about the person's click or key, but a ⌘-click or middle-click that may open a tab: true keeps it
     /// from the page, with its drag and release, such as while the hub asks whether to take over.
     var holdsBack: ((BrowserPress) -> Bool)?
+    /// Asked as the person's scroll starts: true keeps it from the page, with its momentum.
+    var holdsScroll: (() -> Bool)?
+    /// Whether the person's scroll under way is kept from the page. Decided as it starts, so that a flick and its
+    /// momentum go one way, whole.
+    private var scrollKept = false
     /// Above zero while the engine hands the view an event of its own.
     fileprivate var sending = 0
     /// The tab's own window, which nobody sees: there the web view may have the focus whenever WebKit asks.
@@ -121,6 +127,16 @@ final class BrowserWebView: WKWebView {
     override func mouseUp(with event: NSEvent) { if !released(event, up: true) { super.mouseUp(with: event) } }
     override func rightMouseUp(with event: NSEvent) { if !released(event, up: true) { super.rightMouseUp(with: event) } }
     override func keyDown(with event: NSEvent) { if noticed(event) { super.keyDown(with: event) } }
+    override func scrollWheel(with event: NSEvent) {
+        guard sending == 0, !SyntheticInput.made(event) else { return super.scrollWheel(with: event) }
+        if Self.startsScroll(event.phase, momentum: event.momentumPhase) { scrollKept = holdsScroll?() ?? false }
+        if !scrollKept { super.scrollWheel(with: event) }
+    }
+    /// A trackpad's scroll starts with its fingers (may begin, began); a mouse wheel's notch has no phase at all.
+    /// The rest of a gesture, and its momentum, follow the way its start went.
+    static func startsScroll(_ phase: NSEvent.Phase, momentum: NSEvent.Phase) -> Bool {
+        phase.contains(.mayBegin) || phase.contains(.began) || (phase.isEmpty && momentum.isEmpty)
+    }
     override func keyUp(with event: NSEvent) { if sending > 0 || heldKeys.remove(event.keyCode) == nil { super.keyUp(with: event) } }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Point at Element's shortcut and the tabs' are the menu's, and none is a step in the page: the agent keeps the browser.
@@ -414,6 +430,8 @@ private struct Unchecked: @unchecked Sendable {
     /// Asked first about the person's click or key in the page: true keeps it from the page, such as while the hub
     /// asks whether to take over. A ⌘-click or middle-click that may open a tab is not asked about.
     var userPressed: ((BrowserPress) -> Bool)?
+    /// Asked as the person's scroll in the page starts: true keeps it from the page, while the agent works there.
+    var userScrolled: (() -> Bool)?
     /// Asked before the engine's click and before each character it types: false stops the step there. The hub
     /// waits in it while the person is asked whether to take over, so that nothing reaches the page meanwhile.
     var proceeds: @MainActor () async -> Bool = { true }
@@ -595,6 +613,7 @@ private struct Unchecked: @unchecked Sendable {
         watchesRequests = BrowserLoadWatch.attach(loads, to: surface)
         surface.personActed = { [weak self] in self?.userActed?() }
         surface.holdsBack = { [weak self] press in self?.userPressed?(press) ?? false }
+        surface.holdsScroll = { [weak self] in self?.userScrolled?() ?? false }
         observations = [
             surface.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
             surface.observe(\.title) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
@@ -1070,7 +1089,9 @@ private struct Unchecked: @unchecked Sendable {
         refused.removeAll()
         surface.personActed = nil
         surface.holdsBack = nil
+        surface.holdsScroll = nil
         userPressed = nil
+        userScrolled = nil
         opening = nil
         newTab = nil
         closing = nil

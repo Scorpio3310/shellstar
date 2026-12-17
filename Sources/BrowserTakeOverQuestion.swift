@@ -129,3 +129,47 @@ private struct BrowserQuestionLabelStyle: LabelStyle {
         }
     }
 }
+
+/// For a moment after the person's scroll was kept from a page the agent works in: a capsule at the page's foot says
+/// why the page did not move, with Take Over. Nothing else of the page is covered.
+struct BrowserScrollHint: View {
+    let hub: BrowserHub
+    let chat: OpenChat
+    @Environment(\.colorScheme) private var scheme
+
+    static func line(_ harness: String) -> String { "\(harness) is using this page." }
+
+    var body: some View {
+        let id = chat.id
+        let shows = hub.scrollHeld.contains(id) && hub.owner(of: id) == .agent && !hub.paused.contains(id)
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            if shows {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up.and.down").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AgentTint.color)
+                        .accessibilityHidden(true)
+                    Text(Self.line(chat.harness.name)).font(.system(size: 12))
+                    Button { hub.takeOver(id) } label: { Label("Take Over", systemImage: "hand.raised") }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .buttonBorderShape(.capsule)
+                        .help("Take over to scroll and use the page yourself. \(chat.harness.name) waits until you hand the browser back.")
+                }
+                .padding(.leading, 12).padding(.trailing, 5).padding(.vertical, 5)
+                // Solid, as the question's card: a pane in dark mode often shows a light page, where glass would not read.
+                .background {
+                    // The shadow is the fill's alone: the hairline round it casts none.
+                    Capsule().fill(scheme == .dark ? Color(white: 0.19) : .white)
+                        .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.16), radius: 10, y: 4)
+                    Capsule().strokeBorder(scheme == .dark ? .white.opacity(0.14) : .black.opacity(0.10), lineWidth: 0.75)
+                }
+                .padding(.bottom, 14).padding(.horizontal, 12)
+                .transition(.opacity.combined(with: .offset(y: 6)))
+                .accessibilityElement(children: .contain)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeOut(duration: 0.18), value: shows)
+    }
+}

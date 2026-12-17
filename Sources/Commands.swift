@@ -329,6 +329,8 @@ enum MainMenu {
         standard(BenchWindow.title, #selector(AppDelegate.showBenchmark(_:)), BenchWindow.shortcut.key, BenchWindow.shortcut.modifiers,
                  to: windows)
         standard(NetworkHistoryWindow.menuTitle, #selector(AppDelegate.showNetworkHistory(_:)), to: windows)
+        standard(CheckSetupWindow.menuTitle, #selector(AppDelegate.showCheckSetup(_:)), CheckSetupWindow.shortcut.key,
+                 CheckSetupWindow.shortcut.modifiers, to: windows)
         windows.addItem(.separator())
         standard("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), to: windows)
 

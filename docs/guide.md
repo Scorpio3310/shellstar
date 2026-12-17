@@ -13,6 +13,7 @@ Everything the [README](../README.md) leaves out, by subject. [How it works](how
 - [Git, worktrees and your editor](#git-worktrees-and-your-editor)
 - [The browser for agents](#the-browser-for-agents)
 - [Network](#network)
+- [Check Setup](#check-setup)
 - [The Harness Benchmark](#the-harness-benchmark)
 - [Software Update](#software-update)
 - [Settings](#settings)
@@ -105,6 +106,7 @@ When the turn stops while the harness runs on, a bar over the terminal says why 
 - **Compact** types the harness's compact command into the chat, for you to send with Return, so that the conversation takes less of the model's memory and context. It is offered for Claude Code, Codex, OpenCode, Pi, Qwen Code, Oh My Pi and Goose, whose own command it is, and not for a harness whose command is not known for certain.
 - **Unload Other Models…**, after oMLX's memory guard refused a prompt, unloads the other models oMLX has loaded, after it has listed them and asked. It keeps the models this chat uses.
 - **Resume with Another Model…** goes on with the same conversation on a model you choose, in the same row.
+- **Check Setup…** checks the chat's project and harness: its engine, its model and the Mac ([Check Setup](#check-setup)).
 
 The bar goes when the program is at work again, after Compact or Resume with Another Model, or with its close button. Until then the chat's row and the menu bar keep a hollow exclamation mark and the reason, also once you have looked at it.
 
@@ -174,6 +176,7 @@ Only fingerprints of the tool calls are compared, never what they say ([The harn
 | Filter, or find in the chat that is shown | ⌘F or / | B, then type |
 | Undo a removal | U or ⌘Z | U |
 | Settings | ⌘, | , |
+| Check Setup | ⇧⌘K | |
 | Switch to the other interface once | Terminal button in the toolbar | G |
 | More commands | The menu bar, or right-click a project | ? |
 
@@ -350,6 +353,22 @@ While a chat is shown, the Network button in the toolbar, arrows up and down in 
 - Either button restarts the chat, going on with the same conversation where the harness can; otherwise a new chat starts in the same project, and the window says so. Each button's tooltip says what it does for the chat's harness.
 - **Window › Network History…**, or **Network…** in a chat's right-click menu, shows what went online over today, 7 days, 30 days or 12 months, by harness and project: bars by cause, the local model apart, and the busiest hosts with how many chats reached them.
 - **Settings › Chats › Watch Network Traffic** and **Keep Network History** turn watching and the history on or off; both are on at first. **Start New Chats Quiet** and **Block Internet in New Chats** choose how new chats start; both are off at first.
+
+## Check Setup
+
+**Window › Check Setup…** (⇧⌘K) checks, in one window, what the chats of a project need. It opens for the selected project, with its engine, harness and model; the menu at its top right chooses another project, or another harness for the same one, and **Check Again** checks once more. **Check Setup…** on the welcome screen checks what new projects start with, and the same button in the bar over a chat that stopped because of its engine (its server, its connection or its memory) checks that chat's project and harness.
+
+At the top the window says how many things there are to look at, or that everything checks out, and how many checks passed. Each row has a green check when all is well, an orange triangle when something is to look at, a blue arrow when a newer version is out, and a grey mark when it could not be checked, as when the engine does not answer. **Explain** opens beneath a row what more there is to say, with what can be done about it.
+
+- **Engine.** Whether the engine answers, where, and how fast, with its version where it says it: oMLX and Ollama do. Whether the project's model is loaded, and the memory it takes. **Load** loads it.
+- **Model.**
+  - **Tool calls work.** The model gets one short request with a single test tool and a fixed prompt that asks it to call the tool, sent the way the project's harness asks: Anthropic's Messages API for Claude Code, OpenAI's Responses API for Codex, chat completions for most others. It passes when the engine reads the model's call as a tool call. A call that comes back as text is the usual reason a harness seems to do nothing: it sees no call, so it runs no command and edits no file. The test goes only to a model that is loaded already; otherwise the row offers **Load and Test**, or **Test** on an engine that says nothing of loading.
+  - **The window.** The context window the harness is told the model holds, against the one the engine gives it. The row shows only where both are known ([How it works](how-it-works.md#check-setup) says where). Told a larger window, a harness keeps sending the whole chat until a request no longer fits, and long chats fail instead of compacting; told a smaller one, it compacts early. When the project's launch options set Codex's window, **Use 256K**, with the model's own window, puts it right there. Codex's own `config.toml` is not changed.
+  - **Fits in memory.** The model's memory against the engine's limit and the Mac's, with what is free. The cache a chat builds up grows with it and is not counted: no engine says enough to estimate it.
+- **Harnesses.** The project's harness and its version, with **Update…** when a newer one is out, and any other installed harness that has an update. Settings files that can send chats elsewhere or change their window: Claude Code's `env` blocks, as in the project's details, Codex's `~/.codex/config.toml` and the project's `.codex/config.toml`, and OpenCode's `opencode.json`, yours and the project's. Only the names of their keys are read, never a value. Each gets **Show in Finder** and **Open**; the app never edits them.
+- **This Mac.** Memory pressure as macOS says it, and, once a chat with Block Internet has started in this run of the app, whether its sandbox held.
+
+Check Setup changes only what is the app's own: it loads a model when you ask, runs a harness's update after asking in the main window, and sets a project's launch options. The test sends nothing of yours, and the window keeps only its verdicts, while it is open.
 
 ## The Harness Benchmark
 
@@ -612,6 +631,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 ## What stays on your Mac
 
 - The app talks to oMLX on a loopback address only and refuses redirects and proxies. It reads the health, model-status and server-status endpoints and, while a chat with the status bar is shown and the bar shows a speed, oMLX's live activity for the two speeds. While chats run it asks the health endpoint of each engine they are on every 30 seconds, and only when the window has not asked in that time; for a chat on a custom endpoint on another computer, that request goes there. It asks oMLX to load or unload a model only when you press that button or confirm **Unload Other Models…**, and starts the oMLX server only when you press **Start oMLX**, in the window or in a notification. It does not install or configure oMLX.
+- **Check Setup** asks the engine what the window asks it, its version (oMLX's `/api/status`, Ollama's `/api/version`), and sends the tool-call test only to a model that is loaded already, or when you press **Test**: one fixed prompt with one test tool, nothing of yours. Of Codex's and OpenCode's settings files it reads the names of the keys only. It writes nothing but a project's launch options, when you press **Use**.
 - For the speed it reads oMLX's usage history, `usage.sqlite3`, read-only. That file holds token counts and timings per hour, not conversations.
 - For the branch and the changes it reads `.git` and runs `git status` with the repository's own hooks, filters and file-system monitor switched off, so that looking at a folder does not run code from it.
 - To list chats it reads the transcripts under `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`). It shows titles and sizes, writes nothing there, and sends nothing anywhere.

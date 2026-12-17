@@ -137,15 +137,21 @@ enum NetworkBlock {
         ])
     }
 
-    /// Whether the sandbox held when last tried in this run of the app.
-    private static let proven = Mutex(false)
+    /// How the sandbox did when last tried in this run of the app: it held, or why not. Check Setup shows it.
+    enum Trial: Equatable, Sendable { case held, failed(String) }
+    private static let tried = Mutex<Trial?>(nil)
+    /// Nil until a chat with Block Internet first tried the sandbox.
+    static var trial: Trial? { tried.withLock { $0 } }
     /// Nil when a chat can start with Block Internet; otherwise why not, in a sentence, and the chat is not started.
     /// The sandbox is tried before the first such chat of the app's run, and again after it failed.
     @concurrent static func ready() async -> String? {
-        if proven.withLock({ $0 }) { return nil }
+        if tried.withLock({ $0 }) == .held { return nil }
         let test = await selfTest()
-        guard test.ok else { return "Block Internet is not available on this Mac, so the chat was not started. " + test.problem }
-        proven.withLock { $0 = true }
+        guard test.ok else {
+            tried.withLock { $0 = .failed(test.problem) }
+            return "Block Internet is not available on this Mac, so the chat was not started. " + test.problem
+        }
+        tried.withLock { $0 = .held }
         return nil
     }
 

@@ -319,9 +319,11 @@ struct Tests {
         services.history = { tool, _ in histories.get()[tool] ?? [] }
         /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, =header only those of the
         /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
-        /// going in circles, and =network only those of the chats' connections, which is quicker.
+        /// going in circles, =network only those of the chats' connections, and =checksetup only Check Setup's, which
+        /// is quicker.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
+        if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
@@ -671,6 +673,7 @@ struct Tests {
         try renderMenuBar()
         try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures")))
         try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures")))
+        try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures")))
     }
 
     /// The item in the menu bar in each of its states, on a light and a dark bar, at six times its size.
@@ -733,6 +736,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
+        // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "checksetup" { try await checkSetup(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
@@ -1506,6 +1511,7 @@ struct Tests {
         try await browser(temp)
         try await hooks(temp)
         try await network(temp)
+        try await checkSetup(temp)
     }
 
     // MARK: Which version a harness is, and its update

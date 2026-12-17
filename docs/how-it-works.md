@@ -588,7 +588,9 @@ A turn that stopped while the program runs on puts a bar over the chat's termina
 - **Unload Other Models…** shows only after a stop for memory (the first two rows of the table above) while oMLX answers. It lists the models oMLX has loaded that the chat does not use: the chat's own are the model it was started with, the model of its newest reply and, for Claude Code, the Opus, Sonnet and Haiku models set in oMLX. It asks first, naming what goes, what stays and which of them another open chat uses. Then it asks the engine to unload each, one after the other: on oMLX `POST /v1/models/<id>/unload`, on another engine its own request ([Engines](#engines)).
 - **Resume with Another Model…** opens the model list for the chat's project. The model you choose is saved for the project, as a choice there always is, and the chat is started again in its own row with `resume` and its conversation's id, or `continue` when the id is not known, on that model. The program that ran there ends first. Under a chat that ended by itself the same button sits beside **Resume**.
 
-A lost connection offers only the close button: only the engine coming back helps, and the advice names it, "Ollama did not answer".
+A lost connection offers only **Check Setup…** and the close button: only the engine coming back helps, and the advice names it, "Ollama did not answer".
+
+Every stop of these three kinds, a stop for memory, a lost connection or another error of the server, is the engine's, and the bar offers **Check Setup…** for the chat's project and harness ([Check Setup](#check-setup)). A kind of stop that is not the engine's would not get it: `ChatStopBar.offersCheck` decides by the stop's cause.
 
 ### The harnesses' hooks
 
@@ -656,6 +658,80 @@ Each notification goes out once for as long as its trouble lasts, with a sound, 
 ### Context almost full
 
 When the newest reply's tokens are 85% of the model's context window or more, the context figure in the status bar turns orange with a warning sign, its help says "which is almost full", and the chat's row says **Context almost full** while the program runs and is not at work or waiting for you. The context window is the one the bar already shows, which the chat keeps from its start and from the last time the bar read it; a model whose window is not known is never called full. The tokens are the bar's, and also what the harness's hooks or Claude Code's status line report after each request, so a chat that is not shown gets the cue, and loses it after a compact, without the bar. Nothing is notified.
+
+## Check Setup
+
+**Window › Check Setup…** (⇧⌘K, free in the menus and among the keys the browser's page gets first) opens one window, `CheckSetupWindow`, for the project and harness that its menu names: the selected project, a chat's own after a stop, or new projects on the welcome screen. Each round of checks reads the project's engine, harness, model and launch options again from the settings folder. Every check reports one of four verdicts, passed, to look at, update, or not checked, and only what the app can know is checked: where a figure is not known, the row is left out or says it was not checked, and nothing is filled in.
+
+### Engine
+
+- **It answers.** The engine's own health request, as the watch asks it (`GET /health` on oMLX, `GET /api/version` on Ollama, the models list on a custom endpoint), timed from the request to the answer. The version is shown only as the engine says it: `version` of oMLX's `/api/status` (with oMLX's key, as for the requests it already answers) and of Ollama's `/api/version`, and only when it looks like a version. A custom endpoint says none.
+- **The model is loaded.** From the engine's model list, as the window reads it, with the memory it gives: what a loaded model takes, or what it needs before. **Load** asks the engine to load it, as the project's own button does.
+
+### Model
+
+**Tool calls.** One request, through the engine's loopback link (`ServerLink`: no proxy, no redirect), to the route the project's harness uses:
+
+| Harness | Route |
+| --- | --- |
+| Claude Code | `POST /v1/messages` |
+| Codex | `POST /v1/responses` |
+| Copilot CLI | `POST /v1/responses` on oMLX and on an engine that answers it, else chat completions |
+| The others | `POST /v1/chat/completions` |
+
+Its body is fixed: the project's model, `"stream": false`, a limit of 1,024 tokens (`max_tokens`, or `max_output_tokens` and `"store": false` for the Responses API), one tool, `shellstar_check`, that takes one string, and one message: "This is a test of tool calls. Call the shellstar_check tool once, with word set to "ready". Do not write anything else." Nothing of the project, its files or its chats is in it. The key is oMLX's from its own settings, or the one the app's recipes give a harness of the engine. It waits 60 seconds. The answer is read for its shape alone:
+
+| The answer | Verdict |
+| --- | --- |
+| A tool call the engine parsed (`tool_use`, `function_call` or `tool_calls`), named `shellstar_check`, its arguments a JSON object | Tool calls work |
+| No call, and the text has a call's marks (`<tool_call`, `<function`, `[TOOL_CALLS]`, `<\|tool_call`, or `"name":"shellstar_check"`) | The engine did not read the model's tool call |
+| A call to another tool, or with arguments that are not JSON | The call is malformed |
+| No call and no marks | The model did not call the test tool |
+| No call, and the reply hit its limit (`max_tokens`, `incomplete`, `length`) | Not proven, not checked |
+| An HTTP error, no answer in 60 seconds, no connection | Said as such |
+
+The test is sent only when the engine lists the model as loaded, so that the check never loads a model by itself. For a model that is not loaded the row offers **Load and Test**, which loads it as **Load** does and then checks again. A custom endpoint whose models say nothing of loading could load the model for any request, so there the test waits for **Test**. A model that is loading, blocked for the harness, or on an engine the harness cannot run on is not tested.
+
+**The window.** What the harness is told the model's context window is, against the window the engine gives the model, shown only where both are known:
+
+| Engine and harness | The harness is told | Known |
+| --- | --- | --- |
+| oMLX, a harness its launcher sets up | The model's `max_context_window`; for Claude Code the smallest of the model's and its Opus, Sonnet and Haiku models', those of the launch options (`--opus`, `--sonnet`, `--haiku`) over those of oMLX's settings, as `cli.py` works it out | Yes |
+| oMLX, Codex, with `-c model_context_window=N` (or `--config`) in the project's launch options | N: they come after oMLX's own words, and the last setting wins | Yes |
+| oMLX, Codex, with `model_context_window` in a `config.toml` and nothing in the launch options | oMLX sets each model's window in a model catalog and no global one, so the file's value wins, and it is not read | No: no row |
+| Another engine, a harness the app's recipe sets up (Claude Code, Codex, OpenCode, Pi, Oh My Pi, Mistral Vibe, Goose, Copilot CLI) | The model's window as the engine lists it, which is what the recipe passes; for Codex a later `-c` in the launch options | Yes, once the model is loaded or the engine's window is not a guess |
+| Ollama, Claude Code | Whatever `ollama launch claude` sets | No: no row |
+| Qwen Code | The recipe writes it into a copy of a settings file it may not be able to read | No: no row |
+| Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in a settings file, or Codex with a window in a profile | The file's value, which is not read | No: no row |
+
+The engine's side is the model's own window in its list. When the two differ, a larger one told to the harness reads "Long chats will fail instead of compacting", and a smaller one "It compacts at half the window", or the share it is. Only the project's Codex launch options can be put right from here: **Use 256K**, with the engine's figure, takes every `model_context_window` setting out of the line, adds `-c model_context_window=<the model's window>` at its end, and keeps the line as the Launch Options sheet keeps one. A tier model that lowers Claude Code's window is said, with **Open Launch Options** when the launch options name it; one set in oMLX's settings is changed there.
+
+**Memory.** The model's memory as the engine lists it (what it takes while loaded, else what it needs), against the engine's memory limit when it has one and against the Mac's memory and what is in use (active, wired and compressed pages, as the status bar counts them). A model that is not loaded and needs more than the limit, than the Mac has, or than is free now is to look at. The cache a chat builds up is not counted: it depends on the model's layers and heads, which no engine reports, and a guess would not be a check.
+
+### Harnesses
+
+The project's harness, and any other harness the engine finds installed that has an update or a file to look at. Versions are read as the project's details read them: `<harness> --version` through the login shell, for the project's harness at each check and for the others at most every six hours, and the newest from npm's registry at most once a day, while **Settings › Harnesses › Check for Harness Updates** is on. **Update…** brings the main window forward with the project selected and asks there, as the project's own **Update…** does, before the harness's own update command runs in the window. A harness that the engine cannot start says why.
+
+The settings files are read as Claude Code's are ([Settings that win over these](#settings-that-win-over-these)): a regular file of at most 1 MB, opened once, and only the names of its keys kept, as dotted paths under their tables. No value is kept, shown, compared or logged. Claude Code's are those of the project's details. For Codex, `config.toml` in `CODEX_HOME` or `~/.codex`, and the project's `.codex/config.toml`; for OpenCode, `opencode.json`, `opencode.jsonc` and `config.json` in `XDG_CONFIG_HOME/opencode` or `~/.config/opencode`, and the project's `opencode.json` and `opencode.jsonc`, read as JSON5 for their comments. A key is said only where it can matter:
+
+| Harness | Key | Why |
+| --- | --- | --- |
+| Codex | `profile`, with a profile that sets `model_provider` | A chosen profile's provider wins over the one the launch names with `-c`. A provider at the top of the file does not, and is not said |
+| Codex | `model_context_window` | On oMLX only: elsewhere the recipe's `-c` wins. In a profile, everywhere |
+| Codex | `model_auto_compact_token_limit` | Codex compacts at its own limit |
+| OpenCode | `model`, and `provider.omlx.options.baseURL`, in the project's file | On oMLX only: oMLX writes its provider and model into the global file and starts OpenCode without `-m`, and the project's file is read over it. Elsewhere the recipe's `-m` wins |
+| OpenCode | `small_model` | Some requests, such as a chat's title, go to that model |
+
+Each such file has **Show in Finder** and **Open**. The app never writes to a harness's file.
+
+### This Mac
+
+- **Memory pressure**, `kern.memorystatus_vm_pressure_level`, as the watch reads it: normal passes, warning and critical are to look at.
+- **Block Internet.** How the sandbox's self-test came out the last time a chat with Block Internet started in this run of the app (`NetworkBlock.trial`): it held, or what it could not keep out. Before any such chat there is no row: Check Setup does not run the self-test itself.
+
+### What it sends and keeps
+
+The engine is asked what the window asks it, and its version. The one request to the model is the fixed test above, and only for a model that is loaded, or when **Test** is pressed. Its reply is read for whether it holds a call, and dropped. The window keeps each check's verdict and line while it is open; nothing of a check is written to disk or to a log. What Check Setup can change is the app's own: a model loaded when you ask, a harness's update after you confirm it in the main window, and a project's launch options when you press **Use**.
 
 ## Engines
 

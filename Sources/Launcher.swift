@@ -202,6 +202,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The Network History window, once it has been asked for.
     private(set) var networkHistoryWindow: NSWindow?
     private var networkHistoryModel: NetworkHistoryModel?
+    /// The Check Setup window, once it has been asked for.
+    private(set) var checkSetupWindow: NSWindow?
+    private(set) var checkSetupModel: CheckSetupModel?
+    /// What Check Setup asks. The checks hand in their own.
+    var checkProbes = CheckProbes()
     /// What the Network History window reads: the chats' network history on disk.
     var networkHistory: any NetworkHistoryReading = EmptyNetworkHistory()
     private var updateCloser: UpdateWindowCloser?
@@ -273,6 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
         state.openNetworkHistory = { [weak self] in self?.showNetworkHistory(chat: $0) }
+        state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1) }
         state.quit = { [weak self] in self?.dismiss() }
         // A chat is looked at only while the window is on screen. Closed, the app waits in the menu bar,
         // and may well be the active app with nothing to show.
@@ -548,6 +554,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         model.show(chat)
         let window = networkHistoryWindow ?? NetworkHistoryWindow.make(model: model)
         networkHistoryWindow = window
+        front(window, false)
+    }
+    /// Window › Check Setup…: the selected project, checked.
+    @objc func showCheckSetup(_ sender: Any?) { showCheckSetup(path: nil, tool: nil) }
+    /// The Check Setup window, made the first time: for a project and harness, from a chat that stopped, or for the
+    /// selected project.
+    func showCheckSetup(path: String?, tool: String?) {
+        let model = checkSetupModel ?? CheckSetupModel(state: state, probes: checkProbes)
+        if checkSetupModel == nil {
+            model.front = { [weak self] in
+                guard let self else { return }
+                if self.window == nil { self.present(force: true, launch: false) } else { self.showWindow(forward: true) }
+            }
+        }
+        checkSetupModel = model
+        model.show(path: path, tool: tool)
+        let window = checkSetupWindow ?? CheckSetupWindow.make(model: model)
+        checkSetupWindow = window
         front(window, false)
     }
     /// A question asked from a project's rows: the window, set up for it. While a run is under way, the window shows

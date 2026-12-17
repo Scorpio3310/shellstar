@@ -328,6 +328,8 @@ final class PickerState {
     var openBenchmarkPreset: (BenchPreset) -> Void = { _ in }
     /// Opens the Network History window, for one chat or for every chat. The app sets it.
     var openNetworkHistory: (NetworkHistoryChat?) -> Void = { _ in }
+    /// Opens Check Setup for a project and harness, or for the selected project. The app sets it.
+    var openCheckSetup: (_ path: String?, _ tool: String?) -> Void = { _, _ in }
     /// The last finished benchmark in one line, for Settings. Empty before the first.
     private(set) var benchmarkVerdict = ""
     /// What the benchmark's run folders take on the disk, once measured.
@@ -504,6 +506,11 @@ final class PickerState {
     var harness: Harness { harness(tool) }
     /// What is known about a harness: what the launcher knows of it, and whether oMLX found it.
     func harness(_ id: String) -> Harness { listed?.first { $0.id == id } ?? Harness.named(id) }
+    /// The engine a project's chats run on: the window's own when it is that kind, else one as the settings describe it.
+    func engine(for path: String) -> any Engine {
+        let kind = path.isEmpty ? store.engine : store.engine(for: path)
+        return kind == engine.kind ? engine : engines(kind, store)
+    }
     func harness(in folder: String) -> Harness { harness(uses[folder] ?? fallbackTool) }
     /// The harnesses to choose from. The project's own is among them even when oMLX does not list it.
     var harnesses: [Harness] {
@@ -1911,9 +1918,9 @@ final class PickerState {
             }
         }
     }
-    /// Asks whether the shown project's harness is to be updated. Nothing runs before the answer.
-    func requestUpdate() {
-        let harness = harness
+    /// Asks whether the shown project's harness, or `asked`, is to be updated. Nothing runs before the answer.
+    func requestUpdate(_ asked: Harness? = nil) {
+        let harness = asked ?? harness
         guard selected != nil, terminals.shown == nil, harness.installed, !harness.update.isEmpty, !launching else { return }
         updateRequest = harness
     }
@@ -1967,6 +1974,15 @@ final class PickerState {
                 extras[Store.optionsKey(target, harness)] = text.isEmpty ? nil : text
                 // The sheet closes only if it is still the one that was saved from.
                 if touched == asked { show(.projects) }
+            } catch { notice = explain(error, "Could not save these options.") }
+        }
+    }
+    /// Keeps a line of options for one project's harness from outside the sheet: Check Setup's fix of Codex's window.
+    func keepOptions(_ text: String, path target: String, harness: String) {
+        enqueue { [self] in
+            do {
+                try await save { try $0.assign(target, options: text.isEmpty ? nil : text, harness: harness) }
+                extras[Store.optionsKey(target, harness)] = text.isEmpty ? nil : text
             } catch { notice = explain(error, "Could not save these options.") }
         }
     }

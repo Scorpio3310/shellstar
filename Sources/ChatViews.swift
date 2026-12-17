@@ -225,8 +225,18 @@ struct ChatStopBar: View {
                 Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
                     .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
             }
+            if Self.offersCheck(cause) {
+                Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
+                    .help("Checks this project's engine, model and harness")
+            }
         }
         .fixedSize()
+    }
+    /// Whether the stop is the engine's, which Check Setup looks into: its server, its connection or its memory.
+    static func offersCheck(_ cause: TurnError.Cause) -> Bool {
+        switch cause {
+        case .memory, .connection, .server: true
+        }
     }
     private var dismiss: some View {
         Button("Dismiss", systemImage: "xmark") { chat.dismissTrouble() }

@@ -58,7 +58,7 @@ Shellstar is a launcher. The engine runs the models and the harness you chose do
 
 ### Chats in the window
 
-A chat runs in a built-in terminal beside the project list and stays under **Open Chats** until you close it, so several can run at once. The toolbar says what the chat runs on: its harness, model and engine. **New Chat** (Return) starts an empty conversation, **Continue** (C) goes on with the newest, and **Recent Chats** lists the earlier ones of every harness, each tagged with the harness it ran in (R shows them all). When a chat asks for permission, has a question or has finished while you are elsewhere, its row gets a bell and says what it waits for, the Dock icon counts it, and a notification takes you there. A chat that stops by itself says why, with a bar that offers **Compact**, **Unload Other Models…** or **Resume with Another Model…**.
+A chat runs in a built-in terminal and stays in the sidebar under its project until you close it, so several can run at once. The toolbar says what the chat runs on: its harness, model and engine. **New Chat** (Return) starts an empty conversation, **Continue** (C) goes on with the newest, and **Recent Chats** lists the earlier ones of every harness, each tagged with the harness it ran in (R shows them all). When a chat asks for permission, has a question or has finished while you are elsewhere, its row gets a bell and says what it waits for, the Dock icon counts it, and a notification takes you there. A chat that stops by itself says why, with a bar that offers **Compact**, **Unload Other Models…** or **Resume with Another Model…**.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">

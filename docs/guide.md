@@ -56,7 +56,13 @@ Shellstar is a launcher. The engine runs the models and the harness you chose do
 
 ### In the window
 
-A chat opens in the window, beside the project list, in a built-in terminal, and is listed under **Open Chats** until you close it. Each row there names the project, and on the right the harness the chat runs in, so that several chats of one project tell apart. You can run several at once and switch between them, or go back to a project and start another. The project list keeps the folders you work in, pinned ones first, and each folder remembers its engine, harness and model.
+A chat opens in the window, in a built-in terminal, and is listed in the sidebar under its project until you close it. The sidebar is one list: each project with its open chats under it, newest first. A chat's row has its state, its title and, on the right, the harness it runs in, so that several chats of one project tell apart. A second line says what a chat waits for or why it stopped, and the branch of a chat in a git worktree, which is listed under its repository. You can run several at once and switch between them, or go back to a project and start another. Each folder remembers its engine, harness and model.
+
+Pinned projects come first, then the others by when you last started a chat in them. A project moves only when you start a chat in it or open it as a new folder: a chat that waits, ends or closes moves nothing. Besides the pinned projects and those with chats, the list shows the five newest. **File › Open Recent** lists every folder you worked in, and the search finds a project by its name or path and a chat by its title or branch.
+
+- **Many chats.** Point at a project for **+**, a new chat in it, and a chevron that folds its chats away. Option-click the chevron to fold or open every project; ← and → do the same for the selected project, and with Option for all of them. A folded project still shows the chats that wait or stopped and the one you look at, and says how many it leaves out. Only you fold a project, and it stays folded until you open it again, after a restart too.
+- **Close Finished Chats**, in a project's right-click menu, closes its chats that have ended and those from the last run that you did not start again. A chat that runs stays.
+- When a chat that waits or stopped is scrolled out of view, a capsule at the top or the bottom of the list says how many, such as "1 waiting · 1 stopped". A click on it shows the nearest one.
 
 - **New Chat** (Return) starts an empty conversation. **Continue** (C) reopens the folder's most recent one of the project's harness, with its full history. **Recent Chats** in a project's details lists the earlier ones of every harness, newest first, and R shows them all with a search: the name, the harness, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
 - The chats that were open when you quit are listed again at the next start, each one click away from going on.
@@ -138,6 +144,7 @@ The bar goes when the program is at work again, after Compact or Resume with Ano
 | Close the chat that is shown | ⌘W | |
 | Close the browser's tab, while the keyboard is in the browser and it has two tabs or more | ⌘W | |
 | Show the next or previous open chat | ⌥⌘↓ or ⌥⌘↑ | |
+| Fold or open the selected project's chats in the sidebar, or every project's with ⌥ | ← or → | |
 | Bigger, smaller or default text in chats | ⌘+, ⌘− or ⌘0 | |
 | Show or hide the status bar under a chat | ⌘/ | |
 | Show or hide the browser beside a chat | ⌥⌘B | |

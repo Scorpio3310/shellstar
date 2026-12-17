@@ -261,6 +261,14 @@ struct NetworkPopover: View {
     static let width: CGFloat = 340
     static let blockLine = "Only the local model stays reachable. Switching restarts the chat."
     static let quietLine = "Asks the harness not to send telemetry or look for updates. Switching restarts the chat."
+    /// Block Internet's line for a harness, with what it does not reach of that harness.
+    static func blockWords(_ harness: String) -> String {
+        [blockLine, NetworkHub.blockGaps[harness], NetworkHub.gap(of: harness)].compactMap { $0 }.joined(separator: " ")
+    }
+    /// Quiet's line for a harness, with what its own switches leave on.
+    static func quietWords(_ harness: String) -> String {
+        [quietLine, NetworkHub.quietGaps[harness]].compactMap { $0 }.joined(separator: " ")
+    }
 
     var body: some View {
         let hub = standIn ?? state.network, browsers = browserStandIn ?? state.browsers
@@ -297,10 +305,10 @@ struct NetworkPopover: View {
             .padding(.horizontal, 14).padding(.vertical, 12)
             Divider().padding(.horizontal, 14)
             VStack(alignment: .leading, spacing: 12) {
-                NetworkSwitch(title: "Block Internet", line: Self.blockLine, on: hub.blocked.contains(chat.id)) {
+                NetworkSwitch(title: "Block Internet", line: Self.blockWords(chat.tool), on: hub.blocked.contains(chat.id)) {
                     hub.change(chat.id, blocked: $0, quiet: hub.quiet.contains(chat.id))
                 }
-                NetworkSwitch(title: "Quiet", line: Self.quietLine, on: hub.quiet.contains(chat.id)) {
+                NetworkSwitch(title: "Quiet", line: Self.quietWords(chat.tool), on: hub.quiet.contains(chat.id)) {
                     hub.change(chat.id, blocked: hub.blocked.contains(chat.id), quiet: $0)
                 }
                 HStack {

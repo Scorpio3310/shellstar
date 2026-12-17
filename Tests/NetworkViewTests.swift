@@ -330,8 +330,12 @@ extension Tests {
         var inside = elements(popover)
         let block = inside.first { $0.text == "Block Internet" && $0.role == "AXCheckBox" }
         let quiet = inside.first { $0.text == "Quiet" && $0.role == "AXCheckBox" }
-        check(block?.value == "0" && quiet?.value == "0" && block?.help == NetworkPopover.blockLine && quiet?.help == NetworkPopover.quietLine,
+        check(block?.value == "0" && quiet?.value == "0" && block?.help == NetworkPopover.blockWords(chat.tool) && quiet?.help == NetworkPopover.quietWords(chat.tool),
               "Block Internet and Quiet are off at first, each with the line that says what it does")
+        check(NetworkPopover.quietWords("codex").hasSuffix("Codex still checks GitHub.")
+              && NetworkPopover.blockWords("hermes").contains("gateway outside this chat")
+              && NetworkPopover.quietWords("pi") == NetworkPopover.quietLine,
+              "Under each switch, what it leaves on for the chat's harness, and nothing more where it leaves nothing")
         check(inside.contains { $0.text == "downloads.claude.ai" } && inside.contains { $0.text == "127.0.0.1:8000" && $0.value.hasPrefix("Model · ") }
               && inside.contains { $0.text == "Online · 5 hosts" },
               "The popover lists the hosts and the local model, under the status")

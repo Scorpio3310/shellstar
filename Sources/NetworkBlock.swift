@@ -1,0 +1,192 @@
+import Foundation
+import Synchronization
+
+// MARK: Block Internet
+
+/// How a chat's programs may use the network, as the person switched it for that chat. Either one changes how the
+/// chat's programs are started, so switching it starts the chat again (see `NetworkHub.restart`).
+struct ChatNetwork: Equatable, Sendable {
+    /// Block Internet: the harness and everything it starts run in a sandbox that lets them reach this Mac only.
+    var blocked = false
+    /// Quiet: the harness is told, by its own switches, not to send telemetry or look for updates.
+    var quiet = false
+}
+
+/// Block Internet. The launcher script starts the harness under a macOS sandbox profile, which every program the
+/// harness starts inherits and none can take off. It lets them reach this Mac: the local model, the chat's own proxy,
+/// local servers and this Mac's own addresses; and the app's hook and browser sockets, by their paths. Everything else
+/// on the network is refused at once, names are not looked up, and no app is opened or sent an Apple event, which
+/// would otherwise do for a program what the sandbox does not let it do. The terminal, the person's shell and the
+/// launcher itself stay outside; only the harness is fenced in.
+enum NetworkBlock {
+    static let sandbox = BenchSandbox.sandbox
+    /// The profile, for the launcher script, which starts the harness under it. The app's word to the script: the
+    /// script takes it out before the harness starts.
+    static let profileVariable = "SHELLSTAR_BLOCK_PROFILE"
+    /// Where the self-test tries to connect: an address set aside for examples, which no one answers. A sandbox that
+    /// holds refuses it at once, before any packet leaves; one that does not would wait for it in vain.
+    static let nowhere = (host: "192.0.2.1", port: 443)
+
+    enum Fault: LocalizedError, Equatable {
+        /// A socket's path cannot be written in a profile.
+        case unsafe(String)
+        var errorDescription: String? {
+            switch self {
+            case .unsafe(let path): "Block Internet can't keep this chat off the internet and still let it reach \(path), so the chat was not started."
+            }
+        }
+    }
+
+    /// The profile a chat with Block Internet runs under. `sockets` are the app's own sockets that the chat's programs
+    /// talk to: the hooks' and the browser's.
+    static func profile(sockets: [String]) throws -> String {
+        // The sandbox compares the path as the disk resolves it: /tmp is /private/tmp. Both spellings are allowed.
+        var paths: [String] = []
+        for socket in sockets {
+            let url = URL(fileURLWithPath: socket)
+            let resolved = realpath(url.deletingLastPathComponent().path, nil).map { found in
+                defer { free(found) }
+                return String(cString: found) + "/" + url.lastPathComponent
+            }
+            for path in [socket, resolved ?? socket] where !paths.contains(path) { paths.append(path) }
+        }
+        let allowed = try paths.map { path in
+            guard let quoted = try? BenchSandbox.quoted(path) else { throw Fault.unsafe(path) }
+            return "(allow network-outbound (remote unix-socket (path-literal " + quoted + ")))"
+        }
+        return ([
+            "(version 1)",
+            "; Written by \(appName) for a chat with Block Internet. Its programs reach this Mac and the app's own sockets,",
+            "; and nothing else on the network; no name is looked up, no app is opened and no Apple event is sent.",
+            "(allow default)",
+            "(deny lsopen)",
+            "(deny appleevent-send)",
+            "(deny network*)",
+            "(allow network-outbound (remote ip \"localhost:*\"))",
+            "(allow network-bind (local ip \"localhost:*\"))",
+            "(allow network-inbound (local ip \"localhost:*\"))",
+        ] + allowed).joined(separator: "\n") + "\n"
+    }
+
+    // MARK: The self-test
+
+    /// Before the first chat with Block Internet, the profile is tried on this Mac, as the benchmark tries its own:
+    /// inside it, writing a file and reaching a port on this Mac and a socket of the app's must work, while reaching
+    /// `outside`, looking a name up, reaching another program's socket, opening an app and sending an Apple event must
+    /// fail. Opening Finder and its do-nothing Apple event are what the test tries: should the sandbox let them through,
+    /// nothing comes of either. `outside` must be refused by the sandbox itself, which says so, and not merely go
+    /// unanswered.
+    @concurrent static func selfTest(outside: (host: String, port: Int) = nowhere, in base: URL = fm.temporaryDirectory) async -> BenchSandbox.SelfTest {
+        // A short folder: a socket's path has to fit in 104 bytes.
+        let folder = base.appendingPathComponent("shellstar-block-\(UUID().uuidString.prefix(8))")
+        defer { try? fm.removeItem(at: folder) }
+        do { try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) } catch {
+            return BenchSandbox.SelfTest(error: "Can't make the folder for Block Internet's self-test: \(error.localizedDescription)")
+        }
+        let own = folder.appendingPathComponent("own.sock").path, other = folder.appendingPathComponent("other.sock").path
+        guard let port = ProbeListener(), let ours = ProbeListener(path: own), let theirs = ProbeListener(path: other) else {
+            return BenchSandbox.SelfTest(error: "Can't listen on this Mac for Block Internet's self-test.")
+        }
+        defer { port.close(); ours.close(); theirs.close() }
+        let profile: String
+        do { profile = try self.profile(sockets: [own]) } catch { return BenchSandbox.SelfTest(error: error.localizedDescription) }
+        let script = """
+            f=$1; lp=$2; oh=$3; op=$4; own=$5; other=$6
+            echo ok > "$f/probe" 2>/dev/null && echo write=1 || echo write=0
+            /usr/bin/nc -z -G 3 127.0.0.1 "$lp" > /dev/null 2>&1 && echo loopback=1 || echo loopback=0
+            case $(/usr/bin/nc -v -z -G 3 "$oh" "$op" 2>&1) in *"not permitted"*) echo outside=0 ;; *) echo outside=1 ;; esac
+            /usr/bin/nc -w 2 -U /var/run/mDNSResponder < /dev/null > /dev/null 2>&1 && echo names=1 || echo names=0
+            /usr/bin/nc -w 2 -U "$own" < /dev/null > /dev/null 2>&1 && echo own=1 || echo own=0
+            /usr/bin/nc -w 2 -U "$other" < /dev/null > /dev/null 2>&1 && echo other=1 || echo other=0
+            /usr/bin/open -g -j -b com.apple.finder > /dev/null 2>&1 && echo open=1 || echo open=0
+            /usr/bin/osascript -e 'tell application "Finder" to «event ascrnoop»' > /dev/null 2>&1 && echo event=1 || echo event=0
+            """
+        let command = [sandbox, "-p", profile, "/bin/sh", "-c", script, "sh", folder.path, String(port.port), outside.host,
+                       String(outside.port), own, other]
+        guard let result = await BenchProcess.run(command, environment: ["PATH": "/usr/bin:/bin", "HOME": home], directory: folder.path,
+                                                  patience: .seconds(30)) else {
+            return BenchSandbox.SelfTest(error: "Can't start sandbox-exec, which Block Internet needs.")
+        }
+        if result.output.isEmpty { return BenchSandbox.SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
+        var found: [String: Bool] = [:]
+        for line in result.output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=")
+            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
+        }
+        return BenchSandbox.SelfTest(checks: [
+            BenchSandbox.Check(name: "write a file", expected: true, actual: found["write"]),
+            BenchSandbox.Check(name: "reach a port on this Mac", expected: true, actual: found["loopback"]),
+            BenchSandbox.Check(name: "reach \(appName)'s own socket", expected: true, actual: found["own"]),
+            BenchSandbox.Check(name: "reach \(outside.host)", expected: false, actual: found["outside"]),
+            BenchSandbox.Check(name: "look up a name", expected: false, actual: found["names"]),
+            BenchSandbox.Check(name: "reach another program's socket", expected: false, actual: found["other"]),
+            BenchSandbox.Check(name: "open an app", expected: false, actual: found["open"]),
+            BenchSandbox.Check(name: "send an Apple event", expected: false, actual: found["event"]),
+        ])
+    }
+
+    /// Whether the sandbox held when last tried in this run of the app.
+    private static let proven = Mutex(false)
+    /// Nil when a chat can start with Block Internet; otherwise why not, in a sentence, and the chat is not started.
+    /// The sandbox is tried before the first such chat of the app's run, and again after it failed.
+    @concurrent static func ready() async -> String? {
+        if proven.withLock({ $0 }) { return nil }
+        let test = await selfTest()
+        guard test.ok else { return "Block Internet is not available on this Mac, so the chat was not started. " + test.problem }
+        proven.withLock { $0 = true }
+        return nil
+    }
+}
+
+/// A port on this Mac or a socket in a folder, listening for the self-test: what connects is taken and let go again.
+private final class ProbeListener: @unchecked Sendable {
+    private let descriptor: Int32
+    private let source: DispatchSourceRead
+    let port: Int
+
+    /// A port on 127.0.0.1, or with `path` a socket there.
+    init?(path: String? = nil) {
+        let made = path == nil ? socket(AF_INET, SOCK_STREAM, 0) : socket(AF_UNIX, SOCK_STREAM, 0)
+        guard made >= 0 else { return nil }
+        var bound: Int32 = -1, found = 0
+        if let path {
+            var address = sockaddr_un()
+            let bytes = Array(path.utf8)
+            guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { Darwin.close(made); return nil }
+            address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+            address.sun_family = sa_family_t(AF_UNIX)
+            withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+            bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(made, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            }
+        } else {
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(made, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(made, $0, &length) } }
+            found = Int(UInt16(bigEndian: address.sin_port))
+        }
+        _ = fcntl(made, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(made, F_SETFL, fcntl(made, F_GETFL) | O_NONBLOCK)
+        guard bound == 0, listen(made, 16) == 0 else { Darwin.close(made); return nil }
+        descriptor = made
+        port = found
+        source = DispatchSource.makeReadSource(fileDescriptor: made, queue: DispatchQueue(label: "shellstar.block-probe"))
+        source.setEventHandler { [made] in
+            while true {
+                let taken = accept(made, nil, nil)
+                guard taken >= 0 else { break }
+                Darwin.close(taken)
+            }
+        }
+        source.setCancelHandler { [made] in Darwin.close(made) }
+        source.activate()
+    }
+    func close() { source.cancel() }
+    deinit { source.cancel() }
+}

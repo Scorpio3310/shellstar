@@ -52,7 +52,7 @@ struct SidebarList: View {
                 // AppKit must finish updating the list before a scroll request.
                 await Task.yield()
                 guard !Task.isCancelled, !state.path.isEmpty, state.terminals.shownID == nil else { return }
-                reveal(state.path, proxy)
+                reveal(state.sidebarSelection ?? state.path, proxy)
             }
             // A chat shown from the menu bar, a notification, the capsule or the keys is scrolled to where it is.
             .task(id: state.terminals.shownID) {

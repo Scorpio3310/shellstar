@@ -245,7 +245,8 @@ extension PickerState {
         var groups: [SidebarGroup] = [], idle = 0
         for project in order {
             let chats = under[project.path] ?? [], isUnlisted = unlistedPaths.contains(project.path)
-            // A linked worktree's chats are under its repository, and so its own folder is not listed beside it.
+            // A linked worktree's chats are under its repository, and so its own folder is not listed beside it, also while
+            // it is selected, before a chat has started in it: the repository's row is selected for it then.
             let worktree = !isUnlisted && sidebarPlace(of: project.path) != project.path
             if !query.isEmpty {
                 // A search lists a project that it finds by its name or path with all its chats, and the chats it finds by
@@ -259,14 +260,10 @@ extension PickerState {
             // Pinned projects are always there, and so is one whose chats were closed in this window: it keeps its place.
             // Of the others without chats, the newest few. The one selected counts among them, so that selecting
             // another row never brings one in or takes one out.
+            if worktree && chats.isEmpty { continue }
             if chats.isEmpty && !project.pinned && !stays.contains(project.path) {
-                let selected = project.path == selectedPath
-                if worktree {
-                    if !selected { continue }
-                } else {
-                    idle += 1
-                    if idle > Self.idleProjects && !selected { continue }
-                }
+                idle += 1
+                if idle > Self.idleProjects && project.path != selectedPath { continue }
             }
             let isFolded = !chats.isEmpty && folded.contains(project.path)
             let shown = isFolded ? chats.filter { SidebarMood.of($0).needs || $0.id == shownID } : chats
@@ -280,8 +277,13 @@ extension PickerState {
     static func rows(of groups: [SidebarGroup]) -> [SidebarRow] {
         groups.flatMap { group in [SidebarRow.project(group)] + group.shown.map { SidebarRow.chat($0, group) } }
     }
-    /// What the list has selected: the chat that is shown, else the project.
-    var sidebarSelection: String? { terminals.shownID.map(SidebarRow.tag) ?? (path.isEmpty ? nil : path) }
+    /// What the list has selected: the chat that is shown, else the project. A linked worktree's folder has no row of
+    /// its own outside a search, as its chats are under its repository: the repository's row is selected for it.
+    var sidebarSelection: String? {
+        if let shown = terminals.shownID { return SidebarRow.tag(shown) }
+        guard !path.isEmpty else { return nil }
+        return filter.isEmpty ? sidebarPlace(of: path) : path
+    }
 
     // MARK: The order
 

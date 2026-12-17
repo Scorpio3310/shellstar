@@ -7633,7 +7633,8 @@ extension Tests {
         state.select(project("alpha"))
         check(listed() == ["india", "alpha", "bravo", "charlie", "delta", "echo"], "Selected elsewhere, it is left out again")
         state.openRecent(worktree.path)
-        check(state.path == worktree.path && listed().contains("feature"), "A worktree's folder is listed while it is selected")
+        check(state.path == worktree.path && !listed().contains("feature") && state.sidebarSelection == at("alpha"),
+              "A worktree's folder is not listed beside its repository while it is selected: the repository's row is selected")
         state.select(project("alpha"))
 
         // A chat started in a project brings it to the top of those that are not pinned.
@@ -7930,6 +7931,12 @@ extension Tests {
             check(!tree.hasPrefix("/private/") && SidebarWorktree.realPath(tree) == "/private" + tree,
                   "The worktree's folder is spelled without /private, as Foundation has it, and the repository with it")
         }
+        // The worktree is selected while its model is still to choose, before a chat runs in it. Its folder has no row
+        // beside its repository then either: the repository's row is selected for it.
+        check(state.path == tree && state.screen == .models && state.terminals.shownID == nil
+              && state.sidebar.map(\.project.path) == [coffee.path] && state.sidebarSelection == coffee.path,
+              "While Choose Model is open for the new worktree, its folder has no row of its own, and its repository's is selected")
+        state.show(.projects)
         let chat = OpenChat.still(folder: tree, model: large, phase: .running, title: "Add input validation")
         state.terminals.add(chat)
         state.show(chat)

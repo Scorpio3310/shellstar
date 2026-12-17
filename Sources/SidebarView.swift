@@ -8,7 +8,7 @@ extension EnvironmentValues {
 
 /// The window's sidebar: the projects, each with its open chats under it, in one list. What it lists, and in which
 /// order, is `PickerState.sidebar`. Search stays at the top and Open Folder… at the bottom. When a chat that waits or
-/// stopped is out of view, a capsule at that edge says so.
+/// stopped is out of view, a capsule over Open Folder… says so, and which way it is.
 struct SidebarList: View {
     let state: PickerState
     let selection: Binding<String?>
@@ -18,7 +18,7 @@ struct SidebarList: View {
     var body: some View {
         ScrollViewReader { proxy in
             let groups = state.sidebar, rows = PickerState.rows(of: groups)
-            let edges = PickerState.outOfView(rows, inView: state.sidebarInView)
+            let edges = PickerState.outOfView(rows, inView: PickerState.inView(state.sidebarSpan, rows: rows))
             List(selection: selection) {
                 ForEach(rows) { row in
                     switch row {
@@ -60,33 +60,34 @@ struct SidebarList: View {
                 guard !Task.isCancelled, let id = state.terminals.shownID else { return }
                 reveal(SidebarRow.tag(id), proxy)
             }
-            // The capsules float over the list's first and last rows in view, under the search field and above the bar
-            // at the bottom. The rows never move for them.
-            .overlay(alignment: .top) {
-                if edges.above.any {
-                    SidebarCapsule(tally: edges.above, up: true) { reach(edges.above.nearest) }
-                        .padding(.top, 6)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if edges.below.any {
-                    SidebarCapsule(tally: edges.below, up: false) { reach(edges.below.nearest) }
-                        .padding(.bottom, 6)
-                }
-            }
             // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the chat's own
-            // buttons in the toolbar it looked like something to do with that chat.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                HStack {
-                    Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
-                        .buttonStyle(.borderless).foregroundStyle(.secondary)
-                        .help("Open Folder (⌘O)")
-                    Spacer(minLength: 0)
+            // buttons in the toolbar it looked like something to do with that chat. The bar fades the rows that scroll
+            // under it. The capsules are in it, over Open Folder…: there one takes its room without moving a row, and
+            // covers none in view. Floating under the search field, the capsule for chats above covered the first row's
+            // title; in a bar of its own there, it pushed every row down under the pointer as it came.
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    if edges.above.any {
+                        SidebarCapsule(tally: edges.above, up: true) { reach(edges.above.nearest) }
+                            .padding(.top, 6)
+                    }
+                    if edges.below.any {
+                        SidebarCapsule(tally: edges.below, up: false) { reach(edges.below.nearest) }
+                            .padding(.top, edges.above.any ? 4 : 6)
+                    }
+                    HStack {
+                        Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary)
+                            .help("Open Folder (⌘O)")
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
             }
+            // Rows that come, go or fold above the rows in view move them without a scroll: the list is measured again.
+            .onChange(of: rows.map(\.id), initial: true) { _, ids in watch.listed(ids) }
             .onAppear {
-                watch.changed = { range in if state.sidebarInView != range { state.sidebarInView = range } }
+                watch.changed = { span in if state.sidebarSpan != span { state.sidebarSpan = span } }
                 // The list may have been found before this: it is measured again for the state.
                 watch.soon()
             }
@@ -96,7 +97,8 @@ struct SidebarList: View {
     /// Scrolls a row into the middle of the list, unless it is in view already. The list's own scrolling would leave a
     /// row at its edge under the bar at the bottom, and the list would move under the pointer for a row that is there.
     private func reveal(_ id: String, _ proxy: ScrollViewProxy) {
-        if let index = state.sidebarRows.firstIndex(where: { $0.id == id }), state.sidebarInView?.contains(index) == true { return }
+        let rows = state.sidebarRows
+        if let index = rows.firstIndex(where: { $0.id == id }), PickerState.inView(state.sidebarSpan, rows: rows)?.contains(index) == true { return }
         proxy.scrollTo(id, anchor: .center)
     }
 
@@ -374,8 +376,8 @@ struct SidebarMark: View {
     }
 }
 
-/// What floats at an edge of the list while chats that wait or stopped are out of view beyond it: "1 waiting · 1 stopped",
-/// with a chevron that points that way. A click shows the nearest of them.
+/// What is over Open Folder… while chats that wait or stopped are out of view above or below the rows in view: "1 waiting ·
+/// 1 stopped", with a chevron that points that way. A click shows the nearest of them.
 struct SidebarCapsule: View {
     let tally: PickerState.OutOfView
     let up: Bool
@@ -412,13 +414,18 @@ struct SidebarCapsule: View {
 }
 
 /// Follows which rows of the sidebar's list are in view: the outline view behind the list, found from a row, is asked
-/// whenever it scrolls or changes size. What it says is a range of the list's rows, in the order `PickerState.sidebarRows`
-/// has them. Rows partly under the search field or the bar at the bottom count as in view when half of them shows.
+/// whenever it scrolls or changes size, and whenever rows come, go or fold. What it says is the first and the last row in
+/// view, by their ids in `PickerState.sidebarRows`. Rows partly under the search field or the bars at the edges count as
+/// in view when half of them shows.
 @MainActor final class SidebarWatch {
-    var changed: (Range<Int>?) -> Void = { _ in }
+    var changed: (SidebarSpan?) -> Void = { _ in }
     private weak var table: NSTableView?
     private var observers: [NSObjectProtocol] = []
     private var pending = false
+    /// The ids of the list's rows, top to bottom, as the list has been given them.
+    private var ids: [String] = []
+    /// Measures that wait for the outline view to have the rows it was given, and for its rows to settle.
+    private var later: Task<Void, Never>?
 
     func attach(_ found: NSTableView) {
         guard found !== table else { soon(); return }
@@ -438,6 +445,14 @@ struct SidebarCapsule: View {
         }
         soon()
     }
+    /// The list's rows have changed. A row that comes or goes above the rows in view moves them, and a list shorter than
+    /// its view changes no frame that would say so: it is measured now, and again once the outline view has caught up.
+    func listed(_ next: [String]) {
+        guard next != ids else { return }
+        ids = next
+        soon()
+        settle()
+    }
     /// Measures once the list has finished what it is doing. Several asks in one turn are one measure.
     func soon() {
         guard !pending else { return }
@@ -448,8 +463,22 @@ struct SidebarCapsule: View {
             measure()
         }
     }
+    /// Measures a few times over the next moments, while rows that came or went are put in place.
+    private func settle() {
+        later?.cancel()
+        later = Task { @MainActor [weak self] in
+            for delay in [50, 150, 350] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled else { return }
+                self?.measure()
+            }
+        }
+    }
     func measure() {
-        guard let table, let scroll = table.enclosingScrollView, table.numberOfRows > 0 else { changed(nil); return }
+        guard let table, let scroll = table.enclosingScrollView else { return }
+        guard !ids.isEmpty, table.numberOfRows > 0 else { changed(nil); return }
+        // The outline view has not been given the rows yet. What was said before still names rows by what they are.
+        guard table.numberOfRows == ids.count else { return }
         let clip = scroll.contentView, insets = scroll.contentInsets
         var area = clip.bounds
         // The clip view is flipped as the table is: its top inset is at the top of its bounds.
@@ -465,9 +494,11 @@ struct SidebarCapsule: View {
         }
         if first < last && !half(first) { first += 1 }
         if last > first && !half(last) { last -= 1 }
-        changed(first ..< last + 1)
+        guard first >= 0, last < ids.count else { return }
+        changed(SidebarSpan(first: ids[first], last: ids[last]))
     }
     isolated deinit {
+        later?.cancel()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 }

@@ -48,6 +48,12 @@ enum SidebarRow: Identifiable {
     var selectable: Bool { chat != nil || !group.unlisted }
 }
 
+/// The first and the last row of the sidebar in view, by their ids.
+struct SidebarSpan: Equatable {
+    let first: String
+    let last: String
+}
+
 /// How a chat is doing, as its mark says it. The order is how much it asks of the person: the last asks the most.
 enum SidebarMood: Int, Comparable {
     /// Listed again from the last run, with nothing behind it.
@@ -66,7 +72,7 @@ enum SidebarMood: Int, Comparable {
     case stopped
 
     static func < (a: SidebarMood, b: SidebarMood) -> Bool { a.rawValue < b.rawValue }
-    /// What a folded project still shows, and what the capsule at the list's edge counts.
+    /// What a folded project still shows, and what the capsule over Open Folder… counts.
     var needs: Bool { self == .waiting || self == .stopped }
 
     @MainActor static func of(_ chat: OpenChat) -> SidebarMood {
@@ -365,7 +371,17 @@ extension PickerState {
         select(project)
     }
 
-    // MARK: The capsule at the list's edge
+    // MARK: The capsule for chats out of view
+
+    /// Which rows of the sidebar are in view, by their place in the list as it is now.
+    var sidebarInView: Range<Int>? { Self.inView(sidebarSpan, rows: sidebarRows) }
+    /// The rows from the first in view to the last, found by what they are. A row that came or went above them moves
+    /// them along before the list has measured again, and a span whose ends are gone says nothing.
+    static func inView(_ span: SidebarSpan?, rows: [SidebarRow]) -> Range<Int>? {
+        guard let span, let first = rows.firstIndex(where: { $0.id == span.first }),
+              let last = rows.firstIndex(where: { $0.id == span.last }), first <= last else { return nil }
+        return first ..< last + 1
+    }
 
     /// How many chats that wait or stopped are out of view above the list's visible rows and below them, given which rows
     /// are in view. Each side names the nearest such chat, which a click on its capsule shows.

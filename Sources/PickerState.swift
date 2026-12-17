@@ -241,8 +241,8 @@ final class PickerState {
     private(set) var stays: Set<String> = []
     /// The projects whose chats the person folded away in the sidebar, by path. Kept in the settings folder.
     var folded: Set<String> = []
-    /// Which rows of the sidebar are in view, by their place in the list. Nil until the list has said. See `SidebarWatch`.
-    var sidebarInView: Range<Int>?
+    /// The first and the last row of the sidebar in view. Nil until the list has said. See `SidebarWatch`.
+    var sidebarSpan: SidebarSpan?
     var saved: [String:String] = [:]
     var catalog = Catalog(state: .checking)
     /// The harness per folder, as saved. A project without one uses the config's.

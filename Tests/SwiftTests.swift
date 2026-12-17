@@ -410,7 +410,15 @@ struct Tests {
                       "Chat search field and one row per chat · " + name)
             }
             guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds) else { fatalError() }
+            // In a window the rows that scroll under the toolbar, the search field and the bar at the bottom are faded
+            // away by the scroll edge effect. Off screen they are drawn sharp, over the search field: the sidebar's own
+            // pictures leave the list out here and draw only the rows in view, below.
+            let sidebarList = name.hasPrefix("Sidebar")
+                ? controls.compactMap({ $0 as? NSOutlineView }).min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
+                : nil
+            sidebarList?.isHidden = true
             appearance?.performAsCurrentDrawingAppearance { output.cacheDisplay(in: bounds, to: rep) }
+            sidebarList?.isHidden = false
             // Off-screen windows do not have a desktop behind their translucent sidebar.
             if let graphics = NSGraphicsContext(bitmapImageRep: rep) {
                 NSGraphicsContext.saveGraphicsState()
@@ -7546,18 +7554,18 @@ extension Tests {
         try render(window(pointer: at("coffee-store")), "Sidebar-Folded-" + suffix, size)
         state.fold("", false, every: true)
         // Open: design-system's chats are below the fold, and the capsule at the bottom says so. The pointer is over api-gateway.
-        state.sidebarInView = nil
+        state.sidebarSpan = nil
         try render(window(pointer: at("api-gateway")), "Sidebar-Many-" + suffix, LauncherLayout.chat)
         let below = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below
         check(state.sidebarInView?.lowerBound == 0 && below.waiting == 1 && below.stopped == 1 && below.nearest == chats[18].id,
               "The list says which rows are in view, and the capsule counts what waits and stopped below them · " + suffix)
-        // The last chat shown: the list scrolls down to it, and the capsule at the top counts shellstar's chat that waits.
+        // The last chat shown: the list scrolls down to it, and a capsule with an arrow up counts shellstar's chat that waits.
         state.show(chats[17])
-        state.sidebarInView = nil
+        state.sidebarSpan = nil
         try render(window(pointer: nil), "Sidebar-Top-" + suffix, LauncherLayout.chat)
         let above = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above
         check(above.waiting == 1 && above.stopped == 0 && above.nearest == chats[7].id,
-              "Scrolled to a chat further down, the capsule at the top counts the chat that waits above · " + suffix)
+              "Scrolled to a chat further down, a capsule counts the chat that waits above · " + suffix)
         for chat in terminals.chats { terminals.close(chat) }
     }
 }
@@ -7801,11 +7809,56 @@ extension Tests {
         edges = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView)
         check(!edges.below.any, "And the capsule is gone")
         // Scrolled back to the top by hand, the capsule is back.
+        func place(_ row: Int) -> CGFloat { table.convert(table.rect(ofRow: row), to: nil).minY }
         scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
         scroll.reflectScrolledClipView(scroll.contentView)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let unbarred = place(3)
         check(await until(.seconds(5)) { state.sidebarInView?.lowerBound == 0 }, "Scrolled by hand, the list says so")
         edges = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView)
         check(edges.below.waiting == 1 && !edges.above.any, "And the capsule is back at the bottom")
+        try? await Task.sleep(for: .milliseconds(300))
+        window.contentView?.layoutSubtreeIfNeeded()
+        check(place(3) == unbarred, "The capsule takes its room in the bar at the bottom and moves no row")
+        // Scrolled down, a chat above that comes to wait brings its capsule.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: 12).minY - scroll.contentInsets.top))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        check(await until(.seconds(5)) { state.sidebarInView?.lowerBound == 12 } && !PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above.any,
+              "Scrolled down by hand, nothing above waits")
+        let atFirst = place(16), above = many[29 - 2]
+        above.attention = true
+        above.call = ChatCall(headline: "Claude Code asks for permission", text: "approve Edit")
+        check(await until(.seconds(5)) { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above.waiting == 1 },
+              "A chat above that comes to wait is counted as above")
+        try? await Task.sleep(for: .milliseconds(300))
+        window.contentView?.layoutSubtreeIfNeeded()
+        check(place(16) == atFirst, "The capsule for chats above comes in the bar at the bottom too, and moves no row under the pointer")
+        above.attention = false
+        above.call = nil
+        // Rows that come, go or fold while every row is in view change no frame and scroll nothing: the list counts its
+        // rows in view again, and no capsule says that a chat in view is out of it.
+        func whole() -> Bool { state.sidebarInView == 0 ..< state.sidebarRows.count }
+        func capsule() -> Bool { let edges = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView); return edges.above.any || edges.below.any }
+        for chat in many { terminals.close(chat) }
+        check(await until(.seconds(5)) { whole() } && !capsule(), "With every row in view there is no capsule")
+        let last = state.sidebar.last!.project.path
+        let asks = OpenChat.still(folder: last, model: large, phase: .running, title: "Asks", attention: true,
+                                  call: ChatCall(headline: "Claude Code asks for permission", text: "approve Edit"))
+        // Newest first: the one that waits is the last row of the list.
+        for chat in [asks, OpenChat.still(folder: last, model: large, phase: .running, title: "Under")] { terminals.add(chat) }
+        let counted = await until(.seconds(5)) { whole() }
+        check(state.sidebarRows.last?.id == SidebarRow.tag(asks.id) && counted && !capsule(),
+              "Chats that come under the last project are counted in view, and the one that waits there has no capsule")
+        let newer = (0 ..< 3).map { OpenChat.still(folder: at("india"), model: large, phase: .starting, title: "New \($0)") }
+        for chat in newer { terminals.add(chat) }
+        check(await until(.seconds(5)) { whole() } && !capsule(), "New chats above them move them down, still in view, and bring no capsule")
+        state.fold(at("india"), true)
+        check(await until(.seconds(5)) { whole() } && !capsule(), "Folding above them moves them up, and they are still in view")
+        state.fold(at("india"), false)
+        let crowd = (0 ..< 30).map { OpenChat.still(folder: at("india"), model: large, phase: .running, title: "Crowd \($0)") }
+        for chat in crowd { terminals.add(chat) }
+        check(await until(.seconds(5)) { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below.waiting == 2 },
+              "Many new chats above push the chats that wait out of view, and the capsule counts them at once")
         for chat in terminals.chats { terminals.close(chat) }
 
         // Until the conversation has a title, a new chat's row says so, not the name its program gives its terminal.

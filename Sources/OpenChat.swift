@@ -62,6 +62,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// What the harness's hooks said it waits for, while it speaks for itself. Codex says that it waits for an
     /// approval, but not for which.
     @ObservationIgnored private var hookCall: ChatCall?
+    /// A bell or notification that the person heard while looking at the chat, from a program that says nothing about
+    /// itself and so never says that it stopped waiting. It counts until they press Return in the chat, or have been
+    /// reminded of it once.
+    @ObservationIgnored private var rung: ChatCall?
     /// Why nothing could be started, when nothing could.
     private(set) var failure = ""
     /// The conversation that runs in it, by its harness's own name for it, once that is known. It is
@@ -230,7 +234,23 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     var status: String {
         stopped ? "Stopped" : attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended" : phase == .starting ? "Starting"
-            : activity == .working ? "Working" : "Running"
+            : asks ? "Waiting" : activity == .working ? "Working" : "Running"
+    }
+    /// Its program says that it waits for the person.
+    private var asks: Bool { if case .waiting = activity { true } else { false } }
+    /// What the chat still waits for, after the person has seen it ask: what its program says it waits for, or for a
+    /// program that says nothing about itself, the bell or notification they heard while looking at it.
+    var waiting: ChatCall? {
+        guard running else { return nil }
+        guard let activity else { return rung }
+        if case .waiting(let call) = activity { return call.said(of: harness.name) }
+        return nil
+    }
+    /// What to remind the person of as they look away from the chat. A program that says what it does is taken at its
+    /// word each time. A bell is reminded of once: nothing says whether it was answered.
+    func reminder() -> ChatCall? {
+        defer { rung = nil }
+        return waiting
     }
     /// It stopped by itself: its turn ended in an error and nobody has looked since, its program runs on after such
     /// a turn and has not gone back to work, or its program is gone after it quit with an error or was killed.
@@ -338,6 +358,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         hookStarted = 0
         speaks = false
         hookCall = nil
+        rung = nil
         // A word about the last run's turn that is still on its way is not this run's.
         reports &+= 1
         phase = .starting
@@ -418,6 +439,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard running else { return false }
         let composing = view.hasMarkedText()
         if TerminalKeys.submits(keyCode: event.keyCode, modifiers: event.modifierFlags, composing: composing) {
+            // The person has answered what the bell was for, as far as the app can tell.
+            rung = nil
             submitted(self)
             return false
         }
@@ -428,6 +451,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     /// The words are Claude Code's until here, where the chat knows which program it runs.
     private func signal(_ call: ChatCall = ChatCall()) { signalled(self, call.said(of: harness.name)) }
+    /// The person was looking at the chat when it called, so it was not marked. A program that says nothing about
+    /// itself is taken to wait for what it rang for.
+    func heard(_ call: ChatCall) {
+        if activity == nil { rung = call }
+    }
     /// How a turn ended, once `finished` has found out: said as the chat's own program, unless the program has
     /// reported something since, or the run is over.
     func conclude(_ call: ChatCall, after count: Int) {

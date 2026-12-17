@@ -5321,6 +5321,25 @@ extension Tests {
         shownChat.view.send(txt: "bell\n")
         check(await until { screen(shownChat).contains("did:bell") && beeps == 1 } && !shownChat.attention && bounces == 0 && terminals.attention == 0
               && notices.isEmpty, "A bell in the chat that is shown, in the active app, only sounds")
+        // A program that only rings the bell never says that it stopped waiting.
+        picker.show(other)
+        check(shownChat.attention && shownChat.call == ChatCall() && shownChat.status == "Needs attention" && terminals.attention == 1 && badges.last == 1
+              && bounces == 0 && beeps == 1 && notices.isEmpty,
+              "Left for another chat with nothing typed in it since, it is marked and counted on the badge, without a sound, a bounce or a notification")
+        picker.show(shownChat)
+        picker.show(other)
+        check(!shownChat.attention && badges.last == 0, "Seen and left again, it is not marked twice for one bell")
+        picker.show(shownChat)
+        shownChat.view.send(txt: "n9\n")
+        check(await until { shownChat.waiting == ChatCall(text: "Build finished") } && !shownChat.attention && notices.isEmpty,
+              "A notification in the chat that is shown is heard as a bell is")
+        let returnKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                         characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        check(!terminals.intercept(returnKey, responder: shownChat.view) && shownChat.waiting == nil, "Return in its terminal answers it, and stays the program's")
+        picker.show(other)
+        check(!shownChat.attention && badges.last == 0 && bounces == 0 && notices.isEmpty, "Answered before it is left, it gets no mark")
+        picker.show(shownChat)
+        withdrawn = []
         other.view.send(txt: "bell\n")
         check(await until { other.attention } && other.status == "Needs attention" && bounces == 1 && badges.last == 1 && terminals.attention == 1 && beeps == 2,
               "A bell in a chat that is not shown marks it, bounces the Dock icon once and counts on the badge")
@@ -5361,6 +5380,34 @@ extension Tests {
         check(await until { shownChat.activity == .waiting(ChatCall(headline: "Claude Code has a question", text: "answer: Which colour?")) }
               && !shownChat.attention && notices.isEmpty && bounces == 0,
               "A question in the chat that is shown, in the active app, needs no mark: the person is looking at it")
+        let colourQuestion = ChatCall(headline: "Claude Code has a question", text: "answer: Which colour?")
+        check(shownChat.waiting == colourQuestion && shownChat.status == "Waiting" && MenuBarItem.detail(shownChat) == "Waiting · New chat"
+              && MenuBarItem.symbol(shownChat) == "circle.fill", "Its row and the menu bar say that it waits")
+        picker.show(other)
+        check(shownChat.attention && shownChat.call == colourQuestion && shownChat.subtitle == "answer: Which colour?" && shownChat.status == "Needs attention"
+              && MenuBarItem.detail(shownChat) == "Needs attention · answer: Which colour?" && MenuBarItem.symbol(shownChat) == "bell.badge.fill"
+              && terminals.attention == 1 && badges.last == 1 && bounces == 0 && notices.isEmpty,
+              "Left for another chat while it still asks, it is marked with the question and counted on the badge, without a sound, a bounce or a notification")
+        picker.show(shownChat)
+        picker.show(other)
+        check(shownChat.attention && badges.last == 1 && bounces == 0 && notices.isEmpty,
+              "Seen and left again, it is marked again: its program says that it still waits")
+        picker.show(shownChat)
+        active.update { $0 = false }
+        terminals.away()
+        check(shownChat.attention && badges.last == 1 && bounces == 0 && notices.isEmpty,
+              "So it is when the app goes to the background or the window closes with the chat shown: the Dock icon counts it")
+        active.update { $0 = true }
+        terminals.seen()
+        check(!shownChat.attention && badges.last == 0, "Back in the app, the mark goes")
+        shownChat.view.send(txt: "s-work\n")
+        check(await until { shownChat.activity == .working } && shownChat.waiting == nil, "The question is answered, and the program works")
+        picker.show(other)
+        check(!shownChat.attention && badges.last == 0, "Answered before it is left, it gets no mark")
+        picker.show(shownChat)
+        shownChat.view.send(txt: "s-idle\n")
+        check(await until { shownChat.activity == .idle }, "It is idle again")
+        withdrawn = []
         other.view.send(txt: "s-work\ns-permit\n")
         let permission = ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: echo hi")
         check(await until { other.attention } && other.call == permission && other.subtitle == "approve Bash: echo hi" && other.status == "Needs attention"
@@ -6426,6 +6473,10 @@ extension Tests {
               && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} 3 files to rename")) == "Running · 3 files to rename"
               && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} ")).hasPrefix("Running"),
               "What a chat is doing is said without the turning mark Claude Code leads its title with")
+        let barAsking = OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} Fix the login redirect loop",
+                                       activity: .waiting(ChatCall(headline: "Claude Code asks for permission", text: "Run npm test -- login?")))
+        check(MenuBarItem.detail(barAsking) == "Waiting · Fix the login redirect loop" && MenuBarItem.symbol(barAsking) == "circle.fill",
+              "A chat whose program waits, shown in the window, says so in the menu bar rather than that it runs")
         barState.terminals.show(nil)
         let barShows = barForward.count
         barChoose(barWaiting.name)

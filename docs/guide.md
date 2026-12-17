@@ -78,7 +78,7 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 
 ### Waiting chats and notifications
 
-When a chat's harness asks for permission, has a question or has finished while you are looking at something else, the chat gets a bell in the sidebar and says what it waits for. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. Claude Code, Codex, Copilot CLI, OpenCode, Pi, Qwen Code, Oh My Pi and Goose say so.
+When a chat's harness asks for permission, has a question or has finished while you are looking at something else, the chat gets a bell in the sidebar and says what it waits for. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. Claude Code, Codex, Copilot CLI, OpenCode, Pi, Qwen Code, Oh My Pi and Goose say so. A chat that asked while you were looking at it, and still waits when you turn to another chat or another app, gets the bell and the number then too, without a sound or a notification.
 
 The item in the menu bar counts the waiting chats too. Its menu lists the open chats, says what each is doing, and brings the window back with the one you choose. **Settings › Chats › Notify When a Chat Is Waiting** turns the notifications off. The bell and the number stay.
 

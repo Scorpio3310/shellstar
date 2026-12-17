@@ -162,13 +162,27 @@ final class OpenChats {
         }
     }
     func show(_ chat: OpenChat?, focus: Bool = false) {
+        let left = shown
         shownID = chat?.id
         if focus && chat != nil { focusRequests += 1 }
+        if let left, left !== chat { remind(left) }
         seen()
     }
     /// The shown chat has been looked at, as far as anyone is looking.
     func seen() {
         if let shown, shown.attention, effects.active() { settle(shown) }
+        report()
+    }
+    /// The person looks away from the shown chat: the app is no longer the active one, or its window has closed.
+    func away() {
+        if let shown { remind(shown) }
+    }
+    /// A chat that still waits for what the person saw it ask keeps a mark while they look elsewhere: the bell and the
+    /// Dock's number, without a sound, a bounce or a notification, as they have heard it once already.
+    private func remind(_ chat: OpenChat) {
+        guard !chat.attention, let call = chat.reminder() else { return }
+        chat.attention = true
+        chat.call = call
         report()
     }
     /// The chat has been looked at or is going: its mark and its notification go.
@@ -185,7 +199,8 @@ final class OpenChats {
     /// A chat that nobody is looking at asked for attention. The first call marks it, bounces the Dock
     /// icon and notifies. While it waits, a later call that says more replaces what the notification says.
     private func signalled(_ chat: OpenChat, _ call: ChatCall) {
-        guard chats.contains(where: { $0 === chat }), chat.id != shownID || !effects.active() else { return }
+        guard chats.contains(where: { $0 === chat }) else { return }
+        guard chat.id != shownID || !effects.active() else { chat.heard(call); return }
         let first = !chat.attention
         guard first || (!call.plain && call != chat.call) else { return }
         chat.attention = true

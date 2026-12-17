@@ -345,6 +345,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if window == nil { present(force: true, launch: false) } else { showWindow() }
         return true
     }
+    /// Hidden or behind another app, a chat that asks is still counted on the Dock icon.
+    func applicationDidResignActive(_ notification: Notification) { state.terminals.away() }
     func applicationDidBecomeActive(_ notification: Notification) {
         renew()
         // Leave to notify may have been given or taken in System Settings meanwhile: the welcome screen says it as it is.
@@ -699,6 +701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowWillClose(_ notification: Notification) {
         guard lingers else { leave(); return }
         state.attended = false
+        state.terminals.away()
     }
     /// Edit > Undo then names and restores a project that was removed from the list.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }

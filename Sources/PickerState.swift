@@ -229,6 +229,20 @@ final class PickerState {
         // A first start asks GitHub nothing before the welcome screen, which shows that choice, has been left.
         didSet { if projects.isEmpty != updates.held { updates.held = projects.isEmpty } }
     }
+    /// The sidebar's order of the projects, by path, newest first: where a chat was started last. It starts as the history
+    /// has it, and changes only when a chat starts or a new folder is opened. The history itself is written when a run
+    /// ends, which must move nothing. A path stays in it after its project has gone, so that Undo puts it back in its
+    /// place. See Sidebar.swift.
+    var placed: [String] = []
+    /// Whether `placed` has been taken from the history yet.
+    @ObservationIgnored var arranged = false
+    /// The projects whose chats were closed in this window. They keep their place in the sidebar until the app quits,
+    /// however many other projects there are without chats.
+    private(set) var stays: Set<String> = []
+    /// The projects whose chats the person folded away in the sidebar, by path. Kept in the settings folder.
+    var folded: Set<String> = []
+    /// Which rows of the sidebar are in view, by their place in the list. Nil until the list has said. See `SidebarWatch`.
+    var sidebarInView: Range<Int>?
     var saved: [String:String] = [:]
     var catalog = Catalog(state: .checking)
     /// The harness per folder, as saved. A project without one uses the config's.
@@ -699,6 +713,7 @@ final class PickerState {
             projects = try store.projects()
             projects.insert(contentsOf: staged.filter { item in !projects.contains { $0.path == item.path } }, at: 0)
         } catch { notice = "Could not read project history." }
+        arrange()
         adoptEngine(refreshing: false)
         let models = store.savedModels(engine.kind)
         saved = models ?? [:]
@@ -749,7 +764,7 @@ final class PickerState {
         if selected == nil {
             // A sheet was opened for a project. If that project is gone, it must not act on the next one.
             if screen != .projects && !path.isEmpty { show(.projects) }
-            path = matches.first?.path ?? ""
+            path = sidebar.first { !$0.unlisted }?.project.path ?? matches.first?.path ?? ""
         }
         look()
         loadChats()
@@ -1061,8 +1076,11 @@ final class PickerState {
             terminals.show(nil)
         }
         search = ""
+        // A folder that is new to the list goes to the top of the sidebar's projects. One that is there already stays.
+        let fresh = paths.filter { item in !projects.contains { $0.path == item } }
         staged = paths.map { Project(path: $0) }
         reload()
+        bringForward(fresh)
         path = paths[0]
         if launch {
             if catalog.state == .ready { self.launch("new") }
@@ -2014,11 +2032,14 @@ final class PickerState {
                     if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
                     let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
                                            replacing: replacing, switches: switches, switched: switched)
+                    // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
+                    if switched == nil { self.started(in: project.path) }
                     started.limit = model.limit
                     if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
                     try await handoff(args)
+                    started(in: project.path)
                     if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
                     leave()
                 }
@@ -2125,7 +2146,7 @@ final class PickerState {
 
     /// A save waits for a lock that the Terminal menu can hold, and a launch waits for Terminal.
     /// Both leave the main thread and run one after the other, in the order they were asked for.
-    private func enqueue(_ step: @escaping @MainActor () async -> Void) {
+    func enqueue(_ step: @escaping @MainActor () async -> Void) {
         let previous = work
         pending += 1
         work = Task {
@@ -2146,7 +2167,7 @@ final class PickerState {
         }
         return true
     }
-    private func save(_ change: @escaping @Sendable (Store) throws -> Void) async throws {
+    func save(_ change: @escaping @Sendable (Store) throws -> Void) async throws {
         let store = store
         try await Task.detached(priority: .userInitiated) { try change(store) }.value
     }
@@ -2448,7 +2469,12 @@ final class PickerState {
     }
     func cancelClose() { closeRequest = nil }
     private func close(_ chat: OpenChat) {
+        let place = sidebarPlace(of: chat.folder), shown = terminals.shownID == chat.id
         terminals.close(chat)
+        // Its project keeps its place in the sidebar. A chat in a worktree was listed under its repository, whose page
+        // is shown then: the worktree's own folder is not in the list.
+        stays.insert(place)
+        if shown, place != chat.folder, projects.contains(where: { $0.path == place }) { touched &+= 1; path = place }
         browsers.close(chat.id)
         network.forget(chat.id)
         networkRestarts[chat.id] = nil
@@ -2681,9 +2707,11 @@ final class PickerState {
         else if screen == .projects {
             // A search is for a project, so the detail area shows projects again.
             if !filter.isEmpty { terminals.show(nil) }
-            if !matches.contains(where: { $0.path == path }) {
+            // A search finds projects by their chats too. The first project in the list is selected when it is not there.
+            let listed = sidebar.filter { !$0.unlisted }.map(\.project.path)
+            if !listed.contains(path) {
                 touched &+= 1
-                path = matches.first?.path ?? ""
+                path = listed.first ?? matches.first?.path ?? ""
             }
         }
     }
@@ -2692,19 +2720,22 @@ final class PickerState {
         switch screen {
         case .models: ids = options.filter { !$0.blocked }.map(\.id); current = highlightedModel
         case .chats: ids = chatOptions.map(\.key); current = highlightedChat
-        // The sidebar lists the open chats above the projects. A project's path never looks like a chat's id.
+        // The rows of the sidebar as it shows them: the projects, each with its chats under it. As in a list, the
+        // arrows stop at its ends.
         case .projects:
-            ids = terminals.chats.map(\.id.uuidString) + matches.map(\.path)
-            current = terminals.shownID?.uuidString ?? path
+            ids = sidebarRows.filter(\.selectable).map(\.id)
+            current = sidebarSelection ?? ""
         case .options, .worktree: return
         }
         guard !ids.isEmpty else { return }
-        let i = ((ids.firstIndex(of: current) ?? 0) + step + ids.count) % ids.count
+        let i = screen == .projects
+            ? ids.firstIndex(of: current).map { min(max($0 + step, 0), ids.count - 1) } ?? (step > 0 ? 0 : ids.count - 1)
+            : ((ids.firstIndex(of: current) ?? 0) + step + ids.count) % ids.count
         switch screen {
         case .models: highlightedModel = ids[i]
         case .chats: highlightedChat = ids[i]
         case .projects:
-            if let chat = terminals.chats.first(where: { $0.id.uuidString == ids[i] }) { show(chat) }
+            if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == ids[i] }) { show(chat) }
             else { terminals.show(nil); path = ids[i]; pendingPath = nil; touched &+= 1 }
         case .options, .worktree: break
         }
@@ -2767,6 +2798,8 @@ final class PickerState {
             switch event.keyCode {
             case 125: move(1)
             case 126: move(-1)
+            // Left selects the chat's project; with Option, it folds every project, and right opens them again.
+            case 123, 124: return step(left: event.keyCode == 123, every: event.modifierFlags.contains(.option))
             case 36, 76: terminals.focus()
             default: return false
             }
@@ -2777,6 +2810,10 @@ final class PickerState {
         switch event.keyCode {
         case 125: move(1); return true
         case 126: move(-1); return true
+        // In the sidebar, left folds the selected project and right opens it, with Option every project. In the search
+        // field they move the insertion point, and where there is nothing to fold they go on to the list.
+        case 123 where !inSearch && screen == .projects, 124 where !inSearch && screen == .projects:
+            return step(left: event.keyCode == 123, every: event.modifierFlags.contains(.option))
         case 36,76:
             if held { return true }
             if screen == .models {
@@ -2797,7 +2834,9 @@ final class PickerState {
         // Rows show no numbers, so a digit only moves the selection. Return starts or picks.
         // Chats have no number shortcuts at all: a stray digit must not go near an old conversation.
         if screen != .chats, let key, let n = Int(key), (1...9).contains(n) {
-            if !held && screen == .projects && n <= matches.count { select(matches[n-1]) }
+            // The projects as the sidebar lists them, top to bottom.
+            let listed = screen == .projects ? sidebar.filter { !$0.unlisted }.map(\.project) : []
+            if !held && screen == .projects && n <= listed.count { select(listed[n-1]) }
             if !held && screen == .models && n <= options.count && !options[n-1].blocked { highlightedModel = options[n-1].id }
             return true
         }

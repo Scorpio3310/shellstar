@@ -453,6 +453,21 @@ struct Store {
         return try read("pinned-folders").split(separator: "\n").map(String.init)
             .filter { $0.hasPrefix("/") && printable($0) && seen.insert($0).inserted }
     }
+    /// The projects whose chats are folded away in the window's sidebar, one path a line. Only the window reads it.
+    static let foldedFolders = "folded-folders"
+    func folded() -> Set<String> {
+        Set(((try? read(Store.foldedFolders)) ?? "").split(separator: "\n").map(String.init).filter { $0.hasPrefix("/") && printable($0) })
+    }
+    func setFolded(_ paths: [String]) throws {
+        let kept = paths.filter { $0.hasPrefix("/") && printable($0) }
+        try locked {
+            if kept.isEmpty {
+                if fm.fileExists(atPath: file(Store.foldedFolders).path) { try fm.removeItem(at: file(Store.foldedFolders)) }
+            } else {
+                try write(kept.map { $0 + "\n" }.joined(), Store.foldedFolders)
+            }
+        }
+    }
     func projects() throws -> [Project] {
         let recents = try history(), pinned = try pins()
         let stamps = Dictionary(uniqueKeysWithValues: recents.map { ($0.path, $0.time) })

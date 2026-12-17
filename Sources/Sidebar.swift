@@ -1,0 +1,378 @@
+import SwiftUI
+import AppKit
+
+// The window's sidebar is one list, two levels deep: the projects, each with the open chats in its folder under it, as
+// Finder lists a folder's files. Pinned projects come first, then the others by when a chat was last started in them.
+// A project moves only when a chat starts in it or it is opened as a new folder: a chat that changes, closes or ends
+// moves nothing, so that no row jumps under the pointer. What the list shows is worked out here, so that the keys, the
+// menus and the checks see the same rows as the person does. The rows themselves are drawn in SidebarView.swift.
+
+/// A project in the sidebar and the open chats under it.
+struct SidebarGroup: Identifiable {
+    let project: Project
+    /// Not in the list of projects: the folder of open chats that was removed from the history, or never written to it.
+    /// Its row is there for its chats, and cannot be selected.
+    let unlisted: Bool
+    /// The open chats under it, newest first.
+    let chats: [OpenChat]
+    /// The chats the list shows under it: all of them, or while it is folded, those that wait or stopped and the one shown.
+    /// While searching, the ones that match.
+    let shown: [OpenChat]
+    /// Folded by the person, and nothing is being searched for.
+    let folded: Bool
+    var id: String { project.path }
+    /// How many of its chats the folded row leaves out. Its row says the number.
+    var hidden: Int { folded ? chats.count - shown.count : 0 }
+}
+
+/// A row of the sidebar: a project, or an open chat under its project.
+enum SidebarRow: Identifiable {
+    case project(SidebarGroup)
+    case chat(OpenChat, SidebarGroup)
+
+    /// What the list's selection calls the row: a project by its path, which starts with a slash, and a chat by its id.
+    var id: String {
+        switch self {
+        case .project(let group): group.project.path
+        case .chat(let chat, _): Self.tag(chat.id)
+        }
+    }
+    static func tag(_ id: OpenChat.ID) -> String { "chat:" + id.uuidString }
+    var group: SidebarGroup {
+        switch self {
+        case .project(let group), .chat(_, let group): group
+        }
+    }
+    var chat: OpenChat? { if case .chat(let chat, _) = self { chat } else { nil } }
+    /// A project that is not listed has no page to show.
+    var selectable: Bool { chat != nil || !group.unlisted }
+}
+
+/// How a chat is doing, as its mark says it. The order is how much it asks of the person: the last asks the most.
+enum SidebarMood: Int, Comparable {
+    /// Listed again from the last run, with nothing behind it.
+    case dormant
+    /// Its program has ended, well or by a key the person pressed.
+    case ended
+    case starting
+    /// Its program runs and is not at work: idle, or done and seen, or a program that says nothing about itself.
+    case running
+    case working
+    /// Its turn has finished while nobody looked.
+    case done
+    /// It waits for the person: an approval, a question, a sign-in, or a bell.
+    case waiting
+    /// It stopped by itself: its turn ended in an error, or its program quit with one.
+    case stopped
+
+    static func < (a: SidebarMood, b: SidebarMood) -> Bool { a.rawValue < b.rawValue }
+    /// What a folded project still shows, and what the capsule at the list's edge counts.
+    var needs: Bool { self == .waiting || self == .stopped }
+
+    @MainActor static func of(_ chat: OpenChat) -> SidebarMood {
+        if chat.stopped { return .stopped }
+        // A turn that finished while nobody looked marks the chat as a call does. Its words are the harness's "is done".
+        if chat.attention { return chat.call == ChatCall.done.said(of: chat.harness.name) ? .done : .waiting }
+        if chat.running, case .waiting = chat.activity { return .waiting }
+        if chat.dormant { return .dormant }
+        if chat.over { return .ended }
+        if chat.phase == .starting { return .starting }
+        return chat.activity == .working ? .working : .running
+    }
+}
+
+/// What the sidebar's rows say about a chat.
+enum SidebarWords {
+    /// What the chat is called: its program's title for its terminal, or the conversation it went on with. Claude Code
+    /// leads its title with a mark that turns while it works, and other harnesses with a dot: the row's own mark says
+    /// that already.
+    @MainActor static func title(_ chat: OpenChat) -> String {
+        let own = [chat.title, chat.topic].first { !$0.isEmpty && !OpenChat.namesOnly(chat.name, $0) } ?? ""
+        let text = own.drop { !($0.isLetter || $0.isNumber) }
+        if !text.isEmpty { return String(text) }
+        if chat.mode == .update { return chat.over ? "\(chat.harness.name) update" : "Updating \(chat.harness.name)" }
+        return chat.dormant ? "From last time" : chat.mode.label
+    }
+    /// How it is doing, in its program's words: what it waits for, or why it stopped. The tooltip has these.
+    @MainActor static func words(_ chat: OpenChat) -> String {
+        switch SidebarMood.of(chat) {
+        case .stopped: capitalized(((chat.attention ? chat.call : nil) ?? chat.trouble ?? chat.stop)?.line ?? chat.status)
+        case .waiting: capitalized(((chat.attention ? chat.call : nil) ?? chat.waiting)?.line ?? chat.status)
+        case .done: "Done"
+        case .working: "Working"
+        case .running:
+            chat.crowded ? OpenChat.crowdedLine : chat.activity == .done ? "Done" : chat.activity == .idle ? "Idle" : "Running"
+        case .starting: "Starting"
+        case .ended: chat.outcome
+        case .dormant: "Not running"
+        }
+    }
+    /// The second line of a chat that waits or stopped. The harness is named on the right of the row already, so
+    /// "Codex stopped (exit code 1)" says "Stopped (exit code 1)" there, and "Pi is waiting for you" "Waiting for you".
+    @MainActor static func line(_ chat: OpenChat) -> String {
+        let words = words(chat), name = chat.harness.name + " "
+        guard words.hasPrefix(name) else { return words }
+        let rest = words.dropFirst(name.count)
+        return capitalized(String(rest.hasPrefix("is ") ? rest.dropFirst(3) : rest))
+    }
+    /// "approve Bash: npm test" reads as the start of a line.
+    static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+}
+
+/// A folder that is a linked worktree: the folder of the repository it was made from, and the branch it is on.
+struct SidebarWorktree: Equatable {
+    let origin: String
+    let branch: String
+
+    /// What each folder turned out to be. A worktree stays one for as long as the window runs.
+    @MainActor private static var known: [String: SidebarWorktree?] = [:]
+
+    @MainActor static func of(_ folder: String) -> SidebarWorktree? {
+        if let found = known[folder] { return found }
+        let found = read(folder)
+        // A folder that is not there yet, or not now, is asked again: a new worktree, or a disk that comes back.
+        if found != nil || fm.fileExists(atPath: folder) { known[folder] = found }
+        return found
+    }
+
+    /// A linked worktree has a file named `.git`, not a folder, which names where git keeps its data in the repository's
+    /// `.git/worktrees`. That names the repository's own `.git` in its `commondir`. A submodule has no `commondir`.
+    private static func read(_ folder: String) -> SidebarWorktree? {
+        guard let (top, data) = Git.place(for: folder) else { return nil }
+        var isFolder: ObjCBool = false
+        guard fm.fileExists(atPath: top.appendingPathComponent(".git").path, isDirectory: &isFolder), !isFolder.boolValue,
+              let common = try? String(contentsOf: data.appendingPathComponent("commondir"), encoding: .utf8),
+              let line = common.split(whereSeparator: \.isNewline).first else { return nil }
+        let shared = URL(fileURLWithPath: String(line), relativeTo: data).standardizedFileURL
+        guard shared.lastPathComponent == ".git", let head = Git.repository(folder) else { return nil }
+        // A project in a subfolder of its repository is the same subfolder of the worktree.
+        let inner = folder.hasPrefix(top.path) ? String(folder.dropFirst(top.path.count)) : ""
+        let origin = shared.deletingLastPathComponent().path + inner
+        return origin == folder ? nil : SidebarWorktree(origin: origin, branch: head.branch)
+    }
+}
+
+extension PickerState {
+    /// How many projects without open chats the list shows besides the pinned ones. The others are found by searching,
+    /// and in File › Open Recent.
+    static let idleProjects = 5
+
+    /// Where a folder's chats are listed: under the repository a linked worktree was made from, when that is listed,
+    /// else under the folder itself. A worktree that was pinned is a project of its own.
+    func sidebarPlace(of folder: String) -> String {
+        guard !projects.contains(where: { $0.path == folder && $0.pinned }), let origin = SidebarWorktree.of(folder)?.origin,
+              projects.contains(where: { $0.path == origin }) else { return folder }
+        return origin
+    }
+
+    /// Every remembered folder, the pinned ones too, newest first: by when a chat last started in it.
+    var recentFolders: [Project] { ranked(projects) }
+
+    /// The projects in the order of `placed`: one it does not know yet comes first, in the order given.
+    private func ranked(_ items: [Project]) -> [Project] {
+        let rank = Dictionary(placed.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        return items.enumerated().sorted { a, b in
+            switch (rank[a.element.path], rank[b.element.path]) {
+            case (nil, nil): a.offset < b.offset
+            case (nil, _): true
+            case (_, nil): false
+            case let (x?, y?): x < y
+            }
+        }.map(\.element)
+    }
+
+    /// The sidebar's projects in their order, each with its chats, as the list shows them now.
+    var sidebar: [SidebarGroup] {
+        let query = filter, shownID = terminals.shownID
+        let listed = Set(projects.map(\.path))
+        // The chats under each place, newest first, and the places of chats whose folder is not listed.
+        var under: [String: [OpenChat]] = [:], unlisted: [Project] = []
+        for chat in terminals.chats.reversed() {
+            let place = sidebarPlace(of: chat.folder)
+            if !listed.contains(place) && under[place] == nil { unlisted.append(Project(path: place)) }
+            under[place, default: []].append(chat)
+        }
+        let order = projects.filter(\.pinned) + ranked(projects.filter { !$0.pinned } + unlisted)
+        let unlistedPaths = Set(unlisted.map(\.path))
+        // The project page that is shown. A project stays in the list while it is selected, whatever else would leave it out.
+        let selectedPath = shownID == nil ? path : nil
+        func found(_ project: Project) -> Bool {
+            project.name.localizedCaseInsensitiveContains(query) || shortened(project.path).localizedCaseInsensitiveContains(query)
+        }
+        func found(_ chat: OpenChat) -> Bool {
+            [SidebarWords.title(chat), SidebarWorktree.of(chat.folder)?.branch ?? "", chat.name, chat.harness.name]
+                .contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+        var groups: [SidebarGroup] = [], idle = 0
+        for project in order {
+            let chats = under[project.path] ?? [], isUnlisted = unlistedPaths.contains(project.path)
+            // A linked worktree's chats are under its repository, and so its own folder is not listed beside it.
+            let worktree = !isUnlisted && sidebarPlace(of: project.path) != project.path
+            if !query.isEmpty {
+                // A search lists a project that it finds by its name or path with all its chats, and the chats it finds by
+                // their title, branch, folder or harness under their project. A worktree's folder is found as well.
+                if found(project) { groups.append(SidebarGroup(project: project, unlisted: isUnlisted, chats: chats, shown: chats, folded: false)) }
+                else if case let matched = chats.filter(found), !matched.isEmpty {
+                    groups.append(SidebarGroup(project: project, unlisted: isUnlisted, chats: chats, shown: matched, folded: false))
+                }
+                continue
+            }
+            // Pinned projects are always there, and so is one whose chats were closed in this window: it keeps its place.
+            // Of the others without chats, the newest few. The one selected counts among them, so that selecting
+            // another row never brings one in or takes one out.
+            if chats.isEmpty && !project.pinned && !stays.contains(project.path) {
+                let selected = project.path == selectedPath
+                if worktree {
+                    if !selected { continue }
+                } else {
+                    idle += 1
+                    if idle > Self.idleProjects && !selected { continue }
+                }
+            }
+            let isFolded = !chats.isEmpty && folded.contains(project.path)
+            let shown = isFolded ? chats.filter { SidebarMood.of($0).needs || $0.id == shownID } : chats
+            groups.append(SidebarGroup(project: project, unlisted: isUnlisted, chats: chats, shown: shown, folded: isFolded))
+        }
+        return groups
+    }
+
+    /// The rows of the list, top to bottom.
+    var sidebarRows: [SidebarRow] { Self.rows(of: sidebar) }
+    static func rows(of groups: [SidebarGroup]) -> [SidebarRow] {
+        groups.flatMap { group in [SidebarRow.project(group)] + group.shown.map { SidebarRow.chat($0, group) } }
+    }
+    /// What the list has selected: the chat that is shown, else the project.
+    var sidebarSelection: String? { terminals.shownID.map(SidebarRow.tag) ?? (path.isEmpty ? nil : path) }
+
+    // MARK: The order
+
+    /// The list's order for projects it has not placed yet: first those the history has, newest first, and later each new
+    /// one above the rest. Called whenever the history has been read.
+    func arrange() {
+        if !arranged {
+            arranged = true
+            placed = projects.enumerated().sorted { a, b in
+                a.element.time != b.element.time ? a.element.time > b.element.time : a.offset < b.offset
+            }.map(\.element.path)
+            readFolded()
+            return
+        }
+        let known = Set(placed), fresh = projects.map(\.path).filter { !known.contains($0) }
+        if !fresh.isEmpty { placed.insert(contentsOf: fresh, at: 0) }
+    }
+    /// A chat started in this folder: its project goes to the top of those that are not pinned. A worktree's repository
+    /// goes there too, as its chats are listed under it.
+    func started(in folder: String) {
+        var first = [folder]
+        if let origin = SidebarWorktree.of(folder)?.origin { first.insert(origin, at: 0) }
+        bringForward(first)
+    }
+    /// Puts these folders at the top of the order, in the order given.
+    func bringForward(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        var next = placed
+        next.removeAll { paths.contains($0) }
+        next.insert(contentsOf: paths, at: 0)
+        if next != placed { placed = next }
+    }
+
+    // MARK: Folding
+
+    /// Folds a project's chats away, or shows them again. With `every`, every project that has chats: Option-click.
+    func fold(_ path: String, _ on: Bool, every: Bool = false) {
+        var next = folded
+        if every {
+            if on { next.formUnion(sidebar.filter { !$0.chats.isEmpty }.map(\.project.path)) } else { next.removeAll() }
+        } else if on {
+            next.insert(path)
+        } else {
+            next.remove(path)
+        }
+        guard next != folded else { return }
+        folded = next
+        saveFolded()
+    }
+    /// The left and right arrows over the list: left selects a chat's project, folds a project that is open, or with
+    /// Option folds every project; right opens a folded project, or with Option every one. False when there was
+    /// nothing to do, and the key goes on to the list.
+    func step(left: Bool, every: Bool) -> Bool {
+        let rows = sidebarRows
+        guard let current = sidebarSelection, let row = rows.first(where: { $0.id == current }) else { return false }
+        if every {
+            let any = rows.contains { !$0.group.chats.isEmpty && ($0.group.folded != left) }
+            fold(row.group.project.path, left, every: true)
+            return any
+        }
+        if left, row.chat != nil {
+            guard !row.group.unlisted else { return false }
+            select(row.group.project)
+            return true
+        }
+        guard !row.group.chats.isEmpty, row.group.folded != left else { return false }
+        fold(row.group.project.path, left)
+        return true
+    }
+
+    // MARK: Closing
+
+    /// The chats under a project whose program has ended, and those from the last run that were not started again.
+    func finishedChats(in path: String) -> [OpenChat] {
+        terminals.chats.filter { ($0.over || $0.dormant) && sidebarPlace(of: $0.folder) == path }
+    }
+    /// Close Finished Chats in a project's menu. A chat whose program runs is never among them.
+    func closeFinished(in path: String) {
+        for chat in finishedChats(in: path) where chat.over { requestClose(chat) }
+    }
+
+    // MARK: Open Recent
+
+    /// File › Open Recent: the project is selected and its page shown. A search that would hide it is cleared.
+    func openRecent(_ path: String) {
+        guard closeRequest == nil, let project = projects.first(where: { $0.path == path }) else { return }
+        search = ""
+        select(project)
+    }
+
+    // MARK: The capsule at the list's edge
+
+    /// How many chats that wait or stopped are out of view above the list's visible rows and below them, given which rows
+    /// are in view. Each side names the nearest such chat, which a click on its capsule shows.
+    struct OutOfView: Equatable {
+        var waiting = 0
+        var stopped = 0
+        var nearest: OpenChat.ID?
+        var any: Bool { waiting + stopped > 0 }
+    }
+    static func outOfView(_ rows: [SidebarRow], inView: Range<Int>?) -> (above: OutOfView, below: OutOfView) {
+        var above = OutOfView(), below = OutOfView()
+        guard let inView, !rows.isEmpty else { return (above, below) }
+        for (index, row) in rows.enumerated() where !inView.contains(index) {
+            guard let chat = row.chat else { continue }
+            let mood = SidebarMood.of(chat)
+            guard mood.needs else { continue }
+            if index < inView.lowerBound {
+                if mood == .waiting { above.waiting += 1 } else { above.stopped += 1 }
+                // The nearest above is the last one before the rows in view.
+                above.nearest = chat.id
+            } else {
+                if mood == .waiting { below.waiting += 1 } else { below.stopped += 1 }
+                if below.nearest == nil { below.nearest = chat.id }
+            }
+        }
+        return (above, below)
+    }
+
+    // MARK: Kept between starts
+
+    private func readFolded() {
+        let read = store.folded()
+        if read != folded { folded = read }
+    }
+    private func saveFolded() {
+        let list = folded.sorted()
+        enqueue { [self] in
+            // Which projects are folded is a convenience. A save that fails costs only that, and says nothing.
+            try? await save { try $0.setFolded(list) }
+        }
+    }
+}

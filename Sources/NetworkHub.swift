@@ -157,6 +157,12 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// Each chat's recent tool calls, as its hooks told of them, which say what its connections were for. See
     /// NetworkTools.swift.
     @ObservationIgnored var toolCalls: [UUID: [ToolCall]] = [:]
+    /// Names a connection's cause from what else the app knows of the chat, such as the harness's tool calls. It gets
+    /// each connection the watch reports, with the cause the watch found or the one it was given before, and returns
+    /// it with a better cause and detail, or as it was. See `watched` and `relabel`.
+    @ObservationIgnored var labeller: (@MainActor (NetFlow) -> NetFlow)?
+    /// The history on disk, while Keep Network History is on. Set by the app's watch.
+    @ObservationIgnored var history: NetworkHistory?
 
     /// The person switched Block Internet or Quiet for a chat.
     func change(_ chat: UUID, blocked: Bool, quiet: Bool) {

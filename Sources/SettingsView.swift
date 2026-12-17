@@ -267,6 +267,15 @@ struct SettingsRow: View {
         }
     }
 
+    /// One of Settings › Chats › Network's switches.
+    private func networkBinding(_ choice: WritableKeyPath<NetworkPolicy, Bool>) -> Binding<Bool> {
+        Binding(get: { state.network.policy[keyPath: choice] }, set: { on in
+            var policy = state.network.policy
+            policy[keyPath: choice] = on
+            state.setNetworkPolicy(policy)
+        })
+    }
+
     /// A switch, labelled with the row's title for whoever cannot see the row.
     private func toggle(_ isOn: Binding<Bool>, enabled: Bool = true) -> some View {
         SettingLine(text: text, enabled: enabled) {
@@ -329,6 +338,16 @@ struct SettingsRow: View {
             }
         case "restore-chats":
             toggle(Binding(get: { state.restoresChats }, set: state.setRestoresChats))
+        case "network-watch":
+            toggle(networkBinding(\.watch))
+        case "network-history":
+            toggle(networkBinding(\.keepHistory), enabled: state.network.policy.watch)
+        case "network-clear":
+            SettingLine(text: text) { NetworkClearControl(state: state) }
+        case "network-quiet":
+            toggle(networkBinding(\.quietNewChats))
+        case "network-block":
+            toggle(networkBinding(\.blockNewChats))
         default:
             toggle(Binding(get: { state.notifications }, set: state.setNotifications))
         }
@@ -573,6 +592,25 @@ struct ResetControl: View {
         Button("Reset…") { asking = true }
             .alert(Self.question, isPresented: $asking) {
                 Button("Reset", role: .destructive) { state.resetSettings() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(Self.message)
+            }
+    }
+}
+
+/// The trailing end of Network History: a button that asks before the history goes.
+struct NetworkClearControl: View {
+    let state: PickerState
+    @State private var asking = false
+
+    static let question = "Clear Network History?"
+    static let message = "Every chat's connections that \(appName) kept on this Mac go, with their day totals. Running chats go on being watched."
+
+    var body: some View {
+        Button("Clear…") { asking = true }
+            .alert(Self.question, isPresented: $asking) {
+                Button("Clear", role: .destructive) { state.clearNetworkHistory() }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(Self.message)

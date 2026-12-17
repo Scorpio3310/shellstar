@@ -203,6 +203,7 @@ final class PickerState {
         engine = first
         catalog = Catalog(state: .checking, engine: first.name)
         self.setup = setup
+        network.policy = NetworkPolicy.load(from: store)
         updates = SoftwareUpdate(store: store)
         load = LoadMonitor(sample: services.sample)
         // The watch asks each engine that a running chat is on, whichever project is selected.
@@ -1156,6 +1157,20 @@ final class PickerState {
         policy.askBeforeTakeOver = standard.askBeforeTakeOver
         policy.anySite = standard.anySite
         if policy != browsers.policy { browsers.update(policy) }
+        setNetworkPolicy(NetworkPolicy())
+    }
+    /// Settings › Network: what is watched and kept, and how new chats start.
+    func setNetworkPolicy(_ next: NetworkPolicy) {
+        let previous = network.policy
+        guard next != previous else { return }
+        network.policy = next
+        do { try next.save(to: store); settingsNotice = "" }
+        catch { network.policy = previous; settingsNotice = explain(error, "Could not save your preference.") }
+    }
+    /// Settings › Network › Clear Network History…, once it is confirmed: every chat's connections on disk go.
+    func clearNetworkHistory() {
+        if let history = network.history { history.clear() } else { NetworkHistory.remove() }
+        settingsNotice = ""
     }
     func setAppearance(_ style: Appearance) {
         appearance = style
@@ -2291,7 +2306,8 @@ final class PickerState {
     @discardableResult
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
                       replacing: OpenChat?, switches: NetSwitches = NetSwitches(), switched: NetworkRestart? = nil) throws -> OpenChat {
-        let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, switches: switches, setup: setup)
+        let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, engine: engine,
+                                         switches: switches, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
            terminals.chats.contains(where: { $0 === replacing }) {

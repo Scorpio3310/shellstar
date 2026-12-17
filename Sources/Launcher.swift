@@ -216,6 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let state: PickerState
     /// Where the chats' hooks report to. Nil until the app has started, and when the socket could not.
     private var hooks: HookControl?
+    private var networkWatch: NetworkWatch?
     /// macOS notifications about chats that wait. Nil outside the app's own bundle.
     private let notifier = ChatNotifier.make()
     /// Holds the Mac awake for the chats that ask for it.
@@ -325,6 +326,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.browsers.modelPort = { [state] in state.engine.port() }
         hooks = HookControl.start(store: state.store, helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-hook").path,
                                   chats: { [state] in state.terminals.chats }, network: state.network)
+        // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
+        networkWatch = NetworkWatch.start(hub: state.network)
         #endif
         if !opened { present() }
     }
@@ -708,5 +711,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // A harness the benchmark started must not work on after the app.
         BenchProcess.endAll()
         hooks?.stop()
+        networkWatch?.stop()
     }
 }

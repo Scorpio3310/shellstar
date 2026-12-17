@@ -1,0 +1,253 @@
+import Foundation
+import Synchronization
+
+// MARK: How a chat gets its proxy
+
+/// What gives each new chat a proxy of its own, read as each chat starts: nil while the app does not watch, and in
+/// the checks unless they set their own (`ChatSetup.network`).
+enum NetworkWiring {
+    struct Setup: Sendable {
+        /// Hears of each connection, from any thread.
+        var report: @Sendable (NetFlow) -> Void
+        /// Whether a chat runs with Block Internet, asked at each request.
+        var blocked: @Sendable (UUID) -> Bool = { _ in false }
+        /// The person's own proxy, as it is when a chat starts.
+        var upstream: @Sendable () -> NetUpstream? = { NetUpstream.current() }
+        var began: @Sendable (ChatNetwork) -> Void = { _ in }
+        var ended: @Sendable (ChatNetwork) -> Void = { _ in }
+        /// A proxy could not be started: the chat runs unwatched.
+        var trouble: @Sendable (String) -> Void = { _ in }
+    }
+    private static let state = Mutex<Setup?>(nil)
+    static var active: Setup? { state.withLock { $0 } }
+    static func activate(_ setup: Setup?) { state.withLock { $0 = setup } }
+
+    /// A chat's proxy and the variables that send the chat's programs to it. Nil without a setup, or when no
+    /// proxy could be started.
+    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?) -> ChatNetwork? {
+        guard let setup else { return nil }
+        let place = engine.flatMap(NetEngine.of)
+        do {
+            return try ChatNetwork(ChatNetwork.Setup(tool: tool, folder: folder, model: model, engine: place, upstream: setup.upstream(),
+                                                     report: setup.report, blocked: setup.blocked, began: setup.began, ended: setup.ended))
+        } catch {
+            setup.trouble("\(appName) could not start a chat's proxy, so that chat's connections are not watched.")
+            return nil
+        }
+    }
+}
+
+// MARK: The app's watch
+
+/// Watches the window's chats' connections while Watch Network Traffic is on, and keeps them in the history while
+/// Keep Network History is on. The app makes one as it starts; the checks make their own parts.
+@MainActor final class NetworkWatch {
+    let hub: NetworkHub
+    private let shared: Shared
+    private let sockets: NetworkSockets
+    private let historyFile: URL
+    private let wires: Bool
+    private var tidying: Task<Void, Never>?
+
+    /// What the proxies' and the socket observer's threads use.
+    final class Shared: Sendable {
+        struct State {
+            var blocked: Set<UUID> = []
+            var history: NetworkHistory?
+            /// The chats whose proxy runs, by their network.
+            var live: [ObjectIdentifier: ChatNetwork] = [:]
+            var pending: [Key: NetFlow] = [:]
+            var scheduled = false
+        }
+        struct Key: Hashable { var chat: UUID; var id: Int64 }
+        let state = Mutex(State())
+        /// Hands what came in to the hub, at most twice a second.
+        let deliver: @MainActor @Sendable ([NetFlow]) -> Void
+
+        init(deliver: @escaping @MainActor @Sendable ([NetFlow]) -> Void) { self.deliver = deliver }
+
+        func send(_ flow: NetFlow) {
+            let first = state.withLock { state -> Bool in
+                state.pending[Key(chat: flow.chat, id: flow.id)] = flow
+                defer { state.scheduled = true }
+                return !state.scheduled
+            }
+            guard first else { return }
+            Task { @MainActor [self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                flush()
+            }
+        }
+        @MainActor func flush() {
+            let flows = state.withLock { state -> [NetFlow] in
+                defer { state.pending = [:]; state.scheduled = false }
+                return state.pending.values.sorted { $0.id < $1.id }
+            }
+            if !flows.isEmpty { deliver(flows) }
+        }
+    }
+
+    nonisolated private static let counter = Mutex<Int64>(0)
+    /// A connection's id, unique in this run of the app.
+    nonisolated static func newID() -> Int64 { counter.withLock { $0 += 1; return $0 } }
+
+    /// `wires`: new chats get a proxy from this watch. The checks make chats with their own setup instead.
+    init(hub: NetworkHub, historyFile: URL = NetworkHistory.standardFile, wires: Bool = true, scanOnly: Bool = false) {
+        self.hub = hub
+        self.historyFile = historyFile
+        self.wires = wires
+        let shared = Shared(deliver: { [weak hub] flows in
+            guard let hub else { return }
+            for flow in flows { hub.watched(flow) }
+        })
+        self.shared = shared
+        sockets = NetworkSockets(scanOnly: scanOnly, report: { shared.send($0) }, trouble: { [weak hub] text in
+            Task { @MainActor in hub?.problem = text }
+        })
+        sync()
+        observe()
+    }
+
+    /// Starts the app's watch, which follows the hub's policy from then on.
+    static func start(hub: NetworkHub) -> NetworkWatch { NetworkWatch(hub: hub) }
+
+    /// Stops watching new chats and closes the history, with what waits written first. Chats that run keep their
+    /// proxy until they end.
+    func stop() {
+        if wires { NetworkWiring.activate(nil) }
+        shared.flush()
+        hub.history?.settle()
+        tidying?.cancel()
+        tidying = nil
+        setHistory(nil)
+    }
+
+    /// What the wiring hands each new chat.
+    var setup: NetworkWiring.Setup {
+        let shared = shared, sockets = sockets
+        return NetworkWiring.Setup(
+            report: { shared.send($0) },
+            blocked: { chat in shared.state.withLock { $0.blocked.contains(chat) } },
+            began: { network in
+                guard let chat = network.chat else { return }
+                let history = shared.state.withLock { state -> NetworkHistory? in
+                    state.live[ObjectIdentifier(network)] = network
+                    return state.history
+                }
+                history?.began(NetworkWatch.record(network, chat: chat, blocked: shared.state.withLock { $0.blocked.contains(chat) }))
+                sockets.watch(network)
+            },
+            ended: { network in
+                sockets.forget(network)
+                let history = shared.state.withLock { state -> NetworkHistory? in
+                    state.live[ObjectIdentifier(network)] = nil
+                    return state.history
+                }
+                guard let chat = network.chat else { return }
+                // The connections' last news goes first, so that the history's last word on the chat is its end.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    shared.flush()
+                    history?.ended(chat)
+                }
+            },
+            trouble: { [weak hub] text in Task { @MainActor in hub?.problem = text } })
+    }
+
+    nonisolated static func record(_ network: ChatNetwork, chat: UUID, blocked: Bool) -> NetworkHistory.Chat {
+        NetworkHistory.Chat(id: chat, project: network.setup.folder, harness: network.setup.tool, model: network.setup.model,
+                            engine: network.setup.engine?.name ?? "", started: Date(), ended: nil, blocked: blocked)
+    }
+
+    /// Follows the policy and Block Internet.
+    private func observe() {
+        withObservationTracking {
+            _ = hub.policy
+            _ = hub.blocked
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.sync()
+                self?.observe()
+            }
+        }
+    }
+    private func sync() {
+        let blocked = hub.blocked
+        shared.state.withLock { $0.blocked = blocked }
+        let policy = hub.policy
+        if wires { NetworkWiring.activate(policy.watch ? setup : nil) }
+        if policy.keepHistory && policy.watch {
+            if hub.history == nil { setHistory(NetworkHistory(file: historyFile)) }
+        } else if hub.history != nil {
+            setHistory(nil)
+        }
+    }
+    private func setHistory(_ history: NetworkHistory?) {
+        let live = shared.state.withLock { state -> [ChatNetwork] in
+            state.history = history
+            return Array(state.live.values)
+        }
+        hub.history = history
+        guard let history else { tidying?.cancel(); tidying = nil; return }
+        // Chats that run already are kept from now on.
+        let blocked = hub.blocked
+        for network in live {
+            if let chat = network.chat { history.began(Self.record(network, chat: chat, blocked: blocked.contains(chat))) }
+        }
+        tidying?.cancel()
+        let shared = shared
+        tidying = Task { [weak history] in
+            while !Task.isCancelled {
+                let running = Set(shared.state.withLock { $0.live.values.compactMap(\.chat) })
+                history?.tidy(running: running)
+                try? await Task.sleep(for: .seconds(6 * 3600))
+            }
+        }
+    }
+}
+
+// MARK: The hub's part
+
+extension NetworkHub {
+    /// A connection as the watch saw it. A cause the hub has for it already stays, as the labeller or `relabel` may
+    /// have named it better; then the labeller has its say, and the history gets it.
+    func watched(_ flow: NetFlow) {
+        var flow = flow
+        if let known = flows[flow.chat]?.last(where: { $0.id == flow.id }) {
+            flow.cause = known.cause
+            flow.detail = known.detail
+        }
+        if let labeller { flow = labeller(flow) }
+        record(flow)
+        history?.keep(flow)
+    }
+    /// Names a connection's cause from what an outside labeller learnt later, such as the tool call that made it.
+    /// The history keeps the new cause; `detail` is shown while the chat runs and never written to disk.
+    func relabel(_ chat: UUID, _ id: Int64, cause: NetCause, detail: String? = nil) {
+        guard var flow = flows[chat]?.last(where: { $0.id == id }) else { return }
+        flow.cause = cause
+        if let detail { flow.detail = detail }
+        record(flow)
+        history?.keep(flow)
+    }
+}
+
+// MARK: Saving the policy
+
+extension NetworkPolicy {
+    static let file = "network.json"
+
+    /// The saved policy, or the standard one when there is none or it cannot be read.
+    static func load(from store: Store) -> NetworkPolicy {
+        guard let data = try? Data(contentsOf: store.file(file)), data.count < 64 << 10,
+              let policy = try? JSONDecoder().decode(NetworkPolicy.self, from: data) else { return NetworkPolicy() }
+        return policy
+    }
+    /// Writes the policy whole, readable by this user only.
+    func save(to store: Store) throws {
+        try fm.createDirectory(at: store.dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try BrowserPolicy.write(encoder.encode(self), to: store.file(Self.file))
+    }
+}

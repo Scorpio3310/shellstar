@@ -64,6 +64,8 @@ enum ChatEnvironment {
         "SHELLSTAR_BROWSER_PATH",
         // And the hooks' from this app's own hook socket, or none.
         "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS",
+        // And the proxy's from this app's own watch, or none.
+        "SHELLSTAR_NET_PROXY", "SHELLSTAR_NET_NO_PROXY",
     ])
     // And Block Internet's profile and Quiet's switches, which a chat gets only when they are on for it.
     .union(NetworkQuiet.foreign)
@@ -111,6 +113,8 @@ struct ChatSetup: Sendable {
     var browser: @Sendable () -> BrowserWiring.Setup? = { BrowserWiring.active }
     /// Where the hooks report to, read as each chat starts: nil while the hook socket does not listen.
     var hooks: @Sendable () -> HookWiring.Setup? = { HookWiring.active }
+    /// What gives the chat a proxy of its own, read as each chat starts: nil while the app does not watch.
+    var network: @Sendable () -> NetworkWiring.Setup? = { NetworkWiring.active }
 }
 
 /// Everything that is needed to start one chat, checked before anything runs.
@@ -125,12 +129,15 @@ struct ChatLaunch: Equatable, Sendable {
     let start: String
     /// A Hermes Agent chat's pass for the browser, whose folder is written already. The chat keeps it while it runs.
     var browserPass: HermesBrowser.Pass? = nil
+    /// The chat's own proxy, listening already. The chat keeps it while it runs.
+    var network: ChatNetwork? = nil
 
     /// The checks are the ones the hand-off to Terminal makes, and the ones the script makes itself.
     /// `tool` is the harness. One that cannot be asked for `mode`, or for one conversation by its id, starts nothing.
+    /// `engine` is the chat's: what goes to it is the local model's, and passes around the chat's proxy.
     /// `switches`: Block Internet and Quiet. A chat that is to be blocked and cannot be is not started.
     static func make(mode: ChatMode, path: String, model: String, tool: String = Harness.standard, session: String? = nil,
-                     switches: NetSwitches = NetSwitches(), setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+                     engine: (any Engine)? = nil, switches: NetSwitches = NetSwitches(), setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
         guard let script = setup.script(), script.hasPrefix("/"), printable(script), !folder(script),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         guard path.hasPrefix("/"), printable(path), printable(model), !model.hasPrefix("-"), Harness.valid(tool),
@@ -154,9 +161,12 @@ struct ChatLaunch: Equatable, Sendable {
             values.merge(HookWiring.environment(tool: tool, setup: hooks, base: values)) { $1 }
         }
         values.merge(fenced) { $1 }
+        // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
+        let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine)
+        if let network { values.merge(network.environment()) { $1 } }
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
-                          environment: ChatEnvironment.list(values), directory: path, start: home, browserPass: pass)
+                          environment: ChatEnvironment.list(values), directory: path, start: home, browserPass: pass, network: network)
     }
     /// A harness's own update command, in the shell a chat starts in: that shell's `PATH` is where the
     /// program is. It runs in the home folder, since an update is about the program and not about a

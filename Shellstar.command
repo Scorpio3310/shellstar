@@ -719,6 +719,25 @@ browser_path() {
   unset SHELLSTAR_BROWSER_PATH
 }
 
+# The chat's own proxy, through which the app watches what the chat's programs send and get. The person's shell
+# files ran after the app set the proxy variables, and may have set their own: the app's go back on just before the
+# harness starts, and only for it (see network_proxy). Only a proxy on this Mac's loopback address is taken.
+network_words() {  # → NET_PROXY NET_NO_PROXY
+  NET_PROXY=""; NET_NO_PROXY=""
+  if [[ ${SHELLSTAR_NET_PROXY:-} =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ && ${SHELLSTAR_NET_NO_PROXY:-} != *[[:space:][:cntrl:]]* ]]; then
+    NET_PROXY=$SHELLSTAR_NET_PROXY; NET_NO_PROXY=$SHELLSTAR_NET_NO_PROXY
+  fi
+  unset SHELLSTAR_NET_PROXY SHELLSTAR_NET_NO_PROXY
+}
+
+# Puts the chat's proxy into the environment the harness starts with. Run in the subshell that becomes the harness.
+network_proxy() {
+  [ -n "$NET_PROXY" ] || return 0
+  export HTTPS_PROXY="$NET_PROXY" HTTP_PROXY="$NET_PROXY" ALL_PROXY="$NET_PROXY"
+  export https_proxy="$NET_PROXY" http_proxy="$NET_PROXY" all_proxy="$NET_PROXY"
+  export NO_PROXY="$NET_NO_PROXY" no_proxy="$NET_NO_PROXY" NODE_USE_ENV_PROXY=1
+}
+
 # What the launcher knows of a harness: its name, what follows "--" when oMLX starts it to go on with
 # the newest conversation (TI_CONT) and to show its own list of earlier ones (TI_RES), and how it is
 # installed. Empty means it has none. One the launcher has not heard of can only begin a new chat.
@@ -1672,7 +1691,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
-    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && exec "${LAUNCHER[@]}" "${args[@]}" )
+    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && network_proxy && exec "${LAUNCHER[@]}" "${args[@]}" )
     rc=$?
     trap on_int INT; trap 'exit 131' QUIT
     set_title "$APP_TITLE"
@@ -1712,6 +1731,7 @@ embedded_chat() {  # DIR ARGS… — does not return
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
   TOOL_RUNS=1
   ( [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
+    network_proxy
     exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}" ) <&0 &
   wait $! 2>/dev/null   # bash would report a tool that a signal ended as an error in this file
   rc=$?
@@ -1940,6 +1960,7 @@ main() {
   quiet_words
   browser_opener
   browser_path
+  network_words
   if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
 
   # From here on every way out, signals included, puts the terminal back as it was.

@@ -75,6 +75,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored private var launch: ChatLaunch?
     /// A Hermes Agent chat's pass for the browser, for this run. Its folder goes when the run ends.
     @ObservationIgnored private(set) var browserPass: HermesBrowser.Pass?
+    /// The run's own proxy, which watches its connections. It stops when the run ends.
+    @ObservationIgnored private(set) var network: ChatNetwork?
     @ObservationIgnored private var leader: ProcessEntry?
     /// The chat's shell, while it runs. Everything the chat started descends from it.
     var process: ProcessEntry? { leader }
@@ -114,6 +116,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         self.engine = engine
         self.launch = launch
         browserPass = launch?.browserPass
+        network = launch?.network
         view = OpenChat.makeView(font: font)
         adopt(view, theme: theme)
     }
@@ -283,11 +286,13 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let pid = view.process.shellPid
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)
+        if let leader { network?.begin(chat: id, leader: leader) }
         phase = .running
     }
     private func fail() {
         guard !over else { return }
         dropPass()
+        endNetwork()
         failure = "The shell could not be started"
         phase = .ended(nil)
         ended(self)
@@ -314,6 +319,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         dormant = false
         self.launch = launch
         browserPass = launch.browserPass
+        network = launch.network
         self.mode = mode
         self.model = model
         self.tool = tool
@@ -352,6 +358,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
         launch = nil
         dropPass()
+        endNetwork()
         leader = nil
         leftovers = []
         if !over { phase = .ended(nil) }
@@ -369,6 +376,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard let pass = browserPass else { return }
         browserPass = nil
         HermesBrowser.discard(pass)
+    }
+    /// The run's proxy stops with the run, and every connection through it is closed.
+    private func endNetwork() {
+        network?.end()
+        network = nil
     }
 
     func setFont(_ font: NSFont) { view.font = font }
@@ -439,6 +451,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         if let leader { leftovers = ProcessTree.left(by: leader, in: ProcessTree.table()) }
         leader = nil
         dropPass()
+        endNetwork()
         // A program that was killed has put nothing back, and the terminal stays to be read.
         view.feed(text: TerminalReset.sequence(alternate: view.terminalInputStateSnapshot()?.isAlternateBuffer ?? false))
         activity = nil

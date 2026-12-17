@@ -5457,6 +5457,8 @@ extension Tests {
         check(await until { other.attention } && other.call == .done && other.activity == .done && bounces == 2
               && notices.last == ChatNotice(id: other.id, project: other.name, call: .done, sound: true) && notices.last?.body == "Claude Code is done",
               "Finishing while nobody looks is told as well")
+        check(SidebarMood.of(other) == .done && SidebarMood.of(shownChat) == .running,
+              "Its mark in the sidebar is the blue check of a turn that finished while another chat was shown")
         picker.show(other)
         check(!other.attention && withdrawn == [other.id, other.id], "Looking at the chat takes that back")
         let told = notices.count

@@ -1159,7 +1159,7 @@ final class PickerState {
         if policy != browsers.policy { browsers.update(policy) }
         setNetworkPolicy(NetworkPolicy())
     }
-    /// Settings › Network: what is watched and kept, and how new chats start.
+    /// Settings › Chats, its Network section: what is watched and kept, and how new chats start.
     func setNetworkPolicy(_ next: NetworkPolicy) {
         let previous = network.policy
         guard next != previous else { return }
@@ -1167,7 +1167,7 @@ final class PickerState {
         do { try next.save(to: store); settingsNotice = "" }
         catch { network.policy = previous; settingsNotice = explain(error, "Could not save your preference.") }
     }
-    /// Settings › Network › Clear Network History…, once it is confirmed: every chat's connections on disk go.
+    /// Clear… beside Settings › Chats › Keep Network History, once confirmed: every chat's connections on disk go.
     func clearNetworkHistory() {
         if let history = network.history { history.clear() } else { NetworkHistory.remove() }
         settingsNotice = ""

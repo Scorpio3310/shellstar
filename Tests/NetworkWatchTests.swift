@@ -585,13 +585,13 @@ extension Tests {
         let saved = NetworkPolicy.load(from: store)
         let mode = ((try? fm.attributesOfItem(atPath: store.file(NetworkPolicy.file).path)[.posixPermissions]) as? NSNumber)?.intValue
         check(saved == NetworkPolicy(watch: true, keepHistory: false, quietNewChats: true, blockNewChats: true) && mode == 0o600,
-              "Settings › Chats › Network's switches are saved, readable by this user only")
+              "The Network section's switches in Settings › Chats are saved, readable by this user only")
         let again = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         check(again.network.policy == saved, "And read back as the app starts")
         again.resetSettings()
         check(again.network.policy == NetworkPolicy() && NetworkPolicy.load(from: store) == NetworkPolicy(), "Reset to Defaults puts them back")
         check(SettingsCatalog.rows(in: .chats).filter { $0.section == "Network" }.map(\.title)
-              == ["Watch Network Traffic", "Keep Network History", "Network History", "Start New Chats Quiet", "Block Internet in New Chats"],
-              "Settings › Chats has the Network section's five rows")
+              == ["Watch Network Traffic", "Keep Network History", "Start New Chats Quiet", "Block Internet in New Chats"],
+              "Settings › Chats has the Network section's four rows, Clear… beside Keep Network History")
     }
 }

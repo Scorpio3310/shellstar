@@ -267,7 +267,7 @@ struct SettingsRow: View {
         }
     }
 
-    /// One of Settings › Chats › Network's switches.
+    /// One of the switches of Settings › Chats, in its Network section.
     private func networkBinding(_ choice: WritableKeyPath<NetworkPolicy, Bool>) -> Binding<Bool> {
         Binding(get: { state.network.policy[keyPath: choice] }, set: { on in
             var policy = state.network.policy
@@ -341,9 +341,13 @@ struct SettingsRow: View {
         case "network-watch":
             toggle(networkBinding(\.watch))
         case "network-history":
-            toggle(networkBinding(\.keepHistory), enabled: state.network.policy.watch)
-        case "network-clear":
-            SettingLine(text: text) { NetworkClearControl(state: state) }
+            // Clear… works while nothing is watched too: what was kept before stays until it goes.
+            SettingLine(text: text) {
+                HStack(spacing: 12) {
+                    NetworkClearControl(state: state)
+                    Toggle(text.title, isOn: networkBinding(\.keepHistory)).labelsHidden().disabled(!state.network.policy.watch)
+                }
+            }
         case "network-quiet":
             toggle(networkBinding(\.quietNewChats))
         case "network-block":
@@ -599,7 +603,7 @@ struct ResetControl: View {
     }
 }
 
-/// The trailing end of Network History: a button that asks before the history goes.
+/// Beside Keep Network History: a button that asks before the history goes.
 struct NetworkClearControl: View {
     let state: PickerState
     @State private var asking = false

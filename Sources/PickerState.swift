@@ -2705,8 +2705,12 @@ final class PickerState {
         if screen == .models { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
         else if screen == .chats { highlightedChat = chatOptions.first?.key ?? "" }
         else if screen == .projects {
-            // A search is for a project, so the detail area shows projects again.
-            if !filter.isEmpty { terminals.show(nil) }
+            // The chat that is shown stays while the search finds it. One that the search leaves out gives way to the
+            // projects it finds.
+            if let shown = terminals.shownID {
+                guard !filter.isEmpty, !sidebarRows.contains(where: { $0.id == SidebarRow.tag(shown) }) else { return }
+                terminals.show(nil)
+            }
             // A search finds projects by their chats too. The first project in the list is selected when it is not there.
             let listed = sidebar.filter { !$0.unlisted }.map(\.project.path)
             if !listed.contains(path) {

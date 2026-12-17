@@ -7691,6 +7691,18 @@ extension Tests {
         state.search = "Claude"
         check(listed().isEmpty, "Not by its harness, which every chat of that harness has")
         state.search = ""
+        // Typing a search letter by letter leaves the chat that is shown where it is while the search finds it.
+        state.show(branch)
+        for typed in ["l", "la", "lay", "layout", "layout "] {
+            state.search = typed
+            guard state.terminals.shownID == branch.id, state.sidebarSelection == SidebarRow.tag(branch.id) else { break }
+        }
+        check(state.terminals.shownID == branch.id && state.sidebarSelection == SidebarRow.tag(branch.id) && state.path == worktree.path,
+              "The chat that is shown stays shown and selected while the search finds it")
+        state.search = "bravo"
+        check(state.terminals.shownID == nil && state.path == at("bravo") && state.sidebarSelection == at("bravo"),
+              "A search that leaves it out shows the project it finds instead")
+        state.search = ""
 
         // Folding. Only the person folds, and a folded project still shows what waits or stopped and the chat shown.
         let waiting = OpenChat.still(folder: at("alpha"), model: large, phase: .running, title: "Waits", attention: true,

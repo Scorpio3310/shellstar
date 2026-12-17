@@ -492,6 +492,16 @@ extension Tests {
               && kept.allSatisfy { $0.detail == nil && $0.chain == ["claude", "zsh", "curl"] }
               && kept.first(where: { $0.id == 4 }).map { $0.host == nil && $0.seenBy == .socket && $0.address == "203.0.113.9:443" } == true,
               "The history keeps each connection once, with its latest news, its programs and its cause, and never its detail")
+        // A connection the watch sees while a tool call reads its host is the tool's, in the history too.
+        let hub = NetworkHub(), told = UUID()
+        hub.history = history
+        history.began(NetworkHistory.Chat(id: told, project: "/p/one", harness: "claude", model: "m", engine: "oMLX", started: now, blocked: false))
+        hub.toolCalls[told] = [ToolCall(name: "WebFetch", id: "t1", host: "example.com", command: nil, from: now.addingTimeInterval(-5), to: nil)]
+        hub.watched(NetFlow(id: 1, chat: told, started: now, ended: now, host: "example.com", address: "93.184.215.14:443", port: 443,
+                            seenBy: .proxy, chain: ["claude"], cause: .unknown, sent: 1, received: 6, outcome: .closed, detail: nil))
+        history.settle()
+        check(hub.latest(told).first?.cause == .tool("WebFetch") && history.flows(chat: told).flows.first?.cause == .tool("WebFetch"),
+              "A connection made while a tool call read its host is the tool's, in the window and in the history")
         let bytes = try Data(contentsOf: file)
         check(bytes.range(of: Data("secret.example".utf8)) == nil && bytes.range(of: Data("token=1".utf8)) == nil, "No URL or command is written to the file")
         let totals = history.totals(chat: chat)

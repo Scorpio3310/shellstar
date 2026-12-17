@@ -218,8 +218,8 @@ extension NetworkHub {
             flow.detail = known.detail
         }
         if let labeller { flow = labeller(flow) }
-        record(flow)
-        history?.keep(flow)
+        // The history gets the cause the hub keeps, which the chat's tool calls may have named.
+        history?.keep(record(flow))
     }
     /// Names a connection's cause from what an outside labeller learnt later, such as the tool call that made it.
     /// The history keeps the new cause; `detail` is shown while the chat runs and never written to disk.
@@ -227,8 +227,7 @@ extension NetworkHub {
         guard var flow = flows[chat]?.last(where: { $0.id == id }) else { return }
         flow.cause = cause
         if let detail { flow.detail = detail }
-        record(flow)
-        history?.keep(flow)
+        history?.keep(record(flow))
     }
 }
 

@@ -174,8 +174,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     @ObservationIgnored private var index: [UUID: [Int64: Int]] = [:]
     static let limit = 2_000
 
-    /// A new connection, or news of one already known by its id.
-    func record(_ flow: NetFlow) {
+    /// A new connection, or news of one already known by its id. Returns the connection as the hub keeps it, with what the chat's tool calls say it was for.
+    @discardableResult func record(_ flow: NetFlow) -> NetFlow {
         // What it was for, as the chat's tool calls tell it.
         let flow = Self.label(flow, calls: toolCalls[flow.chat] ?? [])
         var list = flows[flow.chat] ?? []
@@ -193,6 +193,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
             }
         }
         flows[flow.chat] = list
+        return flow
     }
 
     /// The chat's connections, the newest first.

@@ -2655,6 +2655,7 @@ final class PickerState {
     }
     /// Another tab comes to the front. The keyboard goes with it only if it was in the browser.
     private func switchTab(_ chat: OpenChat, by offset: Int) {
+        network.tabs.remove(chat.id)
         browsers.shown.insert(chat.id)
         browsers.stepTab(chat.id, by: offset)
     }

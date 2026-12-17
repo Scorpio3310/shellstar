@@ -103,7 +103,7 @@ A chat can have a browser beside its terminal (⌥⌘B). The agent opens your de
 
 ### Network
 
-A button in the toolbar says what the shown chat has reached: the hosts off your Mac, why each was reached (the harness's telemetry or update check, a tool, a command) and how much went each way, with the local model apart. **Block Internet** keeps a chat's harness, and everything it runs, off the internet while the local model stays reachable, and **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates. The Network tab beside the terminal lists every connection, and **Window › Network History…** sums them over days and months.
+The Network button in the toolbar shows what the shown chat has reached, beside the terminal in the browser's place: the hosts off your Mac, why each was reached (the harness's telemetry or update check, a tool, a command) and how much went each way, with the local model apart. On top, **Block Internet** keeps the chat's harness, and everything it runs, off the internet while the local model stays reachable, and **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates. **Window › Network History…** sums the connections over days and months.
 
 ### Worktrees
 

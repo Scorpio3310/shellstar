@@ -1,10 +1,11 @@
 import SwiftUI
 import AppKit
 
-// The pane beside a chat's terminal holds the browser and the chat's connections, one at a time, with a switch between
-// them on top: [Browser | Network]. With the browser off in Settings it holds the connections alone.
+// The pane beside a chat's terminal holds the browser or the chat's connections, one at a time: the toolbar's globe shows
+// the browser there and its Network button the connections, and the one that shows hides the pane again. With the
+// browser off in Settings the pane holds the connections alone.
 
-// MARK: Which tab, and the switch
+// MARK: Which one shows
 
 extension NetworkTab {
     /// Whether the pane beside the chat's terminal is open at all: for the browser, or for the Network tab.
@@ -14,7 +15,7 @@ extension NetworkTab {
     /// Whether the pane shows the Network tab.
     @MainActor static func shown(_ chat: UUID, network: NetworkHub, browsers: BrowserHub) -> Bool { network.tabs.contains(chat) }
     /// Shows the Network tab in the pane, opening the pane if it is closed; or closes the pane. The browser, while it is
-    /// on, keeps its place behind the tab, so that the switch on top brings it back.
+    /// on, keeps its place behind the tab, so that the globe brings it back to the front.
     @MainActor static func show(_ chat: UUID, _ on: Bool, network: NetworkHub, browsers: BrowserHub) {
         if on {
             network.tabs.insert(chat)
@@ -26,8 +27,8 @@ extension NetworkTab {
     }
 }
 
-/// The pane beside a chat's terminal: the switch between the browser and the chat's connections on top, and the one
-/// chosen under it. A question about a site, which only the browser can show, brings the browser to the front.
+/// The pane beside a chat's terminal: the browser, or the chat's connections under their header. A question about a
+/// site, which only the browser can show, brings the browser to the front.
 struct ChatSidePane: View {
     let state: PickerState
     let chat: OpenChat
@@ -38,11 +39,12 @@ struct ChatSidePane: View {
 
     var body: some View {
         let browsers = browserStandIn ?? state.browsers, network = networkStandIn ?? state.network
-        let front = network.tabs.contains(chat.id)
-        VStack(spacing: 0) {
-            SidePaneBar(chat: chat.id, network: network, browsers: browsers, filter: front ? $filter : nil)
-            if front {
-                NetworkTab(state: state, chat: chat, filter: $filter)
+        Group {
+            if network.tabs.contains(chat.id) {
+                VStack(spacing: 0) {
+                    NetworkHeader(state: state, chat: chat, filter: $filter)
+                    NetworkTab(state: state, chat: chat, filter: $filter)
+                }
             } else {
                 BrowserPane(state: state, chat: chat)
             }
@@ -54,47 +56,16 @@ struct ChatSidePane: View {
     }
 }
 
-/// The row on top of the pane: [Browser | Network], and the Network tab's filter. With the browser off in Settings, the
-/// tab's name and a button that closes it.
-struct SidePaneBar: View {
-    enum Tab: Hashable { case browser, network }
-    let chat: UUID
-    let network: NetworkHub
-    let browsers: BrowserHub
-    /// The Network tab's filter, while the tab shows.
-    var filter: Binding<NetFilter>?
-
-    var body: some View {
-        HStack(spacing: 10) {
-            if browsers.policy.enabled {
-                Picker("Pane", selection: Binding(get: { network.tabs.contains(chat) ? Tab.network : .browser }, set: choose)) {
-                    Text("Browser").tag(Tab.browser)
-                    Text("Network").tag(Tab.network)
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                .help("Show the browser or the chat's connections")
-            } else {
-                Text("Network").font(.headline).accessibilityAddTraits(.isHeader)
-            }
-            Spacer(minLength: 6)
-            if let filter {
-                NetFilterPicker(filter: filter)
-            }
-            if !browsers.policy.enabled {
-                Button("Hide Network", systemImage: "xmark") { NetworkTab.show(chat, false, network: network, browsers: browsers) }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                    .help("Hide Network")
-            }
-        }
-        .controlSize(.small)
-        .padding(.horizontal, BrowserTabStrip.inset).padding(.top, 8).padding(.bottom, filter == nil ? 0 : 8)
-    }
-
-    private func choose(_ tab: Tab) {
-        if tab == .network { network.tabs.insert(chat) } else {
-            network.tabs.remove(chat)
-            browsers.shown.insert(chat)
-        }
+extension PickerState {
+    /// Whether the chat that is shown has its connections beside its terminal.
+    var networkShown: Bool { terminals.shown.map { network.tabs.contains($0.id) } ?? false }
+    var networkTitle: String { networkShown ? "Hide Network" : "Show Network" }
+    /// The menu's answer, by the rules of the window's other commands.
+    var networkEnabled: Bool { closeRequest == nil && screen == .projects && terminals.shown != nil }
+    /// Shows the shown chat's connections beside its terminal, in the browser's place, or hides the pane.
+    func toggleNetwork() {
+        guard let chat = terminals.shown else { return }
+        NetworkTab.show(chat.id, !network.tabs.contains(chat.id), network: network, browsers: browsers)
     }
 }
 
@@ -218,7 +189,7 @@ struct NetworkTab: View {
 
     /// The widths of the columns: the time, why, out, in and how it ended. The host takes the rest.
     enum Column {
-        static let time: CGFloat = 64, why: CGFloat = 168, out: CGFloat = 58, into: CGFloat = 62, end: CGFloat = 50
+        static let time: CGFloat = 64, why: CGFloat = 168, out: CGFloat = 58, into: CGFloat = 62, end: CGFloat = 58
         static let gap: CGFloat = 8, edge: CGFloat = 10, chevron: CGFloat = 10
     }
 

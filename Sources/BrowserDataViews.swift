@@ -276,6 +276,7 @@ extension PickerState {
     /// Shows the pane and its popover.
     func askClearData() {
         guard clearDataEnabled, let chat = terminals.shown else { return }
+        network.tabs.remove(chat.id)
         browsers.shown.insert(chat.id)
         browsers.clearAsked.insert(chat.id)
     }

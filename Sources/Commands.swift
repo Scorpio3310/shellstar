@@ -102,6 +102,23 @@ enum Command: Int, CaseIterable {
     }
 }
 
+/// The View menu's Show Network and Hide Network, for the chat that is shown: its connections in the pane beside the
+/// terminal, as the toolbar's Network button shows them.
+@MainActor final class NetworkMenu: NSObject, NSMenuItemValidation {
+    private let state: @MainActor () -> PickerState?
+    init(state: @escaping @MainActor () -> PickerState?) { self.state = state }
+
+    @objc func toggleNetwork(_ sender: NSMenuItem) {
+        guard let state = state(), state.networkEnabled else { return }
+        state.toggleNetwork()
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let state = state()
+        item.title = state?.networkTitle ?? "Show Network"
+        return state?.networkEnabled == true
+    }
+}
+
 /// The View menu's Expand Browser and Show Chat Beside Browser, for the chat that is shown: its browser takes the
 /// chat's whole area, or shares it with the terminal again.
 @MainActor final class BrowserExpandMenu: NSObject, NSMenuItemValidation {
@@ -230,6 +247,11 @@ enum MainMenu {
         let clear = view.addItem(withTitle: BrowserDataMenu.title, action: #selector(BrowserDataMenu.clear(_:)), keyEquivalent: "")
         clear.target = clearing
         clear.representedObject = clearing
+        // The chat's connections, in the browser's place.
+        let networking = NetworkMenu(state: browser)
+        let network = view.addItem(withTitle: "Show Network", action: #selector(NetworkMenu.toggleNetwork(_:)), keyEquivalent: "")
+        network.target = networking
+        network.representedObject = networking
         standard("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control], to: view)
         view.addItem(.separator())
         // The text of the built-in terminal.

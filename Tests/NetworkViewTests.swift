@@ -7,7 +7,6 @@ import SwiftUI
 extension Tests {
     static func networkViews(_ temp: URL) async throws {
         networkViewWords()
-        networkViewHosts()
         networkViewFilters()
         try await networkViewHistorySums()
         try await networkViewWindow(temp)
@@ -61,14 +60,14 @@ extension Tests {
               "Both ways, with arrows, and in words for VoiceOver")
 
         let online = NetworkStatus(summary: NetSummary(hosts: 5, sent: 412_000, received: 11_600_000), blocked: false, watched: true)
-        check(online.mode == .online && online.words == "Online · 5 hosts" && online.count == 5 && online.symbol == "network"
+        check(online.mode == .online && online.words == "Online · 5 hosts" && online.count == 5 && online.symbol == "arrow.up.arrow.down.circle"
               && online.tint == .green && online.help == "Online · 5 hosts. ↑ 412 KB ↓ 11.6 MB so far.",
               "Online: green, with the hosts on the button, and the totals in the tooltip")
         check(NetworkStatus(summary: NetSummary(hosts: 1), blocked: false, watched: true).words == "Online · 1 host", "One host is one host")
         let offline = NetworkStatus(summary: NetSummary(blocked: 3, modelSent: 10), blocked: true, watched: true)
-        check(offline.mode == .offline && offline.words == "Offline · 3 blocked" && offline.count == 3 && offline.symbol == "network.slash"
+        check(offline.mode == .offline && offline.words == "Offline · 3 blocked" && offline.count == 3 && offline.symbol == online.symbol
               && offline.tint == .orange && offline.help.hasSuffix("3 attempts to go online were stopped."),
-              "Blocked: orange, the symbol struck through, with the attempts the proxy stopped on the button")
+              "Blocked: orange, the same arrows, with the attempts the proxy stopped on the button")
         let quiet = NetworkStatus(summary: NetSummary(), blocked: true, watched: true)
         check(quiet.words == "Offline" && quiet.count == nil && !quiet.help.contains("attempt"),
               "Blocked with nothing stopped yet says Offline, and never “0 blocked”")
@@ -97,26 +96,6 @@ extension Tests {
               "How a connection ended, in a word, and why in its tooltip")
         check(NetFlowDetails.duration(0.0004) == "1 ms" && NetFlowDetails.duration(1.4) == "1.4 s" && NetFlowDetails.duration(75) == "1 min 15 s",
               "How long a connection took")
-    }
-
-    private static func networkViewHosts() {
-        let chat = UUID()
-        let top = NetHost.top(networkViewSample(chat))
-        check(top.hosts.map(\.name) == ["downloads.claude.ai", "registry.npmjs.org", "api.anthropic.com", "20.250.119.72:443", "example.com"]
-              && top.hosts.first?.cause == .harness("update") && top.hosts[1].received == 1_200_000,
-              "The popover's hosts are those off the Mac, the busiest first, each with why")
-        check(top.model == NetHost(name: "127.0.0.1:8000", cause: .model, sent: 1_200_000, received: 640_000),
-              "The local model is a row of its own, by its address")
-        let blocked = NetHost.top(networkViewBlockedSample(chat))
-        check(blocked.hosts.map(\.name) == ["api.anthropic.com", "downloads.claude.ai"] && blocked.hosts.map(\.blocked) == [2, 1]
-              && blocked.model != nil, "Blocked, the hosts tried most come first, with how often")
-        var many = (1 ... 9).map { NetFlow(id: Int64($0), chat: chat, started: .now, host: "h\($0).example", address: "h\($0).example:443", port: 443,
-                                           seenBy: .proxy, cause: .unknown, sent: Int64($0)) }
-        many.append(NetFlow(id: 10, chat: chat, started: .now, host: "h9.example", address: "h9.example:443", port: 443, seenBy: .proxy,
-                            cause: .tool("WebFetch"), sent: 1))
-        let some = NetHost.top(many)
-        check(some.hosts.count == 6 && some.hosts.first?.name == "h9.example" && some.hosts.first?.cause == .tool("WebFetch") && some.model == nil,
-              "At most six hosts, and a known cause before an unknown one")
     }
 
     private static func networkViewFilters() {
@@ -296,9 +275,10 @@ extension Tests {
         try await settled()
         var found = elements(window)
         let labels = { window.toolbar?.items.map(\.label) ?? [] }
-        func button() -> Element? { found.first { $0.text == "Network" && $0.role == "AXButton" } }
-        check(labels().contains("Network") && button()?.value == "Online · 5 hosts" && button()?.help == "Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
-              "While a chat is shown the toolbar has Network, which says how the chat is doing to VoiceOver and in its tooltip")
+        func button() -> Element? { found.first { $0.text == "Network" && ["AXButton", "AXCheckBox"].contains($0.role) } }
+        check(labels().contains("Network") && button()?.role == "AXCheckBox" && button()?.value == "0"
+              && button()?.help == "Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
+              "While a chat is shown the toolbar has Network, a switch for the pane, which says how the chat is doing in its tooltip")
         let order = ["Keep Mac Awake", "Open Terminal Menu", "Network", "Browser"].compactMap(labels().firstIndex(of:))
         check(order.count == 4 && order == order.sorted(), "Network is beside the cup and the terminal, before the browser")
         func inView() -> Bool {
@@ -316,90 +296,101 @@ extension Tests {
         hub.blocked.insert(chat.id)
         try await settled()
         found = elements(window)
-        check(button()?.value == "Offline", "Blocked, the button says Offline")
+        check(button()?.help.hasPrefix("Block Internet is on") == true, "Blocked, the button says so")
         hub.blocked.remove(chat.id)
         hub.unwatched.insert(chat.id)
         try await settled()
         found = elements(window)
-        check(button()?.value == "Not watched", "A chat that runs without a proxy of its own says Not watched, whatever the setting")
+        check(button()?.help.hasPrefix("Shellstar does not see this chat's connections") == true,
+              "A chat that runs without a proxy of its own says it is not watched, whatever the setting")
         hub.unwatched.remove(chat.id)
 
-        // The popover: its switches ask the window to restart the chat, and Show Network opens the tab.
-        let popover = NSWindow(contentRect: NSRect(x: 0, y: 0, width: NetworkPopover.width, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
-        popover.isReleasedWhenClosed = false
-        var closed = 0
-        popover.contentView = NSHostingView(rootView: NetworkPopover(state: state, chat: chat, close: { closed += 1 })
-            .environment(\.networkHub, hub).environment(\.browserHub, browsers))
-        defer { popover.contentView = nil; popover.close() }
-        try await settle(popover)
-        var inside = elements(popover)
-        let block = inside.first { $0.text == "Block Internet" && $0.role == "AXCheckBox" }
-        let quiet = inside.first { $0.text == "Quiet" && $0.role == "AXCheckBox" }
-        check(block?.value == "0" && quiet?.value == "0" && block?.help == NetworkPopover.blockWords(chat.tool) && quiet?.help == NetworkPopover.quietWords(chat.tool),
-              "Block Internet and Quiet are off at first, each with the line that says what it does")
-        check(NetworkPopover.quietWords("codex").hasSuffix("Codex still checks GitHub.")
-              && NetworkPopover.blockWords("hermes").contains("gateway outside this chat")
-              && NetworkPopover.quietWords("pi") == NetworkPopover.quietLine,
-              "Under each switch, what it leaves on for the chat's harness, and nothing more where it leaves nothing")
-        check(inside.contains { $0.text == "downloads.claude.ai" } && inside.contains { $0.text == "127.0.0.1:8000" && $0.value.hasPrefix("Model · ") }
-              && inside.contains { $0.text == "Online · 5 hosts" },
-              "The popover lists the hosts and the local model, under the status")
-        check(block?.press() == true, "Block Internet can be switched")
-        try await settle(popover)
-        check(asked.count == 1 && asked.last.map { $0 == (true, false) } == true, "Switching Block Internet asks for the chat with it on")
-        check(quiet?.press() == true, "Quiet can be switched")
-        try await settle(popover)
-        check(asked.count == 2 && asked.last.map { $0 == (false, true) } == true, "Switching Quiet asks for the chat with Quiet on, and Block Internet as it is")
-        hub.restart = nil
-        hub.change(chat.id, blocked: true, quiet: false)
-        try await settle(popover)
-        inside = elements(popover)
-        check(inside.first { $0.text == "Block Internet" && $0.role == "AXCheckBox" }?.value == "1" && inside.contains { $0.text == "Offline" },
-              "Once the chat runs with it, the switch is on and the status says Offline")
-        hub.change(chat.id, blocked: false, quiet: false)
-        try await settle(popover)
-        inside = elements(popover)
-        check(inside.first { $0.text == "Show Network" && $0.role == "AXButton" }?.press() == true && hub.tabs == [chat.id]
-              && browsers.shown == [chat.id] && closed == 1,
-              "Show Network opens the tab beside the terminal, the browser behind it, and closes the popover")
-
-        // The tab, with the switch to the browser on top.
+        // The Network button shows the chat's connections in the pane, in the browser's place.
+        check(button()?.press() == true && hub.tabs == [chat.id] && browsers.shown == [chat.id],
+              "The Network button shows the chat's connections beside the terminal, the browser behind them")
         try await settled()
         found = elements(window)
         check(found.contains { $0.text == "Connections" } && found.contains { $0.text.hasPrefix("api.anthropic.com, claude, Harness · telemetry") }
-              && !found.contains { $0.text.hasPrefix("127.0.0.1") } && found.contains { $0.text == "Pane" || $0.text == "Browser" && $0.role == "AXRadioButton" },
-              "The tab lists what went online, newest first, with the switch to the browser")
+              && !found.contains { $0.text.hasPrefix("127.0.0.1") } && !found.contains { $0.text == "Pane" || $0.role == "AXRadioButton" },
+              "The tab lists what went online, newest first, with no switch over it")
         check(found.contains { $0.text.hasPrefix("20.250.119.72:443, direct") }, "A connection that went around the proxy is marked direct")
+        check(found.contains { $0.text == "Online · 5 hosts" && $0.role == "AXStaticText" }, "The tab's header says how the chat is doing")
+
+        // Its header: Block Internet and Quiet ask the window to restart the chat.
+        var block = found.first { $0.text == "Block Internet" && $0.role == "AXCheckBox" }
+        let quiet = found.first { $0.text == "Quiet" && $0.role == "AXCheckBox" }
+        check(block?.value == "0" && quiet?.value == "0" && block?.help == NetworkHeader.blockWords(chat.tool) && quiet?.help == NetworkHeader.quietWords(chat.tool),
+              "Block Internet and Quiet are in the tab's header, off at first, each with a tooltip that says what it does")
+        check(NetworkHeader.quietWords("codex").hasSuffix("Codex still checks GitHub.")
+              && NetworkHeader.blockWords("hermes").contains("gateway outside this chat")
+              && NetworkHeader.quietWords("pi") == NetworkHeader.quietLine,
+              "Each tooltip says what it leaves on for the chat's harness, and nothing more where it leaves nothing")
+        check(NetworkHeader.line(blocked: false, quiet: false, harness: "claude", name: "Claude Code") == nil
+              && NetworkHeader.line(blocked: true, quiet: false, harness: "codex", name: "Codex")?
+                .hasPrefix("Only this Mac and the local model can be reached. Codex's own command sandbox") == true
+              && NetworkHeader.line(blocked: false, quiet: true, harness: "claude", name: "Claude Code")
+                == "Claude Code is asked not to send telemetry or look for updates. Claude Code's WebFetch still asks api.anthropic.com about each site.",
+              "Under the buttons, what being on means for the harness, and no line while both are off")
+        check(block?.press() == true, "Block Internet can be switched")
+        try await settled()
+        check(asked.count == 1 && asked.last.map { $0 == (true, false) } == true, "Switching Block Internet asks for the chat with it on")
+        check(quiet?.press() == true, "Quiet can be switched")
+        try await settled()
+        check(asked.count == 2 && asked.last.map { $0 == (false, true) } == true, "Switching Quiet asks for the chat with Quiet on, and Block Internet as it is")
+        hub.restart = nil
+        hub.change(chat.id, blocked: true, quiet: false)
+        try await settled()
+        found = elements(window)
+        block = found.first { $0.text == "Block Internet" && $0.role == "AXCheckBox" }
+        check(block?.value == "1" && found.contains { $0.text == "Offline" && $0.role == "AXStaticText" }
+              && found.contains { $0.text.hasPrefix("Only this Mac and the local model can be reached.") },
+              "Once the chat runs with it, Block Internet is on, the status says Offline, and a line says what that means")
+        hub.change(chat.id, blocked: false, quiet: false)
+        try await settled()
+        found = elements(window)
+        check(button()?.press() == true && hub.tabs.isEmpty && browsers.shown.isEmpty, "Pressed again, the Network button hides the pane")
+
+        // The globe and the Network button share the pane: each brings its own to the front, and hides the pane when its own shows.
         state.browsers.shown.insert(chat.id)
         state.network.tabs.insert(chat.id)
+        check(!state.browserShown && state.networkShown && state.browserTitle == "Show Browser" && state.networkTitle == "Hide Network",
+              "Behind the connections, the browser is not shown: the globe is off and Network on")
         state.toggleBrowser()
-        check(state.network.tabs.isEmpty && state.browsers.shown.isEmpty, "The toolbar's Browser button hides the pane, the Network tab in it")
+        check(state.network.tabs.isEmpty && state.browsers.shown == [chat.id] && state.browserShown, "The globe brings the browser to the front, in the connections' place")
+        state.toggleNetwork()
+        check(state.network.tabs == [chat.id] && state.browsers.shown == [chat.id] && !state.browserShown, "Network brings the connections back, the browser behind them")
+        state.toggleNetwork()
+        check(state.network.tabs.isEmpty && state.browsers.shown.isEmpty, "Network again hides the pane")
         state.toggleBrowser()
-        check(state.network.tabs.isEmpty && state.browsers.shown == [chat.id], "And shows it again with the browser in front")
+        check(state.browserShown && !state.networkShown, "The globe shows the browser")
         state.toggleBrowser()
+        check(state.browsers.shown.isEmpty && state.networkEnabled, "And hides it")
 
         // With the browser off in Settings, the pane holds the Network tab alone, also at the narrowest.
         browsers.policy.enabled = false
+        NetworkTab.show(chat.id, true, network: hub, browsers: browsers)
         try await settled()
         found = elements(window)
-        check(NetworkTab.open(chat.id, network: hub, browsers: browsers) && found.contains { $0.text == "Connections" }
-              && !found.contains { $0.text == "Browser" && !["AXButton", "AXRadioButton", "AXCheckBox"].contains($0.role) } && !found.contains { $0.text == "Pane" }
-              && found.contains { $0.text == "Hide Network" && $0.role == "AXButton" },
-              "With the browser off, the pane shows the Network tab alone, with a button that hides it")
+        check(NetworkTab.open(chat.id, network: hub, browsers: browsers) && browsers.shown.isEmpty && found.contains { $0.text == "Connections" }
+              && !found.contains { $0.text == "Browser" && !["AXButton", "AXRadioButton", "AXCheckBox"].contains($0.role) },
+              "With the browser off, the pane shows the Network tab alone")
         window.setContentSize(LauncherLayout.minimum)
         try await settled()
         found = elements(window)
         let rows = found.filter { $0.text.hasPrefix("api.anthropic.com, ") || $0.text.hasPrefix("registry.npmjs.org, ") }
         check(rows.count == 2 && rows.allSatisfy { $0.frame.width > 200 }, "In the narrowest window the rows are there, two lines each")
+        let pane = found.first { $0.text == "Connections" }?.frame ?? .zero
+        check(["Block Internet", "Quiet"].allSatisfy { name in found.contains { $0.text == name && $0.role == "AXCheckBox" && pane.minX <= $0.frame.minX && $0.frame.maxX <= pane.maxX + 1 } },
+              "And Block Internet and Quiet fit the pane, under the name")
         let row = found.first { $0.text.hasPrefix("registry.npmjs.org, ") }
         check(row?.press() == true, "A row opens")
         try await settled()
         found = elements(window)
         check(found.contains { $0.text == "npm install zod" } && found.contains { $0.text == "Programs: claude, then zsh, then npm, then node" },
               "An open row shows the command and the programs that led to it")
-        check(found.first { $0.text == "Hide Network" && $0.role == "AXButton" }?.press() == true, "Hide Network can be pressed")
+        check(button()?.press() == true, "The Network button can be pressed")
         try await settled()
-        check(hub.tabs.isEmpty && !NetworkTab.open(chat.id, network: hub, browsers: browsers), "Hide Network closes the pane")
+        check(hub.tabs.isEmpty && !NetworkTab.open(chat.id, network: hub, browsers: browsers), "And it closes the pane")
         browsers.policy.enabled = true
         window.setContentSize(LauncherLayout.chat)
 
@@ -434,6 +425,10 @@ extension Tests {
         let item = menus.bar.items.first { $0.title == "Window" }?.submenu?.items.first { $0.title == "Network History…" }
         check(item?.action == #selector(AppDelegate.showNetworkHistory(_:)) && item?.keyEquivalent == "",
               "The Window menu has Network History…")
+        let view = menus.bar.items.first { $0.title == "View" }?.submenu
+        let show = view?.items.first { $0.action == #selector(NetworkMenu.toggleNetwork(_:)) }
+        check(show?.title == "Show Network" && show?.target is NetworkMenu && (show?.target as? NSMenuItemValidation)?.validateMenuItem(show!) == false,
+              "The View menu has Show Network, off while no chat is shown")
         let delegate = AppDelegate(forceWindow: true, state: state)
         var fronted: [NSWindow] = []
         delegate.front = { window, _ in fronted.append(window) }
@@ -463,7 +458,7 @@ extension Tests {
 
     // MARK: Pictures
 
-    /// The toolbar's button, its popover online and blocked, the tab in a window and at the narrowest, and the history.
+    /// The toolbar's button, the tab in a window, at the narrowest, wide and blocked, and the history.
     static func renderNetwork(_ store: Store) throws {
         _ = NSApplication.shared
         func turn(_ seconds: Double) { RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds)) }
@@ -580,16 +575,15 @@ extension Tests {
             hub.tabs = []
             browsers.shown = []
             try window("Network-Toolbar-" + suffix, LauncherLayout.chat, appearance, network: hub, height: 64)
-            try part(NetworkPopover(state: state, chat: chat).environment(\.networkHub, hub), "Network-Popover-" + suffix, appearance,
-                     width: NetworkPopover.width)
-            try part(NetworkPopover(state: state, chat: chat).environment(\.networkHub, blockedHub), "Network-Popover-Blocked-" + suffix, appearance,
-                     width: NetworkPopover.width)
             NetworkTab.show(chat.id, true, network: hub, browsers: browsers)
             try window("Network-Tab-" + suffix, LauncherLayout.browsing, appearance, network: hub)
             try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Narrow-" + suffix, appearance,
                      width: BrowserSplit.pane, height: 560)
             try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Wide-" + suffix, appearance,
                      width: 700, height: 460)
+            blockedHub.tabs = [chat.id]
+            try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, blockedHub), "Network-Tab-Blocked-" + suffix, appearance,
+                     width: 600, height: 420)
             browsers.policy.enabled = false
             try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Alone-" + suffix, appearance,
                      width: 460, height: 420)

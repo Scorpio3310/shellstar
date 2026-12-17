@@ -112,7 +112,7 @@ struct PickerView: View {
                     Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: chat.folder)) }
                     KeepAwakeToggle(state: state, chat: chat)
                     // What it sent and got, in the Network History window.
-                    Button("Network…", systemImage: "network") { state.openNetworkHistory(NetworkHistoryChat(chat)) }
+                    Button("Network…", systemImage: NetworkStatus.symbol) { state.openNetworkHistory(NetworkHistoryChat(chat)) }
                     Divider()
                     Button("Close Chat", systemImage: "xmark") { state.requestClose(chat) }
                 } else if let item = state.projects.first(where: { ids.contains($0.id) }) {

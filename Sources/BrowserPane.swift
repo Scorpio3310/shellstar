@@ -11,10 +11,10 @@ extension EnvironmentValues {
 // MARK: Show Browser and Hide Browser
 
 extension PickerState {
-    /// Whether the chat that is shown has its browser beside it.
+    /// Whether the chat that is shown has its browser beside it, in front: not behind the chat's connections.
     var browserShown: Bool {
         guard let chat = terminals.shown else { return false }
-        return browsers.policy.enabled && browsers.shown.contains(chat.id)
+        return browsers.policy.enabled && browsers.shown.contains(chat.id) && !network.tabs.contains(chat.id)
     }
     /// The browser is for chats in the window, and only while it is on in Settings.
     var canToggleBrowser: Bool { terminals.shown != nil && browsers.policy.enabled }
@@ -37,8 +37,12 @@ extension PickerState {
     var browserEnabled: Bool { closeRequest == nil && screen == .projects && canToggleBrowser }
     func toggleBrowser() {
         guard let chat = terminals.shown, canToggleBrowser else { return }
-        // Shown, the browser is in front of the Network tab; hidden, the pane goes with the tab in it.
-        network.tabs.remove(chat.id)
+        // Behind the chat's connections, the browser comes to the front in their place.
+        if network.tabs.contains(chat.id) {
+            network.tabs.remove(chat.id)
+            browsers.shown.insert(chat.id)
+            return
+        }
         if browsers.shown.contains(chat.id) {
             // The keyboard was in the page or its address. It goes back to the terminal, not to nowhere.
             let focused = BrowserPane.keepsKeys(NSApp?.keyWindow?.firstResponder)

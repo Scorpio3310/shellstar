@@ -24,6 +24,12 @@ struct ToolCall: Sendable, Equatable {
         let end = to ?? from.addingTimeInterval(NetworkHub.reach)
         return time >= from.addingTimeInterval(-NetworkHub.slack) && time <= end.addingTimeInterval(NetworkHub.slack)
     }
+    /// Whether `time` falls in the call itself, not only at its edges.
+    func holds(_ time: Date) -> Bool {
+        time >= from && time <= (to ?? from.addingTimeInterval(NetworkHub.reach))
+    }
+    /// The program of its command: `npm` for `npm install`.
+    var program: String? { command?.split(separator: " ").first.map(String.init) }
     /// Whether this is the start of `tool`, which ends it.
     func starts(_ tool: HookTool) -> Bool {
         if let id, let other = tool.id { return id == other }
@@ -76,8 +82,10 @@ extension NetworkHub {
         case .unknown, .harness, .command: break
         default: return flow
         }
-        // The newest call that fits is the likeliest.
-        let fitting = calls.reversed().filter { $0.covers(flow.started) }
+        // The newest call that fits is the likeliest, and one the connection began in, not at its edge, more so: calls
+        // close together both fit at their edges.
+        let near = calls.reversed().filter { $0.covers(flow.started) }
+        let fitting = near.filter { $0.holds(flow.started) } + near.filter { !$0.holds(flow.started) }
         var result = flow
         if flow.chain.count == 1 {
             if case .command = flow.cause { return flow }
@@ -86,7 +94,10 @@ extension NetworkHub {
             result.cause = .tool(call.name)
             result.detail = call.host
         } else {
-            guard let words = fitting.first(where: { $0.command != nil })?.command else { return flow }
+            // A command whose program made the connection before any other: `npm view` for a connection of npm's.
+            let program: String? = if case .command(let known) = flow.cause { known.split(separator: " ").first.map(String.init) } else { flow.chain.last }
+            let commands = fitting.filter { $0.command != nil }
+            guard let words = (commands.first { $0.program != nil && $0.program == program } ?? commands.first)?.command else { return flow }
             if case .command = flow.cause {
                 if result.detail == nil { result.detail = words }
                 return result

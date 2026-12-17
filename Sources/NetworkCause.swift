@@ -94,6 +94,14 @@ enum NetChain {
     /// that has commands of its own, the command. Never a path, a host or a value. `name` stands in for a program
     /// whose words macOS does not show.
     static func words(_ arguments: [String], name: String) -> String {
+        var arguments = arguments
+        // A program that renames its process, as npm, pnpm and yarn do, shows its words as one, `npm view left-pad`,
+        // followed by as many empty ones as it was started with. A path, which may have spaces in it, is left whole.
+        while arguments.count > 1, arguments.last?.isEmpty == true { arguments.removeLast() }
+        if arguments.count == 1, let only = arguments.first, only.contains(" "),
+           let program = only.split(separator: " ").first, !program.contains("/") {
+            arguments = only.split(separator: " ").map(String.init)
+        }
         guard let first = arguments.first, let named = clean(URL(fileURLWithPath: first).lastPathComponent) else { return name }
         var program = named
         var rest = Array(arguments.dropFirst())

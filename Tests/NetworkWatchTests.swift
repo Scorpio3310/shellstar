@@ -150,6 +150,11 @@ extension Tests {
     // MARK: Why
 
     private static func networkCauses() {
+        check(NetChain.words(["npm view wcag-contrast version"], name: "node") == "npm view"
+              && NetChain.words(["npm view wcag-contrast version", "", "", "", ""], name: "node") == "npm view"
+              && NetChain.words(["/Applications/Some App.app/Contents/MacOS/Some App"], name: "app") == "app"
+              && NetChain.words(["/bin/zsh"], name: "zsh") == "zsh",
+              "A program that renames its process, as npm does, is named by its words; a path with spaces is not taken apart")
         check(NetChain.words(["git", "clone", "https://github.com/a/b"], name: "git") == "git clone"
               && NetChain.words(["/usr/local/bin/node", "/usr/local/lib/node_modules/npm/bin/npm-cli.js", "install", "left-pad"], name: "node") == "npm install"
               && NetChain.words(["python3", "-m", "pip", "install", "requests"], name: "python3") == "pip install"

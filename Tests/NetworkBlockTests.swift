@@ -212,6 +212,15 @@ extension Tests {
               "The harness's own connection during a command, one after it, the model's, an MCP server's and one of no known program keep their cause")
         let told = NetworkHub.label(flow(11, "github.com", at: 12, chain: ["claude", "git"], cause: .command("git")), calls: calls)
         check(told.cause == .command("git") && told.detail == "npm install", "A command already known keeps its name, and gets the call's words beside it")
+        // Calls one right after the other both fit at their edges: the one the connection began in, and the one whose
+        // program made it, are taken before the newer.
+        let close = [ToolCall(name: "Bash", id: "n", command: "npm view", from: start.addingTimeInterval(50), to: start.addingTimeInterval(51.6)),
+                     ToolCall(name: "Bash", id: "g", command: "git ls-remote", from: start.addingTimeInterval(51.7), to: start.addingTimeInterval(53))]
+        let early = NetworkHub.label(flow(12, "registry.npmjs.org", at: 51.4, chain: ["claude", "zsh", "node"]), calls: close)
+        let named = NetworkHub.label(flow(13, "registry.npmjs.org", at: 51.8, chain: ["claude", "zsh", "node"], cause: .command("npm view")), calls: close)
+        let git = NetworkHub.label(flow(14, "github.com", at: 51.5, chain: ["claude", "zsh", "git", "git-remote-http"], cause: .command("git ls-remote")), calls: close)
+        check(early.cause == .command("npm view") && early.detail == "npm view" && named.detail == "npm view" && git.detail == "git ls-remote",
+              "Of two calls close together, a connection gets the one it began in, or the one of its own program")
 
         // The hub keeps the calls and labels the connections as the calls come.
         hub.record(flow(20, "docs.swift.org", at: 1))

@@ -3,6 +3,8 @@ import AppKit
 
 struct PickerView: View {
     @Bindable var state: PickerState
+    /// How wide the capsule in the middle of the toolbar may be. See `ToolbarRoom`.
+    @State private var headerRoom: CGFloat?
 
     private var selection: Binding<String?> {
         Binding(get: { state.terminals.shownID.map(OpenChatRow.tag) ?? state.selected?.path }, set: { path in
@@ -33,24 +35,18 @@ struct PickerView: View {
                 if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
                 else { ProjectDetail(state: state) }
             }
+                // The room the capsule has in the toolbar, which the title and the buttons change.
+                .background(ToolbarRoom(room: $headerRoom, key: "\(state.terminals.shownID?.uuidString ?? state.path) \(state.browserShown)"))
                 // The window is named after what it shows. The app's name is already in the menu bar.
                 .navigationTitle(state.terminals.shown?.name ?? state.selected?.name ?? "Projects")
-                .navigationSubtitle(state.terminals.shown?.model ?? "")
+                // Under the chat's folder, where it is: the model, the harness and the engine are in the capsule.
+                .navigationSubtitle(state.terminals.shown.map { shortened($0.folder) } ?? "")
                 .toolbar {
-                    ToolbarItem(placement: .status) { serverStatus }
-                        .sharedBackgroundVisibility(.hidden)
+                    // What the chat runs on, with Start or Reload when the engine is not ready. See `ChatHeader`.
+                    ToolbarItem(placement: .status) { ChatHeader(state: state, room: headerRoom) }
                     ToolbarItemGroup(placement: .primaryAction) {
                         if let chat = state.terminals.shown {
                             KeepAwakeToggle(state: state, chat: chat).help(KeepAwakeToggle.help)
-                        }
-                        // There is nothing to start while the engine is not installed, or not one the app starts.
-                        // Reload looks again.
-                        if !waiting && state.catalog.state == .offline && !state.absent && state.engine.has(.start) {
-                            Button("Start \(state.engine.name)", systemImage: "play.fill") { state.startServer() }
-                                .help("Start \(state.engine.name)")
-                        } else if !waiting && state.catalog.state != .ready {
-                            Button("Reload", systemImage: "arrow.clockwise") { state.perform(.reload) }
-                                .help("Reload (⌘R)")
                         }
                         Button("Open Terminal Menu", systemImage: "terminal") { state.openTerminal() }
                             .help("Open Terminal Menu")
@@ -160,27 +156,6 @@ struct PickerView: View {
                 .padding(.horizontal, 14).padding(.vertical, 10)
             }
         }
-    }
-
-    private var waiting: Bool {
-        state.starting || [.checking, .loading].contains(state.catalog.state)
-    }
-
-    private var serverStatus: some View {
-        HStack(spacing: 5) {
-            if waiting {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "circle.fill")
-                    .font(.caption2).imageScale(.small)
-                    .foregroundStyle(state.catalog.state == .ready && !state.unresponsive ? .green : .orange)
-            }
-            Text(state.status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(state.engine.name) status")
-        .accessibilityValue(state.status)
-        .help(state.unresponsive ? "\(state.engine.name) has not answered for a while. It may be busy with a long prompt." : state.catalog.message)
     }
 }
 

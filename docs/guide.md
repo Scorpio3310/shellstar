@@ -60,6 +60,7 @@ A chat opens in the window, beside the project list, in a built-in terminal, and
 - **New Chat** (Return) starts an empty conversation. **Continue** (C) reopens the folder's most recent one of the project's harness, with its full history. **Recent Chats** in a project's details lists the earlier ones of every harness, newest first, and R shows them all with a search: the name, the harness, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
 - The chats that were open when you quit are listed again at the next start, each one click away from going on.
 - **Worktree…** (⌥⌘N) starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
+- **The toolbar** names the chat's folder, with its path under it, such as `~/Sites/shop`. The capsule in the middle says what the chat runs on: its harness, its model and the engine, with a green dot while the engine runs. When the engine is stopped, not installed or not answering, an orange dot says so, and **Start** or **Reload** is at the end of the capsule. With no chat shown the capsule has the engine alone. In a narrow window the model's name is shortened in its middle first, and the tools at the end of the toolbar stay in view.
 - Terminal.app is still there if you prefer it, and so is a keyboard-driven Terminal menu with the same launcher.
 
 ### New Chat, Continue and Resume

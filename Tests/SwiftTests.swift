@@ -315,8 +315,9 @@ struct Tests {
         // The earlier chats of the harnesses other than Claude Code, for the pictures of a project with chats of several.
         let histories = Shared<[String: [Chat]]>([:])
         services.history = { tool, _ in histories.get()[tool] ?? [] }
-        /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, which is quicker.
-        let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"] == "chats"
+        /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, and =header only those of the
+        /// window's header, which is quicker.
+        let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
@@ -349,7 +350,7 @@ struct Tests {
         }
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
-            if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
+            if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
                 || name.hasPrefix("Benchmark") {
                 window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             } else {
@@ -363,8 +364,9 @@ struct Tests {
             let view = window.contentView!
             view.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
-            // The benchmark's sidebar makes its list a turn after the window's first layout.
-            if name.hasPrefix("Benchmark") {
+            // The benchmark's sidebar makes its list a turn after the window's first layout, and the toolbar's capsule
+            // takes the room it has a turn after it.
+            if name.hasPrefix("Benchmark") || name.hasPrefix("Header") {
                 window.displayIfNeeded()
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
             }
@@ -397,7 +399,8 @@ struct Tests {
             if name.hasPrefix("Open"), let list = controls.compactMap({ $0 as? NSOutlineView }).first {
                 // One header and one row for each open chat, above the six rows of the two project sections.
                 check(list.numberOfRows == 7 + state.terminals.chats.count && window.title == state.terminals.shown?.name
-                      && window.subtitle == state.terminals.shown?.model, "Open chats lead the sidebar, and the window is titled with the shown chat and its model · " + name)
+                      && window.subtitle == state.terminals.shown.map { shortened($0.folder) },
+                      "Open chats lead the sidebar, and the window is titled with the shown chat's folder and its path · " + name)
             }
             if name.hasPrefix("Chats") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
@@ -479,8 +482,12 @@ struct Tests {
             let appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
             NSApp.appearance = appearance
             state.show(.projects)
-            if only {
+            if only == "chats" {
                 try renderHarnesses(state, histories, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "header" {
+                try renderHeader(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
@@ -572,6 +579,7 @@ struct Tests {
             state.readEngines()
             state.settingsNavigation.show(.general)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
+            try renderHeader(state, suffix) { try render($0, $1, $2, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
@@ -584,6 +592,10 @@ struct Tests {
                 found.withLock { $0 = harnesses }
                 Task { await state.survey() }
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                // The survey is a task of its own, which the windows drawn before it can hold up a moment longer: its
+                // answer is waited for.
+                let deadline = Date(timeIntervalSinceNow: 2)
+                while state.listed != harnesses && Date() < deadline { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
             }
             let keptLeave = state.notificationLeave
             state.projects = []
@@ -618,7 +630,7 @@ struct Tests {
             state.notificationLeave = keptLeave
             check(state.updates.held == state.projects.isEmpty, "With a project again, the daily look is no longer held · " + suffix)
         }
-        if only { return }
+        if only != nil { return }
         try renderMenuBar()
         try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures")))
     }
@@ -677,6 +689,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "header" { try await header(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
@@ -1437,6 +1450,7 @@ struct Tests {
         try await updater(temp)
         try await engines(temp)
         try await terminal(temp)
+        try await header(temp)
         try await settingsWindow(temp)
         try await benchmark(temp)
         try await benchMatrix(temp)

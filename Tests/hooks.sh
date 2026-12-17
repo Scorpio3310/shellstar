@@ -11,5 +11,5 @@ mkdir -p build
 swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     Hook/*.swift Sources/HookProtocol.swift -o build/shellstar-hook
 swiftc -D TESTING -swift-version 6 -parse-as-library -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/SettingsTests.swift Tests/UpdaterTests.swift Tests/Browser*.swift Tests/Hook*.swift -o build/HookTests
+    "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/SettingsTests.swift Tests/HeaderTests.swift Tests/UpdaterTests.swift Tests/Browser*.swift Tests/Hook*.swift -o build/HookTests
 SHELLSTAR_TEST_ONLY=hooks ./build/HookTests

@@ -167,6 +167,9 @@ struct HarnessesUnavailable: View {
 
 struct ProjectDetail: View {
     let state: PickerState
+    /// Whether the whole page fits in the window. Then Continue and New Chat sit right under the chats, as wide as
+    /// they are; in a window too short for that, they stay pinned at its foot, and the chats scroll under them.
+    @State private var fits = true
     private var ready: Bool { state.catalog.state == .ready }
     private var available: Bool { !state.path.isEmpty && state.available(state.path) }
 
@@ -208,9 +211,13 @@ struct ProjectDetail: View {
                 recentChats
             }
             .formStyle(.grouped)
+            // The buttons under the chats keep their room either way, so the answer does not change with where they are.
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height + geometry.contentInsets.top <= geometry.containerSize.height + 0.5
+            } action: { _, now in fits = now }
             // In a short window the chats scroll under the buttons, so the bar fades them out.
             .safeAreaBar(edge: .bottom) {
-                commands.padding(.horizontal, 20).padding(.bottom, 20).padding(.top, 8)
+                if !fits { commands(active: true).padding(.horizontal, 20).padding(.bottom, 20).padding(.top, 8) }
             }
         } else {
             if state.filter.isEmpty {
@@ -459,6 +466,12 @@ struct ProjectDetail: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
+                // Right under the chats: in a large window, buttons in its corners went unseen. Hidden, not gone, while
+                // they are pinned at the window's foot instead, so that the page keeps its height.
+                commands(active: fits)
+                    // As wide as the chats' card, as the pinned bar is: the footer itself is inset like the header's words.
+                    .padding(.horizontal, -10).padding(.top, 6).padding(.bottom, 2)
+                    .opacity(fits ? 1 : 0).allowsHitTesting(fits).accessibilityHidden(!fits)
                 // OpenClaw keeps its chats per agent, and nothing says which folder one ran in.
                 if !state.harness.keepsTranscripts {
                     Text("\(state.harness.name) does not record which folder a chat ran in, so its chats are not listed here.")
@@ -476,7 +489,8 @@ struct ProjectDetail: View {
         return "Go on with the newest \(name) chat in this folder, “\(chat.title)” (C)"
     }
 
-    private var commands: some View {
+    /// Continue, Worktree… and New Chat. `active`: the copy that is shown, whose Return starts a new chat.
+    private func commands(active: Bool) -> some View {
         HStack {
             let harness = state.harness
             // The chats listed above are each one click away. A harness whose chats are not listed has its own list.
@@ -498,6 +512,6 @@ struct ProjectDetail: View {
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 .help("Start a new chat (Return)")
         }
-        .controlSize(.large).disabled(!ready || !available)
+        .controlSize(.large).disabled(!ready || !available || !active)
     }
 }

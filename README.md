@@ -101,6 +101,10 @@ A chat can have a browser beside its terminal (⌥⌘B). The agent opens your de
   <img src="docs/images/browser-light.png" alt="A chat beside its browser: the agent's steps in the terminal, and its pointer on Add to Cart in a shop on this Mac" width="840">
 </picture></p>
 
+### Network
+
+A button in the toolbar says what the shown chat has reached: the hosts off your Mac, why each was reached (the harness's telemetry or update check, a tool, a command) and how much went each way, with the local model apart. **Block Internet** keeps a chat's harness, and everything it runs, off the internet while the local model stays reachable, and **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates. The Network tab beside the terminal lists every connection, and **Window › Network History…** sums them over days and months.
+
 ### Worktrees
 
 **Worktree…** beside New Chat (⌥⌘N) starts a chat on a new branch, in a git worktree beside the repository, so that two chats can change one project without getting in each other's way. The worktree is a project of its own from then on, with the model, the harness and the launch options of the one it came from. The project's header shows the branch and how many changes are not committed. The launcher never removes a worktree or a branch.
@@ -129,7 +133,7 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 - The browser for agents keeps each project's website data apart from Safari and from other projects, clears it when you ask, and a program outside the window's chats gets no browser. The one exception is a command Hermes Agent runs for one of its chats there, which carries a pass for that chat's project. Hermes's skills folder gets the browser's skill only when you turn it on in Settings.
 - Two requests leave your Mac on their own, once a day each: to the npm registry for the newest version of the harness you are looking at, and to GitHub for Shellstar's releases. Each names only the package or the repository, and each has its switch in Settings.
 - The Harness Benchmark runs only when you press **Start**, in a sandbox with no network but the engine, and a result leaves the Mac only when you export it and send it yourself.
-- What Claude Code, its tools and your project scripts connect to is up to them.
+- What Claude Code, its tools and your project scripts connect to is up to them. **Watch Network Traffic** shows you what that is, through a proxy on this Mac of each chat's own that sees hosts and bytes and never what is inside, and **Block Internet** keeps a chat to this Mac.
 
 [What stays on your Mac](docs/guide.md#what-stays-on-your-mac) in the guide names every file the app reads and every request it makes.
 

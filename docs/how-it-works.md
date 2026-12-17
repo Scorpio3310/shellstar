@@ -498,6 +498,26 @@ Whatever comes from the page (snapshots, found elements, text, console lines, re
 
 The bench also has `/responsive`, a page with three layouts, phone under 600 CSS pixels, tablet to 1199 and desktop from 1200, whose title and heading say which one shows and whose text gives the size it sees. It reports each settled size to the log, as `event layout phone 390x844`. `serve.js` starts like a dev server: it prints `  Local:   http://127.0.0.1:5173/`, and with `--open [path]` it runs `$BROWSER <url>` once it listens, through `/bin/sh -c` with the URL as an argument of its own, only when `BROWSER` is set. Port 0 takes a free one.
 
+## Network
+
+Each chat in the window gets a `ChatNetwork` before its shell starts: a proxy on 127.0.0.1 at a random port, with a thread per connection, CONNECT and plain HTTP in absolute form, TCP keepalive and no idle timeout. The app hands the launcher two words, `SHELLSTAR_NET_PROXY` and `SHELLSTAR_NET_NO_PROXY`, which are foreign to every chat's environment. `Shellstar.command` sets the proxy variables in the subshell that becomes the harness, after your shell files have run, so a proxy of your own is the one the chat's proxy chains to. For each connection the proxy finds the client's port among the sockets of the chat's processes, and refuses a client that is no chat's. The programs from the harness down make the chain. Where a shell runs a program, its first words name the cause (`npm install`, `git fetch`, `curl`), never a path or a value. The engine's address is the model; each harness's own hosts for telemetry, updates, model lists and plugins come from a table in `NetworkCause.swift`. A chat that started without a proxy is in `NetworkHub.unwatched`, and its button says Not watched.
+
+What goes around the proxy, `NetworkSockets` sees through NetworkStatistics, the private framework behind `nettop`, loaded with dlopen and filtered to the chats' processes. Its counts give the bytes. Where it does not load, the chats' sockets are looked at once a second through libproc, without bytes. A quiet chat costs about 2 ms of processor time a second.
+
+### What a connection was for
+
+Hook reports carry a `tool` field: the phase, the tool's name and id, the host a web tool reads and a command's first words. Claude Code's Pre/PostToolUse hooks for Bash, WebFetch and WebSearch are in the app's settings file for it; Codex, Copilot CLI and Qwen Code send theirs from the hooks they had. The hub keeps each chat's last 200 calls, and `NetworkHub.label`, inside `record`, turns a connection that falls in a call into `.tool(name)` when the harness itself reached the call's host, or `.command(words)` when a program under it did while a command ran. The history gets the cause the hub keeps.
+
+### Block Internet and Quiet
+
+A chat with Block Internet gets its profile in `SHELLSTAR_BLOCK_PROFILE`. The launcher script removes it and starts the harness under `sandbox-exec -p`, so only the harness is sandboxed. The profile allows the default, then denies `network*`, `lsopen` and `appleevent-send`, and allows `localhost` and the hook and browser sockets by path (`NetworkBlock.profile`). DNS fails because the resolver's socket is outside. Before the first such chat, a self-test checks that loopback and the app's socket work, while 192.0.2.1, the resolver, another socket, `open` and an Apple event fail. The chat's proxy also refuses, with 403, any host but this Mac and the engine, and counts what it refused. Quiet sets each harness's environment variables (`NetworkQuiet`), and passes Codex's `-c` settings as `SHELLSTAR_QUIET_WORDS`. All these names are in `ChatEnvironment.foreign`. A switch reaches the window through `NetworkHub.restart`, and the launch that restarts the chat picks it up.
+
+### The views and the history
+
+The toolbar's button, its popover, the Network tab and Network History read the chat's connections from the network hub (`NetworkHub`). The pane beside the terminal opens when the browser is shown or the chat is in `NetworkHub.tabs`; the tab is in front while the chat is in `tabs`. Online leaves out the local model and other addresses on the Mac, which the footer and the history count apart.
+
+`NetworkHistory` is SQLite: `chats`; `flows`, at most 5,000 a chat, with only a count and bytes per day, cause and host past that; and day totals per harness, project, cause and host, added when a chat ends. Writes are batched every two seconds. At the start and every six hours, older connections and day totals go, chats a crash left open are ended, and past 50 MB the oldest chats' connections go first. The window asks it, through `NetworkHistoryReading`, for the lines of a period: a line per chat, day, cause and host for the days whose connections are all still kept, and the day totals, with no chat, for the days before, so nothing is counted twice. The checks never use your own file.
+
 ## How fast the terminal is
 
 `Tests/bench.sh` measures a terminal from inside it: it writes large files and waits for the terminal to answer a cursor report, which it does only after it has taken in everything before it. The same script ran in a chat of the app and in Terminal.app, both in a window of 92 columns and 38 rows, twice each, in a macOS 27.2 virtual machine with 8 cores of an M5 Ultra. The numbers are the mean of the two runs.

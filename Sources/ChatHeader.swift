@@ -413,6 +413,14 @@ struct ToolbarRoom: NSViewRepresentable {
             let later = { if tries > 0 { self.soon(after: 0.1) { $0.measure(tries: tries - 1) } } }
             // The toolbar or its title is not there yet.
             guard var reading = ToolbarRoom.read(window) else { return later() }
+            // The capsule in the menu keeps the width it had in view, and the toolbar goes by that width: after a window
+            // made much narrower at once, it would stay there with the buttons. It is given the width it asks for now.
+            if reading.span == nil, let capsule = window.toolbar?.items.compactMap(\.view).first(where: HeaderMarker.marks),
+               capsule.window !== window, capsule.fittingSize.width < capsule.frame.width {
+                capsule.setFrameSize(capsule.fittingSize)
+                window.contentView?.superview?.layoutSubtreeIfNeeded()
+                reading = ToolbarRoom.read(window) ?? reading
+            }
             // A button that went into the menu is not always brought back once the capsule is narrower, until the toolbar
             // lays its items out again.
             if reading.span == nil, let shown = window.toolbar?.items.compactMap(\.view).first(where: { $0.window === window }) {

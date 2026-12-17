@@ -3,8 +3,9 @@ import AppKit
 
 enum LauncherLayout {
     /// The smallest window still shows a project's rows whole above its buttons, and the standard
-    /// one its three recent chats too.
-    static let minimum = CGSize(width: 742, height: 520)
+    /// one its three recent chats too. With a chat shown, the toolbar has room for the capsule with the model's name
+    /// beside its four buttons.
+    static let minimum = CGSize(width: 778, height: 520)
     static let standard = CGSize(width: 836, height: 698)
     /// The Settings window: room for each pane's rows beside the sidebar, with every row's line on one line. Browser for
     /// Agents, with nine rows in two sections, is the tallest pane that has to fit; Status Bar scrolls.

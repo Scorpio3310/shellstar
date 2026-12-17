@@ -137,6 +137,44 @@ enum Command: Int, CaseIterable {
     }
 }
 
+/// File › Open Recent: every folder the history remembers, newest first, the pinned ones too, by name with the path in
+/// the tooltip. Choosing one selects it in the window and shows its page. The sidebar lists only the newest few of the
+/// projects without chats, so this is the way to the others besides the search. There is no Clear Menu: Remove from
+/// History in a project's menu takes one away.
+@MainActor final class OpenRecentMenu: NSObject, NSMenuDelegate {
+    static let title = "Open Recent"
+    private let state: @MainActor () -> PickerState?
+    init(state: @escaping @MainActor () -> PickerState?) { self.state = state }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for item in Self.items(state()) { menu.addItem(item) }
+    }
+    /// The items for the window's state. A folder whose name another one has too says its path under its name.
+    static func items(_ state: PickerState?) -> [NSMenuItem] {
+        let folders = state?.recentFolders ?? []
+        guard let state, !folders.isEmpty else {
+            let none = NSMenuItem(title: "No Recent Folders", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            return [none]
+        }
+        var names: [String: Int] = [:]
+        for folder in folders { names[folder.name, default: 0] += 1 }
+        return folders.map { folder in
+            // Found the way Check for Updates is: up from the window with the keyboard to the app's delegate.
+            let item = NSMenuItem(title: folder.name, action: #selector(AppDelegate.openRecent(_:)), keyEquivalent: "")
+            item.representedObject = folder.path
+            item.toolTip = shortened(folder.path)
+            if names[folder.name, default: 0] > 1 { item.subtitle = shortened(folder.path) }
+            item.image = NSImage(systemSymbolName: state.available(folder.path) ? "folder" : "externaldrive.badge.exclamationmark",
+                                 accessibilityDescription: nil)
+            // A question about ending a chat is answered first, as for the other commands.
+            item.isEnabled = state.closeRequest == nil
+            return item
+        }
+    }
+}
+
 /// The menu's keys that come first in the page, before a web app can keep them: Point at Element, Expand Browser and
 /// the tabs'.
 /// None of them is the person's step in the page, so they do not take the browser over.
@@ -196,7 +234,17 @@ enum MainMenu {
         let file = menu("File")
         add(.newChat, .worktreeChat, .continueChat, .resume, to: file)
         file.addItem(.separator())
-        add(.openFolder, .terminal, to: file)
+        add(.openFolder, to: file)
+        // Every folder in the history, also those the sidebar leaves out. Its items are made each time it opens.
+        let recent = NSMenu(title: OpenRecentMenu.title)
+        let recents = OpenRecentMenu(state: browser)
+        recent.delegate = recents
+        recent.autoenablesItems = false
+        let opening = file.addItem(withTitle: OpenRecentMenu.title, action: nil, keyEquivalent: "")
+        opening.submenu = recent
+        // A menu holds its delegate weakly. The item keeps it.
+        opening.representedObject = recents
+        add(.terminal, to: file)
         file.addItem(.separator())
         // For the chat that is shown, with a checkmark while it is on.
         add(.keepAwake, to: file)

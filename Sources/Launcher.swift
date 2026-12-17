@@ -532,6 +532,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         model.reload()
         front(window, false)
     }
+    /// File › Open Recent: the window comes forward with the folder's project selected and its page shown.
+    @objc func openRecent(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        if window == nil { present(force: true, launch: false) } else { showWindow(forward: true) }
+        state.openRecent(path)
+    }
     /// Window › Network History…: what every chat sent and got, by harness, period and project.
     @objc func showNetworkHistory(_ sender: Any?) { showNetworkHistory(chat: nil) }
     /// The Network History window, made the first time: for one chat, from its row, or for every chat.

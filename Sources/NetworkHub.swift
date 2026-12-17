@@ -1,0 +1,221 @@
+import Foundation
+import SwiftUI
+
+// MARK: What a chat sends and gets over the network
+
+/// One connection a chat's programs made, or tried to make: the harness, a tool of it, a command the agent ran, or
+/// the chat's local model. Only where it went and how much: never what was in it.
+struct NetFlow: Sendable, Equatable, Identifiable, Codable {
+    /// Unique in this run of the app. The history gives its own.
+    var id: Int64
+    var chat: UUID
+    var started: Date
+    /// Nil while it is open.
+    var ended: Date? = nil
+    /// The name it asked for: from the proxy's CONNECT or request, or guessed from the names the proxy resolved for
+    /// the chat. Nil when only the address is known.
+    var host: String?
+    /// The address it was connected to, `ip:port`, or the host and port as asked when the proxy refused it.
+    var address: String
+    var port: Int
+    /// How the app saw it.
+    var seenBy: NetSource
+    /// The program that opened it, by its executable's name, and the programs above it up to the chat's harness,
+    /// the harness first: `["claude", "zsh", "npm", "node"]`. Pids are not kept.
+    var chain: [String] = []
+    var cause: NetCause = .unknown
+    /// Bytes out and in, as the connection has carried them so far.
+    var sent: Int64 = 0
+    var received: Int64 = 0
+    var outcome: NetOutcome = .open
+    /// What the cause was in words, when the app knows it: the tool call's command or URL, as the hooks or the
+    /// harness's transcript say it. Shown in the row's details.
+    var detail: String? = nil
+
+    /// The program that opened it.
+    var process: String { chain.last ?? "" }
+    /// The host, or the address when there is none.
+    var name: String { host ?? address }
+    /// Left the Mac: anything but the chat's own engine on this Mac and other local addresses.
+    var online: Bool { cause != .model && !NetFlow.local(host ?? address) }
+
+    /// Loopback, as the proxy and the sandbox let through.
+    static func local(_ host: String) -> Bool {
+        if host == "::1" || host.hasPrefix("[::1]") { return true }
+        let bare = host.split(separator: ":").first.map(String.init) ?? host
+        return bare == "localhost" || bare.hasPrefix("127.")
+    }
+}
+
+enum NetSource: String, Sendable, Codable {
+    /// Through the chat's own proxy, which knows the name asked for.
+    case proxy
+    /// Seen as a socket of a chat's program that did not go through the proxy: an address, and a name only if the
+    /// proxy resolved it for the chat before.
+    case socket
+}
+
+/// Why a connection was made, as the history and the tab group it.
+enum NetCause: Sendable, Equatable, Hashable, Codable {
+    /// To the chat's engine: the local model.
+    case model
+    /// The harness's own: telemetry, an update check, a model list, a plugin install. The words say which, when known.
+    case harness(String?)
+    /// A tool of the harness that reads the web, by its name: `WebFetch`, `web_search`.
+    case tool(String)
+    /// A command the agent ran, by its first words: `npm install`, `git clone`.
+    case command(String)
+    /// An MCP server, by its name.
+    case mcp(String)
+    /// Not known (yet).
+    case unknown
+
+    enum Kind: String, Sendable, CaseIterable, Codable { case model, harness, tool, command, mcp, unknown }
+    var kind: Kind {
+        switch self {
+        case .model: .model
+        case .harness: .harness
+        case .tool: .tool
+        case .command: .command
+        case .mcp: .mcp
+        case .unknown: .unknown
+        }
+    }
+    /// The chip's words: `Harness · telemetry`, `Tool · WebFetch`.
+    var label: String {
+        switch self {
+        case .model: "Model"
+        case .harness(let what): what.map { "Harness · \($0)" } ?? "Harness"
+        case .tool(let name): "Tool · \(name)"
+        case .command(let words): "Command · \(words)"
+        case .mcp(let name): "MCP · \(name)"
+        case .unknown: "Unknown"
+        }
+    }
+}
+
+enum NetOutcome: Sendable, Equatable, Codable {
+    case open
+    case closed
+    /// Refused by the far end, or no such host.
+    case refused
+    /// Stopped by Block Internet.
+    case blocked
+    case failed(String)
+}
+
+/// What a chat's connections come to, for the toolbar's icon and its menu.
+struct NetSummary: Sendable, Equatable {
+    /// Hosts reached that are not on this Mac.
+    var hosts = 0
+    var sent: Int64 = 0
+    var received: Int64 = 0
+    /// Attempts Block Internet stopped.
+    var blocked = 0
+    /// To and from the local model, which never leaves the Mac.
+    var modelSent: Int64 = 0
+    var modelReceived: Int64 = 0
+    /// Connections that went around the proxy.
+    var direct = 0
+}
+
+/// What the app watches and keeps, and how new chats start. Saved by the app with its other settings.
+struct NetworkPolicy: Sendable, Equatable, Codable {
+    /// Watch the chats' connections at all.
+    var watch = true
+    /// Keep a history of them on disk: hosts, bytes and times, never contents.
+    var keepHistory = true
+    /// New chats start with Quiet.
+    var quietNewChats = false
+    /// New chats start with Block Internet.
+    var blockNewChats = false
+}
+
+// MARK: The hub
+
+/// The window's chats' connections, as the app sees them while the chats run, and whether each chat's network is
+/// blocked. The history on disk is kept apart from this (`NetworkHistory`).
+@MainActor @Observable final class NetworkHub {
+    /// Each running chat's latest connections, the oldest first, at most `limit`.
+    private(set) var flows: [UUID: [NetFlow]] = [:]
+    /// How many were let go per chat, past the limit.
+    private(set) var dropped: [UUID: Int] = [:]
+    /// The chats that run with Block Internet: only the Mac itself and the local model are reachable.
+    var blocked: Set<UUID> = []
+    /// The chats that run with Quiet: the harness was told, by its own settings, not to send telemetry or look for
+    /// updates.
+    var quiet: Set<UUID> = []
+    /// Why the app cannot watch, when it cannot. Nil while it can.
+    var problem: String?
+    /// What may be watched and kept, and how new chats start.
+    var policy = NetworkPolicy()
+    /// Starts the chat again with Block Internet and Quiet as given: either one changes how the chat's programs are
+    /// started, so switching restarts the chat. Set by the window.
+    @ObservationIgnored var restart: (@MainActor (UUID, _ blocked: Bool, _ quiet: Bool) -> Void)?
+
+    /// The person switched Block Internet or Quiet for a chat.
+    func change(_ chat: UUID, blocked: Bool, quiet: Bool) {
+        guard blocked != self.blocked.contains(chat) || quiet != self.quiet.contains(chat) else { return }
+        if let restart { restart(chat, blocked, quiet); return }
+        if blocked { self.blocked.insert(chat) } else { self.blocked.remove(chat) }
+        if quiet { self.quiet.insert(chat) } else { self.quiet.remove(chat) }
+    }
+    @ObservationIgnored private var index: [UUID: [Int64: Int]] = [:]
+    static let limit = 2_000
+
+    /// A new connection, or news of one already known by its id.
+    func record(_ flow: NetFlow) {
+        var list = flows[flow.chat] ?? []
+        if let at = index[flow.chat]?[flow.id], at < list.count, list[at].id == flow.id {
+            list[at] = flow
+        } else {
+            list.append(flow)
+            if list.count > Self.limit {
+                let extra = list.count - Self.limit
+                list.removeFirst(extra)
+                dropped[flow.chat, default: 0] += extra
+                index[flow.chat] = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
+            } else {
+                index[flow.chat, default: [:]][flow.id] = list.count - 1
+            }
+        }
+        flows[flow.chat] = list
+    }
+
+    /// The chat's connections, the newest first.
+    func latest(_ chat: UUID) -> [NetFlow] { (flows[chat] ?? []).reversed() }
+
+    func summary(_ chat: UUID) -> NetSummary {
+        var result = NetSummary()
+        var hosts = Set<String>()
+        for flow in flows[chat] ?? [] {
+            if flow.outcome == .blocked { result.blocked += 1; continue }
+            if flow.cause == .model {
+                result.modelSent += flow.sent
+                result.modelReceived += flow.received
+                continue
+            }
+            guard flow.online else { continue }
+            hosts.insert(flow.name)
+            result.sent += flow.sent
+            result.received += flow.received
+            if flow.seenBy == .socket { result.direct += 1 }
+        }
+        result.hosts = hosts.count
+        return result
+    }
+
+    /// The chat closed: what is shown of it goes. The history keeps its own.
+    func forget(_ chat: UUID) {
+        flows[chat] = nil
+        dropped[chat] = nil
+        index[chat] = nil
+        blocked.remove(chat)
+        quiet.remove(chat)
+    }
+}
+
+extension EnvironmentValues {
+    /// The chats' connections. Nil: the window's own. The checks and the pictures set a hub of their own.
+    @Entry var networkHub: NetworkHub? = nil
+}

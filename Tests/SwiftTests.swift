@@ -690,6 +690,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "header" { try await header(temp); return }
+        // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
@@ -1456,6 +1458,7 @@ struct Tests {
         try await benchMatrix(temp)
         try await browser(temp)
         try await hooks(temp)
+        try await network(temp)
     }
 
     // MARK: Which version a harness is, and its update

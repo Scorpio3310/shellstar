@@ -1,0 +1,43 @@
+import Foundation
+
+// What the chats send and get over the network: the hub here, the watching in NetworkWatchTests.swift, the toolbar's
+// icon, the tab and the history in NetworkViewTests.swift, and Block Internet and Quiet in NetworkBlockTests.swift.
+// `SHELLSTAR_TEST_ONLY=network`.
+extension Tests {
+    static func network(_ temp: URL) async throws {
+        networkHub()
+        try await networkWatch(temp)
+        try await networkViews(temp)
+        try await networkBlock(temp)
+    }
+
+    static func networkHub() {
+        let hub = NetworkHub(), chat = UUID(), start = Date()
+        func flow(_ id: Int64, _ host: String, _ cause: NetCause, sent: Int64, received: Int64,
+                  outcome: NetOutcome = .closed, seen: NetSource = .proxy) -> NetFlow {
+            NetFlow(id: id, chat: chat, started: start, host: host, address: host + ":443", port: 443, seenBy: seen,
+                    chain: ["claude"], cause: cause, sent: sent, received: received, outcome: outcome)
+        }
+        hub.record(flow(1, "api.anthropic.com", .harness("telemetry"), sent: 300, received: 16))
+        hub.record(flow(2, "127.0.0.1", .model, sent: 1_200, received: 640))
+        hub.record(flow(3, "registry.npmjs.org", .command("npm install"), sent: 9, received: 1_200))
+        hub.record(flow(4, "downloads.claude.ai", .harness("update"), sent: 0, received: 0, outcome: .blocked))
+        hub.record(flow(5, "20.250.119.72", .unknown, sent: 2, received: 10, seen: .socket))
+        hub.record(flow(3, "registry.npmjs.org", .command("npm install"), sent: 10, received: 1_300))
+        let summary = hub.summary(chat)
+        check(hub.flows[chat]?.count == 5 && hub.latest(chat).first?.id == 5,
+              "The hub keeps one entry per connection, updated by its id, and lists the newest first")
+        check(summary == NetSummary(hosts: 3, sent: 312, received: 1_326, blocked: 1, modelSent: 1_200, modelReceived: 640, direct: 1),
+              "What a chat's connections come to: hosts off the Mac, bytes, the blocked, the local model apart, and the direct")
+        check(NetFlow.local("127.0.0.1:8000") && NetFlow.local("localhost") && NetFlow.local("[::1]:8000") && !NetFlow.local("example.com"),
+              "Loopback is local")
+        var asked: (Bool, Bool)?
+        hub.restart = { _, blocked, quiet in asked = (blocked, quiet) }
+        hub.change(chat, blocked: true, quiet: false)
+        check(asked.map { $0 == (true, false) } == true, "Switching Block Internet restarts the chat through the window")
+        hub.restart = nil
+        hub.change(chat, blocked: true, quiet: true)
+        hub.forget(chat)
+        check(hub.flows[chat] == nil && !hub.blocked.contains(chat) && !hub.quiet.contains(chat), "A closed chat's connections go")
+    }
+}

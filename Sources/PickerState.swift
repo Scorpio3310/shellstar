@@ -180,6 +180,8 @@ final class PickerState {
     let terminals = OpenChats()
     /// The chats' browsers. See `BrowserHub`.
     let browsers = BrowserHub()
+    /// What the chats send and get over the network. See `NetworkHub`.
+    let network = NetworkHub()
     /// The app's own updates. See `SoftwareUpdate`.
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
@@ -2409,6 +2411,7 @@ final class PickerState {
     private func close(_ chat: OpenChat) {
         terminals.close(chat)
         browsers.close(chat.id)
+        network.forget(chat.id)
         // Its project's details show what it left: the changed files and the conversation to resume.
         if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil

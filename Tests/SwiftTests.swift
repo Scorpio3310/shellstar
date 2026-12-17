@@ -7808,6 +7808,17 @@ extension Tests {
         check(edges.below.waiting == 1 && !edges.above.any, "And the capsule is back at the bottom")
         for chat in terminals.chats { terminals.close(chat) }
 
+        // Until the conversation has a title, a new chat's row says so, not the name its program gives its terminal.
+        let named = [("✳ Claude Code", "claude"), ("Claude Code", "claude"), ("codex", "codex"), ("OpenCode", "opencode"),
+                     ("Hermes Agent", "hermes"), ("π - alpha", "pi"), ("Codex · alpha", "codex")].map { title, tool in
+            OpenChat.still(folder: at("alpha"), model: large, tool: tool, phase: .running, title: title)
+        }
+        let starting = OpenChat.still(folder: at("alpha"), model: large, phase: .starting, title: "✳ Claude Code")
+        let titled = OpenChat.still(folder: at("alpha"), model: large, phase: .running, title: "✳ Fix the Claude Code hook")
+        check(named.allSatisfy { SidebarWords.title($0) == "New chat" } && SidebarWords.title(starting) == "New chat"
+              && SidebarMood.of(starting) == .starting && SidebarWords.title(titled) == "Fix the Claude Code hook",
+              "A new chat is a New chat while its terminal's title is only its program's name, and starts with the dotted mark")
+
         try await sidebarWorktree(dir, result)
     }
 

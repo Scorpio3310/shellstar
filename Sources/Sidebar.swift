@@ -87,11 +87,24 @@ enum SidebarWords {
     /// leads its title with a mark that turns while it works, and other harnesses with a dot: the row's own mark says
     /// that already.
     @MainActor static func title(_ chat: OpenChat) -> String {
-        let own = [chat.title, chat.topic].first { !$0.isEmpty && !OpenChat.namesOnly(chat.name, $0) } ?? ""
-        let text = own.drop { !($0.isLetter || $0.isNumber) }
-        if !text.isEmpty { return String(text) }
+        for own in [chat.title, chat.topic] where !own.isEmpty && !OpenChat.namesOnly(chat.name, own) {
+            let text = String(own.drop { !($0.isLetter || $0.isNumber) })
+            if !text.isEmpty && !namesProgram(chat, text) { return text }
+        }
         if chat.mode == .update { return chat.over ? "\(chat.harness.name) update" : "Updating \(chat.harness.name)" }
         return chat.dormant ? "From last time" : chat.mode.label
+    }
+    /// Whether a terminal's title says no more than which program runs in it, as Claude Code's "✳ Claude Code" until the
+    /// first message, or a bare "codex". The row names the harness on its right already: until the conversation has a
+    /// title of its own, the chat is a new one.
+    @MainActor static func namesProgram(_ chat: OpenChat, _ title: String) -> Bool {
+        let harness = chat.harness
+        var rest = title
+        if let folder = rest.range(of: chat.name), !chat.name.isEmpty { rest.removeSubrange(folder) }
+        let words = rest.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        return ([harness.name, harness.short, harness.id] + harness.update.prefix(1)).contains {
+            $0.caseInsensitiveCompare(words) == .orderedSame
+        }
     }
     /// How it is doing, in its program's words: what it waits for, or why it stopped. The tooltip has these.
     @MainActor static func words(_ chat: OpenChat) -> String {

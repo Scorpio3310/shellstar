@@ -316,7 +316,8 @@ struct Tests {
         let histories = Shared<[String: [Chat]]>([:])
         services.history = { tool, _ in histories.get()[tool] ?? [] }
         /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, =header only those of the
-        /// window's header, and =network only those of the chats' connections, which is quicker.
+        /// window's header, =sidebar only those of the sidebar with many chats, and =network only those of the chats'
+        /// connections, which is quicker.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
@@ -352,7 +353,7 @@ struct Tests {
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
-                || name.hasPrefix("Benchmark") {
+                || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar") {
                 window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             } else {
                 window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
@@ -379,7 +380,7 @@ struct Tests {
             if name.hasPrefix("Projects") {
                 let toolbar = window.toolbar?.items ?? []
                 if let list = controls.compactMap({ $0 as? NSOutlineView }).first {
-                    check(list.selectedRow == 1 && list.numberOfRows == 6, "Pinned and recent sections · " + name)
+                    check(list.selectedRow == 0 && list.numberOfRows == 4, "One list of the projects, the pinned one first, without headings · " + name)
                 }
                 // The title is the selected project, not the app's name.
                 check(toolbar.count >= 5 && window.title == "shellstar", "Window titled with its project, and a native toolbar · " + name)
@@ -398,10 +399,10 @@ struct Tests {
                 check(state.repository?.summary == "main · 3 changes", "The branch and its changes are in the header · " + name)
             }
             if name.hasPrefix("Open"), let list = controls.compactMap({ $0 as? NSOutlineView }).first {
-                // One header and one row for each open chat, above the six rows of the two project sections.
-                check(list.numberOfRows == 7 + state.terminals.chats.count && window.title == state.terminals.shown?.name
+                // A row for each project and one for each open chat, under its project.
+                check(list.numberOfRows == state.projects.count + state.terminals.chats.count && window.title == state.terminals.shown?.name
                       && window.subtitle == state.terminals.shown.map { shortened($0.folder) },
-                      "Open chats lead the sidebar, and the window is titled with the shown chat's folder and its path · " + name)
+                      "Open chats are listed under their projects, and the window is titled with the shown chat's folder and its path · " + name)
             }
             if name.hasPrefix("Chats") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
@@ -416,7 +417,7 @@ struct Tests {
                 NSGraphicsContext.current = graphics
                 // The pictures of open chats, Settings and the benchmark are about the sidebar's rows too, so they take
                 // this path with a display as well: there the glass layer leaves the list out of an off-screen picture.
-                let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings") || name.hasPrefix("Benchmark")
+                let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings") || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar")
                 // The sidebar's list is the leftmost: a SwiftUI table, as the benchmark's results have, is an outline too.
                 let lists = controls.compactMap { $0 as? NSOutlineView }
                 if NSScreen.screens.isEmpty || rowsMatter,
@@ -443,7 +444,21 @@ struct Tests {
                             NSBezierPath(roundedRect: row, xRadius: 8, yRadius: 8).fill()
                             NSGraphicsContext.current = graphics
                         }
-                        rows.draw(in: list.convert(list.bounds, to: output))
+                        if name.hasPrefix("Sidebar"), let scroll = list.enclosingScrollView {
+                            // The sidebar's own pictures draw only the rows in view, under what floats over them: the
+                            // search field, the bar at the bottom and the capsule.
+                            let insets = scroll.contentInsets
+                            var seen = scroll.convert(scroll.bounds, to: output)
+                            seen.origin.y += output.isFlipped ? insets.top : insets.bottom
+                            seen.size.height -= insets.top + insets.bottom
+                            NSGraphicsContext.saveGraphicsState()
+                            NSBezierPath(rect: seen).setClip()
+                            rows.draw(in: list.convert(list.bounds, to: output), from: .zero, operation: .destinationOver,
+                                      fraction: 1, respectFlipped: true, hints: nil)
+                            NSGraphicsContext.restoreGraphicsState()
+                        } else {
+                            rows.draw(in: list.convert(list.bounds, to: output))
+                        }
                     }
                     selected?.isSelected = true
                 }
@@ -461,12 +476,12 @@ struct Tests {
                 let searchField = children(output).first { $0 is NSSearchField }
                 state.search = "coffee-store"
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
-                check(visibleRows() == 2 && state.selected?.name == "coffee-store" && window.title == "coffee-store",
+                check(visibleRows() == 1 && state.selected?.name == "coffee-store" && window.title == "coffee-store",
                       "Native sidebar and window title follow project search · " + name)
                 check(children(output).first { $0 is NSSearchField } === searchField, "Sidebar search stays mounted · " + name)
                 state.search = ""
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
-                check(visibleRows() == 6, "Clearing search restores both sections · " + name)
+                check(visibleRows() == 4, "Clearing search lists every project again · " + name)
                 state.path = state.projects[0].path
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
             }
@@ -489,6 +504,10 @@ struct Tests {
             }
             if only == "header" {
                 try renderHeader(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "sidebar" {
+                try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
@@ -580,6 +599,7 @@ struct Tests {
             state.readEngines()
             state.settingsNavigation.show(.general)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
+            try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance) }
             try renderHeader(state, suffix) { try render($0, $1, $2, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
@@ -692,6 +712,7 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "header" { try await header(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
@@ -1454,6 +1475,7 @@ struct Tests {
         try await updater(temp)
         try await engines(temp)
         try await terminal(temp)
+        try await sidebarList(temp)
         try await header(temp)
         try await settingsWindow(temp)
         try await benchmark(temp)
@@ -5718,13 +5740,14 @@ extension Tests {
         check("mlecrnfuo123,".allSatisfy { !picker.key(key(String($0), 0), focus: .window) } && !picker.key(key("\u{1B}", 53), focus: .window)
               && terminals.shown === other && picker.screen == .projects && terminals.chats.count == chatsBefore && quits == 0,
               "With the keyboard in the sidebar and a chat shown, the single-letter shortcuts are off, and Escape does not quit")
-        check(picker.key(key("\u{F700}", 126), focus: .window) && terminals.shown === shownChat && !terminals.takeFocusRequest(),
-              "The arrow keys move through the open chats, and the keyboard stays in the sidebar")
+        // The sidebar lists each chat under its project. These two are in folders that are not in the list of projects.
+        check(picker.key(key("\u{F701}", 125), focus: .window) && terminals.shown === shownChat && !terminals.takeFocusRequest(),
+              "The arrow keys move through the open chats under their projects, and the keyboard stays in the sidebar")
         check(picker.key(key("\r", 36), focus: .window) && terminals.takeFocusRequest() && terminals.chats.count == chatsBefore,
               "Return on a chat in the sidebar puts the keyboard into its terminal and starts nothing")
-        check(picker.key(key("\u{F701}", 125), focus: .window) && picker.key(key("\u{F701}", 125), focus: .window) && terminals.shown == nil && picker.selected != nil,
+        check(picker.key(key("\u{F701}", 125), focus: .window) && terminals.shown == nil && picker.selected != nil,
               "Past the last open chat the arrow key reaches the projects")
-        check(picker.key(key("\u{F700}", 126), focus: .window) && terminals.shown === other, "And back up from the first project to the last open chat")
+        check(picker.key(key("\u{F700}", 126), focus: .window) && terminals.shown === shownChat, "And back up from the project to the open chat above it")
         picker.search = "We"
         check(terminals.shown == nil && picker.selected?.path == first.path, "Searching for a project shows projects again")
         picker.search = ""
@@ -7427,5 +7450,340 @@ extension Tests {
               "A Claude Code chat's tier models stay with it. Another harness has none")
         for item in [mine, theirs, ended, updating] { window.terminals.close(item) }
         check(await until { !watch.running } && window.terminals.chats.isEmpty, "The checks leave no chat and no watch behind")
+    }
+}
+
+// MARK: - The sidebar
+
+extension Tests {
+    /// A folder that git takes for a linked worktree of `origin` on `branch`: what `git worktree add` writes for it, without git.
+    static func fakeWorktree(_ folder: URL, of origin: URL, branch: String) throws {
+        let data = origin.appendingPathComponent(".git/worktrees/" + folder.lastPathComponent)
+        try fm.createDirectory(at: data, withIntermediateDirectories: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "ref: refs/heads/main\n".write(to: origin.appendingPathComponent(".git/HEAD"), atomically: true, encoding: .utf8)
+        try "../..\n".write(to: data.appendingPathComponent("commondir"), atomically: true, encoding: .utf8)
+        try "ref: refs/heads/\(branch)\n".write(to: data.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        try "gitdir: \(data.path)\n".write(to: folder.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    }
+
+    /// The chats of the sidebar's pictures, as the mocks have them: what each is called, its harness and how it is doing.
+    enum Pretend { case run, work, done, wait(String), stopped }
+    @MainActor static func pretend(_ folder: String, _ title: String, _ tool: String, _ kind: Pretend) -> OpenChat {
+        let name = Harness.named(tool).name
+        switch kind {
+        case .run: return OpenChat.still(folder: folder, model: large, tool: tool, phase: .running, title: title)
+        case .work: return OpenChat.still(folder: folder, model: large, tool: tool, phase: .running, title: "✳ " + title, activity: .working)
+        case .done: return OpenChat.still(folder: folder, model: large, tool: tool, phase: .running, title: title, attention: true,
+                                          call: ChatCall.done.said(of: name))
+        case .wait(let words): return OpenChat.still(folder: folder, model: large, tool: tool, phase: .running, title: "· " + title, attention: true,
+                                                      call: ChatCall(headline: name + " asks for permission", text: words))
+        case .stopped: return OpenChat.still(folder: folder, model: large, tool: tool, phase: .ended(1), title: title, attention: true,
+                                             call: ChatStop.call(code: 1, harness: name))
+        }
+    }
+
+    /// The sidebar with many projects and chats, as the mock S1e-many has it: eight projects, nineteen chats. Folded, with
+    /// the pointer over a project; and open, with what needs the person below the fold and the capsule that says so.
+    static func renderSidebar(_ dir: URL, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+        let sites = dir.appendingPathComponent("Sites")
+        let names = ["shellstar", "coffee-store", "api-gateway", "docs-site", "mobile-app", "studio-site", "design-system", "brand-assets"]
+        for name in names { try fm.createDirectory(at: sites.appendingPathComponent(name), withIntermediateDirectories: true) }
+        let worktree = sites.appendingPathComponent("coffee-store-worktrees/checkout-flow")
+        try fakeWorktree(worktree, of: sites.appendingPathComponent("coffee-store"), branch: "checkout-flow")
+        let state = PickerState(store: Store(dir.appendingPathComponent("settings")), handoff: { _ in fatalError("Unexpected launch during render") },
+                                chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") }, services: inert)
+        state.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        // Two pinned, then by the last chat started; the worktree's own folder is remembered too, and not listed.
+        state.projects = names.enumerated().map { Project(path: sites.appendingPathComponent($0.element).path, time: 1000 - $0.offset, pinned: $0.offset < 2) }
+            + [Project(path: worktree.path, time: 10)]
+        state.arranged = true
+        state.placed = state.projects.map(\.path)
+        func at(_ name: String) -> String { sites.appendingPathComponent(name).path }
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let login = pretend(at("shellstar"), "Fix the login redirect loop", "claude", .work)
+        login.keepsAwake = true
+        // Oldest first: the sidebar lists each project's newest chat on top.
+        let chats = [
+            pretend(at("shellstar"), "Update the changelog", "codex", .done), pretend(at("shellstar"), "Write release notes", "claude", .done),
+            pretend(at("shellstar"), "Fix pin glyph size", "claude", .done), pretend(at("shellstar"), "Bump TerminalKit", "codex", .run),
+            pretend(at("shellstar"), "Explain the build script", "claude", .done), pretend(at("shellstar"), "Network tab tests", "opencode", .run),
+            login, pretend(at("shellstar"), "Add sidebar folding", "claude", .wait("approve Bash: swift test --filter Sidebar")),
+            pretend(at("coffee-store"), "Cart badge count", "codex", .run), pretend(at("coffee-store"), "Stripe webhook retry", "claude", .done),
+            pretend(worktree.path, "Add input validation", "opencode", .run),
+            pretend(at("api-gateway"), "Fix CORS headers", "claude", .run), pretend(at("api-gateway"), "Add OpenAPI docs", "codex", .done),
+            pretend(at("api-gateway"), "Rate limit per key", "claude", .work),
+            pretend(at("docs-site"), "Fix broken links", "opencode", .run), pretend(at("docs-site"), "Rebuild search index", "claude", .done),
+            pretend(at("mobile-app"), "Push token refresh", "codex", .done),
+            pretend(at("design-system"), "Refactor the button styles", "codex", .stopped),
+            pretend(at("design-system"), "Fix button contrast in dark mode", "claude", .wait("approve Bash: npm run test:contrast")),
+        ]
+        for chat in chats { terminals.add(chat) }
+        state.show(login)
+        let groups = state.sidebar
+        check(groups.map(\.project.name) == names && groups.map(\.chats.count) == [8, 3, 3, 2, 1, 0, 2, 0]
+              && groups[1].chats.first.map(SidebarWords.title) == "Add input validation" && SidebarWords.title(chats[7]) == "Add sidebar folding"
+              && SidebarWords.line(chats[17]) == "Stopped (exit code 1)" && SidebarWords.line(chats[18]) == "Approve Bash: npm run test:contrast",
+              "Many chats under their projects, the worktree's under its repository, newest first · " + suffix)
+        let size = CGSize(width: LauncherLayout.chat.width, height: 760)
+        func window(pointer: String?) -> AnyView {
+            AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
+                .environment(\.sidebarPointer, pointer).environment(\.browserPaintsGlass, true))
+        }
+        // Folded: shellstar keeps its waiting chat and the one shown, coffee-store and docs-site keep nothing; each says how
+        // many it leaves out. The pointer is over coffee-store.
+        for name in ["shellstar", "coffee-store", "docs-site"] { state.fold(at(name), true) }
+        let folded = state.sidebar
+        check(folded[0].shown.map(SidebarWords.title) == ["Add sidebar folding", "Fix the login redirect loop"] && folded[0].hidden == 6
+              && folded[1].shown.isEmpty && folded[1].hidden == 3 && folded[3].hidden == 2 && folded[6].shown.count == 2,
+              "Folded projects keep what waits or stopped and the chat shown, and count the rest · " + suffix)
+        try render(window(pointer: at("coffee-store")), "Sidebar-Folded-" + suffix, size)
+        state.fold("", false, every: true)
+        // Open: design-system's chats are below the fold, and the capsule at the bottom says so. The pointer is over api-gateway.
+        state.sidebarInView = nil
+        try render(window(pointer: at("api-gateway")), "Sidebar-Many-" + suffix, LauncherLayout.chat)
+        let below = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below
+        check(state.sidebarInView?.lowerBound == 0 && below.waiting == 1 && below.stopped == 1 && below.nearest == chats[18].id,
+              "The list says which rows are in view, and the capsule counts what waits and stopped below them · " + suffix)
+        // The last chat shown: the list scrolls down to it, and the capsule at the top counts shellstar's chat that waits.
+        state.show(chats[17])
+        state.sidebarInView = nil
+        try render(window(pointer: nil), "Sidebar-Top-" + suffix, LauncherLayout.chat)
+        let above = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above
+        check(above.waiting == 1 && above.stopped == 0 && above.nearest == chats[7].id,
+              "Scrolled to a chat further down, the capsule at the top counts the chat that waits above · " + suffix)
+        for chat in terminals.chats { terminals.close(chat) }
+    }
+}
+
+extension Tests {
+    /// The window's sidebar: which projects it lists and in which order, the chats under them, folding, Close Finished
+    /// Chats, the search, File › Open Recent, the keys, and which rows are in view for the capsule at the list's edge.
+    static func sidebarList(_ temp: URL) async throws {
+        let dir = temp.appendingPathComponent("sidebar"), sites = dir.appendingPathComponent("Sites")
+        let store = Store(dir.appendingPathComponent("settings"))
+        try fm.createDirectory(at: store.dir, withIntermediateDirectories: true)
+        try store.setChatPlace(.terminal)
+        let names = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"]
+        func at(_ name: String) -> String { sites.appendingPathComponent(name).path }
+        for name in names { try fm.createDirectory(atPath: at(name), withIntermediateDirectories: true) }
+        let worktree = sites.appendingPathComponent("alpha-worktrees/feature")
+        try fakeWorktree(worktree, of: sites.appendingPathComponent("alpha"), branch: "feature")
+        // The history: alpha the newest and india the oldest, and the worktree's folder after bravo. India is pinned.
+        for (i, name) in names.enumerated() { try store.record(at(name), time: 1000 - 10 * i, limit: 50) }
+        try store.record(worktree.path, time: 985, limit: 50)
+        try store.edit(at("india"), operation: "toggle")
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        var commands: [[String]] = []
+        let state = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert)
+        state.catalog = result
+        state.quit = {}
+        state.reload()
+        await state.settled()
+        let terminals = state.terminals
+        // Nobody looks: a chat that is shown keeps what it waits for.
+        terminals.effects = ChatEffects(active: { false }, bounce: {}, badge: { _ in }, bell: { _ in })
+        func listed() -> [String] { state.sidebar.map(\.project.name) }
+        func group(_ name: String) -> SidebarGroup? { state.sidebar.first { $0.project.name == name } }
+        func project(_ name: String) -> Project { state.projects.first { $0.path == at(name) } ?? Project(path: at(name)) }
+
+        check(listed() == ["india", "alpha", "bravo", "charlie", "delta", "echo"] && state.path == at("india"),
+              "One list: pinned first, then the five newest projects, without the worktree's own folder; the first is selected")
+        check(state.recentFolders.map(\.name) == ["alpha", "bravo", "feature", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"],
+              "Every remembered folder, newest first, is there for Open Recent")
+        let recents = OpenRecentMenu.items(state)
+        check(recents.map(\.title) == state.recentFolders.map(\.name) && recents.allSatisfy {
+                  $0.action == #selector(AppDelegate.openRecent(_:)) && $0.isEnabled && $0.target == nil && $0.subtitle == nil
+              } && recents.map { $0.representedObject as? String } == state.recentFolders.map(\.path)
+              && recents.map(\.toolTip) == state.recentFolders.map { shortened($0.path) },
+              "Open Recent has every folder by its name, with its path in the tooltip")
+        let none = OpenRecentMenu.items(nil)
+        check(none.count == 1 && none[0].title == "No Recent Folders" && !none[0].isEnabled, "Without a window, Open Recent says there is nothing")
+        final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
+        let target = Target()
+        let file = MainMenu.make(target: target, action: #selector(Target.run(_:)), browser: { state }).bar.items.first { $0.title == "File" }?.submenu
+        let titles = file?.items.map(\.title) ?? []
+        let recent = file?.items.first { $0.title == "Open Recent" }?.submenu
+        if let recent { recent.delegate?.menuNeedsUpdate?(recent) }
+        check(titles.firstIndex(of: "Open Recent") == titles.firstIndex(of: "Open Folder…").map { $0 + 1 }
+              && recent?.items.map(\.title) == state.recentFolders.map(\.name) && recent?.items.contains { $0.title == "Clear Menu" } == false,
+              "File › Open Recent is under Open Folder…, and lists the folders when it opens")
+        state.search = "zz"
+        state.openRecent(at("hotel"))
+        check(state.path == at("hotel") && state.search.isEmpty && listed() == ["india", "alpha", "bravo", "charlie", "delta", "echo", "hotel"],
+              "Open Recent selects a project the list leaves out, and it is listed while it is selected")
+        state.select(project("alpha"))
+        check(listed() == ["india", "alpha", "bravo", "charlie", "delta", "echo"], "Selected elsewhere, it is left out again")
+        state.openRecent(worktree.path)
+        check(state.path == worktree.path && listed().contains("feature"), "A worktree's folder is listed while it is selected")
+        state.select(project("alpha"))
+
+        // A chat started in a project brings it to the top of those that are not pinned.
+        state.select(project("golf"))
+        state.pickModel(large)
+        await state.settled()
+        state.launch("new")
+        await state.settled()
+        check(commands.last?.contains(at("golf")) == true && listed() == ["india", "golf", "alpha", "bravo", "charlie", "delta"],
+              "Starting a chat moves its project to the top of the projects that are not pinned")
+        // The history is written when a run ends. Read again, it moves nothing.
+        try store.record(at("echo"), time: 5000, limit: 50)
+        state.reload()
+        await state.settled()
+        check(listed() == ["india", "golf", "alpha", "bravo", "charlie", "delta"], "A run that ends moves no project")
+        // A new folder goes to the top of the projects that are not pinned. One that is listed already stays where it is.
+        let fresh = sites.appendingPathComponent("juliet")
+        try fm.createDirectory(at: fresh, withIntermediateDirectories: true)
+        state.choose(fresh.path)
+        await state.settled()
+        check(listed() == ["india", "juliet", "golf", "alpha", "bravo", "charlie"], "A new folder goes to the top of the projects that are not pinned")
+        state.choose(at("charlie"))
+        await state.settled()
+        check(listed() == ["india", "golf", "alpha", "bravo", "charlie", "delta"] && state.path == at("charlie"),
+              "A folder that is listed already stays in its place")
+
+        // Open chats are listed under their projects, newest first. A chat in a worktree is under its repository.
+        let first = OpenChat.still(folder: at("delta"), model: large, phase: .running, title: "✳ Tidy the parser")
+        let second = OpenChat.still(folder: at("delta"), model: large, tool: "codex", phase: .running, title: "· Write the docs")
+        let branch = OpenChat.still(folder: worktree.path, model: large, phase: .running, title: "Try the new layout")
+        for chat in [first, second, branch] { terminals.add(chat) }
+        check(listed() == ["india", "golf", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
+              && group("delta")?.chats.map(\.id) == [second.id, first.id] && group("alpha")?.chats.map(\.id) == [branch.id]
+              && !listed().contains("feature") && SidebarWords.title(first) == "Tidy the parser" && SidebarWords.title(second) == "Write the docs"
+              && SidebarWorktree.of(worktree.path) == SidebarWorktree(origin: at("alpha"), branch: "feature"),
+              "Chats are under their project, newest first, without their harness's leading mark; a worktree's chats are under its repository")
+        check(listed().filter { group($0)?.chats.isEmpty == true && $0 != "india" }.count == PickerState.idleProjects,
+              "Projects with chats are listed besides the five newest without chats")
+        // A chat that changes or closes moves nothing.
+        let before = listed()
+        first.attention = true
+        first.call = ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm run test:contrast")
+        check(listed() == before && SidebarWords.line(first) == "Approve Bash: npm run test:contrast" && SidebarMood.of(first) == .waiting,
+              "A chat that waits moves nothing, and its second line says what for")
+        second.attention = true
+        second.call = ChatStop.call(code: 1, harness: second.harness.name)
+        check(listed() == before && SidebarMood.of(second) == .stopped && SidebarWords.line(second) == "Stopped (exit code 1)",
+              "A chat that stops moves nothing, and its second line says why, without the harness's name")
+        for chat in [second, first] {
+            state.requestClose(chat)
+            state.confirmClose()
+        }
+        check(terminals.chats.map(\.id) == [branch.id] && listed() == before, "A project whose last chat closed keeps its place")
+        // A chat that starts in the worktree brings its repository to the top.
+        state.started(in: worktree.path)
+        check(listed().prefix(3) == ["india", "alpha", "golf"], "A chat started in a worktree brings its repository to the top")
+
+        // The search finds projects by their name or path and chats by their title or branch, under their project.
+        state.search = "layout"
+        check(listed() == ["alpha"] && group("alpha")?.shown.map(\.id) == [branch.id] && state.path == at("alpha"),
+              "The search finds a chat by its title, under its project, which is selected")
+        state.search = "feature"
+        check(listed() == ["alpha", "feature"], "And a chat by its branch, and the worktree's folder by its name")
+        state.search = ""
+
+        // Folding. Only the person folds, and a folded project still shows what waits or stopped and the chat shown.
+        let waiting = OpenChat.still(folder: at("alpha"), model: large, phase: .running, title: "Waits", attention: true,
+                                     call: ChatCall(headline: "Claude Code asks for permission", text: "approve Edit"))
+        let stopped = OpenChat.still(folder: at("alpha"), model: large, phase: .ended(2), title: "Stopped")
+        let done = OpenChat.still(folder: at("alpha"), model: large, phase: .ended(0), title: "Finished")
+        let kept = OpenChat.kept(KeptChat(folder: at("alpha"), harness: "claude", model: large, session: nil),
+                                 font: TerminalFont.font(TerminalFont.standard), theme: .light)
+        let quiet = OpenChat.still(folder: at("alpha"), model: large, phase: .running, title: "Quiet")
+        for chat in [waiting, stopped, done, kept, quiet] { terminals.add(chat) }
+        check(group("alpha")?.folded == false && group("alpha")?.shown.count == 6, "Projects are open until the person folds them")
+        state.show(quiet)
+        state.fold(at("alpha"), true)
+        check(group("alpha")?.shown.map(\.id) == [quiet.id, stopped.id, waiting.id] && group("alpha")?.hidden == 3,
+              "Folded, a project shows what waits or stopped and the chat shown, and counts the rest")
+        state.search = "Finished"
+        check(group("alpha")?.folded == false && group("alpha")?.shown.map(\.id) == [done.id], "While searching, matches in a folded project show")
+        state.search = ""
+        check(group("alpha")?.folded == true, "Cleared, the folding is back")
+        await state.settled()
+        check(store.folded() == [at("alpha")], "Which projects are folded is kept")
+        let again = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert)
+        again.reload()
+        check(again.folded == [at("alpha")], "And read when the window opens again")
+        let other = OpenChat.still(folder: at("charlie"), model: large, phase: .running, title: "Elsewhere")
+        terminals.add(other)
+        state.fold("", true, every: true)
+        check(state.folded == [at("alpha"), at("charlie")] && state.sidebar.filter { !$0.chats.isEmpty }.allSatisfy(\.folded),
+              "Option-click folds every project with chats")
+        state.fold("", false, every: true)
+        check(state.folded.isEmpty, "And opens every one")
+        state.requestClose(other)
+        state.confirmClose()
+        await state.settled()
+        check(store.folded().isEmpty, "Nothing folded leaves nothing kept")
+
+        // Close Finished Chats: those that ended and those from the last run, never one that runs.
+        check(Set(state.finishedChats(in: at("alpha")).map(\.id)) == [stopped.id, done.id, kept.id], "Finished chats are those that ended, and the kept ones")
+        state.closeFinished(in: at("alpha"))
+        check(Set(terminals.chats.map(\.id)) == [branch.id, waiting.id, quiet.id] && state.closeRequest == nil && state.finishedChats(in: at("alpha")).isEmpty,
+              "Close Finished Chats closes them and asks about nothing")
+
+        // The keys. Left on a chat selects its project; left folds it, right opens it; with Option, every project.
+        @discardableResult
+        func send(_ code: UInt16, option: Bool = false, _ letter: String = "") async -> Bool {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: option ? [.option] : [], timestamp: 0, windowNumber: 0,
+                                         context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code)!
+            let handled = state.key(event)
+            await state.settled()
+            return handled
+        }
+        state.show(waiting)
+        check(await send(123) && state.terminals.shownID == nil && state.path == at("alpha"), "Left on a chat selects its project")
+        check(await send(123) && state.folded == [at("alpha")], "Left on a project folds it")
+        check(await !send(123) && state.folded == [at("alpha")], "Left on a folded project goes on to the list")
+        check(await send(124) && state.folded.isEmpty, "Right opens it")
+        check(await send(123, option: true) && state.folded == [at("alpha")], "Option-Left folds every project with chats")
+        check(await send(124, option: true) && state.folded.isEmpty, "Option-Right opens them")
+        let rows = state.sidebarRows.filter(\.selectable).map(\.id)
+        let alphaRow = rows.firstIndex(of: at("alpha"))!
+        await send(125)
+        check(state.sidebarSelection == rows[alphaRow + 1] && state.terminals.shownID == quiet.id, "Down from a project goes to its first chat")
+        await send(126)
+        await send(126)
+        check(state.sidebarSelection == rows[alphaRow - 1], "Up goes over the rows as the list has them")
+        state.select(project("india"))
+        await send(126)
+        check(state.path == at("india") && rows.first == at("india"), "The arrows stop at the ends of the list")
+        await send(19, "2")
+        check(state.path == state.sidebar[1].project.path, "A digit selects that project of the list")
+        state.select(project("india"))
+        let right = await send(124), left = await send(123)
+        check(!right && !left, "Left and Right on a project without chats go on to the list")
+
+        // Which rows are in view, for the capsule. Many chats push the one that waits out of view, below.
+        let many = (0 ..< 30).map { OpenChat.still(folder: at("india"), model: large, phase: .running, title: "Chat \($0)") }
+        for chat in many { terminals.add(chat) }
+        state.select(project("india"))
+        let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(Color.gray)),
+                                         size: LauncherLayout.chat, appearance: nil)
+        defer { window.contentViewController = nil; window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        check(await until(.seconds(5)) { state.sidebarInView != nil }, "The list says which of its rows are in view")
+        let all = state.sidebarRows
+        var edges = PickerState.outOfView(all, inView: state.sidebarInView)
+        check(state.sidebarInView?.lowerBound == 0 && (state.sidebarInView?.count ?? 0) < all.count && !edges.above.any
+              && edges.below.waiting == 1 && edges.below.stopped == 0 && edges.below.nearest == waiting.id,
+              "A chat that waits below the rows in view is counted at the bottom edge")
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        guard let table = views(window.contentView!.superview ?? window.contentView!).compactMap({ $0 as? NSOutlineView }).first,
+              let scroll = table.enclosingScrollView else { fatalError("FAILED: no sidebar list") }
+        // The capsule's click shows that chat, and the list scrolls to it.
+        state.show(waiting)
+        let index = state.sidebarRows.firstIndex { $0.id == SidebarRow.tag(waiting.id) }!
+        check(await until(.seconds(5)) { state.sidebarInView?.contains(index) == true }, "Shown, the chat is scrolled into view")
+        edges = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView)
+        check(!edges.below.any, "And the capsule is gone")
+        // Scrolled back to the top by hand, the capsule is back.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        check(await until(.seconds(5)) { state.sidebarInView?.lowerBound == 0 }, "Scrolled by hand, the list says so")
+        edges = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView)
+        check(edges.below.waiting == 1 && !edges.above.any, "And the capsule is back at the bottom")
+        for chat in terminals.chats { terminals.close(chat) }
     }
 }

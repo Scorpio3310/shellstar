@@ -23,9 +23,27 @@ struct HookReport: Codable, Equatable, Sendable {
     /// What the chat has read and written so far, where the harness adds it up itself.
     var totalInput: Int?
     var totalOutput: Int?
+    /// The tool call the hook is about, in the few words that say what it may have reached over the network.
+    var tool: HookTool?
 
     /// Says nothing the app would show.
-    var empty: Bool { state == nil && [context, input, output, totalInput, totalOutput].allSatisfy { $0 == nil } }
+    var empty: Bool { state == nil && tool == nil && [context, input, output, totalInput, totalOutput].allSatisfy { $0 == nil } }
+}
+
+/// A tool call, as a hook tells of its start or its end: the tool's name, the host a tool that reads the web reads,
+/// a command's first words. Never a path, a query, a value or anything else the tool was given: those stay with the
+/// helper. The app labels the chat's connections with it (see `NetworkHub.called`).
+struct HookTool: Codable, Equatable, Sendable {
+    enum Phase: String, Codable, Sendable { case pre, post }
+    var phase: Phase
+    /// The tool's name, as the harness calls it: `WebFetch`, `Bash`.
+    var name: String
+    /// The harness's id for the call, which matches its end to its start.
+    var id: String?
+    /// The host of the address a tool that reads the web was given.
+    var host: String?
+    /// A command's program, and for one that has them its subcommand: `npm install`, `git clone`, `curl`.
+    var command: String?
 }
 
 /// What a chat's hooks have said about its tokens so far.
@@ -78,7 +96,7 @@ enum HookEvents {
         case "pi": pi(event, object)
         case "qwen": qwen(event, object)
         case "omp": omp(event, object)
-        case "claude": claude(object)
+        case "claude": ["PreToolUse", "PostToolUse"].contains(event) ? claudeTool(event, object) : claude(object)
         default: nil
         }
         return report.flatMap { $0.empty ? nil : $0 }
@@ -88,7 +106,9 @@ enum HookEvents {
     /// once, and a retry that gets through puts it back to work. A turn the person interrupted ends without a word.
     static func codex(_ event: String, _ payload: [String: Any]) -> HookReport? {
         switch event {
-        case "UserPromptSubmit", "PostToolUse": return HookReport(state: .working)
+        case "UserPromptSubmit": return HookReport(state: .working)
+        case "PostToolUse":
+            return HookReport(state: .working, tool: tool(.post, name: payload["tool_name"], input: payload["tool_input"], id: payload["tool_use_id"]))
         case "PermissionRequest":
             return HookReport(state: .waiting, kind: "permission", text: approve(payload["tool_name"], payload["tool_input"]))
         case "Stop": return HookReport(state: .done)
@@ -119,7 +139,10 @@ enum HookEvents {
     /// Copilot CLI's hooks, in its own (camelCase) events. It retries a failed request too, and says so for each try.
     static func copilot(_ event: String, _ payload: [String: Any]) -> HookReport? {
         switch event {
-        case "userPromptSubmitted", "postToolUse", "postToolUseFailure": return HookReport(state: .working)
+        case "userPromptSubmitted": return HookReport(state: .working)
+        case "postToolUse", "postToolUseFailure":
+            return HookReport(state: .working, tool: tool(.post, name: payload["toolName"], input: payload["toolArgs"] ?? payload["toolInput"],
+                                                          id: payload["toolCallId"]))
         case "permissionRequest":
             return HookReport(state: .waiting, kind: "permission", text: approve(payload["toolName"], payload["toolInput"]))
         case "agentStop": return HookReport(state: .done)
@@ -182,7 +205,9 @@ enum HookEvents {
     /// Its hooks give no tokens of a reply.
     static func qwen(_ event: String, _ payload: [String: Any]) -> HookReport? {
         switch event {
-        case "UserPromptSubmit", "PostToolUse", "PostToolUseFailure": return HookReport(state: .working)
+        case "UserPromptSubmit": return HookReport(state: .working)
+        case "PostToolUse", "PostToolUseFailure":
+            return HookReport(state: .working, tool: tool(.post, name: payload["tool_name"], input: payload["tool_input"], id: payload["tool_use_id"]))
         case "PermissionRequest":
             return HookReport(state: .waiting, kind: "permission", text: approve(payload["tool_name"], payload["tool_input"]))
         // `input_tokens` is the prompt of the turn's last request: what the conversation takes.
@@ -219,6 +244,97 @@ enum HookEvents {
                                  count(usage["cache_read_input_tokens"]), count(usage["output_tokens"]))
         }
         return report
+    }
+
+    /// Claude Code's hooks around the tools that may reach the network (see `HookWiring.claudeTools`). It says what it
+    /// does through the terminal, so these only tell of the call.
+    static func claudeTool(_ event: String, _ payload: [String: Any]) -> HookReport? {
+        tool(event == "PreToolUse" ? .pre : .post, name: payload["tool_name"], input: payload["tool_input"], id: payload["tool_use_id"])
+            .map { HookReport(tool: $0) }
+    }
+
+    /// A tool call in the few words the app keeps of it: its name and id, the host of its `url`, and its `command`'s
+    /// first words. Nil without a name that can be one. Copilot CLI gives the input as JSON text.
+    static func tool(_ phase: HookTool.Phase, name: Any?, input: Any?, id: Any?) -> HookTool? {
+        guard let name = token(name, limit: 64) else { return nil }
+        var fields = input as? [String: Any] ?? [:]
+        if let text = input as? String, text.utf8.count <= HookWire.inputLimit,
+           let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] { fields = object }
+        let command: String? = switch fields["command"] ?? fields["cmd"] {
+        case let text as String: words(text)
+        // Codex's shell takes its command as a list of words, often a shell's own `-c` and a script.
+        case let list as [String]: words(list)
+        default: nil
+        }
+        return HookTool(phase: phase, name: name, id: token(id, limit: 80), host: host(fields["url"]), command: command)
+    }
+    /// A name or an id: letters, digits and `_.:-` only.
+    static func token(_ value: Any?, limit: Int) -> String? {
+        guard let text = value as? String, !text.isEmpty, text.count <= limit,
+              text.unicodeScalars.allSatisfy({ ("a" ... "z").contains($0) || ("A" ... "Z").contains($0) || ("0" ... "9").contains($0) || "_.:-".unicodeScalars.contains($0) })
+        else { return nil }
+        return text
+    }
+    /// The host of a web address, in small letters. Nil for anything that is not one: a path, a query.
+    static func host(_ value: Any?) -> String? {
+        guard let text = value as? String, text.count <= 8192,
+              let parts = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = parts.scheme?.lowercased(), ["http", "https", "ws", "wss"].contains(scheme),
+              var host = parts.host?.lowercased() else { return nil }
+        if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty, host.count <= 253,
+              host.unicodeScalars.allSatisfy({ ("a" ... "z").contains($0) || ("0" ... "9").contains($0) || ".-:".unicodeScalars.contains($0) })
+        else { return nil }
+        return host
+    }
+    /// Programs whose second word is a subcommand, which says what they did: `npm install`, `git clone`. Any other
+    /// program is named alone, since its second word may be a path, an address or a value.
+    static let subcommands: Set<String> = [
+        "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "deno", "git", "gh", "pip", "pip3", "uv", "uvx", "poetry", "pipx", "conda",
+        "cargo", "rustup", "go", "brew", "port", "gem", "bundle", "composer", "mvn", "gradle", "dotnet", "swift", "docker", "podman",
+        "kubectl", "helm", "terraform", "make", "hermes", "openclaw",
+    ]
+    /// The shell words that only prepare the command, which are passed over: `cd app && npm install` is `npm install`.
+    static let preparing: Set<String> = ["cd", "pushd", "popd", "export", "unset", "set", "source", ".", ":", "true"]
+    /// What stands before a program and is not it.
+    static let wrappers: Set<String> = ["sudo", "env", "time", "nohup", "exec", "command", "builtin", "nice"]
+
+    /// A command's program, by its name, and its subcommand when it has one. Nil when none can be told safely.
+    static func words(_ command: String) -> String? {
+        let text = String(command.prefix(4096))
+        for segment in text.components(separatedBy: CharacterSet(charactersIn: ";|&\n")) {
+            var parts = segment.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            // `NAME=value` before a program sets its environment; wrappers come before it too.
+            while let first = parts.first, assignment(first) || wrappers.contains(first) { parts.removeFirst() }
+            guard let first = parts.first else { continue }
+            if preparing.contains(first) { continue }
+            let program = URL(fileURLWithPath: first).lastPathComponent
+            guard program.count <= 40, program.unicodeScalars.first.map({ CharacterSet.alphanumerics.contains($0) }) == true,
+                  program.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "._+-".unicodeScalars.contains($0) }),
+                  program.unicodeScalars.allSatisfy(\.isASCII) else { return nil }
+            if subcommands.contains(program), parts.count > 1, let next = subcommand(parts[1]) { return program + " " + next }
+            return program
+        }
+        return nil
+    }
+    /// Codex's command as a list of words: a shell's script, or the words themselves.
+    static func words(_ list: [String]) -> String? {
+        guard let first = list.first else { return nil }
+        let shells: Set<String> = ["sh", "bash", "zsh", "dash", "fish"]
+        if shells.contains(URL(fileURLWithPath: first).lastPathComponent), list.count >= 3, list[list.count - 2].hasPrefix("-"),
+           list[list.count - 2].hasSuffix("c") { return words(list[list.count - 1]) }
+        return words(list.prefix(2).joined(separator: " "))
+    }
+    private static func assignment(_ word: String) -> Bool {
+        guard let equals = word.firstIndex(of: "="), equals != word.startIndex else { return false }
+        return word[..<equals].unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "_" }
+    }
+    /// A subcommand: a short word of small letters, never an option, a path or a value.
+    private static func subcommand(_ word: String) -> String? {
+        guard word.count <= 24, let first = word.unicodeScalars.first, ("a" ... "z").contains(first),
+              word.unicodeScalars.allSatisfy({ ("a" ... "z").contains($0) || ("0" ... "9").contains($0) || $0 == "-" }) else { return nil }
+        return word
     }
 
     /// "approve Bash: npm test", as Claude Code words a permission it waits for. The detail is the command, or else

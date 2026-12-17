@@ -25,10 +25,14 @@ import Foundation
     /// How long a connection may take to say its line.
     nonisolated static let patience = 3.0
 
-    init(socket: URL, chats: @escaping @MainActor () -> [OpenChat]) {
+    /// `network` is told of the chats' tool calls, which say what their connections were for.
+    init(socket: URL, chats: @escaping @MainActor () -> [OpenChat], network: NetworkHub? = nil) {
         self.socket = socket
         leaders = { chats().compactMap { chat in chat.process.map { BrowserControl.Shell(id: chat.id, pid: $0.pid, started: $0.started) } } }
-        deliver = { report, id, started in chats().first { $0.id == id }?.hookReported(report, started: started) }
+        deliver = { [weak network] report, id, started in
+            chats().first { $0.id == id }?.hookReported(report, started: started)
+            if let tool = report.tool { network?.called(tool, chat: id, at: NetworkHub.moment(started)) }
+        }
         keys = { id in
             guard let engine = chats().first(where: { $0.id == id })?.engine else { return nil }
             if let endpoint = engine as? EndpointEngine { return endpoint.key }
@@ -49,11 +53,11 @@ import Foundation
 
     /// Starts the socket in the app's folder and tells new chats of it, with the helper. Nil when either is not
     /// there: the chats then start as they did before there were hooks.
-    static func start(store: Store, helper: String, chats: @escaping @MainActor () -> [OpenChat]) -> HookControl? {
+    static func start(store: Store, helper: String, chats: @escaping @MainActor () -> [OpenChat], network: NetworkHub? = nil) -> HookControl? {
         HookWiring.activate(nil)
         guard fm.isExecutableFile(atPath: helper) else { return nil }
         let files = store.file("hooks")
-        let control = HookControl(socket: socket(in: store), chats: chats)
+        let control = HookControl(socket: socket(in: store), chats: chats, network: network)
         do {
             try BrowserHub.guarded(store.dir)
             try BrowserHub.guarded(files)

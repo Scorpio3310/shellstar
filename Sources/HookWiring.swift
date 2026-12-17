@@ -9,7 +9,8 @@ import Synchronization
 /// harness names the helper through `SHELLSTAR_HOOK_HELPER`, so that what a harness is given stays the same when the
 /// app is moved: Codex asks the person to trust a hook once, and asks again when its command changes.
 ///
-/// Claude Code reports its state through the terminal already, so it is given only a status line, for the tokens.
+/// Claude Code reports its state through the terminal already, so it is given a status line, for the tokens, and
+/// hooks around the tools that may reach the network, for what the chat's connections were for.
 /// Oh My Pi is given an extension, as Pi is. Qwen Code's hooks are in the system settings that its recipe writes for the run (see `Recipe.qwen`), so it gets the
 /// socket and the helper here, and the recipe adds the hooks when it sees them.
 /// Hermes, OpenClaw and Goose have no hooks that can be given for one run, and get nothing: Goose reports through the
@@ -91,9 +92,19 @@ enum HookWiring {
     /// Settings of the folder's own with `--settings` come later and take the place of these. `key`: the command of
     /// `apiKeyHelper`, for a chat on an engine whose key Claude Code asks the app for (see `Recipe.asks`).
     static func claude(key: String? = nil) -> Data? {
-        var settings: [String: Any] = ["statusLine": ["type": "command", "command": command + " statusline"], "useAutoModeDuringPlan": false]
+        var settings: [String: Any] = ["statusLine": ["type": "command", "command": command + " statusline"], "useAutoModeDuringPlan": false,
+                                       "hooks": claudeHooks]
         if let key { settings["apiKeyHelper"] = key }
         return json(settings)
+    }
+    /// Claude Code's tools that may reach the network. Its hooks around them tell the app which host a web tool read
+    /// and which command ran, which say what the chat's connections were for (see `NetworkHub.called`).
+    static let claudeTools = "Bash|WebFetch|WebSearch"
+    /// The hooks before and after those tools. Claude Code adds them to the person's own.
+    static var claudeHooks: [String: Any] {
+        Dictionary(uniqueKeysWithValues: ["PreToolUse", "PostToolUse"].map { event in
+            (event, [["matcher": claudeTools, "hooks": [["type": "command", "command": command + " claude " + event, "timeout": timeout]]]] as [Any])
+        })
     }
     /// Codex's `-c` overrides: one hook for each event. Codex keeps the hooks of the command line apart from those of
     /// its own files, so the person's own run as well.

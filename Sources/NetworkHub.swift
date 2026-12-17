@@ -152,6 +152,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// Starts the chat again with Block Internet and Quiet as given: either one changes how the chat's programs are
     /// started, so switching restarts the chat. Set by the window.
     @ObservationIgnored var restart: (@MainActor (UUID, _ blocked: Bool, _ quiet: Bool) -> Void)?
+    /// Each chat's recent tool calls, as its hooks told of them, which say what its connections were for. See
+    /// NetworkTools.swift.
+    @ObservationIgnored var toolCalls: [UUID: [ToolCall]] = [:]
 
     /// The person switched Block Internet or Quiet for a chat.
     func change(_ chat: UUID, blocked: Bool, quiet: Bool) {
@@ -165,6 +168,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
 
     /// A new connection, or news of one already known by its id.
     func record(_ flow: NetFlow) {
+        // What it was for, as the chat's tool calls tell it.
+        let flow = Self.label(flow, calls: toolCalls[flow.chat] ?? [])
         var list = flows[flow.chat] ?? []
         if let at = index[flow.chat]?[flow.id], at < list.count, list[at].id == flow.id {
             list[at] = flow
@@ -210,6 +215,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         flows[chat] = nil
         dropped[chat] = nil
         index[chat] = nil
+        toolCalls[chat] = nil
         blocked.remove(chat)
         quiet.remove(chat)
     }

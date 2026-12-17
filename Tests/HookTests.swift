@@ -64,8 +64,9 @@ extension Tests {
         }
         let approve = "approve Bash: touch hook-check.txt && echo written"
         check(report("codex", "UserPromptSubmit", Recorded.codexPrompt) == HookReport(state: .working)
-              && report("codex", "PostToolUse", Recorded.codexTool) == HookReport(state: .working),
-              "Codex works from the prompt on, and again after each tool. Of the prompt and the tool's output nothing is kept")
+              && report("codex", "PostToolUse", Recorded.codexTool)
+                == HookReport(state: .working, tool: HookTool(phase: .post, name: "Bash", id: "call_agent2", command: "touch")),
+              "Codex works from the prompt on, and again after each tool, which it names with its command's program. Of the prompt and the tool's output nothing is kept")
         check(report("codex", "PermissionRequest", Recorded.codexPermission) == HookReport(state: .waiting, kind: "permission", text: approve),
               "Codex waiting for an approval says for which command, in Claude Code's words")
         check(report("codex", "PostModelRequest", Recorded.codexRequest) == HookReport(context: 1290, input: 1234, output: 56),
@@ -86,7 +87,8 @@ extension Tests {
               "Codex's turn ends done, or idle when the person interrupted it. Other events say nothing")
 
         check(report("copilot", "userPromptSubmitted", Recorded.copilotPrompt) == HookReport(state: .working)
-              && report("copilot", "postToolUse", Recorded.copilotTool) == HookReport(state: .working)
+              && report("copilot", "postToolUse", Recorded.copilotTool)
+                == HookReport(state: .working, tool: HookTool(phase: .post, name: "bash", id: "call_agent22", command: "touch"))
               && report("copilot", "agentStop", Recorded.copilotStop) == HookReport(state: .done),
               "Copilot CLI works from the prompt on and is done when its agent stops")
         check(report("copilot", "permissionRequest", Recorded.copilotPermission)
@@ -238,8 +240,8 @@ extension Tests {
         check(carries(claude) && words(claude) == ["--settings=" + claudeFile] && claude.count == 3,
               "Claude Code is given a settings file of the app's as one word, which a --settings of the folder's own, later, replaces")
         check(line?["type"] as? String == "command" && line?["command"] as? String == #""$SHELLSTAR_HOOK_HELPER" statusline"#
-              && settings?["useAutoModeDuringPlan"] as? Bool == false && settings?.count == 2,
-              "The settings hold the app's status line, which names the helper through the variable, and oMLX's own setting, nothing else")
+              && settings?["useAutoModeDuringPlan"] as? Bool == false && settings?["hooks"] != nil && settings?.count == 3,
+              "The settings hold the app's status line, which names the helper through the variable, the hooks around the tools that may reach the network, and oMLX's own setting, nothing else")
         check(mode(files.path) == 0o700 && mode(claudeFile) == 0o600, "The folder is this account's alone, and so is the file")
 
         // Codex
@@ -669,8 +671,12 @@ extension Tests {
         check(quiet == ("", 0) && garbage == ("", 0) && lost == ("", 0) && delivered.count == count,
               "An event that says nothing, a payload that is garbage and an app that is not there: nothing is sent, and the harness goes on")
         let big = #"{"tool_name":"Bash","tool_response":""# + String(repeating: "x", count: 3 << 20) + #""}"#
-        check(await hook(["codex", "PostToolUse"], big) == ("", 0) && delivered.last == HookReport(state: .working),
-              "A tool's long output is read to its end, and only the state is sent")
+        check(await hook(["codex", "PostToolUse"], big) == ("", 0) && delivered.last == HookReport(state: .working, tool: HookTool(phase: .post, name: "Bash")),
+              "A tool's long output is read to its end, and only the state and the tool's name are sent")
+        let fetch = #"{"hook_event_name":"PreToolUse","tool_name":"WebFetch","tool_input":{"url":"https://docs.example.com/a?b=c","prompt":"p"},"tool_use_id":"toolu_9"}"#
+        check(await hook(["claude", "PreToolUse"], fetch) == ("", 0)
+              && delivered.last == HookReport(tool: HookTool(phase: .pre, name: "WebFetch", id: "toolu_9", host: "docs.example.com")),
+              "Before Claude Code's web tool the helper prints nothing, so the tool runs as it would, and tells the app the host it reads")
 
         // Claude Code's status line: the tokens go to the app, and the person's own status line is what shows.
         let project = root.appendingPathComponent("statusline project")

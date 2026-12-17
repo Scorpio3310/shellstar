@@ -1,6 +1,7 @@
 import Foundation
 
-// Block Internet and Quiet. No harness runs: the sandbox is tried with curl and nc on servers of the checks' own, on this Mac, and on an address set
+// Block Internet and Quiet, and the tool calls the hooks tell of, which say what a chat's connections were for. No
+// harness runs: the sandbox is tried with curl and nc on servers of the checks' own, on this Mac, and on an address set
 // aside for examples, which no one answers and the sandbox refuses before anything leaves.
 extension Tests {
     static func networkBlock(_ temp: URL) async throws {
@@ -9,6 +10,8 @@ extension Tests {
         try await blockProfile(root)
         await blockSelfTest()
         try quietSwitches(root)
+        toolReports()
+        toolLabels()
         try await networkRestart(root)
     }
 
@@ -123,6 +126,120 @@ extension Tests {
               && blocked["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == nil,
               "Block Internet gives the launcher the profile, with the chat's hook socket let through, and Quiet is not implied")
         check((try? NetworkBlock.environment(tool: "claude", switches: ChatNetwork(), sockets: []))?.isEmpty == true, "Without either nothing is added")
+    }
+
+    // MARK: Tool calls
+
+    static func toolReports() {
+        func report(_ harness: String, _ event: String, _ payload: String) -> HookReport? {
+            HookEvents.report(harness: harness, event: event, payload: Data(payload.utf8))
+        }
+        let fetch = #"{"session_id":"s1","transcript_path":"/Users/person/.claude/projects/p/s1.jsonl","cwd":"/Users/person/secret","hook_event_name":"PreToolUse","tool_name":"WebFetch","tool_input":{"url":"https://User:pa55@Docs.Example.COM.:8443/private/path?token=abc#frag","prompt":"Summarise the secret plan"},"tool_use_id":"toolu_01ABC"}"#
+        let fetched = report("claude", "PreToolUse", fetch)
+        check(fetched == HookReport(tool: HookTool(phase: .pre, name: "WebFetch", id: "toolu_01ABC", host: "docs.example.com")),
+              "Before Claude Code's WebFetch the hook tells the tool, its call and the host it reads, and nothing else")
+        let line = fetched.flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        check(!["pa55", "User", "private", "token", "abc", "secret", "Summarise", "8443", "person"].contains { line.contains($0) },
+              "No password, path, query, port, prompt or folder of the call leaves the helper")
+        let bash = #"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cd /Users/person/app && FOO=bar sudo npm install left-pad --registry https://secret.example","description":"Install"},"tool_response":{"stdout":"added 1 package"},"tool_use_id":"toolu_02"}"#
+        check(report("claude", "PostToolUse", bash) == HookReport(tool: HookTool(phase: .post, name: "Bash", id: "toolu_02", command: "npm install")),
+              "After a command the hook tells its program and subcommand, past the folder it went to, a variable and sudo")
+        let codex = #"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":["bash","-lc","git push origin main"]},"tool_response":"ok","tool_use_id":"call_7"}"#
+        let copilot = #"{"toolCallId":"call_8","toolName":"bash","toolArgs":{"command":"curl -s https://api.example.com/v1?key=s3cret","description":"Check"},"toolResult":{"resultType":"success"}}"#
+        check(report("codex", "PostToolUse", codex) == HookReport(state: .working, tool: HookTool(phase: .post, name: "Bash", id: "call_7", command: "git push"))
+              && report("copilot", "postToolUse", copilot) == HookReport(state: .working, tool: HookTool(phase: .post, name: "bash", id: "call_8", command: "curl"))
+              && report("qwen", "PostToolUse", #"{"tool_name":"web_fetch","tool_input":{"url":"http://LOCALHOST:3000/x"},"tool_use_id":"q1"}"#)
+                == HookReport(state: .working, tool: HookTool(phase: .post, name: "web_fetch", id: "q1", host: "localhost"))
+              && report("qwen", "PostToolUse", "{}") == HookReport(state: .working),
+              "Codex, Copilot CLI and Qwen Code tell the tool after it ran, with the state they told before")
+        check(report("copilot", "postToolUse", #"{"toolName":"web_fetch","toolArgs":"{\"url\":\"https://api.github.com/repos\"}","toolCallId":"c9"}"#)?.tool
+                == HookTool(phase: .post, name: "web_fetch", id: "c9", host: "api.github.com"),
+              "Copilot CLI's arguments as JSON text are read the same")
+        check(HookEvents.words("git -C /Users/person/repo clone https://github.com/a/b") == "git"
+              && HookEvents.words("git clone https://github.com/a/b") == "git clone"
+              && HookEvents.words("/usr/bin/curl -fsSL https://x.example/install.sh | sh") == "curl"
+              && HookEvents.words("export TOKEN=abc; env A=1 python3 /Users/person/secret.py --key 123") == "python3"
+              && HookEvents.words("./node_modules/.bin/vite build") == "vite"
+              && HookEvents.words("npm --prefix /x install") == "npm"
+              && HookEvents.words("cd /x && ls") == "ls" && HookEvents.words("A=1") == nil && HookEvents.words("$(curl evil)") == nil
+              && HookEvents.words("café --x") == nil && HookEvents.words(String(repeating: "a", count: 50)) == nil,
+              "A command's words are its program's name, and its subcommand for a program that has them, never a path, an option or a value")
+        check(HookEvents.words(["bash", "-lc", "cd app && pip install -r requirements.txt"]) == "pip install"
+              && HookEvents.words(["/bin/zsh", "-c", "brew update"]) == "brew update" && HookEvents.words(["ls", "-la", "/private"]) == "ls"
+              && HookEvents.words(["git", "fetch", "origin"]) == "git fetch",
+              "Codex's command as a list of words is read the same, a shell's script and all")
+        check(HookEvents.host("file:///etc/passwd") == nil && HookEvents.host("/Users/person/notes.md") == nil && HookEvents.host("https://[::1]:8000/") == "::1"
+              && HookEvents.host("HTTPS://Example.com") == "example.com" && HookEvents.host("https://exa mple.com") == nil && HookEvents.host(42) == nil,
+              "A host is taken only from a web address")
+        check(report("claude", "PreToolUse", #"{"tool_name":"Bash; rm -rf","tool_input":{"command":"ls"}}"#) == nil
+              && report("claude", "PreToolUse", #"{"tool_input":{"command":"ls"}}"#) == nil
+              && report("claude", "PreToolUse", #"{"tool_name":"Read","tool_input":{"file_path":"/Users/person/.ssh/id_rsa"}}"#)
+                == HookReport(tool: HookTool(phase: .pre, name: "Read")),
+              "A tool without a name that can be one tells nothing; one with neither address nor command tells only its name")
+        check(!HookReport(tool: HookTool(phase: .pre, name: "Bash")).empty, "A report of a tool alone is sent")
+        let wired = HookWiring.claude().flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let hooks = wired?["hooks"] as? [String: Any]
+        let pre = ((hooks?["PreToolUse"] as? [[String: Any]])?.first)
+        let command = ((pre?["hooks"] as? [[String: Any]])?.first)?["command"] as? String
+        check(Set(hooks?.keys.map { $0 } ?? []) == ["PreToolUse", "PostToolUse"] && pre?["matcher"] as? String == "Bash|WebFetch|WebSearch"
+              && command == #""$SHELLSTAR_HOOK_HELPER" claude PreToolUse"#,
+              "Claude Code is given hooks only around the tools that may reach the network, through the helper's variable")
+    }
+
+    static func toolLabels() {
+        let hub = NetworkHub(), chat = UUID(), start = Date(timeIntervalSince1970: 1_800_000_000)
+        func flow(_ id: Int64, _ host: String?, at seconds: Double, chain: [String] = ["claude"], cause: NetCause = .unknown) -> NetFlow {
+            NetFlow(id: id, chat: chat, started: start.addingTimeInterval(seconds), host: host, address: "203.0.113.9:443", port: 443,
+                    seenBy: .socket, chain: chain, cause: cause)
+        }
+        let calls = [ToolCall(name: "WebFetch", id: "a", host: "example.com", from: start, to: start.addingTimeInterval(4)),
+                     ToolCall(name: "Bash", id: "b", command: "npm install", from: start.addingTimeInterval(10), to: start.addingTimeInterval(20))]
+        let web = NetworkHub.label(flow(1, "www.example.com", at: 2), calls: calls)
+        check(web.cause == .tool("WebFetch") && web.detail == "example.com",
+              "A connection of the harness's own, while its web tool ran, to the host the tool read, was the tool's")
+        check(NetworkHub.label(flow(2, "api.anthropic.com", at: 2), calls: calls).cause == .unknown
+              && NetworkHub.label(flow(3, "example.com", at: 30), calls: calls).cause == .unknown
+              && NetworkHub.label(flow(4, "notexample.com", at: 2), calls: calls).cause == .unknown,
+              "Another host at the time, or the same host at another time, was not")
+        let npm = NetworkHub.label(flow(5, "registry.npmjs.org", at: 12, chain: ["claude", "zsh", "node"]), calls: calls)
+        check(npm.cause == .command("npm install") && npm.detail == "npm install",
+              "A connection of a program under the harness while a command ran was that command's")
+        check(NetworkHub.label(flow(6, "registry.npmjs.org", at: 12), calls: calls).cause == .unknown
+              && NetworkHub.label(flow(7, "registry.npmjs.org", at: 40, chain: ["claude", "node"]), calls: calls).cause == .unknown
+              && NetworkHub.label(flow(8, "127.0.0.1", at: 12, chain: ["claude", "node"], cause: .model), calls: calls).cause == .model
+              && NetworkHub.label(flow(9, "x.com", at: 12, chain: ["claude", "node"], cause: .mcp("github")), calls: calls).cause == .mcp("github")
+              && NetworkHub.label(flow(10, "x.com", at: 12, chain: []), calls: calls).cause == .unknown,
+              "The harness's own connection during a command, one after it, the model's, an MCP server's and one of no known program keep their cause")
+        let told = NetworkHub.label(flow(11, "github.com", at: 12, chain: ["claude", "git"], cause: .command("git")), calls: calls)
+        check(told.cause == .command("git") && told.detail == "npm install", "A command already known keeps its name, and gets the call's words beside it")
+
+        // The hub keeps the calls and labels the connections as the calls come.
+        hub.record(flow(20, "docs.swift.org", at: 1))
+        hub.called(HookTool(phase: .pre, name: "WebFetch", id: "w1", host: "docs.swift.org"), chat: chat, at: start)
+        check(hub.flows[chat]?.first { $0.id == 20 }?.cause == .tool("WebFetch"), "A connection seen before its call's hook is labelled when the hook comes")
+        hub.record(flow(21, "docs.swift.org", at: 200))
+        check(hub.latest(chat).first { $0.id == 21 }?.cause == .tool("WebFetch"), "A call whose end is not known yet covers what comes while it runs")
+        hub.called(HookTool(phase: .post, name: "WebFetch", id: "w1", host: "docs.swift.org"), chat: chat, at: start.addingTimeInterval(5))
+        hub.record(flow(22, "docs.swift.org", at: 200))
+        check(hub.calls(chat).count == 1 && hub.calls(chat)[0].to == start.addingTimeInterval(5)
+              && hub.latest(chat).first { $0.id == 22 }?.cause == .unknown,
+              "Its end closes it, and what comes later is not its")
+        // Codex tells only of a call's end: it covers the time since the call before it ended.
+        hub.called(HookTool(phase: .post, name: "Bash", id: "c1", command: "pip install"), chat: chat, at: start.addingTimeInterval(60))
+        hub.record(flow(23, "pypi.org", at: 30, chain: ["codex", "bash", "pip"]))
+        hub.record(flow(24, "pypi.org", at: 2, chain: ["codex", "bash", "pip"]))
+        check(hub.latest(chat).first { $0.id == 23 }?.cause == .command("pip install") && hub.latest(chat).first { $0.id == 24 }?.cause == .unknown,
+              "A call told of only at its end covers the time since the call before it")
+        for number in 0 ..< NetworkHub.recentCalls + 5 {
+            hub.called(HookTool(phase: .post, name: "Bash", command: "ls"), chat: chat, at: start.addingTimeInterval(100 + Double(number)))
+        }
+        check(hub.calls(chat).count == NetworkHub.recentCalls, "A chat keeps its recent calls only")
+        hub.forget(chat)
+        check(hub.calls(chat).isEmpty, "A closed chat's calls go with it")
+        let now = Date()
+        check(abs(NetworkHub.moment(mach_absolute_time(), now: now).timeIntervalSince(now)) < 1 && NetworkHub.moment(0, now: now) == now
+              && NetworkHub.moment(UInt64.max, now: now) == now,
+              "A hook's start is now less the time since, and now when that can't be told")
     }
 
     // MARK: Switching starts the chat again

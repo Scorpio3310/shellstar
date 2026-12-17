@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-// MARK: Block Internet
+// MARK: Block Internet and Quiet
 
 /// How a chat's programs may use the network, as the person switched it for that chat. Either one changes how the
 /// chat's programs are started, so switching it starts the chat again (see `NetworkHub.restart`).
@@ -68,10 +68,14 @@ enum NetworkBlock {
         ] + allowed).joined(separator: "\n") + "\n"
     }
 
-    /// What a chat's environment gets for Block Internet: the profile, for the launcher script. `sockets` are the app's
-    /// sockets the chat may talk to.
+    /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
+    /// harness's own switches. `sockets` are the app's sockets the chat may talk to.
     static func environment(tool: String, switches: ChatNetwork, sockets: [String]) throws -> [String: String] {
         var result: [String: String] = [:]
+        if switches.quiet {
+            result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
+            if let words = NetworkQuiet.words[tool], !words.isEmpty { result[NetworkQuiet.wordsVariable] = words.joined(separator: "\n") }
+        }
         if switches.blocked { result[profileVariable] = try profile(sockets: sockets) }
         return result
     }

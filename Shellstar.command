@@ -59,6 +59,8 @@ HOOK_WORDS=()
 # Block Internet, from the app: what starts the harness, sandbox-exec with the chat's profile, or nothing. NET_UNFENCED:
 # the chat is to be kept off the internet and this Mac cannot, so nothing starts. Also only in its window.
 NET_FENCE=(); NET_UNFENCED=0
+# Quiet: the harness's own words for it, from the app. Also only in its window.
+QUIET_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
 # and from a helper that says nothing of it, Claude Code is the one that is known.
 TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-); TOOL_OPENS=(--resume)
@@ -677,6 +679,20 @@ net_fence() {  # → NET_FENCE NET_UNFENCED
     if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); else NET_UNFENCED=1; fi
   fi
   unset SHELLSTAR_BLOCK_PROFILE
+}
+
+# Quiet's words for the harness, one a line, on the same terms as the browser's: Codex takes its switches there.
+quiet_words() {  # → QUIET_WORDS
+  local line
+  QUIET_WORDS=()
+  if ((EMBEDDED)) && [ -n "${SHELLSTAR_QUIET_WORDS:-}" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      if [[ $line == *[[:cntrl:]]* ]]; then QUIET_WORDS=(); break; fi
+      QUIET_WORDS+=("$line")
+    done <<< "$SHELLSTAR_QUIET_WORDS"
+  fi
+  unset SHELLSTAR_QUIET_WORDS
 }
 
 # The app's BROWSER for the chat, which opens pages on this Mac beside it. The person's shell files ran after the
@@ -1634,7 +1650,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
       RUN_OUT=$(( MODEL_LIMITS[MODEL_INDEX] / 4 )); ((RUN_OUT > 32000)) && RUN_OUT=32000; ((RUN_OUT < 1024)) && RUN_OUT=1024
     fi
     # What follows "--" goes to the harness as it is: first the launcher's own words for going on
-    # with a conversation, then the app's for the browser and its hooks, then the folder's.
+    # with a conversation, then the app's for the browser, its hooks and Quiet, then the folder's.
     words=()
     case $mode in
       continue) read -r -a words <<< "$RUN_CONT" ;;
@@ -1647,6 +1663,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     esac
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
+    ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")
     ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
     ((${#words[@]})) && args+=(-- "${words[@]}")
     session=""  # Resuming again from the end-of-session menu opens the harness's own list.
@@ -1885,7 +1902,7 @@ resize_window() {
 # when nothing can be started it says why and ends with status 78 (a tool's own failure is never
 # mistaken for that), without waiting for a key. There SHELLSTAR_BROWSER_WORDS, one word a line, tells the
 # harness of the chat's browser (see browser_words), and SHELLSTAR_HOOK_WORDS of its hooks (see hook_words);
-# SHELLSTAR_BLOCK_PROFILE keeps it off the internet (see net_fence).
+# SHELLSTAR_BLOCK_PROFILE keeps it off the internet (see net_fence), and SHELLSTAR_QUIET_WORDS quiets it (see quiet_words).
 check_native() {
   (( $# == 5 || $# == 6 )) || return 1
   case $2 in new|resume|continue) ;; *) return 1 ;; esac
@@ -1920,6 +1937,7 @@ main() {
   browser_words
   hook_words
   net_fence
+  quiet_words
   browser_opener
   browser_path
   if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi

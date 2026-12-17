@@ -65,8 +65,8 @@ enum ChatEnvironment {
         // And the hooks' from this app's own hook socket, or none.
         "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS",
     ])
-    // And Block Internet's profile, which a chat gets only when it is on for it.
-    .union([NetworkBlock.profileVariable])
+    // And Block Internet's profile and Quiet's switches, which a chat gets only when they are on for it.
+    .union(NetworkQuiet.foreign)
     static let foreignPrefixes = ["KITTY_", "WEZTERM_", "GHOSTTY_", "ALACRITTY_", "WARP_", "KONSOLE_"]
 
     /// What the app has, without another terminal's identity and with this one's.

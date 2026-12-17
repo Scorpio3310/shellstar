@@ -1,6 +1,6 @@
 import Foundation
 
-// Block Internet. No harness runs: the sandbox is tried with curl and nc on servers of the checks' own, on this Mac, and on an address set
+// Block Internet and Quiet. No harness runs: the sandbox is tried with curl and nc on servers of the checks' own, on this Mac, and on an address set
 // aside for examples, which no one answers and the sandbox refuses before anything leaves.
 extension Tests {
     static func networkBlock(_ temp: URL) async throws {
@@ -8,7 +8,7 @@ extension Tests {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         try await blockProfile(root)
         await blockSelfTest()
-        try blockEnvironment(root)
+        try quietSwitches(root)
         try await networkRestart(root)
     }
 
@@ -62,10 +62,27 @@ extension Tests {
         check(ready == nil, "A chat may start with Block Internet once the sandbox has held")
     }
 
-    // MARK: In the chat's start
+    // MARK: Quiet
 
-    static func blockEnvironment(_ root: URL) throws {
-        check(ChatEnvironment.foreign.contains(NetworkBlock.profileVariable), "Block Internet's profile never comes from the app's own environment")
+    static func quietSwitches(_ root: URL) throws {
+        let known = Harness.known.map(\.id)
+        check(known.allSatisfy { NetworkQuiet.values[$0] != nil || NetworkQuiet.words[$0] != nil }
+              && Set(NetworkQuiet.values.keys).union(NetworkQuiet.words.keys).isSubset(of: Set(known)),
+              "Every harness the app knows has its own switches for Quiet, and no others are listed")
+        check(NetworkQuiet.values["claude"] == ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1"]
+              && NetworkQuiet.values["copilot"] == ["COPILOT_OFFLINE": "true", "COPILOT_AUTO_UPDATE": "false"]
+              && NetworkQuiet.values["pi"] == ["PI_OFFLINE": "1"] && NetworkQuiet.values["goose"] == ["GOOSE_TELEMETRY_OFF": "1"]
+              && NetworkQuiet.values["opencode"]?.count == 3 && NetworkQuiet.values["openclaw"]?.count == 3 && NetworkQuiet.values["vibe"]?.count == 2
+              && NetworkQuiet.values["qwen"] == ["QWEN_CODE_MODELS_DEV_REFRESH": "off"] && NetworkQuiet.values["hermes"] == ["HERMES_DISABLE_LAZY_INSTALLS": "1"]
+              && NetworkQuiet.values["codex"] == nil && NetworkQuiet.words["codex"]?.contains("check_for_update_on_startup=false") == true,
+              "Quiet is each harness's own environment switches; Codex takes its settings on its command line")
+        check(["codex", "qwen", "hermes", "omp", "goose", "claude", "opencode"].allSatisfy { NetworkHub.quietGaps[$0] != nil }
+              && NetworkHub.quietGaps["codex"] == "Codex still checks GitHub." && NetworkHub.quietGaps["pi"] == nil && NetworkHub.quietGaps["copilot"] == nil,
+              "What only a harness's own settings file could switch off is left on, and the Network menu can say what")
+        let names = Set(NetworkQuiet.values.values.flatMap(\.keys))
+        check(names.subtracting(["DO_NOT_TRACK"]).isSubset(of: ChatEnvironment.foreign) && !ChatEnvironment.foreign.contains("DO_NOT_TRACK")
+              && ChatEnvironment.foreign.isSuperset(of: [NetworkBlock.profileVariable, NetworkQuiet.wordsVariable]),
+              "Quiet's variables and Block Internet's profile never come from the app's own environment. DO_NOT_TRACK is the person's own")
         check(NetworkHub.gap(of: "hermes") != nil && NetworkHub.gap(of: "claude") == nil && NetworkHub.blockGaps["codex"] != nil,
               "Hermes Agent's tools run in its gateway, outside the chat, and the Network menu can say so")
 
@@ -77,7 +94,8 @@ extension Tests {
         var setup = ChatSetup()
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", NetworkBlock.profileVariable: "(version 1)(allow default)"]
+        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "PI_OFFLINE": "1",
+                             "DO_NOT_TRACK": "1", NetworkBlock.profileVariable: "(version 1)(allow default)", NetworkQuiet.wordsVariable: "--yolo"]
         let hooks = HookWiring.Setup(helper: "/Applications/Shellstar.app/Contents/Helpers/shellstar-hook", socket: root.path + "/hooks.sock",
                                      files: root.appendingPathComponent("hooks").path)
         setup.hooks = { hooks }
@@ -88,12 +106,23 @@ extension Tests {
             }, uniquingKeysWith: { $1 })
         }
         let plain = try environment("claude", ChatNetwork())
-        check(plain[NetworkBlock.profileVariable] == nil, "A chat without Block Internet gets no profile, even from the app's own environment")
+        check(plain["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == nil && plain["PI_OFFLINE"] == nil && plain[NetworkBlock.profileVariable] == nil
+              && plain[NetworkQuiet.wordsVariable] == nil && plain["DO_NOT_TRACK"] == "1",
+              "A chat without the switches gets none of them, even from the app's own environment")
+        let quiet = try environment("claude", ChatNetwork(quiet: true))
+        check(quiet["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1" && quiet["CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"] == "1"
+              && quiet["PI_OFFLINE"] == nil && quiet[NetworkBlock.profileVariable] == nil,
+              "Quiet gives the harness its own switches and no other harness's")
+        let codex = try environment("codex", ChatNetwork(quiet: true))
+        check(codex[NetworkQuiet.wordsVariable]?.split(separator: "\n").map(String.init) == NetworkQuiet.words["codex"]
+              && codex["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == nil,
+              "Codex's are words for the launcher, one a line, that go after its hooks'")
         let blocked = try environment("claude", ChatNetwork(blocked: true))
         let given = blocked[NetworkBlock.profileVariable] ?? ""
-        check(given.contains("(deny network*)") && given.contains(#"(path-literal "\#(root.path)/hooks.sock")"#),
-              "Block Internet gives the launcher the profile, with the chat's hook socket let through")
-        check((try? NetworkBlock.environment(tool: "claude", switches: ChatNetwork(), sockets: []))?.isEmpty == true, "Without it nothing is added")
+        check(given.contains("(deny network*)") && given.contains(#"(path-literal "\#(root.path)/hooks.sock")"#)
+              && blocked["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == nil,
+              "Block Internet gives the launcher the profile, with the chat's hook socket let through, and Quiet is not implied")
+        check((try? NetworkBlock.environment(tool: "claude", switches: ChatNetwork(), sockets: []))?.isEmpty == true, "Without either nothing is added")
     }
 
     // MARK: Switching starts the chat again
@@ -103,7 +132,8 @@ extension Tests {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         try #"""
         b=open; [ -n "$SHELLSTAR_BLOCK_PROFILE" ] && b=blocked
-        echo "RAN:$2:$5:${6:--}:$b"
+        q=loud; [ -n "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC$OPENCLAW_NO_AUTO_UPDATE" ] && q=quiet
+        echo "RAN:$2:$5:${6:--}:$b:$q"
         IFS= read -r line
         exit 0
         """#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
@@ -127,28 +157,28 @@ extension Tests {
         picker.launch("new")
         await picker.settled()
         guard let chat = picker.terminals.chats.first else { fatalError("FAILED: no chat opened") }
-        check(await until { screen(chat).contains("RAN:new:claude:-:open") } && !hub.blocked.contains(chat.id) && !hub.quiet.contains(chat.id),
+        check(await until { screen(chat).contains("RAN:new:claude:-:open:loud") } && !hub.blocked.contains(chat.id) && !hub.quiet.contains(chat.id),
               "A new chat starts with neither, as the settings for new chats say")
         let first = number(folder, "pid")
         hub.change(chat.id, blocked: true, quiet: true)
         await picker.settled()
-        check(await until { screen(chat).contains("RAN:continue:claude:-:blocked") } && picker.terminals.chats.count == 1
+        check(await until { screen(chat).contains("RAN:continue:claude:-:blocked:quiet") } && picker.terminals.chats.count == 1
               && hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id) && chat.mode == .continue && picker.notice.isEmpty,
-              "Switching both on ends the chat's program and goes on with its conversation in the same row, inside the sandbox")
+              "Switching both on ends the chat's program and goes on with its conversation in the same row, inside the sandbox and quiet")
         check(await until { gone(first) }, "The program that ran without them has ended")
         hub.change(chat.id, blocked: false, quiet: true)
         await picker.settled()
-        check(await until { screen(chat).contains("RAN:continue:claude:-:open") } && !hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id),
-              "Switching Block Internet off starts it again outside the sandbox")
+        check(await until { screen(chat).contains("RAN:continue:claude:-:open:quiet") } && !hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id),
+              "Switching Block Internet off starts it again outside the sandbox, still quiet")
 
         // A harness that can't go on with the same conversation starts a new one, and the window says so.
         picker.launch("new", tool: "openclaw")
         await picker.settled()
         guard picker.terminals.chats.count == 2, let claw = picker.terminals.chats.last else { fatalError("FAILED: an OpenClaw chat opens") }
-        check(await until { screen(claw).contains("RAN:new:openclaw:-:open") }, "An OpenClaw chat runs")
+        check(await until { screen(claw).contains("RAN:new:openclaw:-:open:loud") }, "An OpenClaw chat runs")
         hub.change(claw.id, blocked: true, quiet: false)
         await picker.settled()
-        check(await until { screen(claw).contains("RAN:new:openclaw:-:blocked") } && picker.terminals.chats.count == 2 && hub.blocked.contains(claw.id)
+        check(await until { screen(claw).contains("RAN:new:openclaw:-:blocked:loud") } && picker.terminals.chats.count == 2 && hub.blocked.contains(claw.id)
               && picker.notice == "OpenClaw can't go on with the same conversation, so this is a new chat in the same project.",
               "OpenClaw has no way to go on with a chat, so a new chat starts in its place, in the same project, and the window says so")
 
@@ -158,22 +188,22 @@ extension Tests {
         picker.launch("new")
         await picker.settled()
         guard picker.terminals.chats.count == 3, let third = picker.terminals.chats.last else { fatalError("FAILED: a third chat opens") }
-        check(await until { screen(third).contains("RAN:new:claude:-:blocked") } && hub.blocked.contains(third.id) && hub.quiet.contains(third.id),
+        check(await until { screen(third).contains("RAN:new:claude:-:blocked:quiet") } && hub.blocked.contains(third.id) && hub.quiet.contains(third.id),
               "New chats take Block Internet and Quiet from the settings for new chats")
         hub.policy = NetworkPolicy()
         third.view.send(txt: "\n")
         check(await until { third.over }, "The chat ends")
         picker.resume(in: third)
         await picker.settled()
-        check(await until { screen(third).contains("RAN:continue:claude:-:blocked") }, "An ended chat that goes on runs as it ran")
+        check(await until { screen(third).contains("RAN:continue:claude:-:blocked:quiet") }, "An ended chat that goes on runs as it ran")
         third.view.send(txt: "\n")
         check(await until { third.over }, "It ends again")
         hub.change(third.id, blocked: false, quiet: false)
-        check(!hub.blocked.contains(third.id) && !hub.quiet.contains(third.id) && !screen(third).contains("RAN:continue:claude:-:open"),
+        check(!hub.blocked.contains(third.id) && !hub.quiet.contains(third.id) && !screen(third).contains("RAN:continue:claude:-:open:loud"),
               "Switched while it runs nothing, a chat starts nothing")
         picker.resume(in: third)
         await picker.settled()
-        check(await until { screen(third).contains("RAN:continue:claude:-:open") }, "and takes the switches when it goes on")
+        check(await until { screen(third).contains("RAN:continue:claude:-:open:loud") }, "and takes the switches when it goes on")
         picker.terminals.endAll()
         _ = await until { !picker.terminals.busy }
     }

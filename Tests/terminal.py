@@ -1027,7 +1027,8 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     assert last["BROWSER"] == "w3m" and "SHELLSTAR_BROWSER_FALLBACK" not in last, last
     print("PASS  In the app's window a BROWSER the shell files set gives way to the app's and becomes its fallback; in Terminal it stays")
     # Block Internet: SHELLSTAR_BLOCK_PROFILE is the sandbox profile that the tool starts under in the app's window. The
-    # script itself runs outside it, and the tool does not see the variable.
+    # script itself runs outside it, and the tool does not see the variable. Quiet's words for the harness, in
+    # SHELLSTAR_QUIET_WORDS, follow the browser's and the hooks' and come before the folder's.
     fence = '(version 1)\n(allow default)\n(deny network*)\n(allow network-outbound (remote ip "localhost:*"))\n'
     def fenced(name, inside=True, **variables):
         variables.update(SHELLSTAR_OMLX_CLI=str(root/"probe"))
@@ -1050,6 +1051,13 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     found = fenced("claude", inside=False, SHELLSTAR_BLOCK_PROFILE=fence)
     assert found["sandboxed"] is False and "SHELLSTAR_BLOCK_PROFILE" not in found["environment"], found["sandboxed"]
     print("PASS  With Block Internet the tool starts in the app's sandbox and does not see its profile; in Terminal nothing changes")
+    words = ["-c", "analytics.enabled=false", "-c", 'otel.metrics_exporter="none"']
+    found = fenced("codex", SHELLSTAR_QUIET_WORDS="\n".join(words), SHELLSTAR_BROWSER_WORDS="--browser")
+    assert found["args"] == ["launch", "codex", "--model", "Qwen4", "--", "--browser"] + words + own, found["args"]
+    assert "SHELLSTAR_QUIET_WORDS" not in found["environment"] and found["sandboxed"] is False
+    assert fenced("codex", SHELLSTAR_QUIET_WORDS="-c\nx=1\x1b[2J")["args"] == ["launch", "codex", "--model", "Qwen4", "--"] + own
+    assert fenced("codex", inside=False, SHELLSTAR_QUIET_WORDS="\n".join(words))["args"] == ["launch", "codex", "--model", "Qwen4", "--"] + own
+    print("PASS  Quiet's words reach the harness after the browser's and the hooks', only in the app's window, and a control character takes them all away")
     options.unlink()
     start(str(one), SHELLSTAR_EMBEDDED="1", SHELLSTAR_BROWSER_WORDS="\n".join(claude), SHELLSTAR_OMLX_CLI=str(root/"probe"))
     wait_for("session ended")

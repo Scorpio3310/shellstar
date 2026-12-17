@@ -37,6 +37,8 @@ extension PickerState {
     var browserEnabled: Bool { closeRequest == nil && screen == .projects && canToggleBrowser }
     func toggleBrowser() {
         guard let chat = terminals.shown, canToggleBrowser else { return }
+        // Shown, the browser is in front of the Network tab; hidden, the pane goes with the tab in it.
+        network.tabs.remove(chat.id)
         if browsers.shown.contains(chat.id) {
             // The keyboard was in the page or its address. It goes back to the terminal, not to nowhere.
             let focused = BrowserPane.keepsKeys(NSApp?.keyWindow?.firstResponder)

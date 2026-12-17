@@ -257,6 +257,7 @@ enum MainMenu {
         // A window of its own, found the way Check for Updates is: up from the key window to the app's delegate.
         standard(BenchWindow.title, #selector(AppDelegate.showBenchmark(_:)), BenchWindow.shortcut.key, BenchWindow.shortcut.modifiers,
                  to: windows)
+        standard(NetworkHistoryWindow.menuTitle, #selector(AppDelegate.showNetworkHistory(_:)), to: windows)
         windows.addItem(.separator())
         standard("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), to: windows)
 

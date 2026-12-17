@@ -315,9 +315,10 @@ struct Tests {
         // The earlier chats of the harnesses other than Claude Code, for the pictures of a project with chats of several.
         let histories = Shared<[String: [Chat]]>([:])
         services.history = { tool, _ in histories.get()[tool] ?? [] }
-        /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, and =header only those of the
-        /// window's header, which is quicker.
+        /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, =header only those of the
+        /// window's header, and =network only those of the chats' connections, which is quicker.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
+        if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
@@ -633,6 +634,7 @@ struct Tests {
         if only != nil { return }
         try renderMenuBar()
         try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures")))
+        try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures")))
     }
 
     /// The item in the menu bar in each of its states, on a light and a dark bar, at six times its size.

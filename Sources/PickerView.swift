@@ -50,6 +50,8 @@ struct PickerView: View {
                         }
                         Button("Open Terminal Menu", systemImage: "terminal") { state.openTerminal() }
                             .help("Open Terminal Menu")
+                        // What the chat sends and gets. See `NetworkButton`.
+                        if let chat = state.terminals.shown { NetworkButton(state: state, chat: chat) }
                     }
                     // At the trailing end, as the pane it opens is.
                     if state.terminals.shown != nil {
@@ -109,6 +111,8 @@ struct PickerView: View {
                 if let chat = open.first(where: { ids.contains(OpenChatRow.tag($0.id)) }) {
                     Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: chat.folder)) }
                     KeepAwakeToggle(state: state, chat: chat)
+                    // What it sent and got, in the Network History window.
+                    Button("Network…", systemImage: "network") { state.openNetworkHistory(NetworkHistoryChat(chat)) }
                     Divider()
                     Button("Close Chat", systemImage: "xmark") { state.requestClose(chat) }
                 } else if let item = state.projects.first(where: { ids.contains($0.id) }) {

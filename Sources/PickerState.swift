@@ -305,6 +305,8 @@ final class PickerState {
     var openBenchmark: () -> Void = {}
     /// Opens the Harness Benchmark window set up for a question asked from a project's rows. The app sets it.
     var openBenchmarkPreset: (BenchPreset) -> Void = { _ in }
+    /// Opens the Network History window, for one chat or for every chat. The app sets it.
+    var openNetworkHistory: (NetworkHistoryChat?) -> Void = { _ in }
     /// The last finished benchmark in one line, for Settings. Empty before the first.
     private(set) var benchmarkVerdict = ""
     /// What the benchmark's run folders take on the disk, once measured.

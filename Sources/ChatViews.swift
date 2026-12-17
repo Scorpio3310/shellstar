@@ -136,20 +136,23 @@ extension EnvironmentValues {
 }
 
 /// The detail area while an open chat is shown: its terminal, and under it whatever there is to say.
-/// Beside it, when it is open, the chat's browser.
+/// Beside it, when it is open, the chat's browser or its connections.
 struct ChatDetail: View {
     let state: PickerState
     let chat: OpenChat
     @Environment(\.terminalStandIn) private var standIn
     @Environment(\.browserHub) private var browsers
+    @Environment(\.networkHub) private var network
 
     var body: some View {
-        let hub = browsers ?? state.browsers
-        BrowserSplitView(open: hub.policy.enabled && hub.shown.contains(chat.id), full: hub.expanded.contains(chat.id)) {
+        let hub = browsers ?? state.browsers, connections = network ?? state.network
+        // The Network tab is beside the terminal, never over it: Expand Browser is the browser's.
+        BrowserSplitView(open: NetworkTab.open(chat.id, network: connections, browsers: hub),
+                         full: hub.expanded.contains(chat.id) && !connections.tabs.contains(chat.id)) {
             terminal
         } pane: {
             // A pane of its own for each chat: what one chat's page said is not shown beside another.
-            BrowserPane(state: state, chat: chat).id(chat.id)
+            ChatSidePane(state: state, chat: chat).id(chat.id)
         }
         // A bar under the terminal that asks for the person, a chat that ended or stopped or a launch's warning,
         // brings the terminal back beside an expanded browser: under it, the bar could be neither seen nor used.
@@ -160,7 +163,7 @@ struct ChatDetail: View {
     /// Set aside under an expanded browser, the terminal is not where the keyboard goes: the page is. Nil: the terminal.
     private var elsewhere: (@MainActor () -> Void)? {
         let hub = browsers ?? state.browsers, id = chat.id
-        guard hub.policy.enabled, hub.shown.contains(id), hub.expanded.contains(id) else { return nil }
+        guard hub.policy.enabled, hub.shown.contains(id), hub.expanded.contains(id), !(network ?? state.network).tabs.contains(id) else { return nil }
         return { hub.focusPage(id) }
     }
     /// Whether the terminal side shows a bar for the person under the terminal.

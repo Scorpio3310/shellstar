@@ -1,6 +1,594 @@
-import Foundation
+import AppKit
+import SwiftUI
 
+// What the person sees of the chats' connections: the toolbar's Network button and its popover, the Network tab beside
+// the browser, the Network History window and the chips that say why. `SHELLSTAR_TEST_ONLY=network` runs these with the
+// other network checks; `SHELLSTAR_RENDER_ONLY=network ./build/BrowserTests --render` draws their pictures alone.
 extension Tests {
     static func networkViews(_ temp: URL) async throws {
+        networkViewWords()
+        networkViewHosts()
+        networkViewFilters()
+        try await networkViewHistorySums()
+        try await networkViewWindow(temp)
+        try await networkViewHistoryWindow(temp)
+    }
+
+    /// A chat's connections as the checks and the pictures have them: the local model, a program that went around the
+    /// proxy, the harness's update and telemetry, a command's install and a web tool, the oldest first.
+    static func networkViewSample(_ chat: UUID, start: Date = Date(timeIntervalSinceNow: -150)) -> [NetFlow] {
+        func flow(_ id: Int64, _ at: TimeInterval, _ host: String?, _ address: String, _ cause: NetCause, sent: Int64, received: Int64,
+                  outcome: NetOutcome = .closed, seen: NetSource = .proxy, chain: [String] = ["claude"], detail: String? = nil) -> NetFlow {
+            NetFlow(id: id, chat: chat, started: start.addingTimeInterval(at), ended: outcome == .open ? nil : start.addingTimeInterval(at + 1.4),
+                    host: host, address: address, port: Int(address.split(separator: ":").last ?? "") ?? 443, seenBy: seen, chain: chain,
+                    cause: cause, sent: sent, received: received, outcome: outcome, detail: detail)
+        }
+        return [
+            flow(1, 0, "127.0.0.1", "127.0.0.1:8000", .model, sent: 1_200_000, received: 640_000, outcome: .open),
+            flow(2, 8, nil, "20.250.119.72:443", .harness(nil), sent: 1_900, received: 9_800, seen: .socket, chain: ["claude", "node"]),
+            flow(3, 10, "downloads.claude.ai", "160.79.104.10:443", .harness("update"), sent: 4_000, received: 10_300_000),
+            flow(4, 89, "registry.npmjs.org", "104.16.24.34:443", .command("npm install"), sent: 9_000, received: 1_200_000,
+                 chain: ["claude", "zsh", "npm", "node"], detail: "npm install zod"),
+            flow(5, 116, "example.com", "93.184.215.14:443", .tool("WebFetch"), sent: 1_000, received: 6_000, detail: "https://example.com/"),
+            flow(6, 120, "api.anthropic.com", "160.79.104.10:443", .harness("telemetry"), sent: 316_000, received: 16_000, outcome: .open),
+        ]
+    }
+
+    /// The same chat with Block Internet on: the harness tried twice for its telemetry and once for its update.
+    static func networkViewBlockedSample(_ chat: UUID, start: Date = Date(timeIntervalSinceNow: -90)) -> [NetFlow] {
+        func tried(_ id: Int64, _ at: TimeInterval, _ host: String, _ cause: NetCause) -> NetFlow {
+            NetFlow(id: id, chat: chat, started: start.addingTimeInterval(at), ended: start.addingTimeInterval(at), host: host,
+                    address: host + ":443", port: 443, seenBy: .proxy, chain: ["claude"], cause: cause, outcome: .blocked)
+        }
+        return [
+            NetFlow(id: 1, chat: chat, started: start, host: "127.0.0.1", address: "127.0.0.1:8000", port: 8000, seenBy: .socket,
+                    chain: ["claude"], cause: .model, sent: 1_200_000, received: 640_000, outcome: .open),
+            tried(2, 3, "api.anthropic.com", .harness("telemetry")),
+            tried(3, 4, "downloads.claude.ai", .harness("update")),
+            tried(4, 60, "api.anthropic.com", .harness("telemetry")),
+        ]
+    }
+
+    // MARK: Words
+
+    private static func networkViewWords() {
+        let sizes: [(Int64, String)] = [(0, "0 B"), (999, "999 B"), (1_000, "1 KB"), (1_900, "1.9 KB"), (9_800, "9.8 KB"), (16_000, "16 KB"),
+                                        (316_000, "316 KB"), (999_400, "999 KB"), (999_600, "1 MB"), (1_200_000, "1.2 MB"),
+                                        (10_300_000, "10.3 MB"), (30_000_000, "30 MB"), (610_000_000, "610 MB"), (1_500_000_000, "1.5 GB"), (-5, "0 B")]
+        for (bytes, words) in sizes { check(NetBytes.text(bytes) == words, "\(bytes) bytes are said as \(words)") }
+        check(NetBytes.both(sent: 412_000, received: 11_600_000) == "↑ 412 KB ↓ 11.6 MB"
+              && NetBytes.spoken(sent: 412_000, received: 11_600_000) == "sent 412 KB, received 11.6 MB",
+              "Both ways, with arrows, and in words for VoiceOver")
+
+        let online = NetworkStatus(summary: NetSummary(hosts: 5, sent: 412_000, received: 11_600_000), blocked: false, watched: true)
+        check(online.mode == .online && online.words == "Online · 5 hosts" && online.count == 5 && online.symbol == "network"
+              && online.tint == .green && online.help == "Online · 5 hosts. ↑ 412 KB ↓ 11.6 MB so far.",
+              "Online: green, with the hosts on the button, and the totals in the tooltip")
+        check(NetworkStatus(summary: NetSummary(hosts: 1), blocked: false, watched: true).words == "Online · 1 host", "One host is one host")
+        let offline = NetworkStatus(summary: NetSummary(blocked: 3, modelSent: 10), blocked: true, watched: true)
+        check(offline.mode == .offline && offline.words == "Offline · 3 blocked" && offline.count == 3 && offline.symbol == "network.slash"
+              && offline.tint == .orange && offline.help.hasSuffix("3 attempts to go online were stopped."),
+              "Blocked: orange, the symbol struck through, with the attempts the proxy stopped on the button")
+        let quiet = NetworkStatus(summary: NetSummary(), blocked: true, watched: true)
+        check(quiet.words == "Offline" && quiet.count == nil && !quiet.help.contains("attempt"),
+              "Blocked with nothing stopped yet says Offline, and never “0 blocked”")
+        let local = NetworkStatus(summary: NetSummary(modelSent: 1_200, modelReceived: 640), blocked: false, watched: true)
+        check(local.mode == .local && local.words == "Local only" && local.count == nil && local.tint == nil
+              && local.help == "Nothing in this chat has gone online so far: only the local model was reached.",
+              "Nothing off the Mac: Local only, plain and without a number")
+        check(NetworkStatus(summary: NetSummary(), blocked: false, watched: true).help == "Nothing in this chat has gone online so far.",
+              "Nothing at all yet")
+        let unwatched = NetworkStatus(summary: NetSummary(hosts: 2), blocked: false, watched: false)
+        let failed = NetworkStatus(summary: NetSummary(), blocked: false, watched: true, problem: "The chat's proxy could not start")
+        check(unwatched.mode == .unwatched && unwatched.words == "Not watched" && unwatched.count == nil && unwatched.tint == nil
+              && unwatched.help.hasSuffix("Settings turns watching on.")
+              && failed.words == "Not watched" && failed.help == "Shellstar does not see this chat's connections: The chat's proxy could not start.",
+              "Not watched, when watching is off or could not start: honest rather than an empty list")
+        check(NetworkStatus(summary: NetSummary(), blocked: true, watched: false).words == "Offline",
+              "Blocked is said even when the connections are not watched: the block holds without them")
+        check(["network", "network.slash"].allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil },
+              "Both symbols are there")
+        let colours = [NetCause.Kind.model, .harness, .tool, .command, .mcp].map(NetCauseChip.colour)
+        check(Set(colours).count == 5 && NetCauseChip.colour(.model) == .green && NetCauseChip.colour(.harness) == .orange
+              && NetCauseChip.colour(.command) == .yellow && NetCauseChip.colour(.mcp) == .teal,
+              "Each cause has a colour of its own: Model green, Harness orange, Tool violet, Command yellow, MCP teal")
+        check(NetFlowRow.ending(.open).0 == "open" && NetFlowRow.ending(.closed).0 == "done" && NetFlowRow.ending(.blocked).0 == "blocked"
+              && NetFlowRow.ending(.failed("x")).0 == "failed" && NetFlowRow.endHelp(.failed("Connection reset")) == "Failed: Connection reset",
+              "How a connection ended, in a word, and why in its tooltip")
+        check(NetFlowDetails.duration(0.0004) == "1 ms" && NetFlowDetails.duration(1.4) == "1.4 s" && NetFlowDetails.duration(75) == "1 min 15 s",
+              "How long a connection took")
+    }
+
+    private static func networkViewHosts() {
+        let chat = UUID()
+        let top = NetHost.top(networkViewSample(chat))
+        check(top.hosts.map(\.name) == ["downloads.claude.ai", "registry.npmjs.org", "api.anthropic.com", "20.250.119.72:443", "example.com"]
+              && top.hosts.first?.cause == .harness("update") && top.hosts[1].received == 1_200_000,
+              "The popover's hosts are those off the Mac, the busiest first, each with why")
+        check(top.model == NetHost(name: "127.0.0.1:8000", cause: .model, sent: 1_200_000, received: 640_000),
+              "The local model is a row of its own, by its address")
+        let blocked = NetHost.top(networkViewBlockedSample(chat))
+        check(blocked.hosts.map(\.name) == ["api.anthropic.com", "downloads.claude.ai"] && blocked.hosts.map(\.blocked) == [2, 1]
+              && blocked.model != nil, "Blocked, the hosts tried most come first, with how often")
+        var many = (1 ... 9).map { NetFlow(id: Int64($0), chat: chat, started: .now, host: "h\($0).example", address: "h\($0).example:443", port: 443,
+                                           seenBy: .proxy, cause: .unknown, sent: Int64($0)) }
+        many.append(NetFlow(id: 10, chat: chat, started: .now, host: "h9.example", address: "h9.example:443", port: 443, seenBy: .proxy,
+                            cause: .tool("WebFetch"), sent: 1))
+        let some = NetHost.top(many)
+        check(some.hosts.count == 6 && some.hosts.first?.name == "h9.example" && some.hosts.first?.cause == .tool("WebFetch") && some.model == nil,
+              "At most six hosts, and a known cause before an unknown one")
+    }
+
+    private static func networkViewFilters() {
+        let hub = NetworkHub(), chat = UUID()
+        for flow in networkViewSample(chat) { hub.record(flow) }
+        func listed(_ filter: NetFilter) -> [Int64] { hub.latest(chat).filter(filter.admits).map(\.id) }
+        check(NetFilter.standard == .online && NetFilter.allCases.map(\.title) == ["All", "Online", "Harness", "Tools", "Commands", "Model"],
+              "The filters are All, Online, Harness, Tools, Commands and Model, and Online is first chosen")
+        check(listed(.all) == [6, 5, 4, 3, 2, 1] && listed(.online) == [6, 5, 4, 3, 2] && listed(.harness) == [6, 3, 2]
+              && listed(.tools) == [5] && listed(.commands) == [4] && listed(.model) == [1],
+              "Each filter lists its connections, the newest first: Online leaves out the local model")
+        let mcp = NetFlow(id: 1, chat: chat, started: .now, host: "api.github.com", address: "api.github.com:443", port: 443, seenBy: .proxy, cause: .mcp("github"))
+        let dev = NetFlow(id: 2, chat: chat, started: .now, host: "localhost", address: "localhost:5173", port: 5173, seenBy: .socket, cause: .command("npm run dev"))
+        check(NetFilter.tools.admits(mcp) && NetFilter.online.admits(mcp) && !NetFilter.online.admits(dev) && NetFilter.commands.admits(dev),
+              "An MCP server is among the tools, and a dev server on this Mac is not online")
+        check(NetworkTab.layout(320 - 16) == .lines && NetworkTab.layout(503 - 16) == .lines && NetworkTab.layout(560) == .timeless
+              && NetworkTab.layout(700) == .columns,
+              "In a pane narrower than about 580 points a row has two lines; wider, columns, and from about 660 the time in a column of its own")
+    }
+
+    // MARK: History
+
+    /// A history in memory that answers as the one on disk does, and notes what it was asked.
+    struct NetworkViewStandIn: NetworkHistoryReading {
+        let lines: [NetworkHistoryEntry]
+        let asked = Shared<[NetworkHistoryQuery]>([])
+        func entries(_ query: NetworkHistoryQuery) async throws -> [NetworkHistoryEntry] {
+            asked.update { $0.append(query) }
+            return lines.filter { line in
+                line.day >= query.since && (query.harness == nil || line.harness == query.harness)
+                    && (query.project == nil || line.project == query.project) && (query.chat == nil || line.chat == query.chat)
+            }
+        }
+        func choices() async throws -> NetworkHistoryChoices {
+            NetworkHistoryChoices(harnesses: Array(Set(lines.map(\.harness))).sorted(), projects: Array(Set(lines.map(\.project))).sorted())
+        }
+    }
+
+    /// A week of Codex and a day of Claude Code, in two projects. Fixed chats, so that the pictures say the same each time.
+    static func networkViewHistorySample(now: Date = Date()) -> (lines: [NetworkHistoryEntry], first: UUID, second: UUID) {
+        let today = Calendar.current.startOfDay(for: now)
+        func day(_ back: Int) -> Date { Calendar.current.date(byAdding: .day, value: -back, to: today)! }
+        let first = UUID(uuidString: "6F1C1E2A-0000-4000-8000-000000000001")!, second = UUID(uuidString: "6F1C1E2A-0000-4000-8000-000000000002")!
+        let third = UUID(uuidString: "6F1C1E2A-0000-4000-8000-000000000003")!
+        let shop = home + "/Sites/coffee-store", site = home + "/Sites/studio-site"
+        func line(_ back: Int, _ chat: UUID?, _ project: String, _ host: String, _ cause: NetCause,
+                  _ sent: Int64, _ received: Int64, flows: Int = 1, harness: String = "codex") -> NetworkHistoryEntry {
+            NetworkHistoryEntry(day: day(back), chat: chat, harness: harness, project: project, host: host, cause: cause, flows: flows, sent: sent, received: received)
+        }
+        let lines = [
+            line(0, first, shop, "github.com", .harness("plugin marketplace"), 12_000, 28_000_000, flows: 4),
+            line(0, first, shop, "ab.chatgpt.com", .harness("telemetry"), 160_000, 4_000, flows: 9),
+            line(0, first, shop, "registry.npmjs.org", .command("npm install"), 9_000, 21_000_000, flows: 3),
+            line(0, first, shop, "api.openai.com", .tool("web_search"), 40_000, 360_000),
+            line(0, first, shop, "127.0.0.1:8000", .model, 300_000_000, 310_000_000),
+            line(0, first, shop, "localhost:5173", .command("npm run dev"), 2_000, 90_000),
+            line(2, second, shop, "github.com", .harness("plugin marketplace"), 1_000, 2_000_000),
+            line(2, second, shop, "ab.chatgpt.com", .harness("telemetry"), 20_000, 1_000),
+            line(2, second, shop, "codeload.github.com", .command("git clone"), 2_000, 2_000_000),
+            line(5, nil, site, "registry.npmjs.org", .command("curl -sL"), 1_000, 400_000),
+            line(5, nil, site, "chatgpt.com", .harness("update"), 3_000, 800_000),
+            line(1, third, shop, "api.anthropic.com", .harness("telemetry"), 316_000, 16_000, harness: "claude"),
+            line(40, nil, site, "registry.npmjs.org", .command("npm install"), 1_000, 50_000_000),
+        ]
+        return (lines, first, second)
+    }
+
+    private static func networkViewHistorySums() async throws {
+        let sample = networkViewHistorySample()
+        let codex = sample.lines.filter { $0.harness == "codex" && $0.day >= NetworkPeriod.week.since(Date()) }
+        let sums = NetworkHistorySums(codex)
+        check(sums.chats == 3 && sums.hosts == 6 && sums.sent == 248_000 && sums.received == 54_565_000,
+              "The line of totals: the chats, the hosts off the Mac and what went online each way; a dev server on this Mac is not online")
+        check(sums.bars.map(\.kind) == [.harness, .tool, .command] && sums.bars.map(\.bytes) == [31_001_000, 400_000, 23_412_000]
+              && sums.bars[0].words == ["plugin marketplace", "update", "telemetry"] && sums.bars[2].words == ["npm", "git", "curl"]
+              && sums.bars[1].words == ["web_search"],
+              "A bar for each cause, with its busiest words: the harness's errands, the tools and the commands' programs")
+        check(sums.modelSent == 300_000_000 && sums.modelReceived == 310_000_000, "The local model apart: it never left the Mac")
+        check(sums.top.map(\.name) == ["github.com", "registry.npmjs.org", "codeload.github.com", "chatgpt.com", "api.openai.com", "ab.chatgpt.com"],
+              "The hosts off the Mac, the busiest first")
+        check(sums.top.first.map { $0.runs == 2 && $0.cause == .harness("plugin marketplace") && $0.received == 30_000_000 } == true
+              && sums.top.first { $0.name == "registry.npmjs.org" }?.runs == 2,
+              "Each host with why, in how many chats, and how much each way; a day kept as sums counts as one run")
+        let none = NetworkHistorySums([])
+        check(none.chats == 0 && none.bars.map(\.kind) == [.harness, .tool, .command] && none.bars.allSatisfy { $0.bytes == 0 } && none.top.isEmpty,
+              "Nothing found: the three bars are there, empty")
+        let mcp = NetworkHistorySums([NetworkHistoryEntry(day: .now, chat: UUID(), harness: "claude", project: "/p", host: "api.github.com", cause: .mcp("github"))])
+        check(mcp.bars.map(\.kind) == [.harness, .tool, .command, .mcp], "MCP gets a bar once it has anything")
+
+        // The model asks the history for what the choices name, and sums what it answers.
+        let store = NetworkViewStandIn(lines: sample.lines)
+        let model = NetworkHistoryModel(store: store)
+        let now = Date()
+        model.now = { now }
+        model.reload()
+        await model.settled()
+        check(store.asked.get().last == NetworkHistoryQuery(since: NetworkPeriod.week.since(now)) && model.choices.harnesses == ["claude", "codex"]
+              && model.sums.chats == 4 && !model.empty,
+              "At first the window asks for the last 7 days of every harness and project, and lists the harnesses for the picker")
+        model.harness = "codex"
+        await model.settled()
+        check(store.asked.get().last?.harness == "codex" && model.sums == NetworkHistorySums(codex)
+              && model.line == "Codex · last 7 days · 3 chats · 6 hosts · ↑ 248 KB ↓ 54.6 MB online",
+              "Choosing a harness asks for its lines alone, and the line of totals says what they come to")
+        model.period = .today
+        await model.settled()
+        check(store.asked.get().last?.since == Calendar.current.startOfDay(for: now) && model.sums.chats == 1,
+              "Today starts at midnight")
+        model.period = .year
+        await model.settled()
+        check(model.sums.received > 100_000_000 && NetworkPeriod.year.since(now) < NetworkPeriod.month.since(now)
+              && NetworkPeriod.month.since(now) < NetworkPeriod.week.since(now), "12 months reaches back further than 30 days, and 30 further than 7")
+        model.project = home + "/Sites/studio-site"
+        await model.settled()
+        check(store.asked.get().last?.project == home + "/Sites/studio-site" && model.line.hasPrefix("Codex · studio-site · last 12 months · 2 chats"),
+              "Choosing a project narrows it to that project's chats")
+        model.period = .week
+        let chat = NetworkHistoryChat(id: sample.second, name: "coffee-store", harness: "codex", folder: home + "/Sites/coffee-store")
+        model.show(chat)
+        await model.settled()
+        check(model.chat == chat && model.harness == "codex" && model.project == chat.folder && store.asked.get().last?.chat == chat.id
+              && model.sums.hosts == 3 && model.line == "coffee-store, Codex · last 7 days · 3 hosts · ↑ 23 KB ↓ 4 MB online",
+              "Opened for one chat, the window shows that chat alone, with its harness and project chosen")
+        model.harness = "claude"
+        await model.settled()
+        check(model.chat == nil && store.asked.get().last?.chat == nil, "Another harness is no longer that chat")
+        model.show(nil)
+        await model.settled()
+        check(model.chat == nil && model.harness == "claude", "From the Window menu, the window keeps the choices made before")
+        check(NetworkHistoryView.listed(["a", "b"], "c") == ["a", "b", "c"] && NetworkHistoryView.listed(["a"], "a") == ["a"],
+              "A choice the history no longer has stays in its picker")
+
+        struct Broken: NetworkHistoryReading {
+            struct Fault: LocalizedError { var errorDescription: String? { "The file is locked." } }
+            func entries(_ query: NetworkHistoryQuery) async throws -> [NetworkHistoryEntry] { throw Fault() }
+            func choices() async throws -> NetworkHistoryChoices { NetworkHistoryChoices() }
+        }
+        let broken = NetworkHistoryModel(store: Broken())
+        broken.reload()
+        await broken.settled()
+        check(broken.problem == "The network history could not be read. The file is locked.", "A history that cannot be read says so")
+    }
+
+    // MARK: In the window
+
+    private static func networkViewWindow(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("network-views")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let state = PickerState(store: Store(root.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .ready) }, services: inert)
+        let folder = home + "/Sites/network-check-\(UUID().uuidString.prefix(8))"
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        state.catalog = Catalog(state: .ready)
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running)
+        terminals.add(chat)
+        state.show(chat)
+        let hub = NetworkHub(), browsers = BrowserHub(persistent: false)
+        for flow in networkViewSample(chat.id) { hub.record(flow) }
+        var asked: [(Bool, Bool)] = []
+        hub.restart = { _, blocked, quiet in asked.append((blocked, quiet)) }
+
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
+                                            .environment(\.networkHub, hub).environment(\.browserHub, browsers),
+                                         size: LauncherLayout.chat)
+        defer { window.contentViewController = nil; window.close() }
+        func settled() async throws {
+            for _ in 0 ..< 2 {
+                try await settle(window)
+                window.contentView?.superview?.layoutSubtreeIfNeeded()
+            }
+        }
+        try await settled()
+        var found = elements(window)
+        let labels = { window.toolbar?.items.map(\.label) ?? [] }
+        func button() -> Element? { found.first { $0.text == "Network" && $0.role == "AXButton" } }
+        check(labels().contains("Network") && button()?.value == "Online · 5 hosts" && button()?.help == "Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
+              "While a chat is shown the toolbar has Network, which says how the chat is doing to VoiceOver and in its tooltip")
+        let order = ["Keep Mac Awake", "Open Terminal Menu", "Network", "Browser"].compactMap(labels().firstIndex(of:))
+        check(order.count == 4 && order == order.sorted(), "Network is beside the cup and the terminal, before the browser")
+        func inView() -> Bool {
+            guard let toolbar = window.toolbar, let visible = toolbar.visibleItems else { return false }
+            let tools = toolbar.items.filter { ["Keep Mac Awake", "Open Terminal Menu", "Network", "Browser"].contains($0.label) }
+            let capsule = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
+            return tools.count == 4 && capsule.count == 1 && (tools + capsule).allSatisfy(visible.contains)
+        }
+        check(inView(), "The capsule and every tool are in view")
+        // At once, as a zoom or a tiled window does: the capsule can go into the toolbar's menu with the buttons, and comes back.
+        window.setContentSize(LauncherLayout.minimum)
+        try await settled()
+        check(inView(), "In the narrowest window too: the capsule makes room")
+        window.setContentSize(LauncherLayout.chat)
+        hub.blocked.insert(chat.id)
+        try await settled()
+        found = elements(window)
+        check(button()?.value == "Offline", "Blocked, the button says Offline")
+        hub.blocked.remove(chat.id)
+
+        // The popover: its switches ask the window to restart the chat, and Show Network opens the tab.
+        let popover = NSWindow(contentRect: NSRect(x: 0, y: 0, width: NetworkPopover.width, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+        popover.isReleasedWhenClosed = false
+        var closed = 0
+        popover.contentView = NSHostingView(rootView: NetworkPopover(state: state, chat: chat, close: { closed += 1 })
+            .environment(\.networkHub, hub).environment(\.browserHub, browsers))
+        defer { popover.contentView = nil; popover.close() }
+        try await settle(popover)
+        var inside = elements(popover)
+        let block = inside.first { $0.text == "Block Internet" && $0.role == "AXCheckBox" }
+        let quiet = inside.first { $0.text == "Quiet" && $0.role == "AXCheckBox" }
+        check(block?.value == "0" && quiet?.value == "0" && block?.help == NetworkPopover.blockLine && quiet?.help == NetworkPopover.quietLine,
+              "Block Internet and Quiet are off at first, each with the line that says what it does")
+        check(inside.contains { $0.text == "downloads.claude.ai" } && inside.contains { $0.text == "127.0.0.1:8000" && $0.value.hasPrefix("Model · ") }
+              && inside.contains { $0.text == "Online · 5 hosts" },
+              "The popover lists the hosts and the local model, under the status")
+        check(block?.press() == true, "Block Internet can be switched")
+        try await settle(popover)
+        check(asked.count == 1 && asked.last.map { $0 == (true, false) } == true, "Switching Block Internet asks for the chat with it on")
+        check(quiet?.press() == true, "Quiet can be switched")
+        try await settle(popover)
+        check(asked.count == 2 && asked.last.map { $0 == (false, true) } == true, "Switching Quiet asks for the chat with Quiet on, and Block Internet as it is")
+        hub.restart = nil
+        hub.change(chat.id, blocked: true, quiet: false)
+        try await settle(popover)
+        inside = elements(popover)
+        check(inside.first { $0.text == "Block Internet" && $0.role == "AXCheckBox" }?.value == "1" && inside.contains { $0.text == "Offline" },
+              "Once the chat runs with it, the switch is on and the status says Offline")
+        hub.change(chat.id, blocked: false, quiet: false)
+        try await settle(popover)
+        inside = elements(popover)
+        check(inside.first { $0.text == "Show Network" && $0.role == "AXButton" }?.press() == true && hub.tabs == [chat.id]
+              && browsers.shown == [chat.id] && closed == 1,
+              "Show Network opens the tab beside the terminal, the browser behind it, and closes the popover")
+
+        // The tab, with the switch to the browser on top.
+        try await settled()
+        found = elements(window)
+        check(found.contains { $0.text == "Connections" } && found.contains { $0.text.hasPrefix("api.anthropic.com, claude, Harness · telemetry") }
+              && !found.contains { $0.text.hasPrefix("127.0.0.1") } && found.contains { $0.text == "Pane" || $0.text == "Browser" && $0.role == "AXRadioButton" },
+              "The tab lists what went online, newest first, with the switch to the browser")
+        check(found.contains { $0.text.hasPrefix("20.250.119.72:443, direct") }, "A connection that went around the proxy is marked direct")
+        state.browsers.shown.insert(chat.id)
+        state.network.tabs.insert(chat.id)
+        state.toggleBrowser()
+        check(state.network.tabs.isEmpty && state.browsers.shown.isEmpty, "The toolbar's Browser button hides the pane, the Network tab in it")
+        state.toggleBrowser()
+        check(state.network.tabs.isEmpty && state.browsers.shown == [chat.id], "And shows it again with the browser in front")
+        state.toggleBrowser()
+
+        // With the browser off in Settings, the pane holds the Network tab alone, also at the narrowest.
+        browsers.policy.enabled = false
+        try await settled()
+        found = elements(window)
+        check(NetworkTab.open(chat.id, network: hub, browsers: browsers) && found.contains { $0.text == "Connections" }
+              && !found.contains { $0.text == "Browser" && !["AXButton", "AXRadioButton", "AXCheckBox"].contains($0.role) } && !found.contains { $0.text == "Pane" }
+              && found.contains { $0.text == "Hide Network" && $0.role == "AXButton" },
+              "With the browser off, the pane shows the Network tab alone, with a button that hides it")
+        window.setContentSize(LauncherLayout.minimum)
+        try await settled()
+        found = elements(window)
+        let rows = found.filter { $0.text.hasPrefix("api.anthropic.com, ") || $0.text.hasPrefix("registry.npmjs.org, ") }
+        check(rows.count == 2 && rows.allSatisfy { $0.frame.width > 200 }, "In the narrowest window the rows are there, two lines each")
+        let row = found.first { $0.text.hasPrefix("registry.npmjs.org, ") }
+        check(row?.press() == true, "A row opens")
+        try await settled()
+        found = elements(window)
+        check(found.contains { $0.text == "npm install zod" } && found.contains { $0.text == "Programs: claude, then zsh, then npm, then node" },
+              "An open row shows the command and the programs that led to it")
+        check(found.first { $0.text == "Hide Network" && $0.role == "AXButton" }?.press() == true, "Hide Network can be pressed")
+        try await settled()
+        check(hub.tabs.isEmpty && !NetworkTab.open(chat.id, network: hub, browsers: browsers), "Hide Network closes the pane")
+        browsers.policy.enabled = true
+        window.setContentSize(LauncherLayout.chat)
+
+        // A browser's question about a site brings the browser to the front: only it can show the question.
+        NetworkTab.show(chat.id, true, network: hub, browsers: browsers)
+        try await settled()
+        let tab = browsers.tab(for: chat)
+        let asking = Task { _ = await tab.admit?(URL(string: "https://beans.example/")!) }
+        for _ in 0 ..< 100 where browsers.approvals[chat.id] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await settled()
+        check(browsers.approvals[chat.id] != nil && hub.tabs.isEmpty && browsers.shown.contains(chat.id),
+              "A question about a site brings the browser to the front")
+        browsers.decide(chat.id, .deny)
+        _ = await asking.value
+        browsers.close(chat.id)
+
+        // No chat shown: no Network in the toolbar.
+        terminals.close(chat)
+        state.select(state.projects[0])
+        try await settled()
+        check(!labels().contains("Network") && !labels().contains("Browser"), "With no chat shown the toolbar has no Network")
+        check(terminals.chats.isEmpty, "The network checks leave no chat behind")
+    }
+
+    private static func networkViewHistoryWindow(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("network-history")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let state = PickerState(store: Store(root.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
+        let menus = MainMenu.make(target: Target(), action: #selector(Target.run(_:)), browser: { nil })
+        let item = menus.bar.items.first { $0.title == "Window" }?.submenu?.items.first { $0.title == "Network History…" }
+        check(item?.action == #selector(AppDelegate.showNetworkHistory(_:)) && item?.keyEquivalent == "",
+              "The Window menu has Network History…")
+        let delegate = AppDelegate(forceWindow: true, state: state)
+        var fronted: [NSWindow] = []
+        delegate.front = { window, _ in fronted.append(window) }
+        let sample = networkViewHistorySample()
+        delegate.networkHistory = NetworkViewStandIn(lines: sample.lines)
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let chat = OpenChat.still(folder: home + "/Sites/coffee-store", model: large, tool: "codex", phase: .running)
+        state.openNetworkHistory(NetworkHistoryChat(chat))
+        guard let window = delegate.networkHistoryWindow else { fatalError("FAILED: Network… opens the Network History window") }
+        defer { window.contentViewController = nil; window.close() }
+        delegate.showNetworkHistory(nil)
+        check(fronted.count == 2 && fronted.allSatisfy { $0 === window } && window.title == NetworkHistoryWindow.title && !window.isVisible
+              && window.frameAutosaveName == NetworkHistoryWindow.autosave,
+              "A chat's Network… and Window › Network History… open one window, and asked again bring the same one forward")
+        try await settle(window)
+        try await Task.sleep(for: .milliseconds(200))
+        try await settle(window)
+        let found = elements(window)
+        check(found.contains { $0.text == "Network History" } && found.contains { $0.text == "Harness" && $0.value == "Codex" }
+              && found.contains { $0.text == "Period" } && found.contains { $0.text == "Project" },
+              "The window has its heading and the pickers for the harness, the period and the project")
+        check(found.contains { $0.text == "github.com" && $0.value.hasPrefix("Harness · plugin marketplace, 2 runs") }
+              && found.contains { $0.text == "Harness" && $0.value.hasPrefix("30.2 MB · plugin marketplace, telemetry") },
+              "It shows the bars by cause and the busiest hosts")
+    }
+
+    // MARK: Pictures
+
+    /// The toolbar's button, its popover online and blocked, the tab in a window and at the narrowest, and the history.
+    static func renderNetwork(_ store: Store) throws {
+        _ = NSApplication.shared
+        func turn(_ seconds: Double) { RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds)) }
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
+                                chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") }, services: inert)
+        state.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let stamp = Int(Date().timeIntervalSince1970)
+        state.projects = ["shellstar", "design-system", "coffee-store", "studio-site"].enumerated().map {
+            Project(path: home + "/Sites/" + $0.element, time: stamp - [120, 2040, 7200, 172800][$0.offset], pinned: $0.offset < 1)
+        }
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: state.projects[2].path, model: large, tool: "claude", phase: .running, title: "Add input validation")
+        let other = OpenChat.still(folder: state.projects[0].path, model: medium, tool: "codex", phase: .running, title: "Add a login form")
+        for each in [chat, other] { state.terminals.add(each) }
+        let hub = NetworkHub(), browsers = BrowserHub(persistent: false)
+        for flow in networkViewSample(chat.id) { hub.record(flow) }
+        let blockedHub = NetworkHub()
+        for flow in networkViewBlockedSample(chat.id) { blockedHub.record(flow) }
+        blockedHub.blocked = [chat.id]
+        ChatHeader.drawnActive = true
+        defer { ChatHeader.drawnActive = false }
+
+        /// The window, its sidebar's rows drawn by themselves as the other pictures do. `height`: only its top.
+        func window(_ name: String, _ size: CGSize, _ appearance: NSAppearance?, network: NetworkHub, height: CGFloat? = nil) throws {
+            state.show(chat)
+            let root = PickerView(state: state)
+                .environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
+                .environment(\.browserHub, browsers).environment(\.networkHub, network)
+                .environment(\.browserPaintsGlass, true)
+            let window = LauncherWindow.make(root: root, size: size, appearance: appearance)
+            defer { window.contentViewController = nil; window.close() }
+            let view = window.contentView!
+            view.layoutSubtreeIfNeeded()
+            turn(0.25)
+            window.displayIfNeeded()
+            turn(0.25)
+            window.displayIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            let output = view.superview ?? view, bounds = output.bounds
+            guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds), let graphics = NSGraphicsContext(bitmapImageRep: rep)
+            else { fatalError("FAILED: No picture of the window") }
+            appearance?.performAsCurrentDrawingAppearance { output.cacheDisplay(in: bounds, to: rep) }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = graphics
+            appearance?.performAsCurrentDrawingAppearance {
+                if let list = all(output).compactMap({ $0 as? NSOutlineView }).first, let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds) {
+                    let selected = list.selectedRow >= 0 ? list.rowView(atRow: list.selectedRow, makeIfNecessary: false) : nil
+                    selected?.isSelected = false
+                    list.cacheDisplay(in: list.bounds, to: rows)
+                    if let selected, let under = NSGraphicsContext(bitmapImageRep: rows) {
+                        if appearance?.name == .darkAqua { relighted(rows) }
+                        var row = selected.convert(selected.bounds, to: list).insetBy(dx: 10, dy: 0)
+                        if list.isFlipped { row.origin.y = list.bounds.height - row.maxY }
+                        NSGraphicsContext.current = under
+                        under.compositingOperation = .destinationOver
+                        NSColor.unemphasizedSelectedContentBackgroundColor.setFill()
+                        NSBezierPath(roundedRect: row, xRadius: 8, yRadius: 8).fill()
+                        NSGraphicsContext.current = graphics
+                    }
+                    var place = list.convert(list.bounds, to: output)
+                    if output.isFlipped { place.origin.y = bounds.height - place.maxY }
+                    rows.draw(in: place)
+                    selected?.isSelected = true
+                }
+                NSColor.windowBackgroundColor.setFill()
+                bounds.fill(using: .destinationOver)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            var picture = rep
+            if let height, let image = rep.cgImage,
+               let part = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: Int(height * CGFloat(image.width) / size.width))) {
+                picture = NSBitmapImageRep(cgImage: part)
+            }
+            let data = picture.representation(using: .png, properties: [:])!
+            precondition(data.count > 9000, "Blank preview")
+            try data.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
+        }
+
+        /// A view by itself, at a width, on the window's background.
+        func part<Content: View>(_ root: Content, _ name: String, _ appearance: NSAppearance?, width: CGFloat, height: CGFloat? = nil) throws {
+            let view = NSHostingView(rootView: root.frame(width: width, height: height)
+                .environment(\.browserHub, browsers).environment(\.browserPaintsGlass, true))
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: view.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = appearance
+            window.contentView = view
+            defer { window.contentView = nil; window.close() }
+            view.layoutSubtreeIfNeeded()
+            turn(0.2)
+            view.layoutSubtreeIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds), let graphics = NSGraphicsContext(bitmapImageRep: rep)
+            else { fatalError("FAILED: No picture of " + name) }
+            appearance?.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = graphics
+            appearance?.performAsCurrentDrawingAppearance {
+                NSColor.windowBackgroundColor.setFill()
+                view.bounds.fill(using: .destinationOver)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
+        }
+
+        let history = NetworkHistoryModel(store: NetworkViewStandIn(lines: networkViewHistorySample().lines))
+        history.harness = "codex"
+        history.engine = state.engine.name
+        let deadline = Date(timeIntervalSinceNow: 3)
+        while history.empty && Date() < deadline { turn(0.05) }
+
+        for dark in [false, true] {
+            let suffix = dark ? "Dark" : "Light", appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            NSApp.appearance = appearance
+            hub.tabs = []
+            browsers.shown = []
+            try window("Network-Toolbar-" + suffix, LauncherLayout.chat, appearance, network: hub, height: 64)
+            try part(NetworkPopover(state: state, chat: chat).environment(\.networkHub, hub), "Network-Popover-" + suffix, appearance,
+                     width: NetworkPopover.width)
+            try part(NetworkPopover(state: state, chat: chat).environment(\.networkHub, blockedHub), "Network-Popover-Blocked-" + suffix, appearance,
+                     width: NetworkPopover.width)
+            NetworkTab.show(chat.id, true, network: hub, browsers: browsers)
+            try window("Network-Tab-" + suffix, LauncherLayout.browsing, appearance, network: hub)
+            try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Narrow-" + suffix, appearance,
+                     width: BrowserSplit.pane, height: 560)
+            try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Wide-" + suffix, appearance,
+                     width: 700, height: 460)
+            browsers.policy.enabled = false
+            try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Alone-" + suffix, appearance,
+                     width: 460, height: 420)
+            browsers.policy.enabled = true
+            try part(NetworkHistoryView(model: history), "Network-History-" + suffix, appearance,
+                     width: NetworkHistoryWindow.size.width, height: NetworkHistoryWindow.size.height)
+        }
+        browsers.close(chat.id)
+        for each in state.terminals.chats { state.terminals.close(each) }
     }
 }

@@ -149,6 +149,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var problem: String?
     /// What may be watched and kept, and how new chats start.
     var policy = NetworkPolicy()
+    /// The chats whose pane beside the terminal shows the Network tab rather than the browser. See `NetworkTab`.
+    var tabs: Set<UUID> = []
     /// Starts the chat again with Block Internet and Quiet as given: either one changes how the chat's programs are
     /// started, so switching restarts the chat. Set by the window.
     @ObservationIgnored var restart: (@MainActor (UUID, _ blocked: Bool, _ quiet: Bool) -> Void)?
@@ -218,6 +220,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         toolCalls[chat] = nil
         blocked.remove(chat)
         quiet.remove(chat)
+        tabs.remove(chat)
     }
 }
 

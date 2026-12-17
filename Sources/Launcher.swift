@@ -199,6 +199,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The Harness Benchmark window, once it has been asked for. A run goes on while it is closed.
     private(set) var benchmarkWindow: NSWindow?
     private var benchmarkModel: BenchWindowModel?
+    /// The Network History window, once it has been asked for.
+    private(set) var networkHistoryWindow: NSWindow?
+    private var networkHistoryModel: NetworkHistoryModel?
+    /// What the Network History window reads: the chats' network history on disk.
+    var networkHistory: any NetworkHistoryReading = EmptyNetworkHistory()
     private var updateCloser: UpdateWindowCloser?
     /// When the notification about a new version was last clicked. macOS sends a reopen with the click, which would
     /// bring the main window over the update window that the click asked for.
@@ -266,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.openSettings = { [weak self] in self?.showSettings() }
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
+        state.openNetworkHistory = { [weak self] in self?.showNetworkHistory(chat: $0) }
         state.quit = { [weak self] in self?.dismiss() }
         // A chat is looked at only while the window is on screen. Closed, the app waits in the menu bar,
         // and may well be the active app with nothing to show.
@@ -518,6 +524,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let window = benchmarkWindow ?? BenchWindow.make(model: model)
         benchmarkWindow = window
         model.reload()
+        front(window, false)
+    }
+    /// Window › Network History…: what every chat sent and got, by harness, period and project.
+    @objc func showNetworkHistory(_ sender: Any?) { showNetworkHistory(chat: nil) }
+    /// The Network History window, made the first time: for one chat, from its row, or for every chat.
+    func showNetworkHistory(chat: NetworkHistoryChat?) {
+        let model = networkHistoryModel ?? NetworkHistoryModel(store: networkHistory)
+        networkHistoryModel = model
+        model.engine = state.engine.name
+        model.show(chat)
+        let window = networkHistoryWindow ?? NetworkHistoryWindow.make(model: model)
+        networkHistoryWindow = window
         front(window, false)
     }
     /// A question asked from a project's rows: the window, set up for it. While a run is under way, the window shows

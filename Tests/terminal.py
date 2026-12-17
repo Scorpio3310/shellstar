@@ -111,9 +111,10 @@ while [ -e "$HOME/hang" ]; do sleep 0.1; done
 if [ -e "$HOME/fail" ]; then exit 13; fi
 exit 0
 ''')
-    # A tool that writes down what it was given: arguments, folder, environment, signals, terminal.
+    # A tool that writes down what it was given: arguments, folder, environment, signals, terminal, and whether it
+    # runs in a sandbox.
     (root / "probe").write_text(r'''#!/usr/bin/python3
-import json, os, signal, sys
+import ctypes, json, os, signal, sys
 numbers = [n for n in range(1, signal.NSIG) if n not in (signal.SIGKILL, signal.SIGSTOP)]
 try:
     front = os.tcgetpgrp(0)   # the group that the keyboard belongs to
@@ -122,7 +123,8 @@ except OSError:
 json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.environ),
            "ignored": [n for n in numbers if signal.getsignal(n) == signal.SIG_IGN],
            "blocked": sorted(signal.pthread_sigmask(signal.SIG_BLOCK, [])),
-           "terminal": [os.isatty(n) for n in (0, 1, 2)], "group": os.getpgrp(), "front": front},
+           "terminal": [os.isatty(n) for n in (0, 1, 2)], "group": os.getpgrp(), "front": front,
+           "sandboxed": ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check(os.getpid(), None, 0) == 1},
           open(os.environ["HOME"] + "/probed", "w"))
 ''')
     (root / "probe").chmod(0o700)
@@ -1024,6 +1026,30 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     wired("new", "claude", SHELLSTAR_BROWSER_OPENER=opener, BROWSER="w3m", inside=False)
     assert last["BROWSER"] == "w3m" and "SHELLSTAR_BROWSER_FALLBACK" not in last, last
     print("PASS  In the app's window a BROWSER the shell files set gives way to the app's and becomes its fallback; in Terminal it stays")
+    # Block Internet: SHELLSTAR_BLOCK_PROFILE is the sandbox profile that the tool starts under in the app's window. The
+    # script itself runs outside it, and the tool does not see the variable.
+    fence = '(version 1)\n(allow default)\n(deny network*)\n(allow network-outbound (remote ip "localhost:*"))\n'
+    def fenced(name, inside=True, **variables):
+        variables.update(SHELLSTAR_OMLX_CLI=str(root/"probe"))
+        if inside:
+            chat("new", str(one), "Qwen4", tool=name, **variables)
+            stop()
+            quiet()
+        else:
+            start("--native", "new", str(one), "Qwen4", name, **variables)
+            wait_for("session ended")
+            press("\r")
+            stop()
+        found = json.loads((root/"probed").read_text())
+        (root/"probed").unlink()
+        return found
+    found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence)
+    assert found["sandboxed"] is True and "SHELLSTAR_BLOCK_PROFILE" not in found["environment"], found["sandboxed"]
+    assert found["args"] == ["launch", "claude", "--model", "Qwen4", "--cross-session", "--"] + own, found["args"]
+    assert fenced("claude")["sandboxed"] is False
+    found = fenced("claude", inside=False, SHELLSTAR_BLOCK_PROFILE=fence)
+    assert found["sandboxed"] is False and "SHELLSTAR_BLOCK_PROFILE" not in found["environment"], found["sandboxed"]
+    print("PASS  With Block Internet the tool starts in the app's sandbox and does not see its profile; in Terminal nothing changes")
     options.unlink()
     start(str(one), SHELLSTAR_EMBEDDED="1", SHELLSTAR_BROWSER_WORDS="\n".join(claude), SHELLSTAR_OMLX_CLI=str(root/"probe"))
     wait_for("session ended")

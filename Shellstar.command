@@ -56,6 +56,9 @@ PRE_WORDS=(); POST_WORDS=()
 BROWSER_WORDS=()
 # What gives the harness the app's hooks, which tell the app what the chat is doing. Also only in its window.
 HOOK_WORDS=()
+# Block Internet, from the app: what starts the harness, sandbox-exec with the chat's profile, or nothing. NET_UNFENCED:
+# the chat is to be kept off the internet and this Mac cannot, so nothing starts. Also only in its window.
+NET_FENCE=(); NET_UNFENCED=0
 # What each harness is called and can be asked for comes with the model list. Until it has come,
 # and from a helper that says nothing of it, Claude Code is the one that is known.
 TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-); TOOL_OPENS=(--resume)
@@ -663,6 +666,17 @@ hook_words() {  # → HOOK_WORDS
     done <<< "$SHELLSTAR_HOOK_WORDS"
   fi
   unset SHELLSTAR_HOOK_WORDS
+}
+
+# Block Internet's profile, from the app (see NetworkBlock there): the harness, and everything it starts, runs under it
+# and reaches only this Mac. The terminal, this script and the person's shell stay outside it. Like the words, it is the
+# app's word to this script, which the tool has no use for.
+net_fence() {  # → NET_FENCE NET_UNFENCED
+  NET_FENCE=(); NET_UNFENCED=0
+  if ((EMBEDDED)) && [ -n "${SHELLSTAR_BLOCK_PROFILE:-}" ]; then
+    if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); else NET_UNFENCED=1; fi
+  fi
+  unset SHELLSTAR_BLOCK_PROFILE
 }
 
 # The app's BROWSER for the chat, which opens pages on this Mac beside it. The person's shell files ran after the
@@ -1669,12 +1683,19 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
 # `<&0` gives the keyboard back. The switches only another program can undo, and zsh is on every
 # Mac: it puts both back, enters the folder and becomes the tool. What the tool finds is what it
 # finds in Terminal, but for `_`, which zsh sets to the command as most shells do.
+#
+# With Block Internet the tool starts under its sandbox, zsh and all. A chat that is to be kept off the internet and
+# cannot be is not started without it: it says so and ends as one that could not start.
 embedded_chat() {  # DIR ARGS… — does not return
   local rc
+  if ((NET_UNFENCED)); then
+    printf '\n  %sBlock Internet is on, and this Mac has no sandbox-exec to keep the chat off the internet. Nothing was started.%s\n' "$WARN" "$RST"
+    exit 78
+  fi
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
   TOOL_RUNS=1
   ( [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
-    exec /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}" ) <&0 &
+    exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}" ) <&0 &
   wait $! 2>/dev/null   # bash would report a tool that a signal ended as an error in this file
   rc=$?
   TOOL_RUNS=0
@@ -1863,7 +1884,8 @@ resize_window() {
 # nothing is resized or reopened, the script ends with the tool and with the tool's exit status, and
 # when nothing can be started it says why and ends with status 78 (a tool's own failure is never
 # mistaken for that), without waiting for a key. There SHELLSTAR_BROWSER_WORDS, one word a line, tells the
-# harness of the chat's browser (see browser_words), and SHELLSTAR_HOOK_WORDS of its hooks (see hook_words).
+# harness of the chat's browser (see browser_words), and SHELLSTAR_HOOK_WORDS of its hooks (see hook_words);
+# SHELLSTAR_BLOCK_PROFILE keeps it off the internet (see net_fence).
 check_native() {
   (( $# == 5 || $# == 6 )) || return 1
   case $2 in new|resume|continue) ;; *) return 1 ;; esac
@@ -1897,6 +1919,7 @@ main() {
   esac
   browser_words
   hook_words
+  net_fence
   browser_opener
   browser_path
   if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi

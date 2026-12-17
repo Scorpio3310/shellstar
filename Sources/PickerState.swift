@@ -1983,8 +1983,11 @@ final class PickerState {
             if path == project.path, scan != nil, claudeOverrides != found { claudeOverrides = found }
             do {
                 if chatPlace == .window {
+                    let switches = self.switches(replacing: replacing)
+                    // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
+                    if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
                     let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
-                                           replacing: replacing)
+                                           replacing: replacing, switches: switches)
                     started.limit = model.limit
                     if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
@@ -2271,20 +2274,24 @@ final class PickerState {
     // MARK: Open chats
 
     /// Starts a chat in the window, in the place of `replacing` when that chat is still open and has ended, or has
-    /// stopped and is to go on with another model. A program that still runs there is ended first.
+    /// stopped and is to go on with another model. A program that still runs there is ended first. `switches`: Block
+    /// Internet and Quiet for the chat.
     @discardableResult
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
-                      replacing: OpenChat?) throws -> OpenChat {
-        let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, setup: setup)
+                      replacing: OpenChat?, switches: ChatNetwork = ChatNetwork()) throws -> OpenChat {
+        let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, switches: switches, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil, terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)
+            network.set(replacing.id, switches)
             return replacing
         } else {
-            return terminals.open(launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
+            let chat = terminals.open(launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
+            network.set(chat.id, switches)
+            return chat
         }
     }
     /// Shows an open chat in the detail area. Its project becomes the selected one, as far as it is still listed.

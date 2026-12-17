@@ -8,6 +8,7 @@ extension Tests {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         try await blockProfile(root)
         await blockSelfTest()
+        try blockEnvironment(root)
     }
 
     // MARK: The sandbox
@@ -58,5 +59,39 @@ extension Tests {
         check(!none.ok && none.error?.hasPrefix("Can't make the folder for Block Internet's self-test") == true, "Without its folder the self-test fails too")
         let ready = await NetworkBlock.ready()
         check(ready == nil, "A chat may start with Block Internet once the sandbox has held")
+    }
+
+    // MARK: In the chat's start
+
+    static func blockEnvironment(_ root: URL) throws {
+        check(ChatEnvironment.foreign.contains(NetworkBlock.profileVariable), "Block Internet's profile never comes from the app's own environment")
+        check(NetworkHub.gap(of: "hermes") != nil && NetworkHub.gap(of: "claude") == nil && NetworkHub.blockGaps["codex"] != nil,
+              "Hermes Agent's tools run in its gateway, outside the chat, and the Network menu can say so")
+
+        // What a chat's environment gets.
+        let script = root.appendingPathComponent("stub.command"), project = root.appendingPathComponent("project")
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        try stub.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", NetworkBlock.profileVariable: "(version 1)(allow default)"]
+        let hooks = HookWiring.Setup(helper: "/Applications/Shellstar.app/Contents/Helpers/shellstar-hook", socket: root.path + "/hooks.sock",
+                                     files: root.appendingPathComponent("hooks").path)
+        setup.hooks = { hooks }
+        func environment(_ tool: String, _ switches: ChatNetwork) throws -> [String: String] {
+            let launch = try ChatLaunch.make(mode: .new, path: project.path, model: large, tool: tool, switches: switches, setup: setup)
+            return Dictionary(launch.environment.compactMap { line in
+                line.firstIndex(of: "=").map { (String(line[..<$0]), String(line[line.index(after: $0)...])) }
+            }, uniquingKeysWith: { $1 })
+        }
+        let plain = try environment("claude", ChatNetwork())
+        check(plain[NetworkBlock.profileVariable] == nil, "A chat without Block Internet gets no profile, even from the app's own environment")
+        let blocked = try environment("claude", ChatNetwork(blocked: true))
+        let given = blocked[NetworkBlock.profileVariable] ?? ""
+        check(given.contains("(deny network*)") && given.contains(#"(path-literal "\#(root.path)/hooks.sock")"#),
+              "Block Internet gives the launcher the profile, with the chat's hook socket let through")
+        check((try? NetworkBlock.environment(tool: "claude", switches: ChatNetwork(), sockets: []))?.isEmpty == true, "Without it nothing is added")
     }
 }

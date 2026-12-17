@@ -55,7 +55,7 @@ struct ChatShell: Equatable, Sendable {
 enum ChatEnvironment {
     /// Variables that describe the terminal the app itself was started from. A chat in the window
     /// must not pass that identity on.
-    static let foreign: Set<String> = [
+    static let foreign: Set<String> = Set([
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED",
@@ -64,7 +64,9 @@ enum ChatEnvironment {
         "SHELLSTAR_BROWSER_PATH",
         // And the hooks' from this app's own hook socket, or none.
         "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS",
-    ]
+    ])
+    // And Block Internet's profile, which a chat gets only when it is on for it.
+    .union([NetworkBlock.profileVariable])
     static let foreignPrefixes = ["KITTY_", "WEZTERM_", "GHOSTTY_", "ALACRITTY_", "WARP_", "KONSOLE_"]
 
     /// What the app has, without another terminal's identity and with this one's.
@@ -126,8 +128,9 @@ struct ChatLaunch: Equatable, Sendable {
 
     /// The checks are the ones the hand-off to Terminal makes, and the ones the script makes itself.
     /// `tool` is the harness. One that cannot be asked for `mode`, or for one conversation by its id, starts nothing.
+    /// `switches`: Block Internet and Quiet. A chat that is to be blocked and cannot be is not started.
     static func make(mode: ChatMode, path: String, model: String, tool: String = Harness.standard, session: String? = nil,
-                     setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+                     switches: ChatNetwork = ChatNetwork(), setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
         guard let script = setup.script(), script.hasPrefix("/"), printable(script), !folder(script),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         guard path.hasPrefix("/"), printable(path), printable(model), !model.hasPrefix("-"), Harness.valid(tool),
@@ -135,8 +138,11 @@ struct ChatLaunch: Equatable, Sendable {
         guard folder(path) else { throw LauncherError.missing }
         let command = [script, "--native", mode.rawValue, path, model, tool] + (session.map { [$0] } ?? [])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
+        let browsing = setup.browser(), hooking = setup.hooks()
+        // The app's sockets stay within reach of a chat with Block Internet.
+        let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 })
         var pass: HermesBrowser.Pass?
-        if let browser = setup.browser() {
+        if let browser = browsing {
             // A Hermes chat's own pass, new for each run of a chat.
             pass = tool == HermesBrowser.tool ? HermesBrowser.pass(in: browser.files) : nil
             let wired = BrowserWiring.environment(tool: tool, setup: browser, base: values, hermes: pass)
@@ -144,9 +150,10 @@ struct ChatLaunch: Equatable, Sendable {
             if let made = pass, wired[HermesBrowser.pathVariable] != made.folder { HermesBrowser.discard(made); pass = nil }
         }
         // After the browser's: OpenCode's inline configuration then has both.
-        if let hooks = setup.hooks() {
+        if let hooks = hooking {
             values.merge(HookWiring.environment(tool: tool, setup: hooks, base: values)) { $1 }
         }
+        values.merge(fenced) { $1 }
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
                           environment: ChatEnvironment.list(values), directory: path, start: home, browserPass: pass)

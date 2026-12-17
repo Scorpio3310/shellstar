@@ -68,6 +68,14 @@ enum NetworkBlock {
         ] + allowed).joined(separator: "\n") + "\n"
     }
 
+    /// What a chat's environment gets for Block Internet: the profile, for the launcher script. `sockets` are the app's
+    /// sockets the chat may talk to.
+    static func environment(tool: String, switches: ChatNetwork, sockets: [String]) throws -> [String: String] {
+        var result: [String: String] = [:]
+        if switches.blocked { result[profileVariable] = try profile(sockets: sockets) }
+        return result
+    }
+
     // MARK: The self-test
 
     /// Before the first chat with Block Internet, the profile is tried on this Mac, as the benchmark tries its own:
@@ -135,6 +143,33 @@ enum NetworkBlock {
         guard test.ok else { return "Block Internet is not available on this Mac, so the chat was not started. " + test.problem }
         proven.withLock { $0 = true }
         return nil
+    }
+
+    // MARK: What the switches leave out
+
+    /// What Block Internet cannot do for a harness, in words the Network menu can show.
+    static let gaps: [String: String] = [
+        "codex": "Codex's own command sandbox can't start inside Block Internet, so its commands may fail or ask to run without it.",
+    ]
+}
+
+extension NetworkHub {
+    /// What a chat's programs run with.
+    func switches(of chat: UUID) -> ChatNetwork { ChatNetwork(blocked: blocked.contains(chat), quiet: quiet.contains(chat)) }
+    /// The chat's programs started, or will start, with these.
+    func set(_ chat: UUID, _ switches: ChatNetwork) {
+        if switches.blocked { blocked.insert(chat) } else { blocked.remove(chat) }
+        if switches.quiet { quiet.insert(chat) } else { quiet.remove(chat) }
+    }
+    /// What a new chat starts with.
+    var newChat: ChatNetwork { ChatNetwork(blocked: policy.blockNewChats, quiet: policy.quietNewChats) }
+    /// What Block Internet cannot do for each harness.
+    static var blockGaps: [String: String] { NetworkBlock.gaps }
+    /// What of a harness's work happens outside its chat, where neither Block Internet nor the watching reaches. Nil
+    /// for a harness whose programs all run in the chat. Hermes Agent runs its tools in a gateway that launchd starts,
+    /// and that may be serving another chat already, with its own settings.
+    static func gap(of harness: String) -> String? {
+        harness == "hermes" ? "Hermes Agent runs its tools in a gateway outside this chat, so Block Internet and this list don't cover them." : nil
     }
 }
 

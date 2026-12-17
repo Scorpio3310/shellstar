@@ -7,13 +7,14 @@ struct PickerView: View {
     @State private var headerRoom: CGFloat?
 
     private var selection: Binding<String?> {
-        Binding(get: { state.terminals.shownID.map(OpenChatRow.tag) ?? state.selected?.path }, set: { path in
-            if let chat = state.terminals.chats.first(where: { OpenChatRow.tag($0.id) == path }) {
+        Binding(get: { state.sidebarSelection }, set: { tag in
+            if let chat = state.terminals.chats.first(where: { SidebarRow.tag($0.id) == tag }) {
                 // A click on a chat is to use it, so the keyboard goes with it.
                 state.show(chat, focus: [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type))
                 return
             }
-            guard let item = state.matches.first(where: { $0.path == path }) else { return }
+            // A search finds a project by its chats too, so the project is looked up among all of them.
+            guard let item = state.projects.first(where: { $0.path == tag }) else { return }
             state.select(item)
         })
     }
@@ -73,122 +74,8 @@ struct PickerView: View {
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
     }
 
-    private var sidebar: some View {
-        ScrollViewReader { proxy in
-            let projects = state.matches, open = state.terminals.chats
-            let sections = [(title: "Pinned", items: projects.filter(\.pinned)),
-                            (title: "Recent", items: projects.filter { !$0.pinned })]
-                .filter { !$0.items.isEmpty }
-            List(selection: selection) {
-                if !open.isEmpty {
-                    Section("Open Chats") {
-                        ForEach(open) { chat in
-                            OpenChatRow(chat: chat) { state.requestClose(chat) }
-                                .tag(OpenChatRow.tag(chat.id))
-                        }
-                    }
-                }
-                ForEach(sections, id: \.title) { section in
-                    Section(section.title) {
-                        ForEach(section.items) { project in
-                            ProjectRow(project: project, available: state.available(project.path)) {
-                                state.edit(project, remove: false)
-                            }
-                            .tag(project.id)
-                        }
-                    }
-                }
-                if projects.isEmpty {
-                    Text(state.filter.isEmpty ? "No recent folders" : "No results")
-                        .foregroundStyle(.secondary).selectionDisabled()
-                }
-            }
-            .listStyle(.sidebar)
-            // AppKit can reenter the outline delegate when a section reappears
-            // above the selection. Only rebuild when the set of sections changes.
-            .id((open.isEmpty ? [] : ["Open Chats"]) + sections.map(\.title))
-            .contextMenu(forSelectionType: String.self) { ids in
-                if let chat = open.first(where: { ids.contains(OpenChatRow.tag($0.id)) }) {
-                    Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: chat.folder)) }
-                    KeepAwakeToggle(state: state, chat: chat)
-                    // What it sent and got, in the Network History window.
-                    Button("Network…", systemImage: NetworkStatus.symbol) { state.openNetworkHistory(NetworkHistoryChat(chat)) }
-                    Divider()
-                    Button("Close Chat", systemImage: "xmark") { state.requestClose(chat) }
-                } else if let item = state.projects.first(where: { ids.contains($0.id) }) {
-                    Button("Change Model…", systemImage: "cpu") {
-                        state.select(item)
-                        state.show(.models)
-                    }
-                    Button("Show in Finder", systemImage: "folder") { state.reveal(item) }
-                        .disabled(!state.available(item.path))
-                    Button(state.title(.editor), systemImage: "chevron.left.forwardslash.chevron.right") {
-                        state.openInEditor(item)
-                    }
-                    .disabled(state.editor == nil || !state.available(item.path))
-                    Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") {
-                        state.edit(item, remove: false)
-                    }
-                    Divider()
-                    Button("Remove from History", systemImage: "minus.circle") { state.edit(item, remove: true) }
-                } else {
-                    Button("Open Folder…", systemImage: "folder.badge.plus") { state.chooseFolder() }
-                }
-            } primaryAction: { ids in
-                if let chat = open.first(where: { ids.contains(OpenChatRow.tag($0.id)) }) {
-                    state.show(chat, focus: true)
-                } else if let item = state.matches.first(where: { ids.contains($0.id) }) {
-                    state.select(item)
-                    state.launch("new")
-                }
-            }
-            .task(id: state.path) {
-                // AppKit must finish updating the list before a scroll request.
-                await Task.yield()
-                guard !Task.isCancelled, !state.path.isEmpty else { return }
-                proxy.scrollTo(state.path)
-            }
-            // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the
-            // chat's own buttons in the toolbar it looked like something to do with that chat.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                HStack {
-                    Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
-                        .buttonStyle(.borderless).foregroundStyle(.secondary)
-                        .help("Open Folder (⌘O)")
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-            }
-        }
-    }
-}
-
-private struct ProjectRow: View {
-    let project: Project
-    let available: Bool
-    let togglePin: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        HStack {
-            Label(project.name, systemImage: available ? "folder" : "externaldrive.badge.exclamationmark")
-                .lineLimit(1).truncationMode(.middle)
-                .accessibilityValue(available ? "" : "Folder unavailable")
-            Spacer(minLength: 4)
-            if hovering || project.pinned {
-                Button(project.pinned ? "Unpin" : "Pin", systemImage: project.pinned ? "pin.fill" : "pin",
-                       action: togglePin)
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                    .help(project.pinned ? "Unpin (F)" : "Pin (F)")
-            } else if project.time > 0 {
-                let date = Date(timeIntervalSince1970: Double(project.time))
-                Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-        }
-        .onHover { hovering = $0 }
-        .help(shortened(project.path))
-    }
+    /// One list of the projects with their chats under them. See `SidebarList`.
+    private var sidebar: some View { SidebarList(state: state, selection: selection) }
 }
 
 // Use the system search field and its standard focus, cancel and clear actions.

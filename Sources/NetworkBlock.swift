@@ -5,7 +5,7 @@ import Synchronization
 
 /// How a chat's programs may use the network, as the person switched it for that chat. Either one changes how the
 /// chat's programs are started, so switching it starts the chat again (see `NetworkHub.restart`).
-struct ChatNetwork: Equatable, Sendable {
+struct NetSwitches: Equatable, Sendable {
     /// Block Internet: the harness and everything it starts run in a sandbox that lets them reach this Mac only.
     var blocked = false
     /// Quiet: the harness is told, by its own switches, not to send telemetry or look for updates.
@@ -70,7 +70,7 @@ enum NetworkBlock {
 
     /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
     /// harness's own switches. `sockets` are the app's sockets the chat may talk to.
-    static func environment(tool: String, switches: ChatNetwork, sockets: [String]) throws -> [String: String] {
+    static func environment(tool: String, switches: NetSwitches, sockets: [String]) throws -> [String: String] {
         var result: [String: String] = [:]
         if switches.quiet {
             result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
@@ -159,14 +159,14 @@ enum NetworkBlock {
 
 extension NetworkHub {
     /// What a chat's programs run with.
-    func switches(of chat: UUID) -> ChatNetwork { ChatNetwork(blocked: blocked.contains(chat), quiet: quiet.contains(chat)) }
+    func switches(of chat: UUID) -> NetSwitches { NetSwitches(blocked: blocked.contains(chat), quiet: quiet.contains(chat)) }
     /// The chat's programs started, or will start, with these.
-    func set(_ chat: UUID, _ switches: ChatNetwork) {
+    func set(_ chat: UUID, _ switches: NetSwitches) {
         if switches.blocked { blocked.insert(chat) } else { blocked.remove(chat) }
         if switches.quiet { quiet.insert(chat) } else { quiet.remove(chat) }
     }
     /// What a new chat starts with.
-    var newChat: ChatNetwork { ChatNetwork(blocked: policy.blockNewChats, quiet: policy.quietNewChats) }
+    var newChat: NetSwitches { NetSwitches(blocked: policy.blockNewChats, quiet: policy.quietNewChats) }
     /// What Block Internet cannot do for each harness.
     static var blockGaps: [String: String] { NetworkBlock.gaps }
     /// What of a harness's work happens outside its chat, where neither Block Internet nor the watching reaches. Nil

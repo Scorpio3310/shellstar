@@ -102,30 +102,30 @@ extension Tests {
         let hooks = HookWiring.Setup(helper: "/Applications/Shellstar.app/Contents/Helpers/shellstar-hook", socket: root.path + "/hooks.sock",
                                      files: root.appendingPathComponent("hooks").path)
         setup.hooks = { hooks }
-        func environment(_ tool: String, _ switches: ChatNetwork) throws -> [String: String] {
+        func environment(_ tool: String, _ switches: NetSwitches) throws -> [String: String] {
             let launch = try ChatLaunch.make(mode: .new, path: project.path, model: large, tool: tool, switches: switches, setup: setup)
             return Dictionary(launch.environment.compactMap { line in
                 line.firstIndex(of: "=").map { (String(line[..<$0]), String(line[line.index(after: $0)...])) }
             }, uniquingKeysWith: { $1 })
         }
-        let plain = try environment("claude", ChatNetwork())
+        let plain = try environment("claude", NetSwitches())
         check(plain["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == nil && plain["PI_OFFLINE"] == nil && plain[NetworkBlock.profileVariable] == nil
               && plain[NetworkQuiet.wordsVariable] == nil && plain["DO_NOT_TRACK"] == "1",
               "A chat without the switches gets none of them, even from the app's own environment")
-        let quiet = try environment("claude", ChatNetwork(quiet: true))
+        let quiet = try environment("claude", NetSwitches(quiet: true))
         check(quiet["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1" && quiet["CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"] == "1"
               && quiet["PI_OFFLINE"] == nil && quiet[NetworkBlock.profileVariable] == nil,
               "Quiet gives the harness its own switches and no other harness's")
-        let codex = try environment("codex", ChatNetwork(quiet: true))
+        let codex = try environment("codex", NetSwitches(quiet: true))
         check(codex[NetworkQuiet.wordsVariable]?.split(separator: "\n").map(String.init) == NetworkQuiet.words["codex"]
               && codex["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == nil,
               "Codex's are words for the launcher, one a line, that go after its hooks'")
-        let blocked = try environment("claude", ChatNetwork(blocked: true))
+        let blocked = try environment("claude", NetSwitches(blocked: true))
         let given = blocked[NetworkBlock.profileVariable] ?? ""
         check(given.contains("(deny network*)") && given.contains(#"(path-literal "\#(root.path)/hooks.sock")"#)
               && blocked["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == nil,
               "Block Internet gives the launcher the profile, with the chat's hook socket let through, and Quiet is not implied")
-        check((try? NetworkBlock.environment(tool: "claude", switches: ChatNetwork(), sockets: []))?.isEmpty == true, "Without either nothing is added")
+        check((try? NetworkBlock.environment(tool: "claude", switches: NetSwitches(), sockets: []))?.isEmpty == true, "Without either nothing is added")
     }
 
     // MARK: Tool calls

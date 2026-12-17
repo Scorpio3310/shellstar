@@ -2290,7 +2290,7 @@ final class PickerState {
     /// still runs there is ended first. `switches`: Block Internet and Quiet for the chat.
     @discardableResult
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
-                      replacing: OpenChat?, switches: ChatNetwork = ChatNetwork(), switched: NetworkRestart? = nil) throws -> OpenChat {
+                      replacing: OpenChat?, switches: NetSwitches = NetSwitches(), switched: NetworkRestart? = nil) throws -> OpenChat {
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, switches: switches, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,

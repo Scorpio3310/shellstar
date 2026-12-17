@@ -130,7 +130,7 @@ struct ChatLaunch: Equatable, Sendable {
     /// `tool` is the harness. One that cannot be asked for `mode`, or for one conversation by its id, starts nothing.
     /// `switches`: Block Internet and Quiet. A chat that is to be blocked and cannot be is not started.
     static func make(mode: ChatMode, path: String, model: String, tool: String = Harness.standard, session: String? = nil,
-                     switches: ChatNetwork = ChatNetwork(), setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+                     switches: NetSwitches = NetSwitches(), setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
         guard let script = setup.script(), script.hasPrefix("/"), printable(script), !folder(script),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         guard path.hasPrefix("/"), printable(path), printable(model), !model.hasPrefix("-"), Harness.valid(tool),

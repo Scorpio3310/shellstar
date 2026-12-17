@@ -1188,6 +1188,15 @@ swift -O docs/images/frame.swift main.png docs/images/dialog-light.png --over di
 
 `--over` lays a second window's capture on the first, its top left corner that many pixels from the first window's, and `--focus` and `--room` choose the part of the window that the picture is about and the room around it; the top of the script says more. A window is never drawn larger than it was captured, and the picture is written without losing anything. The README shows the light or the dark picture as the reader's system is. The raw captures are not kept in the repository.
 
+The tiles of **Why Shellstar** at the top of the README are parts of the same captures, cut before framing by `docs/images/tile.swift`: 16:10, at least 760 pixels wide for the 400 points the README gives them, with round corners and a hairline border of their own, transparent outside the corners.
+
+```bash
+swift -O docs/images/tile.swift capture-light.png 1517,110,840,525 docs/images/why-network-light.png
+swift -O docs/images/tile.swift capture-dark.png 1517,110,840,525 docs/images/why-network-dark.png --dark
+```
+
+The part is in pixels from the window's top left corner, as `--focus` counts them, and `--width` scales one that is narrower than 760 pixels.
+
 ### Make a release
 
 `./release.sh` builds the app, signs it with your Developer ID certificate, has Apple notarize it and packs it into `build/release/Shellstar-<version>.dmg`. A prerelease version in Info.plist, such as `1.0.0-beta.1`, makes `Shellstar-1.0.0-beta.1.dmg`, and the `gh release create` line the script prints at the end marks it Latest like any release, so that the repository's page shows it (the updater tells a beta by its tag); without a `## 1.0.0-beta.1` section of its own in the CHANGELOG, its notes are those of `## 1.0.0`. The top of the script says what it needs once: the certificate, and a password for Apple's notary service in the Keychain. [How a release is signed](#how-a-release-is-signed) says what it does.
@@ -1209,7 +1218,7 @@ swift -O docs/images/frame.swift main.png docs/images/dialog-light.png --over di
 | `AppIcon.icon` | The icon as an Icon Composer document. The build compiles it |
 | `docs/guide.md` | Everything the README leaves out, by subject: keys, settings, engines, harnesses, the browser, the benchmark and what stays on your Mac |
 | `docs/how-it-works.md` | What `omlx launch` does, how the context window is chosen, how the engines and the browser for agents work, how the app updates itself, and this |
-| `docs/images/` | The pictures in the README, and `frame.swift`, which frames them |
+| `docs/images/` | The pictures in the README, `frame.swift`, which frames them, and `tile.swift`, which cuts the tiles of Why Shellstar |
 | `THIRD-PARTY-NOTICES.md` | The licence of SwiftTerm, which every built app also carries |
 
 The version lives in `Info.plist`. `Shellstar.command` repeats it, and the build stops if the two differ.

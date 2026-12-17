@@ -7,7 +7,7 @@
 </p>
 
 <h1 align="center">Shellstar</h1>
-<p align="center"><b>Coding harnesses on models that run on your Mac</b><br>Claude Code, Codex, OpenCode and other harnesses, each in its project folder, on oMLX, Ollama or a server of your own, in one native window.</p>
+<p align="center"><b>Your coding agents, on your own Mac</b><br>Claude Code, Codex, OpenCode and eight more harnesses on a model that runs on your Mac, through oMLX, Ollama or a server of your own. One native window for every project and every chat.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="#why-shellstar">Why Shellstar</a> ·
   <a href="#install">Install</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#features">Features</a> ·
@@ -30,6 +31,49 @@
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
   <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat that fixed a colour token, with its harness, model and engine in the toolbar; the sidebar with four projects and their chats, one at work, one done, one on a worktree's branch, one waiting with a bell and one stopped; and the status bar under the chat" width="840">
 </picture></p>
+
+## Why Shellstar
+
+<table>
+<tbody><tr>
+<td valign="top" width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
+  <img src="docs/images/why-local-light.png" alt="A chat's toolbar with its harness, model and engine: Claude Code, Gemma-4-12B-oQ8e and oMLX, over the start of the chat" width="400">
+</picture><br><b>Runs on your Mac</b><br>Claude Code, Codex and nine more harnesses work on a model of your own, through oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
+<td valign="top" width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-harnesses-light.png">
+  <img src="docs/images/why-harnesses-light.png" alt="The Harness menu: Claude Code, Codex, OpenCode, Hermes Agent, Pi, Oh My Pi and Goose, and OpenClaw among those not installed" width="400">
+</picture><br><b>Eleven harnesses, one click</b><br>Each folder remembers its engine, harness and model. Press Return and the chat starts: no launch command to type, in any of them.</td>
+</tr></tbody>
+<tbody><tr>
+<td valign="top" width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-sidebar-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-sidebar-light.png">
+  <img src="docs/images/why-sidebar-light.png" alt="The sidebar: four projects and their chats, one at work with a cup, one done, one on a worktree's branch, one waiting with a bell and one stopped" width="400">
+</picture><br><b>Every chat at a glance</b><br>Your projects and their chats in one list: which one works, which waits for you and what it asks, which stopped and why.</td>
+<td valign="top" width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
+  <img src="docs/images/why-network-light.png" alt="The Network tab: Online, 3 hosts, Block Internet and Quiet, the filters, and the hosts the chat reached, each with why" width="400">
+</picture><br><b>See what goes online</b><br>Each chat lists the hosts it reaches and why. Block Internet keeps a chat on your Mac, and Quiet asks each harness not to send telemetry or look for updates.</td>
+</tr></tbody>
+<tbody><tr>
+<td valign="top" width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-browser-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-browser-light.png">
+  <img src="docs/images/why-browser-light.png" alt="The agent's pointer on Add to Cart in a shop on this Mac, with its capsule: Claude Code, Clicking Add Notebook to Cart" width="400">
+</picture><br><b>A browser for the agent</b><br>The agent opens your dev server beside the chat and clicks through it while you watch. Click the page and it asks whether you take over.</td>
+<td valign="top" width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-benchmark-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-benchmark-light.png">
+  <img src="docs/images/why-benchmark-light.png" alt="The Harness Benchmark's summary of four harnesses on one model, and the top of Success Against Time" width="400">
+</picture><br><b>Know which harness works best</b><br>The Harness Benchmark runs the same tasks on your model in every harness but Hermes Agent, and reports them the way published evaluations do.</td>
+</tr></tbody>
+</table>
+
+Native Swift and SwiftUI, signed and notarized by Apple, and it updates itself.
 
 > *I wanted to run Claude Code and other coding harnesses on models that run on my own Mac, without typing a launch command in every folder. Once a few chats were running, I also wanted to see at a glance which one was waiting for me. So Shellstar keeps the engine, the harness and the model of each project in one window.*
 

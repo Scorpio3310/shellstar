@@ -7658,7 +7658,8 @@ extension Tests {
         check(listed() == ["india", "golf", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
               && group("delta")?.chats.map(\.id) == [second.id, first.id] && group("alpha")?.chats.map(\.id) == [branch.id]
               && !listed().contains("feature") && SidebarWords.title(first) == "Tidy the parser" && SidebarWords.title(second) == "Write the docs"
-              && SidebarWorktree.of(worktree.path) == SidebarWorktree(origin: at("alpha"), branch: "feature"),
+              && SidebarWorktree.of(worktree.path) == SidebarWorktree(origin: SidebarWorktree.realPath(at("alpha")), branch: "feature")
+              && state.sidebarPlace(of: worktree.path) == at("alpha"),
               "Chats are under their project, newest first, without their harness's leading mark; a worktree's chats are under its repository")
         check(listed().filter { group($0)?.chats.isEmpty == true && $0 != "india" }.count == PickerState.idleProjects,
               "Projects with chats are listed besides the five newest without chats")
@@ -7794,5 +7795,74 @@ extension Tests {
         edges = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView)
         check(edges.below.waiting == 1 && !edges.above.any, "And the capsule is back at the bottom")
         for chat in terminals.chats { terminals.close(chat) }
+
+        try await sidebarWorktree(dir, result)
+    }
+
+    /// A worktree made with the app's own Worktree… sheet, by git, from a pinned repository with one commit whose folder
+    /// is listed by its real path, as Finder hands it over. git writes real paths, /private/var for /var, and Foundation's
+    /// standard form of a path takes /private off again: the chat in the worktree is still listed under the repository.
+    static func sidebarWorktree(_ dir: URL, _ result: Catalog) async throws {
+        guard let real = Git.tool() else { return }
+        guard let pointer = realpath(dir.path, nil) else { fatalError("FAILED: The checks' folder has a real path") }
+        let home = URL(fileURLWithPath: String(cString: pointer)).appendingPathComponent("made")
+        free(pointer)
+        let coffee = home.appendingPathComponent("Sites/coffee-store"), throwaway = home.appendingPathComponent("home")
+        for folder in [coffee, throwaway] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let quiet = ["HOME": throwaway.path, "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_NAME": "Test",
+                     "GIT_COMMITTER_EMAIL": "test@example.invalid"]
+        func git(_ arguments: String...) -> Bool {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: real)
+            task.arguments = ["-C", coffee.path, "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"] + arguments
+            task.environment = quiet
+            task.standardInput = FileHandle.nullDevice
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = FileHandle.nullDevice
+            do { try task.run() } catch { return false }
+            task.waitUntilExit()
+            return task.terminationStatus == 0
+        }
+        try "x".write(to: coffee.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        guard git("init", "-q"), git("add", "."), git("commit", "-q", "-m", "one") else { fatalError("FAILED: git coffee-store") }
+        let store = Store(home.appendingPathComponent("settings"))
+        try fm.createDirectory(at: store.dir, withIntermediateDirectories: true)
+        try store.setChatPlace(.terminal)
+        try store.record(coffee.path, time: 1000, limit: 50)
+        try store.edit(coffee.path, operation: "toggle")
+        var services = inert
+        services.worktree = { await Git.addWorktree($0, tool: real, shell: ChatShell(path: "/bin/sh", flags: []), environment: quiet) }
+        services.repository = { Git.repository($0) }
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: services)
+        state.catalog = result
+        state.quit = {}
+        state.reload()
+        await state.settled()
+        state.select(Project(path: coffee.path))
+        await state.settled()
+        state.perform(.worktreeChat)
+        state.worktreeDraft = "checkout-flow"
+        state.createWorktree()
+        check(await until { !state.worktreeBusy && state.projects.contains { $0.path.hasSuffix("/coffee-store-checkout-flow") } } && state.worktreeFault.isEmpty,
+              "git makes the worktree from the sheet, and its folder joins the projects")
+        await state.settled()
+        guard let tree = state.projects.first(where: { $0.path.hasSuffix("/coffee-store-checkout-flow") })?.path else { return }
+        if coffee.path.hasPrefix("/private/") {
+            check(!tree.hasPrefix("/private/") && SidebarWorktree.realPath(tree) == "/private" + tree,
+                  "The worktree's folder is spelled without /private, as Foundation has it, and the repository with it")
+        }
+        let chat = OpenChat.still(folder: tree, model: large, phase: .running, title: "Add input validation")
+        state.terminals.add(chat)
+        state.show(chat)
+        let groups = state.sidebar
+        check(state.sidebarPlace(of: tree) == coffee.path && groups.map(\.project.path) == [coffee.path] && groups[0].chats.map(\.id) == [chat.id]
+              && SidebarWorktree.of(tree)?.branch == "checkout-flow",
+              "The chat in the new worktree is listed under its pinned repository, and the worktree's folder is not a project row")
+        state.search = "checkout"
+        check(state.sidebar.map(\.project.path) == [coffee.path, tree], "A search still finds the worktree's folder")
+        state.search = ""
+        check(state.recentFolders.map(\.path).contains(tree), "Open Recent lists it, as every folder a chat has started in")
+        state.terminals.close(chat)
     }
 }

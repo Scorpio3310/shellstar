@@ -137,6 +137,10 @@ struct SidebarWorktree: Equatable {
 
     /// A linked worktree has a file named `.git`, not a folder, which names where git keeps its data in the repository's
     /// `.git/worktrees`. That names the repository's own `.git` in its `commondir`. A submodule has no `commondir`.
+    ///
+    /// The origin is the repository's real path. git writes real paths, /private/var where the folder was opened as
+    /// /var, and Foundation's standard form of a path takes the /private off again: neither is how the list may have it.
+    /// `PickerState.sidebarPlace` compares it with the real path of each project.
     private static func read(_ folder: String) -> SidebarWorktree? {
         guard let (top, data) = Git.place(for: folder) else { return nil }
         var isFolder: ObjCBool = false
@@ -146,9 +150,25 @@ struct SidebarWorktree: Equatable {
         let shared = URL(fileURLWithPath: String(line), relativeTo: data).standardizedFileURL
         guard shared.lastPathComponent == ".git", let head = Git.repository(folder) else { return nil }
         // A project in a subfolder of its repository is the same subfolder of the worktree.
-        let inner = folder.hasPrefix(top.path) ? String(folder.dropFirst(top.path.count)) : ""
-        let origin = shared.deletingLastPathComponent().path + inner
-        return origin == folder ? nil : SidebarWorktree(origin: origin, branch: head.branch)
+        let here = real(folder), root = real(top.path)
+        let inner = here.hasPrefix(root + "/") ? String(here.dropFirst(root.count)) : ""
+        let origin = real(shared.deletingLastPathComponent().path) + inner
+        return origin == here ? nil : SidebarWorktree(origin: origin, branch: head.branch)
+    }
+
+    /// The real paths of folders, as far as they have been asked for. A folder's links do not change while the window runs.
+    @MainActor private static var reals: [String: String] = [:]
+    /// The path with every link in it followed. A folder that is not there is its own path.
+    @MainActor static func realPath(_ path: String) -> String {
+        if let known = reals[path] { return known }
+        let found = real(path)
+        if fm.fileExists(atPath: path) { reals[path] = found }
+        return found
+    }
+    private static func real(_ path: String) -> String {
+        guard let pointer = realpath(path, nil) else { return path }
+        defer { free(pointer) }
+        return String(cString: pointer)
     }
 }
 
@@ -160,9 +180,10 @@ extension PickerState {
     /// Where a folder's chats are listed: under the repository a linked worktree was made from, when that is listed,
     /// else under the folder itself. A worktree that was pinned is a project of its own.
     func sidebarPlace(of folder: String) -> String {
-        guard !projects.contains(where: { $0.path == folder && $0.pinned }), let origin = SidebarWorktree.of(folder)?.origin,
-              projects.contains(where: { $0.path == origin }) else { return folder }
-        return origin
+        guard !projects.contains(where: { $0.path == folder && $0.pinned }), let origin = SidebarWorktree.of(folder)?.origin else { return folder }
+        if projects.contains(where: { $0.path == origin }) { return origin }
+        // The repository may be listed by a path with a link in it, as /var is one to /private/var.
+        return projects.first { SidebarWorktree.realPath($0.path) == origin }?.path ?? folder
     }
 
     /// Every remembered folder, the pinned ones too, newest first: by when a chat last started in it.
@@ -262,9 +283,8 @@ extension PickerState {
     /// A chat started in this folder: its project goes to the top of those that are not pinned. A worktree's repository
     /// goes there too, as its chats are listed under it.
     func started(in folder: String) {
-        var first = [folder]
-        if let origin = SidebarWorktree.of(folder)?.origin { first.insert(origin, at: 0) }
-        bringForward(first)
+        let place = sidebarPlace(of: folder)
+        bringForward(place == folder ? [folder] : [place, folder])
     }
     /// Puts these folders at the top of the order, in the order given.
     func bringForward(_ paths: [String]) {

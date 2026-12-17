@@ -2316,11 +2316,13 @@ final class PickerState {
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)
             network.set(replacing.id, switches)
+            if launch.network == nil { network.unwatched.insert(replacing.id) } else { network.unwatched.remove(replacing.id) }
             if let note = switched?.note, mode == .new { notice = note }
             return replacing
         } else {
             let chat = terminals.open(launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             network.set(chat.id, switches)
+            if launch.network == nil { network.unwatched.insert(chat.id) } else { network.unwatched.remove(chat.id) }
             return chat
         }
     }

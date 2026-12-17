@@ -473,3 +473,88 @@ final class NetworkHistory: @unchecked Sendable {
         return statement
     }
 }
+
+// MARK: What the Network History window reads
+
+extension NetworkHistory: NetworkHistoryReading {
+    /// The lines of a period. Days whose connections are still kept give a line per chat, from the connections; older
+    /// days give the day's sums, with no chat. A chat's connections past `perChat` count by the day they were added up.
+    func entries(_ query: NetworkHistoryQuery) async throws -> [NetworkHistoryEntry] { lines(query) }
+
+    func lines(_ query: NetworkHistoryQuery, now: Date = Date()) -> [NetworkHistoryEntry] {
+        let calendar = Calendar.current
+        // The first whole day whose connections are all still kept: the day totals stand for the days before it.
+        let cutoff = calendar.startOfDay(for: now.addingTimeInterval(-Double(Self.rawDays) * 86_400))
+        let kept = calendar.date(byAdding: .day, value: 1, to: cutoff) ?? now
+        let from = max(query.since, kept)
+        let filter: [Value] = [query.harness.map { .text($0) } ?? .null, query.project.map { .text($0) } ?? .null,
+                               query.chat.map { .text($0.uuidString) } ?? .null]
+        return queue.sync {
+            write()
+            var result: [String: NetworkHistoryEntry] = [:]
+            func add(_ line: NetworkHistoryEntry) {
+                let key = [Self.day(line.day), line.chat?.uuidString ?? "", line.harness, line.project, Self.code(line.cause), line.host]
+                    .joined(separator: "\n")
+                if var known = result[key] {
+                    known.flows += line.flows
+                    known.sent += line.sent
+                    known.received += line.received
+                    result[key] = known
+                } else {
+                    result[key] = line
+                }
+            }
+            func date(_ day: String) -> Date? {
+                let parts = day.split(separator: "-").compactMap { Int($0) }
+                guard parts.count == 3 else { return nil }
+                return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+            }
+            let read = { (statement: OpaquePointer, chat: Int32) -> NetworkHistoryEntry? in
+                guard let day = Histories.text(statement, 0).flatMap(date) else { return nil }
+                return NetworkHistoryEntry(day: day, chat: chat < 0 ? nil : Histories.text(statement, chat).flatMap(UUID.init(uuidString:)),
+                                           harness: Histories.text(statement, 2) ?? "", project: Histories.text(statement, 3) ?? "",
+                                           host: Self.hostOnly(Histories.text(statement, 5) ?? ""),
+                                           cause: Self.cause(Histories.text(statement, 4) ?? ""), flows: Int(sqlite3_column_int64(statement, 6)),
+                                           sent: sqlite3_column_int64(statement, 7), received: sqlite3_column_int64(statement, 8))
+            }
+            let match = "(?2 IS NULL OR c.harness = ?2) AND (?3 IS NULL OR c.project = ?3) AND (?4 IS NULL OR c.id = ?4)"
+            for line in rows("SELECT date(f.started, 'unixepoch', 'localtime'), f.chat, c.harness, c.project, f.cause, COALESCE(f.host, f.address), "
+                             + "COUNT(*), SUM(f.sent), SUM(f.received) FROM flows f JOIN chats c ON c.id = f.chat WHERE f.started >= ?1 AND " + match
+                             + " GROUP BY 1, f.chat, f.cause, COALESCE(f.host, f.address)",
+                             [.real(from.timeIntervalSince1970)] + filter, { read($0, 1) }) { add(line) }
+            for line in rows("SELECT m.day, m.chat, c.harness, c.project, m.cause, m.host, SUM(m.flows), SUM(m.sent), SUM(m.received) "
+                             + "FROM more m JOIN chats c ON c.id = m.chat WHERE m.day >= ?1 AND " + match + " GROUP BY m.day, m.chat, m.cause, m.host",
+                             [.text(Self.day(from))] + filter, { read($0, 1) }) { add(line) }
+            if query.chat == nil, query.since < kept {
+                for line in rows("SELECT day, '', harness, project, cause, host, flows, sent, received FROM daily WHERE day >= ?1 AND day < ?2 "
+                                 + "AND (?3 IS NULL OR harness = ?3) AND (?4 IS NULL OR project = ?4)",
+                                 [.text(Self.day(query.since)), .text(Self.day(kept))] + filter.prefix(2), { read($0, -1) }) { add(line) }
+            }
+            return result.values.sorted { ($0.day, $0.host) > ($1.day, $1.host) }
+        }
+    }
+
+    func choices() async throws -> NetworkHistoryChoices {
+        queue.sync {
+            write()
+            let text = { (statement: OpaquePointer) in Histories.text(statement, 0) }
+            let harnesses = rows("SELECT harness FROM chats UNION SELECT harness FROM daily", [], text)
+            let projects = rows("SELECT project FROM chats UNION SELECT project FROM daily", [], text)
+            return NetworkHistoryChoices(harnesses: Array(Set(harnesses.filter { !$0.isEmpty })).sorted(),
+                                         projects: Array(Set(projects.filter { !$0.isEmpty })).sorted())
+        }
+    }
+}
+
+/// The history the Network History window reads: the one on disk while Keep Network History is on, else nothing.
+struct HubNetworkHistory: NetworkHistoryReading {
+    let hub: NetworkHub
+    func entries(_ query: NetworkHistoryQuery) async throws -> [NetworkHistoryEntry] {
+        guard let history = await hub.history else { return [] }
+        return try await history.entries(query)
+    }
+    func choices() async throws -> NetworkHistoryChoices {
+        guard let history = await hub.history else { return NetworkHistoryChoices() }
+        return try await history.choices()
+    }
+}

@@ -170,11 +170,11 @@ enum SettingsCatalog {
                     keywords: ["history", "log", "record", "privacy", "disk", "network.sqlite", "clear", "delete", "remove", "wipe"]),
         SettingText(id: "network-quiet", pane: .chats, section: "Network", title: "Start New Chats Quiet",
                     detail: "New chats ask their harness not to send telemetry or seek updates.",
-                    help: "New chats start with Quiet: the harness is told, through its own settings, not to send telemetry and not to look for updates, where it has such settings. Each chat's Network menu switches it.",
+                    help: "New chats start with Quiet: the harness is told, through its own switches, not to send telemetry and not to look for updates, where it has such switches. No file of the harness's is changed. Each chat's Network menu switches it, which starts the chat again.",
                     keywords: ["telemetry", "updates", "analytics", "privacy", "quiet", "opt out"]),
         SettingText(id: "network-block", pane: .chats, section: "Network", title: "Block Internet in New Chats",
                     detail: "New chats reach only this Mac and the local model.",
-                    help: "New chats start with Block Internet: their programs reach only this Mac and the chat's local model, and every other connection is refused and counted. Each chat's Network menu switches it, which starts the chat again.",
+                    help: "New chats start with Block Internet: their programs reach only this Mac and the chat's local model, and every other connection is refused at once. Each chat's Network menu switches it, which starts the chat again.",
                     keywords: ["offline", "block", "internet", "sandbox", "air gap", "privacy", "firewall"]),
 
         SettingText(id: "font-family", pane: .terminal, section: "Text", title: "Font",

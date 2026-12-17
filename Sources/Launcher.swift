@@ -328,6 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                   chats: { [state] in state.terminals.chats }, network: state.network)
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
         networkWatch = NetworkWatch.start(hub: state.network)
+        networkHistory = HubNetworkHistory(hub: state.network)
         #endif
         if !opened { present() }
     }

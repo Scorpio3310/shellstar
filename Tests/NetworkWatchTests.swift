@@ -15,6 +15,7 @@ extension Tests {
         try await networkSocketWatch(base)
         try await networkHubWatch(base)
         try networkHistory(base)
+        try await networkHistoryLines(base)
         networkPolicy(base)
     }
 
@@ -246,7 +247,7 @@ extension Tests {
         }
         check(launcher.contains("\n  browser_path\n  network_words\n"), "The launcher reads the proxy's words as it starts, with the browser's")
         check(launcher.contains(#"network_proxy && exec "${LAUNCHER[@]}" "${args[@]}" )"#)
-              && launcher.contains("\n    network_proxy\n    exec /bin/zsh -fc 'trap - INT QUIT; cd \"$1\""),
+              && launcher.contains("\n    network_proxy\n    exec \"${NET_FENCE[@]}\" /bin/zsh -fc 'trap - INT QUIT; cd \"$1\""),
               "In Terminal and in the window alike, the proxy variables are set in the subshell that becomes the harness, just before it does")
         func ran(_ given: String) throws -> [String: String] {
             let process = Process(), output = Pipe()
@@ -467,6 +468,54 @@ extension Tests {
         check(hub.history == nil, "Keep Network History off closes the history")
     }
 
+    /// The Network History window's lines: one per chat while its connections are kept, the day's sums after, and
+    /// nothing counted twice.
+    private static func networkHistoryLines(_ base: URL) async throws {
+        let file = base.appendingPathComponent("lines/Shellstar/network.sqlite")
+        guard let history = NetworkHistory(file: file) else { return check(false, "The history for the window's lines opens") }
+        let now = Date(), old = now.addingTimeInterval(-40 * 86_400), recent = now.addingTimeInterval(-2 * 86_400)
+        let first = UUID(), second = UUID(), gone = UUID()
+        func chat(_ id: UUID, _ harness: String, _ project: String, _ started: Date) -> NetworkHistory.Chat {
+            NetworkHistory.Chat(id: id, project: project, harness: harness, model: "m", engine: "oMLX", started: started, blocked: false)
+        }
+        func flow(_ chat: UUID, _ id: Int64, _ host: String, _ cause: NetCause, _ started: Date, sent: Int64) -> NetFlow {
+            NetFlow(id: id, chat: chat, started: started, ended: started, host: host, address: host + ":443", port: 443, seenBy: .proxy,
+                    chain: ["codex"], cause: cause, sent: sent, received: sent * 10, outcome: .closed, detail: nil)
+        }
+        history.began(chat(gone, "codex", "/p/one", old))
+        history.keep(flow(gone, 1, "github.com", .harness("update"), old, sent: 3))
+        history.ended(gone, at: old)
+        history.began(chat(first, "codex", "/p/one", recent))
+        history.keep(flow(first, 1, "github.com", .harness("update"), recent, sent: 5))
+        history.keep(flow(first, 2, "github.com", .harness("update"), recent, sent: 7))
+        history.keep(flow(first, 3, "registry.npmjs.org", .command("npm install"), recent, sent: 11))
+        history.ended(first, at: recent)
+        history.began(chat(second, "claude", "/p/two", now))
+        history.keep(flow(second, 1, "api.anthropic.com", .harness("telemetry"), now, sent: 13))
+        history.settle()
+
+        let year = history.lines(NetworkHistoryQuery(since: now.addingTimeInterval(-365 * 86_400)), now: now)
+        let github = year.filter { $0.host == "github.com" }
+        check(github.count == 2 && github.contains { $0.chat == nil && $0.flows == 1 && $0.sent == 3 }
+              && github.contains { $0.chat == first && $0.flows == 2 && $0.sent == 12 && $0.received == 120 },
+              "A day whose connections are kept gives a line per chat, an older day its sums, and an ended chat is not counted twice")
+        check(year.count == 4 && year.contains { $0.chat == second && $0.harness == "claude" && $0.project == "/p/two" && $0.cause == .harness("telemetry") },
+              "A running chat's connections are in the lines, with its harness and project")
+        let week = history.lines(NetworkHistoryQuery(since: now.addingTimeInterval(-7 * 86_400), harness: "codex"), now: now)
+        check(week.count == 2 && week.allSatisfy { $0.chat == first }, "A week of one harness leaves out older days and the other harness")
+        let one = history.lines(NetworkHistoryQuery(since: now.addingTimeInterval(-365 * 86_400), chat: second), now: now)
+        check(one.count == 1 && one.first?.host == "api.anthropic.com", "One chat's lines are that chat's alone")
+        let choices = try await history.choices()
+        check(choices.harnesses == ["claude", "codex"] && choices.projects == ["/p/one", "/p/two"], "The pickers offer the harnesses and projects the history has")
+
+        let hub = NetworkHub()
+        let reading = HubNetworkHistory(hub: hub)
+        check(try await reading.entries(NetworkHistoryQuery(since: .distantPast)).isEmpty, "With Keep Network History off, the window has nothing to show")
+        hub.history = history
+        check(try await reading.entries(NetworkHistoryQuery(since: now.addingTimeInterval(-365 * 86_400))).count == 4,
+              "With it on, the window reads the history on disk")
+    }
+
     private static func networkHistory(_ base: URL) throws {
         let folder = base.appendingPathComponent("history/Shellstar"), file = folder.appendingPathComponent("network.sqlite")
         guard let history = NetworkHistory(file: file, perChat: 20, most: 200 << 10) else { return check(false, "The history opens") }
@@ -492,16 +541,6 @@ extension Tests {
               && kept.allSatisfy { $0.detail == nil && $0.chain == ["claude", "zsh", "curl"] }
               && kept.first(where: { $0.id == 4 }).map { $0.host == nil && $0.seenBy == .socket && $0.address == "203.0.113.9:443" } == true,
               "The history keeps each connection once, with its latest news, its programs and its cause, and never its detail")
-        // A connection the watch sees while a tool call reads its host is the tool's, in the history too.
-        let hub = NetworkHub(), told = UUID()
-        hub.history = history
-        history.began(NetworkHistory.Chat(id: told, project: "/p/one", harness: "claude", model: "m", engine: "oMLX", started: now, blocked: false))
-        hub.toolCalls[told] = [ToolCall(name: "WebFetch", id: "t1", host: "example.com", command: nil, from: now.addingTimeInterval(-5), to: nil)]
-        hub.watched(NetFlow(id: 1, chat: told, started: now, ended: now, host: "example.com", address: "93.184.215.14:443", port: 443,
-                            seenBy: .proxy, chain: ["claude"], cause: .unknown, sent: 1, received: 6, outcome: .closed, detail: nil))
-        history.settle()
-        check(hub.latest(told).first?.cause == .tool("WebFetch") && history.flows(chat: told).flows.first?.cause == .tool("WebFetch"),
-              "A connection made while a tool call read its host is the tool's, in the window and in the history")
         let bytes = try Data(contentsOf: file)
         check(bytes.range(of: Data("secret.example".utf8)) == nil && bytes.range(of: Data("token=1".utf8)) == nil, "No URL or command is written to the file")
         let totals = history.totals(chat: chat)
@@ -585,6 +624,16 @@ extension Tests {
         check(history.chats(from: .distantPast, to: .distantFuture).isEmpty && history.totals(from: .distantPast, to: .distantFuture).isEmpty,
               "Clear Network History empties it")
         check(NetworkHistory.standardFile.path.hasPrefix(fm.temporaryDirectory.path), "The checks never use the person's own history file")
+        // A connection the watch sees while a tool call reads its host is the tool's, in the history too.
+        let hub = NetworkHub(), told = UUID()
+        hub.history = history
+        history.began(NetworkHistory.Chat(id: told, project: "/p/one", harness: "claude", model: "m", engine: "oMLX", started: now, blocked: false))
+        hub.toolCalls[told] = [ToolCall(name: "WebFetch", id: "t1", host: "example.com", command: nil, from: now.addingTimeInterval(-5), to: nil)]
+        hub.watched(NetFlow(id: 1, chat: told, started: now, ended: now, host: "example.com", address: "93.184.215.14:443", port: 443,
+                            seenBy: .proxy, chain: ["claude"], cause: .unknown, sent: 1, received: 6, outcome: .closed, detail: nil))
+        history.settle()
+        check(hub.latest(told).first?.cause == .tool("WebFetch") && history.flows(chat: told).flows.first?.cause == .tool("WebFetch"),
+              "A connection made while a tool call read its host is the tool's, in the window and in the history")
     }
 
     private static func networkPolicy(_ base: URL) {

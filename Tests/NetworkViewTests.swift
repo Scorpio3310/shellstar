@@ -318,6 +318,11 @@ extension Tests {
         found = elements(window)
         check(button()?.value == "Offline", "Blocked, the button says Offline")
         hub.blocked.remove(chat.id)
+        hub.unwatched.insert(chat.id)
+        try await settled()
+        found = elements(window)
+        check(button()?.value == "Not watched", "A chat that runs without a proxy of its own says Not watched, whatever the setting")
+        hub.unwatched.remove(chat.id)
 
         // The popover: its switches ask the window to restart the chat, and Show Network opens the tab.
         let popover = NSWindow(contentRect: NSRect(x: 0, y: 0, width: NetworkPopover.width, height: 600), styleMask: .borderless, backing: .buffered, defer: false)

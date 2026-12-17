@@ -83,7 +83,10 @@ struct NetworkStatus: Equatable {
     }
 
     @MainActor init(_ hub: NetworkHub, chat: UUID) {
-        self.init(summary: hub.summary(chat), blocked: hub.blocked.contains(chat), watched: hub.policy.watch, problem: hub.problem)
+        // A chat keeps the proxy it started with, or its lack of one, whatever the setting says since.
+        let unwatched = hub.unwatched.contains(chat)
+        self.init(summary: hub.summary(chat), blocked: hub.blocked.contains(chat), watched: !unwatched,
+                  problem: unwatched && hub.policy.watch ? hub.problem : nil)
     }
 
     /// Green while online, orange while blocked, the toolbar's own colour otherwise.

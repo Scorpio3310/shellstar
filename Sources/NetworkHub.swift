@@ -151,6 +151,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var policy = NetworkPolicy()
     /// The chats whose pane beside the terminal shows the Network tab rather than the browser. See `NetworkTab`.
     var tabs: Set<UUID> = []
+    /// The chats that run without a proxy of their own, whose connections the app does not see: started while Watch
+    /// Network Traffic was off, or when their proxy could not start.
+    var unwatched: Set<UUID> = []
     /// Starts the chat again with Block Internet and Quiet as given: either one changes how the chat's programs are
     /// started, so switching restarts the chat. Set by the window.
     @ObservationIgnored var restart: (@MainActor (UUID, _ blocked: Bool, _ quiet: Bool) -> Void)?
@@ -228,6 +231,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         blocked.remove(chat)
         quiet.remove(chat)
         tabs.remove(chat)
+        unwatched.remove(chat)
     }
 }
 

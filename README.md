@@ -28,7 +28,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat that fixed a colour token, three open chats in the sidebar, one of them waiting with a bell, and the status bar under the chat" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat that fixed a colour token, with its harness, model and engine in the toolbar, three open chats in the sidebar, one of them waiting with a bell, and the status bar under the chat" width="840">
 </picture></p>
 
 > *I wanted to run Claude Code and other coding harnesses on models that run on my own Mac, without typing a launch command in every folder. Once a few chats were running, I also wanted to see at a glance which one was waiting for me. So Shellstar keeps the engine, the harness and the model of each project in one window.*
@@ -45,11 +45,11 @@ It needs:
 
 ## Quickstart
 
-Open Shellstar. While the project list is empty, the window says what a chat needs and where each stands: the engine, the harness and the models, with the switches for notifications and the update check below. Then choose a folder with **Open Folder…** or drop one on the window, press **Return** and pick a model the first time. The chat starts in the window, and the folder remembers its engine, harness and model. [First start](docs/guide.md#first-start) in the guide says what each row means.
+Open Shellstar. While the project list is empty, the window says what a chat needs and where each stands: the engine, the harness and the models, with notifications and the update check below. Then choose a folder with **Open Folder…** or drop one on the window, press **Return** and pick a model the first time. The chat starts in the window, and the folder remembers its engine, harness and model. [First start](docs/guide.md#first-start) in the guide says what each row means.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/welcome-dark.png">
-  <img src="docs/images/welcome-light.png" alt="The welcome screen: the Engine, oMLX, Harness and Models rows, the switches for notifications and the update check, and Open Folder" width="840">
+  <img src="docs/images/welcome-light.png" alt="The welcome screen: the Engine, oMLX, Harness and Models rows, Compare Harnesses, notifications and the update check, and Open Folder" width="840">
 </picture></p>
 
 ## Features
@@ -58,7 +58,7 @@ Shellstar is a launcher. The engine runs the models and the harness you chose do
 
 ### Chats in the window
 
-A chat runs in a built-in terminal beside the project list and stays under **Open Chats** until you close it, so several can run at once. **New Chat** (Return) starts an empty conversation, **Continue** (C) goes on with the newest, and **Recent Chats** lists the earlier ones of every harness, each tagged with the harness it ran in (R shows them all). When a chat asks for permission, has a question or has finished while you are elsewhere, its row gets a bell and says what it waits for, the Dock icon counts it, and a notification takes you there. A chat that stops by itself says why, with a bar that offers **Compact**, **Unload Other Models…** or **Resume with Another Model…**.
+A chat runs in a built-in terminal beside the project list and stays under **Open Chats** until you close it, so several can run at once. The toolbar says what the chat runs on: its harness, model and engine. **New Chat** (Return) starts an empty conversation, **Continue** (C) goes on with the newest, and **Recent Chats** lists the earlier ones of every harness, each tagged with the harness it ran in (R shows them all). When a chat asks for permission, has a question or has finished while you are elsewhere, its row gets a bell and says what it waits for, the Dock icon counts it, and a notification takes you there. A chat that stops by itself says why, with a bar that offers **Compact**, **Unload Other Models…** or **Resume with Another Model…**.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
@@ -80,7 +80,7 @@ Claude Code is what a folder starts until you choose otherwise. **Harness** list
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/harness-dark.png">
-  <img src="docs/images/harness-light.png" alt="The Harness menu: the installed harnesses, those not installed, the version of Claude Code and Update Claude Code" width="840">
+  <img src="docs/images/harness-light.png" alt="The Harness menu: the installed harnesses, those not installed, the version of Claude Code, Update Claude Code, and the Harness Benchmark's Compare Harnesses and Compare Models" width="840">
 </picture></p>
 
 ### Models, memory and the status bar
@@ -105,17 +105,22 @@ A chat can have a browser beside its terminal (⌥⌘B). The agent opens your de
 
 The Network button in the toolbar shows what the shown chat has reached, beside the terminal in the browser's place: the hosts off your Mac, why each was reached (the harness's telemetry or update check, a tool, a command) and how much went each way, with the local model apart. On top, **Block Internet** keeps the chat's harness, and everything it runs, off the internet while the local model stays reachable, and **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates. **Window › Network History…** sums the connections over days and months.
 
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
+  <img src="docs/images/network-light.png" alt="A chat beside its Network tab: the hosts it reached, each with why, a web page it read or a command it ran, and how much went each way, with Block Internet and Quiet on top and the local model apart" width="840">
+</picture></p>
+
 ### Worktrees
 
 **Worktree…** beside New Chat (⌥⌘N) starts a chat on a new branch, in a git worktree beside the repository, so that two chats can change one project without getting in each other's way. The worktree is a project of its own from then on, with the model, the harness and the launch options of the one it came from. The project's header shows the branch and how many changes are not committed. The launcher never removes a worktree or a branch.
 
 ### Harness Benchmark
 
-**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several to see which harness suits which model. Each run works in a sandbox, and hidden tests score what each harness left. **Quick**, the default, takes four tasks and about half an hour per harness; **Standard** and **Full** take eight and fourteen. The result shows what each harness solved, its time and tokens per task solved, the tests it broke that had passed before, whether it ran the project's tests, and what all that means in a few plain sentences. From a project's **Harness** and **Model** rows, **Compare Harnesses on *model*…**, **Which Harness Suits *model*?…** and **Compare Models for *harness*…** open the window set up for that question. [The Harness Benchmark](docs/guide.md#the-harness-benchmark) in the guide says which harnesses take part, and [How the benchmark works](docs/guide.md#how-the-benchmark-works) what a result can and can't tell you.
+**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several to see which harness suits which model. Each run works in a sandbox, and hidden tests score what each harness left. **Quick**, the default, takes four tasks and about half an hour per harness; **Standard** and **Full** take eleven and twenty. Every harness but Hermes Agent can take part, and the window says why Hermes can't. The result shows what each harness solved, its time and tokens per task solved, the tests it broke that had passed before, whether it ran the project's tests, and what all that means in a few plain sentences. From a project's **Harness** and **Model** rows, **Compare Harnesses on *model*…**, **Which Harness Suits *model*?…** and **Compare Models for *harness*…** open the window set up for that question. [The Harness Benchmark](docs/guide.md#the-harness-benchmark) in the guide has the rest, and [How the benchmark works](docs/guide.md#how-the-benchmark-works) what a result can and can't tell you.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
-  <img src="docs/images/benchmark-light.png" alt="A Harness Benchmark result: what the results say, a summary per harness and a mark for each run of each task" width="840">
+  <img src="docs/images/benchmark-light.png" alt="A Harness Benchmark result of four harnesses on one model: what the results say and a summary per harness" width="840">
 </picture></p>
 
 ### Software Update

@@ -29,7 +29,10 @@
 // project runs on it. The Harness Benchmark's history holds one finished result, made up here.
 //
 // SHELLSTAR_DEMO_FIRST_START set to anything opens the window as on a first start: no projects yet.
-// SHELLSTAR_DEMO_TIDY set to anything makes the pretend chats read like real ones, for the README's pictures.
+// SHELLSTAR_DEMO_TIDY set to anything makes the pretend chats read like real ones, for the README's pictures. The
+// second turn of the design-system chat then goes online, for the Network picture: it reads a page of the W3C's and
+// runs npm and git, through the chat's proxy.
+import CryptoKit
 import Foundation
 import Network
 import SQLite3
@@ -414,39 +417,57 @@ ollamaListener.cancel()
 
 // MARK: - A benchmark's result
 
-/// A finished Harness Benchmark, in the form the app saves one: three harnesses on the largest model, the eight core
-/// tasks, three repeats. The figures are made up, and the same at every start.
+/// A finished Harness Benchmark, in the form the app saves one: four harnesses on the largest model, the Work suite's
+/// Standard tier of eleven tasks, three repeats. The figures are made up, and the same at every start.
 func benchmark() -> [String: Any] {
     let format = ISO8601DateFormatter()
     format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     let started = now.addingTimeInterval(-26 * 3600)
-    let tasks = ["py-paginate", "py-durations", "py-report-groupby", "js-ttl-cache", "py-rename-wide", "py-log-triage", "js-big-file-edit", "sh-pipeline"]
+    // Each task: the seconds a run of it takes at an even pace, and the project's own tests that a harness runs.
+    let tasks: [(id: String, seconds: Double, tests: String)] = [
+        ("ts-ledger-yen", 180, "npm test"), ("py-stockroom-red-ci", 300, "python3 -m unittest"),
+        ("py-stockroom-group-by", 200, "python3 -m unittest"), ("py-stockroom-transfer-drift", 420, "python3 -m unittest"),
+        ("py-log-triage", 170, "python3 -m unittest"), ("js-big-file-edit", 140, "npm test"),
+        ("py-rename-wide", 210, "python3 -m unittest"), ("ts-ledger-cursor-pages", 340, "npm test"),
+        ("sh-pipeline", 130, "python3 check.py"), ("ts-ledger-webhook-delivery", 520, "npm test"),
+        ("py-stockroom-import-speed", 480, "python3 -m unittest"),
+    ]
     // Each harness: its version, its warm-up (seconds, prompt tokens), how many of three runs of each task passed,
     // and its pace: seconds a run takes, prompt tokens a request, requests a task, malformed calls in all.
     let harnesses: [(id: String, name: String, version: String, cold: Double, prompt: Int, passes: [Int], pace: Double, context: Int, requests: Int, invalid: Int)] = [
-        ("claude", "Claude Code", "2.1.332", 11.8, 21_300, [3, 3, 3, 3, 2, 3, 1, 3], 1.0, 31_000, 14, 1),
-        ("opencode", "OpenCode", "1.19.6", 6.4, 10_900, [3, 3, 2, 3, 2, 2, 0, 3], 1.25, 17_500, 17, 4),
-        ("pi", "Pi", "1.10.0", 2.9, 2_400, [3, 2, 2, 3, 1, 2, 0, 2], 0.8, 8_200, 12, 2),
+        ("claude", "Claude Code", "2.1.332", 11.8, 21_300, [3, 3, 3, 1, 3, 2, 3, 3, 3, 1, 0], 1.0, 31_000, 14, 1),
+        ("codex", "Codex", "0.177.4", 4.1, 9_800, [3, 2, 3, 2, 2, 1, 3, 2, 3, 0, 1], 1.15, 15_000, 16, 2),
+        ("opencode", "OpenCode", "1.19.6", 6.4, 10_900, [3, 2, 2, 0, 2, 0, 2, 2, 3, 0, 0], 1.25, 17_500, 17, 4),
+        ("pi", "Pi", "1.10.0", 2.9, 2_400, [3, 3, 2, 0, 1, 0, 3, 1, 2, 0, 0], 0.8, 8_200, 12, 2),
     ]
-    let base = [64.0, 51, 88, 73, 140, 112, 205, 47]
     var runs: [[String: Any]] = [], order = 0
     for (place, task) in tasks.enumerated() {
+        // The hidden tests come in two groups: what the task asks for, and what worked before.
+        let target = 4 + place % 4, keep = 12 + place * 2
         for round in 1 ... 3 {
             // The order of the harnesses turns one step for each task and each repeat, as the app's does.
             let turned = (0 ..< harnesses.count).map { harnesses[($0 + place + round) % harnesses.count] }
             for harness in turned {
                 order += 1
                 let passed = round <= harness.passes[place]
-                let timedOut = !passed && task == "js-big-file-edit" && harness.id == "opencode" && round == 2
-                let wall = (base[place] * harness.pace * (1 + 0.07 * Double(round - 2)) * (passed ? 1 : 1.6)).rounded()
+                let timedOut = !passed && task.id == "ts-ledger-webhook-delivery" && harness.id == "opencode" && round == 2
+                // A failed run did some of what was asked, and now and then broke something that worked before.
+                let solved = passed ? target : timedOut ? 0 : order % 3
+                let broke = passed || timedOut || order % 7 != 0 ? 0 : 2
+                let wall = (task.seconds * harness.pace * (1 + 0.07 * Double(round - 2)) * (passed ? 1 : 1.6)).rounded()
                 let requests = harness.requests + place % 3 + (passed ? 0 : 6)
                 let prompt = harness.context * requests, completion = 260 * requests + 900
-                let tests = passed ? 6 : [3, 4, 2][round % 3]
+                // Pi runs the project's tests only now and then.
+                let testRuns = harness.id == "pi" && !passed ? 0 : passed ? 2 : 1
                 runs.append([
-                    "task": task, "harness": harness.id, "repeat": round, "order": order,
+                    "task": task.id, "harness": harness.id, "repeat": round, "order": order, "model": large,
                     "outcome": passed ? "passed" : timedOut ? "timeout" : "failed",
-                    "verdict": ["passed": passed, "tests": tests, "total": 6, "editedTests": false, "seconds": 1.4, "timedOut": timedOut],
-                    "wall": timedOut ? 600.0 : wall, "firstReply": (harness.cold * 0.4 * 10).rounded() / 10,
+                    "verdict": ["passed": passed, "tests": solved + keep - broke, "total": target + keep, "editedTests": false, "seconds": 2.1,
+                                "timedOut": timedOut, "resolution": passed ? "full" : solved > 0 && broke == 0 ? "partial" : "no",
+                                "groups": [["name": "target", "tests": solved, "total": target], ["name": "keep", "tests": keep - broke, "total": keep]]],
+                    "regression": broke,
+                    "testUse": testRuns == 0 ? ["runs": 0, "doneWhileRed": false] : ["runs": testRuns, "endedGreen": passed, "doneWhileRed": false],
+                    "wall": timedOut ? 1800.0 : wall, "firstReply": (harness.cold * 0.4 * 10).rounded() / 10,
                     "server": ["requests": requests, "prompt": prompt, "completion": completion, "cached": prompt * 4 / 5,
                                "prefill": (Double(prompt) / 9_000 * 10).rounded() / 10, "generation": (Double(completion) / 41 * 10).rounded() / 10],
                     "reported": ["input": prompt / 5, "cacheRead": prompt * 4 / 5, "output": completion, "calls": requests],
@@ -459,7 +480,8 @@ func benchmark() -> [String: Any] {
                     "thermal": "nominal", "contended": false,
                     "diff": ["files": passed ? 2 : 1, "added": 24 + place * 6, "removed": 7 + place],
                     "files": ["folder": "", "events": "", "errors": "", "verify": ""],
-                    "steps": [["kind": "read", "text": "README.md", "result": "", "failed": false], ["kind": "ran", "text": "python3 -m pytest -q", "result": passed ? "exit 0" : "exit 1", "failed": !passed]],
+                    "steps": [["kind": "read", "text": "README.md", "result": "", "failed": false],
+                              ["kind": "ran", "text": task.tests, "result": passed ? "exit 0" : "exit 1", "failed": !passed]],
                     "nonce": String(format: "%04x", order * 2_654_435 % 65_536),
                     "started": format.string(from: started.addingTimeInterval(Double(order) * 95)),
                 ].merging(timedOut ? ["limit": "time"] : [:]) { $1 })
@@ -468,11 +490,11 @@ func benchmark() -> [String: Any] {
     }
     let identifier = format.string(from: started).prefix(19).replacingOccurrences(of: ":", with: "-") + "Z-demo"
     return [
-        "schema": 1, "id": identifier, "state": "finished", "hot": false,
+        "schema": 2, "id": identifier, "state": "finished", "hot": false,
         "started": format.string(from: started), "finished": format.string(from: started.addingTimeInterval(Double(order) * 95 + 120)),
         "mac": ["chip": "Apple M5 Pro", "memoryGB": 64, "macOS": "27.2", "power": "ac", "lowPower": false],
         "setup": ["engine": "oMLX", "version": "0.8.6", "model": large, "window": 262_144, "sizeBytes": 23 * gigabyte, "unloadedOthers": true, "missing": [String]()],
-        "suite": ["id": "core", "version": 1, "title": "Core", "tasks": tasks],
+        "suite": ["id": "work", "version": 2, "title": "Work", "tier": "standard", "preview": true, "tasks": tasks.map(\.id)],
         "settings": ["repeats": 3, "patience": 1.0, "order": "rotated", "maxTurns": 80, "keeping": "week"],
         "harnesses": harnesses.map { harness -> [String: Any] in
             ["id": harness.id, "name": harness.name, "version": harness.version, "args": ["<prompt>"],
@@ -480,7 +502,60 @@ func benchmark() -> [String: Any] {
                            "prefill": (Double(harness.prompt) / 9_000 * 10).rounded() / 10, "ok": true, "setup": false]]
         },
         "skipped": [[String: Any]](), "runs": runs,
-    ]
+    ].merging(provenance(tasks.map(\.id)).map { ["provenance": $0] } ?? [:]) { $1 }
+}
+
+/// Where the result's tasks came from, as the app records it for a run: the hashes of the Work suite and of each task
+/// as the app ships them, so that the window marks the result Standard. The digest is the app's `BenchProvenance.digest`.
+func provenance(_ ids: [String]) -> [String: Any]? {
+    let suite = URL(fileURLWithPath: arguments[0]).appendingPathComponent("Contents/Resources/BenchmarkSuites/work")
+    func hex(_ hasher: SHA256) -> String { hasher.finalize().map { String(format: "%02x", $0) }.joined() }
+    func digest(_ folder: URL) -> String? {
+        var files: [(path: String, url: URL)] = []
+        for part in ["instruction.md", "task.json", "repo", "tests"] {
+            let top = folder.appendingPathComponent(part)
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: top.path, isDirectory: &directory) else { continue }
+            guard directory.boolValue else { files.append((part, top)); continue }
+            guard let walker = FileManager.default.enumerator(atPath: top.path) else { return nil }
+            while let relative = walker.nextObject() as? String {
+                let name = (relative as NSString).lastPathComponent, type = walker.fileAttributes?[.type] as? FileAttributeType
+                if name == ".DS_Store" || name == "__pycache__" || name.hasSuffix(".pyc") {
+                    if type == .typeDirectory { walker.skipDescendants() }
+                    continue
+                }
+                if type != .typeDirectory { files.append((part + "/" + relative, top.appendingPathComponent(relative))) }
+            }
+        }
+        files.sort { Array($0.path.utf8).lexicographicallyPrecedes(Array($1.path.utf8)) }
+        var hasher = SHA256()
+        for file in files {
+            let link = try? FileManager.default.destinationOfSymbolicLink(atPath: file.url.path)
+            guard let content = link.map({ Data(("link:" + $0).utf8) }) ?? (try? Data(contentsOf: file.url)) else { return nil }
+            hasher.update(data: Data(file.path.utf8) + [0] + Data(String(content.count).utf8) + [0])
+            hasher.update(data: content)
+        }
+        return hex(hasher)
+    }
+    guard let listing = try? Data(contentsOf: suite.appendingPathComponent("suite.json")),
+          let all = (try? JSONSerialization.jsonObject(with: listing) as? [String: Any])?["tasks"] as? [String] else { return nil }
+    var hasher = SHA256(), hashes: [String: String] = [:]
+    hasher.update(data: Data("suite.json".utf8) + [0] + Data(String(listing.count).utf8) + [0])
+    hasher.update(data: listing)
+    for id in all {
+        guard let hash = digest(suite.appendingPathComponent(id)) else { return nil }
+        hashes[id] = hash
+        hasher.update(data: Data(id.utf8) + [0] + Data(hash.utf8) + [10])
+    }
+    let tasks = ids.compactMap { id -> [String: Any]? in
+        guard let data = try? Data(contentsOf: suite.appendingPathComponent(id + "/task.json")),
+              let task = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let hash = hashes[id] else { return nil }
+        return ["id": id, "sha256": hash, "maxTurns": task["maxTurns"] as? Int ?? 150, "timeout": task["timeout"] as? Int ?? 1200]
+    }
+    guard tasks.count == ids.count else { return nil }
+    return ["suite": hex(hasher), "tasks": tasks, "patience": 1.0, "turns": "proxy",
+            "prompt": "{instruction}\n\nWork on your own until the task is done; there is no one to answer questions. When you are done, stop.\n\nRun {nonce}.",
+            "nonce": "six hexadecimal digits, new for every run"]
 }
 
 // MARK: - In place of omlx-cli
@@ -1132,6 +1207,7 @@ enum Wake {
                 let script = PretendChat.script(path, turn: messages)
                 if topic.isEmpty { (topic, asked) = (script.title, lines.joined(separator: " ")) }
                 (answer, command, after) = ([Paragraph()] + script.work, script.command, script.rest)
+                if !script.calls.isEmpty { PretendChat.use(script.calls, after: 1, session: session) }
             } else {
                 if topic.isEmpty { topic = String(lines[0].prefix(40)) }
                 answer = [Paragraph()] + canned(message.count, lines.count)
@@ -1228,6 +1304,8 @@ enum Wake {
         let work: [Paragraph]
         let command: String
         let rest: [Paragraph]
+        /// The tool calls of the work that reach the network, which are made for real.
+        var calls: [ToolUse] = []
         var summary: String { rest.last { !$0.pieces.isEmpty }.map { $0.pieces.map(\.text).joined(separator: " ") } ?? "" }
     }
     static func said(_ text: String) -> [Paragraph] { [Paragraph(lead: "● ", pieces: words(text)), Paragraph()] }
@@ -1245,6 +1323,21 @@ enum Wake {
     }
     /// What the chat in a folder does for its first message, and for the next ones.
     static func script(_ path: String, turn: Int = 1) -> Script {
+        if path.hasSuffix("/design-system") && turn > 1 {
+            let page = "https://www.w3.org/TR/WCAG22/", tags = "git ls-remote --tags https://github.com/tmcw/wcag-contrast"
+            return Script(
+                prompt: "Does the contrast test still follow WCAG 2.2, and is there a newer wcag-contrast?",
+                title: "Fix button contrast in dark mode",
+                work: said("I'll read what WCAG 2.2 asks for, then look for a newer release of the package.")
+                    + step("Fetch(\(page))", "Received the page (200 OK)")
+                    + said("WCAG 2.2 still asks for 4.5:1 for text (1.4.3), and 3:1 for large text and for the edges of controls (1.4.11).")
+                    + step("Bash(npm view wcag-contrast version)", "3.0.0")
+                    + step("Bash(\(tags))", "v3.0.0 is the newest tag")
+                    + said("The test checks 4.5:1 and 3:1 already, and wcag-contrast 3.0.0 is still the newest release. Nothing needs to change."),
+                command: "", rest: [],
+                calls: [ToolUse(tool: "WebFetch", input: page), ToolUse(tool: "Bash", input: "npm view wcag-contrast version"),
+                        ToolUse(tool: "Bash", input: tags)])
+        }
         if path.hasSuffix("/design-system") {
             return Script(
                 prompt: "The primary button is hard to read in dark mode. Fix the colour tokens and check the other buttons.",
@@ -1290,6 +1383,75 @@ enum Wake {
             rest: [Paragraph(pieces: [Piece(text: "⎿", style: "2")] + words("Tests: 12 passed, 12 total", "2")), Paragraph()]
                 + said("Fixed. After signing in you land on the page you came from, or on the home page when that was the login form. The login tests pass."))
     }
+    // MARK: A tidy chat's tool calls
+
+    /// A tool call that reaches the network, as Claude Code makes it: `WebFetch` reads its address in the harness's own
+    /// process, `Bash` runs its command in a shell.
+    struct ToolUse: Sendable {
+        let tool: String, input: String
+    }
+    /// Makes a turn's tool calls one after the other, from `after` seconds on, on a thread of their own, with the
+    /// moment a model takes between two of them. They are real, through the chat's proxy, and the app's hook helper is
+    /// told of each before and after it, with what Claude Code's PreToolUse and PostToolUse hooks give it, so that the
+    /// Network tab says why each connection was made.
+    nonisolated static func use(_ calls: [ToolUse], after: Double, session: String) {
+        Thread {
+            Thread.sleep(forTimeInterval: after)
+            for (number, call) in calls.enumerated() {
+                if number > 0 { Thread.sleep(forTimeInterval: 2) }
+                let id = "toolu_demo_\(session.prefix(8))_\(number + 1)"
+                hook("PreToolUse", call, id: id, session: session)
+                if call.tool == "WebFetch" { fetch(call.input) } else { run(call.input) }
+                hook("PostToolUse", call, id: id, session: session)
+            }
+        }.start()
+    }
+    /// Runs `shellstar-hook claude <event>` as the hooks the app gave the chat would, with Claude Code's payload.
+    /// Nothing, in a chat the app gave no hooks.
+    nonisolated static func hook(_ event: String, _ call: ToolUse, id: String, session: String) {
+        guard let helper = ProcessInfo.processInfo.environment["SHELLSTAR_HOOK_HELPER"], FileManager.default.isExecutableFile(atPath: helper) else { return }
+        let input: [String: Any] = call.tool == "WebFetch" ? ["url": call.input, "prompt": "What contrast does it ask for?"] : ["command": call.input]
+        let payload: [String: Any] = ["session_id": session, "hook_event_name": event, "cwd": FileManager.default.currentDirectoryPath,
+                                      "tool_name": call.tool, "tool_input": input, "tool_use_id": id]
+        let process = Process(), feed = Pipe()
+        process.executableURL = URL(fileURLWithPath: helper)
+        process.arguments = ["claude", event]
+        process.standardInput = feed
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return }
+        feed.fileHandleForWriting.write(json(payload))
+        try? feed.fileHandleForWriting.close()
+        process.waitUntilExit()
+    }
+    /// Reads a page in this process, through the chat's proxy when it has one, as a harness's web tool does.
+    nonisolated static func fetch(_ address: String) {
+        guard let url = URL(string: address) else { return }
+        let configuration = URLSessionConfiguration.ephemeral
+        let environment = ProcessInfo.processInfo.environment
+        if let proxy = (environment["HTTPS_PROXY"] ?? environment["https_proxy"]).flatMap({ URLComponents(string: $0) }),
+           let host = proxy.host, let port = proxy.port {
+            configuration.connectionProxyDictionary = ["HTTPSEnable": 1, "HTTPSProxy": host, "HTTPSPort": port]
+        }
+        let done = DispatchSemaphore(value: 0)
+        let session = URLSession(configuration: configuration)
+        session.dataTask(with: url) { _, _, _ in done.signal() }.resume()
+        _ = done.wait(timeout: .now() + 30)
+        session.invalidateAndCancel()
+    }
+    /// Runs a command with the chat's variables, as Claude Code's Bash tool does: in a shell of its own, which notes
+    /// the folder after it, so that the command runs under the shell.
+    nonisolated static func run(_ command: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-c", "eval '" + command.replacingOccurrences(of: "'", with: "'\\''") + "' < /dev/null && pwd -P >| /dev/null"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return }
+        process.waitUntilExit()
+    }
+
     /// The answer to every message: one of each thing a terminal has to draw.
     func canned(_ characters: Int, _ lines: Int) -> [Paragraph] {
         func each(_ names: String, _ styles: [String]) -> [Piece] {

@@ -193,8 +193,9 @@ enum Command: Int, CaseIterable {
 @MainActor
 enum MainMenu {
     /// Every `Command` item sends `action` to `target` with the command as its tag. Show Browser asks `browser`
-    /// for the window's state.
-    static func make(target: AnyObject, action: Selector, browser: @escaping @MainActor () -> PickerState? = BrowserMenu.window)
+    /// for the window's state, and Open Recent asks `recent`, which has it also while the window is closed.
+    static func make(target: AnyObject, action: Selector, browser: @escaping @MainActor () -> PickerState? = BrowserMenu.window,
+                     recent: (@MainActor () -> PickerState?)? = nil)
         -> (bar: NSMenu, services: NSMenu, windows: NSMenu, help: NSMenu) {
         let bar = NSMenu()
         func menu(_ title: String) -> NSMenu {
@@ -236,12 +237,12 @@ enum MainMenu {
         file.addItem(.separator())
         add(.openFolder, to: file)
         // Every folder in the history, also those the sidebar leaves out. Its items are made each time it opens.
-        let recent = NSMenu(title: OpenRecentMenu.title)
-        let recents = OpenRecentMenu(state: browser)
-        recent.delegate = recents
-        recent.autoenablesItems = false
+        let folders = NSMenu(title: OpenRecentMenu.title)
+        let recents = OpenRecentMenu(state: recent ?? browser)
+        folders.delegate = recents
+        folders.autoenablesItems = false
         let opening = file.addItem(withTitle: OpenRecentMenu.title, action: nil, keyEquivalent: "")
-        opening.submenu = recent
+        opening.submenu = folders
         // A menu holds its delegate weakly. The item keeps it.
         opening.representedObject = recents
         add(.terminal, to: file)

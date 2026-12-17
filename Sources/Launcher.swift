@@ -395,7 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.setActivationPolicy(.regular)
         // One window is all there is, so the tab commands have nothing to do.
         NSWindow.allowsAutomaticWindowTabbing = false
-        let menus = MainMenu.make(target: self, action: #selector(run(_:)))
+        let menus = MainMenu.make(target: self, action: #selector(run(_:)), recent: { [weak self] in self?.state })
         NSApp.mainMenu = menus.bar
         NSApp.servicesMenu = menus.services
         NSApp.windowsMenu = menus.windows

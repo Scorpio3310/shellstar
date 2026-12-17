@@ -28,7 +28,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat that fixed a colour token, with its harness, model and engine in the toolbar, three open chats in the sidebar, one of them waiting with a bell, and the status bar under the chat" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat that fixed a colour token, with its harness, model and engine in the toolbar; the sidebar with four projects and their chats, one at work, one done, one on a worktree's branch, one waiting with a bell and one stopped; and the status bar under the chat" width="840">
 </picture></p>
 
 > *I wanted to run Claude Code and other coding harnesses on models that run on my own Mac, without typing a launch command in every folder. Once a few chats were running, I also wanted to see at a glance which one was waiting for me. So Shellstar keeps the engine, the harness and the model of each project in one window.*
@@ -58,11 +58,11 @@ Shellstar is a launcher. The engine runs the models and the harness you chose do
 
 ### Chats in the window
 
-A chat runs in a built-in terminal and stays in the sidebar under its project until you close it, so several can run at once. The toolbar says what the chat runs on: its harness, model and engine. **New Chat** (Return) starts an empty conversation, **Continue** (C) goes on with the newest, and **Recent Chats** lists the earlier ones of every harness, each tagged with the harness it ran in (R shows them all). When a chat asks for permission, has a question or has finished while you are elsewhere, its row gets a bell and says what it waits for, the Dock icon counts it, and a notification takes you there. A chat that stops by itself says why, with a bar that offers **Compact**, **Unload Other Models…** or **Resume with Another Model…**.
+A chat runs in a built-in terminal and stays in the sidebar under its project until you close it, so several can run at once. The toolbar says what the chat runs on: its harness, model and engine. **New Chat** (Return) starts an empty conversation, **Continue** (C) goes on with the newest, and **Recent Chats** lists the earlier ones of every harness, each tagged with the harness it ran in (R shows them all). When a chat asks for permission, has a question or has finished while you are elsewhere, its row gets a bell and says what it waits for, or a blue check when it is done; the Dock icon counts it, and a notification takes you there. A chat that stops by itself says why, with a bar that offers **Compact**, **Unload Other Models…** or **Resume with Another Model…**.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
-  <img src="docs/images/chat-light.png" alt="A Claude Code chat that fixed a login redirect and asks whether it may run the tests, with the open chats in the sidebar and the status bar under it" width="840">
+  <img src="docs/images/chat-light.png" alt="A Claude Code chat that fixed a login redirect and asks whether it may run the tests, with the projects and their chats in the sidebar and the status bar under it" width="840">
 </picture></p>
 
 ### Engines
@@ -112,7 +112,7 @@ The Network button in the toolbar shows what the shown chat has reached, beside 
 
 ### Worktrees
 
-**Worktree…** beside New Chat (⌥⌘N) starts a chat on a new branch, in a git worktree beside the repository, so that two chats can change one project without getting in each other's way. The worktree is a project of its own from then on, with the model, the harness and the launch options of the one it came from. The project's header shows the branch and how many changes are not committed. The launcher never removes a worktree or a branch.
+**Worktree…** beside New Chat (⌥⌘N) starts a chat on a new branch, in a git worktree beside the repository, so that two chats can change one project without getting in each other's way. The worktree is a project of its own from then on, with the model, the harness and the launch options of the one it came from, and its chats are listed under the repository with the branch's name. The project's header shows the branch and how many changes are not committed. The launcher never removes a worktree or a branch.
 
 ### Harness Benchmark
 

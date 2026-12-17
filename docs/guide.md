@@ -84,11 +84,11 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 
 ### Waiting chats and notifications
 
-When a chat's harness asks for permission, has a question or has finished while you are looking at something else, the chat gets a bell in the sidebar and says what it waits for. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. Claude Code, Codex, Copilot CLI, OpenCode, Pi, Qwen Code, Oh My Pi and Goose say so. A chat that asked while you were looking at it, and still waits when you turn to another chat or another app, gets the bell and the number then too, without a sound or a notification.
+When a chat's harness asks for permission, has a question or has finished while you are looking at something else, the chat gets a bell in the sidebar and says what it waits for, or a blue check when it has finished. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. Claude Code, Codex, Copilot CLI, OpenCode, Pi, Qwen Code, Oh My Pi and Goose say so. A chat that asked while you were looking at it, and still waits when you turn to another chat or another app, gets the bell and the number then too, without a sound or a notification.
 
 The item in the menu bar counts the waiting chats too. Its menu lists the open chats, says what each is doing, and brings the window back with the one you choose. **Settings › Chats › Notify When a Chat Is Waiting** turns the notifications off. The bell and the number stay.
 
-The mark before a chat says how it is doing: a green dot while its harness runs (it pulses while the harness works, for those that say so), a bell when the chat waits for you, an orange exclamation mark when it stopped by itself, a tick when it has ended and a grey exclamation mark when it ended with an error. macOS asks once whether the app may notify.
+The mark before a chat says how it is doing: a green dot while its harness runs, a pulsing green ring while the harness works (for those that say so), a bell when the chat waits for you, a blue check when it finished while you were elsewhere, a red exclamation mark when it stopped by itself (filled until you have seen it), and a grey tick when it has ended. macOS asks once whether the app may notify.
 
 ### When a chat stops
 
@@ -274,11 +274,11 @@ After the folder's path, the project's header shows the current branch and the n
 ~/Sites/shop-worktrees/shop-fix-login its worktree for the branch fix-login
 ```
 
-- The new folder is a project of its own from then on, listed like any other, with the model, the harness and the launch options of the project it came from. Its chats are its own too.
+- The new folder is a project of its own from then on, with the model, the harness and the launch options of the project it came from. Its chats are listed under the repository, each with the branch on its second line, and the folder itself is found by the search and in **File › Open Recent**.
 - Changes you have not committed stay in the project. The worktree starts from the last commit.
 - A project that is a folder inside its repository is the same folder inside the worktree. A project that is a worktree itself gets its sibling beside it.
 - This is `git worktree add -b <branch> <folder> HEAD`, run through your login shell as a chat is, so that git finds what its hooks and filters need, such as Git LFS. Like any checkout it runs the repository's own `post-checkout` hook.
-- The launcher never removes a worktree or a branch. When you are done: `git worktree remove <folder>`, and **Remove from History** for the project.
+- The launcher never removes a worktree or a branch. When you are done: `git worktree remove <folder>`, and **Remove from History** for its folder, which the search finds.
 
 **Open in Editor** (E) opens the folder in the app named by `EDITOR_APP` in the config file, else in the first of Cursor, Visual Studio Code, Zed, Nova, Sublime Text and Windsurf that is installed.
 

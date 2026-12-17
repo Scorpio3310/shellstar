@@ -75,8 +75,6 @@
 
 Native Swift and SwiftUI, signed and notarized by Apple, and it updates itself.
 
-> *I wanted to run Claude Code and other coding harnesses on models that run on my own Mac, without typing a launch command in every folder. Once a few chats were running, I also wanted to see at a glance which one was waiting for me. So Shellstar keeps the engine, the harness and the model of each project in one window.*
-
 ## Install
 
 Download `Shellstar-<version>.dmg` from the [Releases](https://github.com/Scorpio3310/shellstar/releases) page, open it and drag **Shellstar** to Applications. A release is signed with a Developer ID and notarized by Apple, and from then on the app updates itself. To build it yourself, see [Development](#development).

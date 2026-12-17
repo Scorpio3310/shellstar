@@ -1171,8 +1171,13 @@ struct Tests {
         try fm.createDirectory(at: other, withIntermediateDirectories: false)
         picker.open([project, other])
         check(picker.matches.prefix(2).map(\.path) == [project.path, other.path] && picker.path == project.path, "Two folders are listed in the order given")
-        await send("2")
-        check(picker.path == other.path && commands.count == 6 && picker.screen == .projects, "A digit selects that project and starts nothing")
+        // The digit is the project's place in the sidebar, where the folders opened went to the top in the order given.
+        let listed = picker.sidebar.filter { !$0.unlisted }
+        let place = (listed.firstIndex { $0.project.path == other.path } ?? 9) + 1
+        await send(String(place))
+        check(listed.filter { !$0.project.pinned }.prefix(2).map(\.project.path) == [project.path, other.path] && place > 1
+              && picker.path == other.path && commands.count == 6 && picker.screen == .projects,
+              "A digit selects that project of the sidebar and starts nothing")
         await send("\r", 36)
         await send("2")
         check(picker.screen == .models && picker.highlightedModel == medium && picker.modelID.isEmpty && commands.count == 6,
@@ -7602,7 +7607,9 @@ extension Tests {
         check(none.count == 1 && none[0].title == "No Recent Folders" && !none[0].isEnabled, "Without a window, Open Recent says there is nothing")
         final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
         let target = Target()
-        let file = MainMenu.make(target: target, action: #selector(Target.run(_:)), browser: { state }).bar.items.first { $0.title == "File" }?.submenu
+        // Open Recent asks the app for the window's state, which is there also while the window is closed.
+        let file = MainMenu.make(target: target, action: #selector(Target.run(_:)), browser: { nil }, recent: { state })
+            .bar.items.first { $0.title == "File" }?.submenu
         let titles = file?.items.map(\.title) ?? []
         let recent = file?.items.first { $0.title == "Open Recent" }?.submenu
         if let recent { recent.delegate?.menuNeedsUpdate?(recent) }
@@ -7680,6 +7687,8 @@ extension Tests {
               "The search finds a chat by its title, under its project, which is selected")
         state.search = "feature"
         check(listed() == ["alpha", "feature"], "And a chat by its branch, and the worktree's folder by its name")
+        state.search = "Claude"
+        check(listed().isEmpty, "Not by its harness, which every chat of that harness has")
         state.search = ""
 
         // Folding. Only the person folds, and a folded project still shows what waits or stopped and the chat shown.

@@ -200,8 +200,7 @@ extension PickerState {
             project.name.localizedCaseInsensitiveContains(query) || shortened(project.path).localizedCaseInsensitiveContains(query)
         }
         func found(_ chat: OpenChat) -> Bool {
-            [SidebarWords.title(chat), SidebarWorktree.of(chat.folder)?.branch ?? "", chat.name, chat.harness.name]
-                .contains { $0.localizedCaseInsensitiveContains(query) }
+            [SidebarWords.title(chat), SidebarWorktree.of(chat.folder)?.branch ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
         }
         var groups: [SidebarGroup] = [], idle = 0
         for project in order {
@@ -210,7 +209,7 @@ extension PickerState {
             let worktree = !isUnlisted && sidebarPlace(of: project.path) != project.path
             if !query.isEmpty {
                 // A search lists a project that it finds by its name or path with all its chats, and the chats it finds by
-                // their title, branch, folder or harness under their project. A worktree's folder is found as well.
+                // their title or branch under their project. A worktree's folder is found as well.
                 if found(project) { groups.append(SidebarGroup(project: project, unlisted: isUnlisted, chats: chats, shown: chats, folded: false)) }
                 else if case let matched = chats.filter(found), !matched.isEmpty {
                     groups.append(SidebarGroup(project: project, unlisted: isUnlisted, chats: chats, shown: matched, folded: false))

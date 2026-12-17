@@ -1,10 +1,55 @@
 import Foundation
 
-// Block Internet and Quiet in the window.
+/// Block Internet or Quiet as the person switched them for a chat, until the chat starts again with them. The launch
+/// that starts it takes this, so that a launch that never comes leaves nothing behind.
+struct NetworkRestart: Equatable {
+    var switches: ChatNetwork
+    /// What the window says once the chat has started again: that it is a new conversation.
+    var note: String?
+}
+
+// Block Internet and Quiet in the window: either changes how a chat's programs are started, so switching one ends the
+// chat's program and starts it again in the same row, with the same conversation where its harness can go on with it.
 extension PickerState {
-    /// What a chat starts with. One that takes the place of an ended chat in the window, or of one that stopped to go
-    /// on with another model, runs as that one did; a new chat, and a row kept from the app's last run, take the
-    /// settings for new chats.
+    /// The person switched Block Internet or Quiet for a chat (see `NetworkHub.change`). A chat whose program runs
+    /// starts again: with its own conversation, by its id where that is known; else with the folder's newest of its
+    /// harness, as Resume under an ended chat goes on; else as a new chat in the same project, which the window says.
+    /// A chat that runs nothing takes the switches at its next start. The hub shows what a chat's programs run with:
+    /// the new switches once they do.
+    func switchNetwork(_ id: UUID, blocked: Bool, quiet: Bool) {
+        guard let chat = terminals.chats.first(where: { $0.id == id }) else { return }
+        let switches = ChatNetwork(blocked: blocked, quiet: quiet)
+        guard !chat.over else {
+            network.set(id, switches)
+            networkRestarts[id] = NetworkRestart(switches: switches)
+            return
+        }
+        guard chatPlace == .window else {
+            notice = "New chats open in Terminal, so this chat can't start again here with the new setting. Choose This Window for chats first."
+            return
+        }
+        guard !launchPending else { notice = "A chat is starting. Switch again once it runs."; return }
+        let harness = harness(chat.tool)
+        if goesOn(chat) {
+            networkRestarts[id] = NetworkRestart(switches: switches)
+            resume(in: chat)
+        } else {
+            networkRestarts[id] = NetworkRestart(switches: switches,
+                                                 note: "\(harness.name) can't go on with the same conversation, so this is a new chat in the same project.")
+            if adopt(chat) { launch("new", tool: chat.tool, replacing: chat) }
+        }
+        // Nothing is to start, and the window says why: the chat goes on as it ran.
+        if !launchPending { unswitch(id) }
+    }
+    /// The switches asked for a running chat no longer wait for its next start.
+    func unswitch(_ id: UUID?) {
+        guard let id, let chat = terminals.chats.first(where: { $0.id == id }), !chat.over else { return }
+        networkRestarts[id] = nil
+    }
+
+    /// What a chat starts with when nothing was switched for it. One that takes the place of an ended chat in the
+    /// window, or of one that stopped to go on with another model, runs as that one did; a new chat, and a row kept
+    /// from the app's last run, take the settings for new chats.
     func switches(replacing: OpenChat?) -> ChatNetwork {
         guard let replacing, !replacing.dormant, replacing.over || replacing.trouble != nil,
               terminals.chats.contains(where: { $0 === replacing }) else { return network.newChat }

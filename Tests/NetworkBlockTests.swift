@@ -9,6 +9,7 @@ extension Tests {
         try await blockProfile(root)
         await blockSelfTest()
         try blockEnvironment(root)
+        try await networkRestart(root)
     }
 
     // MARK: The sandbox
@@ -93,5 +94,87 @@ extension Tests {
         check(given.contains("(deny network*)") && given.contains(#"(path-literal "\#(root.path)/hooks.sock")"#),
               "Block Internet gives the launcher the profile, with the chat's hook socket let through")
         check((try? NetworkBlock.environment(tool: "claude", switches: ChatNetwork(), sockets: []))?.isEmpty == true, "Without it nothing is added")
+    }
+
+    // MARK: Switching starts the chat again
+
+    static func networkRestart(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("switched")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try #"""
+        b=open; [ -n "$SHELLSTAR_BLOCK_PROFILE" ] && b=blocked
+        echo "RAN:$2:$5:${6:--}:$b"
+        IFS= read -r line
+        exit 0
+        """#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+        let script = root.appendingPathComponent("stub.command")
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let picker = PickerState(store: Store(root.appendingPathComponent("settings")), handoff: { _ in fatalError("Unexpected hand-off") },
+                                 chats: { _ in [] }, fetch: { _, _ in result }, services: inert, setup: setup)
+        picker.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        picker.catalog = result
+        picker.choose(folder.path)
+        picker.pickModel(large)
+        await picker.settled()
+        let hub = picker.network
+        check(hub.restart != nil, "The window starts a chat again when its switches change")
+
+        picker.launch("new")
+        await picker.settled()
+        guard let chat = picker.terminals.chats.first else { fatalError("FAILED: no chat opened") }
+        check(await until { screen(chat).contains("RAN:new:claude:-:open") } && !hub.blocked.contains(chat.id) && !hub.quiet.contains(chat.id),
+              "A new chat starts with neither, as the settings for new chats say")
+        let first = number(folder, "pid")
+        hub.change(chat.id, blocked: true, quiet: true)
+        await picker.settled()
+        check(await until { screen(chat).contains("RAN:continue:claude:-:blocked") } && picker.terminals.chats.count == 1
+              && hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id) && chat.mode == .continue && picker.notice.isEmpty,
+              "Switching both on ends the chat's program and goes on with its conversation in the same row, inside the sandbox")
+        check(await until { gone(first) }, "The program that ran without them has ended")
+        hub.change(chat.id, blocked: false, quiet: true)
+        await picker.settled()
+        check(await until { screen(chat).contains("RAN:continue:claude:-:open") } && !hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id),
+              "Switching Block Internet off starts it again outside the sandbox")
+
+        // A harness that can't go on with the same conversation starts a new one, and the window says so.
+        picker.launch("new", tool: "openclaw")
+        await picker.settled()
+        guard picker.terminals.chats.count == 2, let claw = picker.terminals.chats.last else { fatalError("FAILED: an OpenClaw chat opens") }
+        check(await until { screen(claw).contains("RAN:new:openclaw:-:open") }, "An OpenClaw chat runs")
+        hub.change(claw.id, blocked: true, quiet: false)
+        await picker.settled()
+        check(await until { screen(claw).contains("RAN:new:openclaw:-:blocked") } && picker.terminals.chats.count == 2 && hub.blocked.contains(claw.id)
+              && picker.notice == "OpenClaw can't go on with the same conversation, so this is a new chat in the same project.",
+              "OpenClaw has no way to go on with a chat, so a new chat starts in its place, in the same project, and the window says so")
+
+        // The settings for new chats.
+        hub.policy.blockNewChats = true
+        hub.policy.quietNewChats = true
+        picker.launch("new")
+        await picker.settled()
+        guard picker.terminals.chats.count == 3, let third = picker.terminals.chats.last else { fatalError("FAILED: a third chat opens") }
+        check(await until { screen(third).contains("RAN:new:claude:-:blocked") } && hub.blocked.contains(third.id) && hub.quiet.contains(third.id),
+              "New chats take Block Internet and Quiet from the settings for new chats")
+        hub.policy = NetworkPolicy()
+        third.view.send(txt: "\n")
+        check(await until { third.over }, "The chat ends")
+        picker.resume(in: third)
+        await picker.settled()
+        check(await until { screen(third).contains("RAN:continue:claude:-:blocked") }, "An ended chat that goes on runs as it ran")
+        third.view.send(txt: "\n")
+        check(await until { third.over }, "It ends again")
+        hub.change(third.id, blocked: false, quiet: false)
+        check(!hub.blocked.contains(third.id) && !hub.quiet.contains(third.id) && !screen(third).contains("RAN:continue:claude:-:open"),
+              "Switched while it runs nothing, a chat starts nothing")
+        picker.resume(in: third)
+        await picker.settled()
+        check(await until { screen(third).contains("RAN:continue:claude:-:open") }, "and takes the switches when it goes on")
+        picker.terminals.endAll()
+        _ = await until { !picker.terminals.busy }
     }
 }

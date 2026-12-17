@@ -182,6 +182,9 @@ final class PickerState {
     let browsers = BrowserHub()
     /// What the chats send and get over the network. See `NetworkHub`.
     let network = NetworkHub()
+    /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
+    /// PickerState+Network.swift.
+    @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
     /// The app's own updates. See `SoftwareUpdate`.
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
@@ -218,6 +221,8 @@ final class PickerState {
             self.loadChats()
             self.inspect()
         }
+        // Switching Block Internet or Quiet starts the chat again with them.
+        network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
     }
     var projects: [Project] = [] {
         // A first start asks GitHub nothing before the welcome screen, which shows that choice, has been left.
@@ -417,6 +422,8 @@ final class PickerState {
     private var work: Task<Void, Never>?
     private var pending = 0
     private var launching = false
+    /// A chat is about to start, or the conversation to go on with is being looked for.
+    var launchPending: Bool { launching || seeking != nil }
     /// Counts what the person does to the selection and the sheets. A save can land seconds after it was
     /// asked for, and it moves the selection or closes a sheet only if this still reads the same.
     private var touched = 0
@@ -1983,11 +1990,13 @@ final class PickerState {
             if path == project.path, scan != nil, claudeOverrides != found { claudeOverrides = found }
             do {
                 if chatPlace == .window {
-                    let switches = self.switches(replacing: replacing)
+                    // Block Internet or Quiet switched for the chat this one takes the place of, which it now starts with.
+                    let switched = replacing.flatMap { networkRestarts.removeValue(forKey: $0.id) }
+                    let switches = switched?.switches ?? self.switches(replacing: replacing)
                     // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
                     if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
                     let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
-                                           replacing: replacing, switches: switches)
+                                           replacing: replacing, switches: switches, switched: switched)
                     started.limit = model.limit
                     if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
@@ -2009,9 +2018,10 @@ final class PickerState {
             guard let self else { return }
             self.seeking = nil
             // Another project or sheet was chosen meanwhile: what was asked for is no longer what is shown.
-            guard self.touched == asked, self.path == folder, let found else { return }
+            guard self.touched == asked, self.path == folder, let found else { self.unswitch(replacing); return }
             guard let newest = PickerState.newestFirst(found).first(where: { harness.arguments(.resume, session: $0.id) != nil }) else {
                 self.notice = "There is no earlier \(harness.name) chat in this folder to continue."
+                self.unswitch(replacing)
                 return
             }
             self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title,
@@ -2274,19 +2284,21 @@ final class PickerState {
     // MARK: Open chats
 
     /// Starts a chat in the window, in the place of `replacing` when that chat is still open and has ended, or has
-    /// stopped and is to go on with another model. A program that still runs there is ended first. `switches`: Block
-    /// Internet and Quiet for the chat.
+    /// stopped and is to go on with another model, or had Block Internet or Quiet switched (`switched`). A program that
+    /// still runs there is ended first. `switches`: Block Internet and Quiet for the chat.
     @discardableResult
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
-                      replacing: OpenChat?, switches: ChatNetwork = ChatNetwork()) throws -> OpenChat {
+                      replacing: OpenChat?, switches: ChatNetwork = ChatNetwork(), switched: NetworkRestart? = nil) throws -> OpenChat {
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, switches: switches, setup: setup)
         notice = ""
-        if let replacing, replacing.over || replacing.trouble != nil, terminals.chats.contains(where: { $0 === replacing }) {
+        if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
+           terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)
             network.set(replacing.id, switches)
+            if let note = switched?.note, mode == .new { notice = note }
             return replacing
         } else {
             let chat = terminals.open(launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
@@ -2308,7 +2320,7 @@ final class PickerState {
         searching = false
     }
     /// Makes a chat's project the selected one, and lists it again when it was removed meanwhile.
-    private func adopt(_ chat: OpenChat) -> Bool {
+    func adopt(_ chat: OpenChat) -> Bool {
         guard selected?.path != chat.folder else { return true }
         guard folder(chat.folder) else { notice = LauncherError.missing.rawValue; return false }
         if !projects.contains(where: { $0.path == chat.folder }) {
@@ -2419,6 +2431,7 @@ final class PickerState {
         terminals.close(chat)
         browsers.close(chat.id)
         network.forget(chat.id)
+        networkRestarts[chat.id] = nil
         // Its project's details show what it left: the changed files and the conversation to resume.
         if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil

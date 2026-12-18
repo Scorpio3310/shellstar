@@ -591,6 +591,10 @@ extension Tests {
               "The same call failing again in a row is told so first")
         reply = await bench.send(.find, BrowserArguments(role: "button", name: "Payment"))
         check(!reply.ok && reply.text.hasPrefix("Nothing on the page matches"), "Another call that fails is not")
+        bench.hub.restarted(bench.chat.id)
+        reply = await bench.send(.find, BrowserArguments(role: "button", name: "Payment"))
+        check(!reply.ok && reply.text.hasPrefix("Nothing on the page matches"),
+              "A harness started again in the same row is not told that a call failed before: its run before sent it")
         reply = await bench.send(.snapshot, BrowserArguments(scope: " All "))
         check(reply.ok && reply.text == "Ignored scope \"All\": leave scope out for the whole page.\n" + bench.wrapped(rendered),
               "A placeholder for scope is taken as left out, and the reply says so first")

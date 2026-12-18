@@ -459,8 +459,9 @@ extension BrowserHub {
         closeTab(record, by: .person)
     }
     /// The harness started again in the same row: the tabs stay, the agent starts on the front tab, and what it was
-    /// not told yet is forgotten.
+    /// not told yet is forgotten, with the call that failed last: the new run did not send it.
     func restarted(_ chat: UUID) {
+        forgetCalls(chat)
         guard let group = groups[chat] else { return }
         group.news = []
         group.agent = group.front

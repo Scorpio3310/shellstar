@@ -175,6 +175,8 @@ struct BrowserDoing: Sendable, Equatable {
     @ObservationIgnored var serial = 0
     /// Each chat's last command and whether it failed, so that the same failed call sent again is told so.
     @ObservationIgnored private var calls: [UUID: Call] = [:]
+    /// The harness started again in the chat's row: it never sent the calls before, so none of them failed for it.
+    func forgetCalls(_ chat: UUID) { calls[chat] = nil }
 
     /// Commands that change the page or what is in it. They wait while the person has the browser.
     static let changing: Set<BrowserCommand> = [.open, .back, .forward, .reload, .click, .fill, .type, .press, .select, .scroll, .eval, .clearData, .resize]

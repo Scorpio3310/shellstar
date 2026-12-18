@@ -220,6 +220,23 @@ extension Tests {
         }
         check(inView(narrowest) && (narrowest.toolbar?.items.first { $0.view.map { $0.frame.width > ChatHeader.provisional } ?? false } != nil),
               "A window that opens at the narrowest has the capsule and every tool in view, the capsule grown past its first size")
+        let laidOut = narrowest.contentMinSize
+        narrowest.contentMinSize = .zero
+        narrowest.minSize = .zero
+        let zeroed = narrowest.contentMinSize, frame = narrowest.contentRect(forFrameRect: NSRect(origin: .zero, size: narrowest.minSize)).size
+        check(laidOut == LauncherLayout.minimum && zeroed.width >= LauncherLayout.minimum.width && zeroed.height >= LauncherLayout.minimum.height
+              && frame.width >= LauncherLayout.minimum.width - 0.5 && frame.height >= LauncherLayout.minimum.height - 0.5,
+              "Laid out, the window keeps its least size, \(laidOut), and a least size set lower later, \(zeroed) and \(frame), stays at it: it cannot be dragged smaller")
+        let saved = "ShellstarTinyFrameCheck"
+        UserDefaults.standard.set("200 300 210 160 0 0 1440 900 ", forKey: "NSWindow Frame " + saved)
+        defer { UserDefaults.standard.removeObject(forKey: "NSWindow Frame " + saved) }
+        let tiny = LauncherWindow.make(root: Color.clear)
+        tiny.setFrameAutosaveName(saved)
+        let restored = tiny.contentRect(forFrameRect: tiny.frame)
+        check(restored.width >= LauncherLayout.minimum.width && restored.height >= LauncherLayout.minimum.height,
+              "A frame saved smaller than the least size, 210 by 160, comes back as large as it, \(restored.size)")
+        tiny.contentViewController = nil
+        tiny.close()
         narrowest.contentViewController = nil
         narrowest.close()
         terminals.close(long)

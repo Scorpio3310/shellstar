@@ -163,13 +163,47 @@ struct Launcher {
 
 #endif
 
+/// A window that keeps its least size. SwiftUI, as it installs the split view and the toolbar after the window is made,
+/// sets the window's least size again, down to nothing, and the window could then be dragged down to its buttons.
+/// What is set below the floor is raised to it; a larger least size still goes. A frame saved smaller than the floor,
+/// by a copy that let the window shrink, is brought back as large as the floor, under the same top left corner.
+final class FlooredWindow: NSWindow {
+    var floor: CGSize = .zero {
+        didSet { contentMinSize = contentMinSize }
+    }
+    override var contentMinSize: NSSize {
+        get { super.contentMinSize }
+        set { super.contentMinSize = NSSize(width: max(newValue.width, floor.width), height: max(newValue.height, floor.height)) }
+    }
+    override var minSize: NSSize {
+        get { super.minSize }
+        set {
+            let least = frameRect(forContentRect: NSRect(origin: .zero, size: floor)).size
+            super.minSize = NSSize(width: max(newValue.width, least.width), height: max(newValue.height, least.height))
+        }
+    }
+    @discardableResult
+    override func setFrameAutosaveName(_ name: NSWindow.FrameAutosaveName) -> Bool {
+        let kept = super.setFrameAutosaveName(name)
+        let least = frameRect(forContentRect: NSRect(origin: .zero, size: floor)).size
+        if frame.width < least.width || frame.height < least.height {
+            var grown = frame
+            grown.size = NSSize(width: max(frame.width, least.width), height: max(frame.height, least.height))
+            grown.origin.y = frame.maxY - grown.height
+            setFrame(grown, display: false)
+        }
+        return kept
+    }
+}
+
 @MainActor
 enum LauncherWindow {
     static func make<Content: View>(root: Content, size: CGSize = LauncherLayout.standard, appearance: NSAppearance? = nil,
                      delegate: NSWindowDelegate? = nil, minimum: CGSize = LauncherLayout.minimum) -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],
-                              backing: .buffered, defer: false)
+        let window = FlooredWindow(contentRect: NSRect(origin: .zero, size: size),
+                                   styleMask: [.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],
+                                   backing: .buffered, defer: false)
+        window.floor = minimum
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.appearance = appearance

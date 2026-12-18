@@ -434,6 +434,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// the browser. False when the chat has no program to take it.
     func insert(_ text: String) -> Bool {
         guard !text.isEmpty, running else { return false }
+        servers.typed(text)
         view.pasteText(text)
         return true
     }
@@ -458,6 +459,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         if !event.modifierFlags.contains(.command) {
             watch.begin(at: Date())
             refreshStuck()
+            if let characters = event.characters { servers.typed(characters) }
+        } else if event.modifierFlags.intersection([.command, .control, .option]) == .command,
+                  event.charactersIgnoringModifiers?.lowercased() == "v", let text = NSPasteboard.general.string(forType: .string) {
+            // ⌘V: what it pastes is the person's as much as what they type.
+            servers.typed(String(text.suffix(DevServerWatch.mostTyped)))
         }
         let composing = view.hasMarkedText()
         if TerminalKeys.submits(keyCode: event.keyCode, modifiers: event.modifierFlags, composing: composing) {

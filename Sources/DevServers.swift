@@ -47,6 +47,36 @@ enum DevServerSource: Sendable, Equatable {
     /// server, and when they were first seen.
     private var pending: [(key: String, url: URL, announced: Bool, seen: ContinuousClock.Instant)] = []
     private var settling: Task<Void, Never>?
+    /// What the person typed and pasted in the chat lately, Delete applied, to tell their addresses from a program's.
+    private var typing = ""
+    /// Characters of the person's typing kept.
+    static let mostTyped = 4000
+
+    /// The person typed these characters in the chat's terminal, or pasted this text. An address of theirs that the
+    /// program shows, as they type it or later in the conversation, is theirs: it is neither opened nor offered,
+    /// whatever words are beside it, such as "open" in what they ask the agent.
+    func typed(_ characters: String) {
+        for scalar in characters.unicodeScalars {
+            switch scalar.value {
+            case 0x7F, 0x08:
+                if !typing.isEmpty { typing.removeLast() }
+            case 0xF700 ... 0xF8FF:
+                // An arrow or another function key moves the caret: what follows may land anywhere in the line.
+                typing.append(" ")
+            case 0 ..< 0x20:
+                typing.append(" ")
+            default:
+                typing.unicodeScalars.append(scalar)
+            }
+        }
+        if typing.count > Self.mostTyped { typing.removeFirst(typing.count - Self.mostTyped) }
+    }
+    /// The addresses in the person's typing, by `key`.
+    private func theirs() -> Set<String> {
+        guard typing.contains("://") else { return [] }
+        let words = typing.split(whereSeparator: \.isWhitespace).filter { $0.contains("://") }
+        return Set(words.flatMap { Self.addresses(in: String($0)) }.map(Self.key))
+    }
 
     /// Reads the rows that changed. Each address new to this chat that is still on the screen a moment later goes
     /// to `found`, with whether its line announces a server, as `Local:` or `Listening on` does.
@@ -85,8 +115,9 @@ enum DevServerSource: Sendable, Equatable {
         if !ripe.isEmpty {
             pending.removeAll { now - $0.seen >= Self.settle }
             let shown = Set(screen(view).flatMap(Self.addresses(in:)).map(Self.key))
-            let kept = ripe.filter { shown.contains($0.key) }
-            for url in fresh(kept.map(\.url)) {
+            let kept = ripe.filter { shown.contains($0.key) }, typed = theirs()
+            // The person's own addresses are remembered as shown, so that they are not found again either.
+            for url in fresh(kept.map(\.url)) where !typed.contains(Self.key(url)) {
                 found(url, kept.first { $0.key == Self.key(url) }?.announced ?? false)
             }
         }

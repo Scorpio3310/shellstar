@@ -244,6 +244,23 @@ extension Tests {
               "Only the address that stayed reaches the browser, not each piece of it; in a line that announces no server, only to be offered")
         try await Task.sleep(for: DevServerWatch.settle * 2)
         check(reached.count == 3, "The piece that was typed over never does")
+
+        // What the person asks the agent, with "open" beside an address: the address is theirs, not a server's.
+        chat.servers.typed("open http://localhost:6007/cart and check the sum\r")
+        chat.view.feed(text: "\u{1B}[2J\u{1B}[H> open http://localhost:6007/cart and check the sum\r\n\r\n> \r\n")
+        check(await until { String(decoding: chat.view.getBufferAsData(), as: UTF8.self).contains("6007") }, "The person's request is shown")
+        chatGate.rangeChanged(source: chat.view, startY: 0, endY: size.rows - 1)
+        try await Task.sleep(for: DevServerWatch.settle * 2)
+        chatGate.rangeChanged(source: chat.view, startY: 0, endY: size.rows - 1)
+        try await Task.sleep(for: DevServerWatch.settle * 2)
+        check(reached.count == 3, "An address the person typed is neither opened nor offered, though \"open\" is beside it")
+        // A typo put right with Delete counts as what it became; a program's address beside it is still found.
+        chat.servers.typed("see http://localhost:6007\u{7F}8 too")
+        chat.view.feed(text: "  Local: http://localhost:6008/ and http://localhost:6009/\r\n")
+        check(await until { String(decoding: chat.view.getBufferAsData(), as: UTF8.self).contains("6009") }, "A server prints two addresses")
+        chatGate.rangeChanged(source: chat.view, startY: 0, endY: size.rows - 1)
+        check(await until { reached.count == 4 } && reached.count == 4 && reached[3] == ("http://localhost:6009/", .printed),
+              "Only the one the person did not type reaches the browser: \(reached.map(\.0))")
     }
 
     /// Which lines announce a server, beside their address.

@@ -108,6 +108,25 @@ When the turn stops while the harness runs on, a bar over the terminal says why 
 
 The bar goes when the program is at work again, after Compact or Resume with Another Model, or with its close button. Until then the chat's row and the menu bar keep a hollow exclamation mark and the reason, also once you have looked at it.
 
+### When a chat may be stuck
+
+A local model sometimes goes in circles: it runs the same failing command again and again, or reasons for minutes without doing anything. Within one turn, the app looks for:
+
+- the same tool call ending in the same failure 3 times: "Claude Code ran the same failing command 5 times", with the command, `npm run test:contrast`;
+- edits to one file failing 3 times: "Pi's edits to color.json failed 3 times";
+- the same call with the same input 5 times, whatever came of it: "Codex repeated the same step 5 times";
+- on oMLX, one reply of 8 minutes or more without a tool call: "Qwen3.8 has written one reply for 9 minutes", with its tokens when oMLX says them.
+
+A bar over the chat's terminal says what it found and offers:
+
+- **Interrupt**, which presses the harness's own key for stopping a turn, Escape, and leaves the harness running. It is not offered for Hermes Agent and Goose, which stop a turn only with Ctrl+C, and that can end them;
+- **Interrupt and Ask Why**, which then waits until the harness takes input again and sends the model a fixed message: "You ran `npm run test:contrast` 5 times and it failed the same way each time. Stop, tell me what blocks you, and propose another approach before you go on." It is offered for Claude Code, Codex, OpenCode, Pi, Oh My Pi and Qwen Code, which say when the stopped turn is over, and not for a long reply, which has no step to ask about;
+- **Resume with Another Model…**, as for a chat that stopped.
+
+The chat's row gets orange arrows in a circle and a line such as "Same failing command 5×". While you look elsewhere it is told as a waiting chat is: the Dock's number and a notification, "Claude Code may be stuck". The bar goes when the turn ends, when you type in the chat, when the failing call or edit works after all, or with its close button, which hides that finding for the rest of the turn. A chat that waits for you or stopped shows that instead.
+
+Only fingerprints of the tool calls are compared, never what they say ([The harnesses' hooks](how-it-works.md#the-harnesses-hooks)). Codex does not say whether a call failed, so its chats are told only of a call repeated 5 times and of long replies; Hermes Agent, Mistral Vibe and Goose have no hooks for tool calls and are told only of long replies, and OpenClaw, which does not say when it works, of nothing. Long replies are known only on oMLX. **Settings › Chats › Notice Stuck Chats** turns it off.
+
 ### While chats run
 
 - **The app keeps an eye on the chats' engines and the Mac's memory**, also with the window closed. Each engine that a running chat is on is watched, whichever project the window shows. When one stops answering for two checks in a row, half a minute apart, a notification says so by its name, "oMLX stopped responding", and counts the chats on that engine, with **Start oMLX** or **Start Ollama** when nothing listens any more and the app knows how to start it. When macOS says that memory is critical, a notification names the model that is loaded for the chats and the other models whose unloading would free memory. Each is told once while it lasts and taken back when it is over; nothing is said when the engine answers again. As for chats, nothing is notified while Shellstar is the active app, and **Settings › Chats › Notify When a Chat Is Waiting** turns these notifications off too. With no chat running, nothing is watched.
@@ -581,7 +600,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 
 - **General**: what opens at the start (the project window or the Terminal menu), light or dark, and the item in the menu bar.
 - **Engine**: the engine of new projects, and the custom endpoint's address and key.
-- **Chats**: whether a chat runs in the window or in Terminal, whether the chats you had open are listed again at the next start, notifications, and the network: watching each chat's connections, keeping their history, and whether new chats start Quiet or without the internet.
+- **Chats**: whether a chat runs in the window or in Terminal, whether the chats you had open are listed again at the next start, whether stuck chats are noticed, notifications, and the network: watching each chat's connections, keeping their history, and whether new chats start Quiet or without the internet.
 - **Terminal**: the font and text size of every chat.
 - **Harnesses**: the harness a new project starts with, the daily question to the npm registry, and the Harness Benchmark with its last result.
 - **Status Bar**: whether the bar shows under a chat, and which of its nine facts.

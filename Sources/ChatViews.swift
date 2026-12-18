@@ -95,7 +95,8 @@ struct ChatDetail: View {
     }
     /// Whether the terminal side shows a bar for the person under the terminal.
     static func asks(_ state: PickerState, _ chat: OpenChat) -> Bool {
-        state.startWarnings[chat.id]?.isEmpty == false || (chat.running && chat.trouble != nil) || chat.over || !state.notice.isEmpty
+        state.startWarnings[chat.id]?.isEmpty == false || (chat.running && chat.trouble != nil) || chat.stuck != nil || chat.over
+            || !state.notice.isEmpty
     }
 
     /// The terminal and the bars under it. The browser's pane does not reach under them.
@@ -108,6 +109,9 @@ struct ChatDetail: View {
             }
             if chat.running, let trouble = chat.trouble {
                 ChatStopBar(state: state, chat: chat, trouble: trouble)
+                Divider()
+            } else if let stuck = chat.stuck {
+                StuckBar(state: state, chat: chat, finding: stuck)
                 Divider()
             }
             if let standIn { standIn } else {

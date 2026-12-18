@@ -247,7 +247,7 @@ struct SidebarChatRow: View {
         let branch = SidebarWorktree.of(chat.folder)?.branch, small = SidebarText.small(size)
         // What a chat waits for or why it stopped can be longer than the row. The tooltip has all of it. It is on the
         // row's words and mark, not on the whole row, where it would be the only one, also over the close button.
-        let help = tooltip(title: title, branch: branch, words: mood.needs ? words : nil)
+        let help = tooltip(title: title, branch: branch, words: mood.needs || mood == .stuck ? words : nil)
         // The outer label's place for an icon stays empty: it is as wide as a project's folder, so that the chat's mark
         // stands under its project's name, a level in, at every sidebar size.
         Label {
@@ -305,10 +305,10 @@ struct SidebarChatRow: View {
         return parts.joined(separator: " · ")
     }
 
-    /// What it waits for in orange, why it stopped in red, or for a chat in a worktree its branch in grey. Nothing for
-    /// the others: a sidebar's rows are one line.
+    /// What it waits for or repeats in orange, why it stopped in red, or for a chat in a worktree its branch in grey.
+    /// Nothing for the others: a sidebar's rows are one line.
     private func second(_ mood: SidebarMood, branch: String?) -> Text? {
-        if mood.needs { return Text(SidebarWords.line(chat)).foregroundStyle(SidebarTone.text(mood, dark: scheme == .dark)) }
+        if mood.needs || mood == .stuck { return Text(SidebarWords.line(chat)).foregroundStyle(SidebarTone.text(mood, dark: scheme == .dark)) }
         if let branch { return Text("\(Image(systemName: "arrow.triangle.branch")) \(branch)").foregroundStyle(.secondary) }
         return nil
     }
@@ -347,8 +347,9 @@ enum SidebarText {
 }
 
 /// A chat's mark. Each state has a shape of its own, so that the colour is not the only thing that tells them apart: a
-/// green dot that runs, with a ring while it works; an orange bell that waits; a red exclamation mark that stopped,
-/// filled until it is seen; a blue check that finished while nobody looked.
+/// green dot that runs, with a ring while it works; an orange bell that waits; orange arrows in a circle that may be
+/// going in circles; a red exclamation mark that stopped, filled until it is seen; a blue check that finished while
+/// nobody looked.
 struct SidebarMark: View {
     let chat: OpenChat
 
@@ -358,6 +359,8 @@ struct SidebarMark: View {
             Image(systemName: chat.attention ? "exclamationmark.circle.fill" : "exclamationmark.circle").foregroundStyle(SidebarTone.red)
         case .waiting:
             Image(systemName: "bell.badge.fill").foregroundStyle(SidebarTone.orange)
+        case .stuck:
+            Image(systemName: StuckWords.symbol).foregroundStyle(SidebarTone.orange)
         case .done:
             Image(systemName: "checkmark.circle.fill").foregroundStyle(SidebarTone.blue)
         case .working:

@@ -73,7 +73,7 @@ func theirs(_ input: Data, payload: [String: Any]) {
     process.executableURL = URL(fileURLWithPath: "/bin/sh")
     process.arguments = ["-c", command]
     var values = environment
-    for name in [HookWire.socketVariable, HookWire.helperVariable] { values[name] = nil }
+    for name in [HookWire.socketVariable, HookWire.helperVariable, HookPrint.keyVariable] { values[name] = nil }
     process.environment = values
     let feed = Pipe(), output = Pipe()
     process.standardInput = feed
@@ -115,7 +115,9 @@ case "key" where arguments.count == 1:
     }
     FileHandle.standardOutput.write(Data((key + "\n").utf8))
 case let harness? where arguments.count == 2:
-    if let input = payload(), let report = HookEvents.report(harness: harness, event: arguments[1], payload: input) { send(report) }
+    // The chat's key for the fingerprints of its tool calls, where Notice Stuck Chats gave it one.
+    let key = HookPrint.key(environment[HookPrint.keyVariable])
+    if let input = payload(), let report = HookEvents.report(harness: harness, event: arguments[1], payload: input, key: key) { send(report) }
 default:
     FileHandle.standardError.write(Data("usage: shellstar-hook <harness> <event> | statusline | key\n".utf8))
 }

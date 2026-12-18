@@ -1,8 +1,9 @@
+import CryptoKit
 import Foundation
 
 // What the harnesses' hooks tell the app about the chats they run in. The helper `shellstar-hook` reads a harness's
 // own payload, keeps the little the app shows and sends that as one line to the app's hook socket. This file is
-// compiled into the app and into the helper: Foundation only.
+// compiled into the app and into the helper: Foundation and CryptoKit only.
 
 /// What a hook says about its chat: a state in the words of the program status protocol that Claude Code speaks through
 /// the terminal, one short line, and token counts. Nothing else of a harness's payload leaves the helper.
@@ -25,9 +26,102 @@ struct HookReport: Codable, Equatable, Sendable {
     var totalOutput: Int?
     /// The tool call the hook is about, in the few words that say what it may have reached over the network.
     var tool: HookTool?
+    /// The end of a tool call in fingerprints, for Notice Stuck Chats. Only in a chat that was given a key for them.
+    var step: HookStep?
 
     /// Says nothing the app would show.
-    var empty: Bool { state == nil && tool == nil && [context, input, output, totalInput, totalOutput].allSatisfy { $0 == nil } }
+    var empty: Bool {
+        state == nil && tool == nil && step == nil && [context, input, output, totalInput, totalOutput].allSatisfy { $0 == nil }
+    }
+}
+
+/// The end of a tool call, as fingerprints that the app compares to tell a chat that goes in circles (see `StuckWatch`).
+/// A fingerprint says whether two calls, two errors or two files were the same, and nothing of what they were: it is
+/// a keyed hash, with a key of the chat's own that the app gives it and does not keep. Besides them only the tool's
+/// name, a command's first words and an edited file's name, which the bar over the chat shows, leave the helper.
+struct HookStep: Codable, Equatable, Sendable {
+    /// The tool's name, as the harness calls it: `Bash`, `edit`.
+    var name: String
+    /// A command's program and subcommand, and the script `npm run` ran: `npm run test:contrast`.
+    var command: String?
+    /// The call: its tool and its whole input.
+    var call: String
+    /// Whether it failed. Nil where the harness does not say.
+    var failed: Bool?
+    /// The error it failed with, where it says one.
+    var error: String?
+    /// For a tool that changes a file: which file, and its name without its folder.
+    var file: String?
+    var fileName: String?
+}
+
+/// The fingerprints of `HookStep`: the first 16 hex digits of an HMAC-SHA256 with the chat's key.
+enum HookPrint {
+    /// The chat's key, 64 hex digits. Set for a chat whose harness has hooks while Notice Stuck Chats is on. Its name
+    /// says no KEY, SECRET or TOKEN: Codex leaves variables with those words out of the commands it runs, and might
+    /// out of its hooks.
+    static let keyVariable = "SHELLSTAR_HOOK_PRINT"
+    static let length = 16
+
+    /// A new key, for one run of one chat.
+    static func newKey() -> String {
+        SymmetricKey(size: .bits256).withUnsafeBytes { bytes in bytes.map { String(format: "%02x", $0) }.joined() }
+    }
+    /// The key a chat was given. Nil without one, or with one that is not 64 hex digits.
+    static func key(_ text: String?) -> SymmetricKey? {
+        guard let text, text.utf8.count == 64 else { return nil }
+        var bytes: [UInt8] = []
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2)
+            guard let byte = UInt8(text[index ..< next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return SymmetricKey(data: bytes)
+    }
+    static func of(_ text: String, key: SymmetricKey) -> String {
+        let code = HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: key)
+        return String(code.map { String(format: "%02x", $0) }.joined().prefix(length))
+    }
+    /// A tool's input as one text that is the same for the same input: JSON with its keys in order. A harness that
+    /// gives the input as JSON text (Copilot CLI) gives the same. `description`, which some harnesses have the model
+    /// write beside a command and which it words anew each time, is left out.
+    static func canonical(_ value: Any?) -> String {
+        var value = value
+        if let text = value as? String {
+            guard text.utf8.count <= HookWire.inputLimit,
+                  let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)), object is [String: Any] || object is [Any]
+            else { return text }
+            value = object
+        }
+        if var object = value as? [String: Any] {
+            object["description"] = nil
+            value = object
+        }
+        guard let value, !(value is NSNull) else { return "" }
+        guard JSONSerialization.isValidJSONObject(value) || value is NSNumber,
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes])
+        else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+    /// An error's text, as the same failure gives it each time: numbers, such as times, counts and line numbers, and
+    /// the room between words do not count.
+    static func error(_ text: String) -> String {
+        var result = "", digits = false, space = false
+        for scalar in text.unicodeScalars.prefix(HookWire.inputLimit) {
+            if CharacterSet.decimalDigits.contains(scalar) {
+                if !digits { result += "0" }
+                digits = true
+                continue
+            }
+            digits = false
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) { space = !result.isEmpty; continue }
+            if space { result += " "; space = false }
+            result.unicodeScalars.append(scalar)
+        }
+        return result
+    }
 }
 
 /// A tool call, as a hook tells of its start or its end: the tool's name, the host a tool that reads the web reads,
@@ -86,18 +180,24 @@ enum HookWire {
 /// A harness's payload as a report. Each harness has its own events and its own field names; what they mean for the
 /// chat is the same. Nil: the event says nothing the app shows.
 enum HookEvents {
-    static func report(harness: String, event: String, payload: Data) -> HookReport? {
+    /// `key`: the chat's key for the fingerprints of its tool calls (see `HookStep`). Without one there are none.
+    static func report(harness: String, event: String, payload: Data, key: SymmetricKey? = nil) -> HookReport? {
         guard payload.count <= HookWire.inputLimit,
               let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return nil }
-        let report: HookReport? = switch harness {
+        var report: HookReport? = switch harness {
         case "codex": codex(event, object)
         case "copilot": copilot(event, object)
         case "opencode": opencode(event, object)
         case "pi": pi(event, object)
         case "qwen": qwen(event, object)
         case "omp": omp(event, object)
-        case "claude": ["PreToolUse", "PostToolUse"].contains(event) ? claudeTool(event, object) : claude(object)
+        case "claude": ["PreToolUse", "PostToolUse", "PostToolUseFailure"].contains(event) ? claudeTool(event, object) : claude(object)
         default: nil
+        }
+        if let key, let step = step(harness: harness, event: event, payload: object, key: key) {
+            var told = report ?? HookReport()
+            told.step = step
+            report = told
         }
         return report.flatMap { $0.empty ? nil : $0 }
     }
@@ -246,11 +346,115 @@ enum HookEvents {
         return report
     }
 
-    /// Claude Code's hooks around the tools that may reach the network (see `HookWiring.claudeTools`). It says what it
-    /// does through the terminal, so these only tell of the call.
+    /// Claude Code's tools that may reach the network, as `HookWiring.claudeTools` names them.
+    static let networkTools: Set<String> = ["Bash", "WebFetch", "WebSearch"]
+    /// Claude Code's hooks around its tools (see `HookWiring.claudeHooks`). It says what it does through the terminal, so
+    /// these only tell of the call: before and after a tool that may reach the network, what it was for. The end of
+    /// any other tool, and a call that failed, tell only their fingerprints.
     static func claudeTool(_ event: String, _ payload: [String: Any]) -> HookReport? {
-        tool(event == "PreToolUse" ? .pre : .post, name: payload["tool_name"], input: payload["tool_input"], id: payload["tool_use_id"])
+        guard event != "PostToolUseFailure" else { return nil }
+        if event == "PostToolUse", !networkTools.contains(payload["tool_name"] as? String ?? "") { return nil }
+        return tool(event == "PreToolUse" ? .pre : .post, name: payload["tool_name"], input: payload["tool_input"], id: payload["tool_use_id"])
             .map { HookReport(tool: $0) }
+    }
+
+    // MARK: Tool calls in fingerprints
+
+    /// The end of a tool call, from the events that tell of one, in fingerprints made with `key` (see `HookStep`).
+    /// Nil for every other event.
+    static func step(harness: String, event: String, payload: [String: Any], key: SymmetricKey) -> HookStep? {
+        switch (harness, event) {
+        case ("claude", "PostToolUse"), ("qwen", "PostToolUse"):
+            return step(name: payload["tool_name"], input: payload["tool_input"], failed: false, error: nil, key: key)
+        case ("claude", "PostToolUseFailure"), ("qwen", "PostToolUseFailure"):
+            // A call that the person interrupted did not fail.
+            guard payload["is_interrupt"] as? Bool != true else { return nil }
+            return step(name: payload["tool_name"], input: payload["tool_input"], failed: true, error: payload["error"], key: key)
+        case ("codex", "PostToolUse"):
+            // Codex runs this hook after a command that exited with an error too, and says nothing of how a call went.
+            return step(name: payload["tool_name"], input: payload["tool_input"], failed: nil, error: nil, key: key)
+        case ("copilot", "postToolUse"):
+            let result = payload["toolResult"] as? [String: Any] ?? [:]
+            let text = result["textResultForLlm"] as? String
+            // Copilot CLI counts a command that exited with an error as a success, and adds its exit code to the text.
+            let exit = text.flatMap(exitCode)
+            let failed = (result["resultType"] as? String).map { $0 != "success" } ?? false || (exit ?? 0) != 0
+            return step(name: payload["toolName"], input: payload["toolArgs"] ?? payload["toolInput"], failed: failed,
+                        error: failed ? text : nil, key: key)
+        case ("copilot", "postToolUseFailure"):
+            let error = (payload["error"] as? [String: Any])?["message"] ?? payload["error"]
+            return step(name: payload["toolName"], input: payload["toolArgs"] ?? payload["toolInput"], failed: true, error: error, key: key)
+        case ("opencode", "tool"):
+            // What the app's plugin passes on of a tool's part once it is over. A command that exited with an error is
+            // completed, with its exit code; a tool that threw is an error. One that the person interrupted is neither.
+            guard payload["interrupted"] as? Bool != true else { return nil }
+            let exit = (payload["exit"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue }
+            let failed = payload["status"] as? String == "error" || (exit ?? 0) != 0
+            return step(name: payload["tool"], input: payload["input"], failed: failed, error: failed ? payload["error"] : nil, key: key)
+        case ("pi", "tool_result"), ("omp", "tool_result"):
+            // What the app's extension passes on of a tool's result: Pi counts a command that exited with an error as one.
+            let failed = payload["isError"] as? Bool == true
+            return step(name: payload["toolName"], input: payload["input"], failed: failed, error: failed ? payload["error"] : nil, key: key)
+        default:
+            return nil
+        }
+    }
+    /// The tools that change a file, in any harness's words, by their names in small letters.
+    static let editing: Set<String> = ["edit", "multiedit", "write", "notebookedit", "replace", "write_file", "create",
+                                       "str_replace_editor", "str_replace_based_edit_tool"]
+    static func step(name: Any?, input: Any?, failed: Bool?, error: Any?, key: SymmetricKey) -> HookStep? {
+        guard let name = token(name, limit: 64) else { return nil }
+        var fields = input as? [String: Any] ?? [:]
+        if let text = input as? String, text.utf8.count <= HookWire.inputLimit,
+           let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] { fields = object }
+        var step = HookStep(name: name, call: HookPrint.of(name + "\n" + HookPrint.canonical(input), key: key), failed: failed)
+        if failed == true, let error, !(error is NSNull) {
+            let text = error as? String ?? HookPrint.canonical(error)
+            step.error = HookPrint.of(HookPrint.error(text), key: key)
+        }
+        // A file's name is the user's own, and is shown; its path is only compared. An editor's `view` changes nothing.
+        if editing.contains(name.lowercased()), fields["command"] as? String != "view", let path = editedPath(fields) {
+            step.file = HookPrint.of(path, key: key)
+            step.fileName = line(URL(fileURLWithPath: path).lastPathComponent).flatMap { $0.isEmpty || $0.count > 80 ? nil : $0 }
+        } else {
+            step.command = stepWords(fields["command"] ?? fields["cmd"])
+        }
+        return step
+    }
+    /// The file a tool changes, under any harness's name for it. Oh My Pi gives the paths a patch is for.
+    private static func editedPath(_ fields: [String: Any]) -> String? {
+        for name in ["file_path", "notebook_path", "filePath", "path"] {
+            if let path = fields[name] as? String, !path.isEmpty, path.utf8.count <= 4096 { return path }
+        }
+        if let paths = fields["paths"] as? [String], paths.count == 1, let path = paths.first, !path.isEmpty, path.utf8.count <= 4096 { return path }
+        return nil
+    }
+    /// A command's first words (see `words`), and the script that `npm run` and the like ran: a package's own name for
+    /// it, which says what failed: `npm run test:contrast`.
+    static func stepWords(_ value: Any?) -> String? {
+        let command: String?, text: String
+        switch value {
+        case let one as String: (command, text) = (words(one), one)
+        case let list as [String]: (command, text) = (words(list), list.joined(separator: " "))
+        default: return nil
+        }
+        guard let command, ["npm run", "pnpm run", "yarn run", "bun run"].contains(command) else { return command }
+        let program = String(command.prefix { $0 != " " })
+        let parts = text.prefix(4096).split(whereSeparator: { " \t\n;|&\"'()".contains($0) }).map(String.init)
+        guard let at = parts.indices.first(where: { URL(fileURLWithPath: parts[$0]).lastPathComponent == program && $0 + 2 < parts.count && parts[$0 + 1] == "run" })
+        else { return command }
+        let script = parts[at + 2]
+        guard script.count <= 40, script.unicodeScalars.allSatisfy(\.isASCII),
+              script.unicodeScalars.first.map({ CharacterSet.alphanumerics.contains($0) }) == true,
+              script.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || ":._-".unicodeScalars.contains($0) })
+        else { return command }
+        return command + " " + script
+    }
+    /// The exit code that Copilot CLI adds to a command's output: "<shellId: 0 completed with exit code 1>".
+    static func exitCode(_ text: String) -> Int? {
+        guard let range = text.range(of: "completed with exit code ", options: .backwards) else { return nil }
+        let digits = text[range.upperBound...].prefix { $0.isNumber || $0 == "-" }
+        return Int(digits)
     }
 
     /// A tool call in the few words the app keeps of it: its name and id, the host of its `url`, and its `command`'s

@@ -9,8 +9,9 @@ import Synchronization
 /// harness names the helper through `SHELLSTAR_HOOK_HELPER`, so that what a harness is given stays the same when the
 /// app is moved: Codex asks the person to trust a hook once, and asks again when its command changes.
 ///
-/// Claude Code reports its state through the terminal already, so it is given a status line, for the tokens, and
-/// hooks around the tools that may reach the network, for what the chat's connections were for.
+/// Claude Code reports its state through the terminal already, so it is given a status line, for the tokens, hooks
+/// around the tools that may reach the network, for what the chat's connections were for, and hooks after every tool,
+/// for Notice Stuck Chats (see `HookStep`).
 /// Oh My Pi is given an extension, as Pi is. Qwen Code's hooks are in the system settings that its recipe writes for the run (see `Recipe.qwen`), so it gets the
 /// socket and the helper here, and the recipe adds the hooks when it sees them.
 /// Hermes, OpenClaw and Goose have no hooks that can be given for one run, and get nothing: Goose reports through the
@@ -28,6 +29,10 @@ enum HookWiring {
     /// What new chats are started with. Nil while the hook socket does not listen, and in the checks unless one sets it.
     static var active: Setup? { current.withLock { $0 } }
     static func activate(_ setup: Setup?) { current.withLock { $0 = setup } }
+    private static let fingerprinting = Mutex(true)
+    /// Whether new chats with hooks get a key for the fingerprints of their tool calls: Notice Stuck Chats.
+    static var steps: Bool { fingerprinting.withLock { $0 } }
+    static func setSteps(_ on: Bool) { fingerprinting.withLock { $0 = on } }
 
     /// The harnesses that are given hooks, by oMLX's names for them.
     static let harnesses: Set<String> = ["claude", "codex", "copilot", "omp", "opencode", "pi", "qwen"]
@@ -42,7 +47,7 @@ enum HookWiring {
     static let command = "\"$" + HookWire.helperVariable + "\""
     /// Codex's events, and the ones of Copilot CLI that the app reads.
     static let codexEvents = ["UserPromptSubmit", "PermissionRequest", "PostToolUse", "PostModelRequest", "Stop", "Interrupt"]
-    static let copilotEvents = ["userPromptSubmitted", "permissionRequest", "postToolUse", "agentStop", "errorOccurred"]
+    static let copilotEvents = ["userPromptSubmitted", "permissionRequest", "postToolUse", "postToolUseFailure", "agentStop", "errorOccurred"]
     /// Seconds a harness gives one hook. The helper is done in a few milliseconds, or gives up when the app does not
     /// answer. Codex holds its Interrupt hook to three and warns at every start about a longer one.
     static let timeout = 3
@@ -100,11 +105,14 @@ enum HookWiring {
     /// Claude Code's tools that may reach the network. Its hooks around them tell the app which host a web tool read
     /// and which command ran, which say what the chat's connections were for (see `NetworkHub.called`).
     static let claudeTools = "Bash|WebFetch|WebSearch"
-    /// The hooks before and after those tools. Claude Code adds them to the person's own.
+    /// The hooks before those tools, and after every tool, whether it worked or failed: the ends of the network's tools
+    /// for what the connections were for, and every end for Notice Stuck Chats. Claude Code adds them to the person's own.
     static var claudeHooks: [String: Any] {
-        Dictionary(uniqueKeysWithValues: ["PreToolUse", "PostToolUse"].map { event in
-            (event, [["matcher": claudeTools, "hooks": [["type": "command", "command": command + " claude " + event, "timeout": timeout]]]] as [Any])
-        })
+        func hook(_ event: String, _ matcher: String) -> [Any] {
+            [["matcher": matcher, "hooks": [["type": "command", "command": command + " claude " + event, "timeout": timeout]]]]
+        }
+        return ["PreToolUse": hook("PreToolUse", claudeTools), "PostToolUse": hook("PostToolUse", "*"),
+                "PostToolUseFailure": hook("PostToolUseFailure", "*")]
     }
     /// Codex's `-c` overrides: one hook for each event. Codex keeps the hooks of the command line apart from those of
     /// its own files, so the person's own run as well.
@@ -150,14 +158,17 @@ enum HookWiring {
     /// as few as say something new, by starting the helper with the event on its input.
     static let opencodePlugin = #"""
     // Shellstar's plugin for OpenCode, given to the chats it starts. It tells Shellstar what this chat is doing:
-    // working, waiting for an approval, done or stopped in an error, and the tokens of each reply. Nothing else of
-    // the conversation leaves OpenCode, and what does goes to Shellstar on this Mac alone.
+    // working, waiting for an approval, done or stopped in an error, and the tokens of each reply. With Notice Stuck
+    // Chats, Shellstar's helper is handed each tool call's end too, and passes on only fingerprints of it. Nothing
+    // else of the conversation leaves OpenCode, and what does goes to Shellstar on this Mac alone.
     import { spawn } from "node:child_process"
 
     export const ShellstarHooks = async () => {
       const helper = process.env.SHELLSTAR_HOOK_HELPER
       if (!helper) return {}
-      const agents = new Set(), status = new Map(), errors = new Map(), counted = new Set()
+      // With Notice Stuck Chats, the end of each tool call too, which the helper turns into fingerprints.
+      const steps = !!process.env.SHELLSTAR_HOOK_PRINT
+      const agents = new Set(), status = new Map(), errors = new Map(), counted = new Set(), ended = new Set()
       // One at a time, in order: a report that overtook the one before would leave the chat in the wrong state.
       let queue = Promise.resolve()
       const tell = (event, payload) => {
@@ -180,7 +191,7 @@ enum HookWiring {
             if (p.info && p.info.parentID) agents.add(p.info.id)
             return
           }
-          const session = p.sessionID || (p.info && p.info.sessionID)
+          const session = p.sessionID || (p.info && p.info.sessionID) || (p.part && p.part.sessionID)
           if (session && agents.has(session)) return
           switch (event.type) {
             case "session.status": {
@@ -215,6 +226,20 @@ enum HookWiring {
             case "permission.replied":
               tell("permission.replied", {})
               break
+            case "message.part.updated": {
+              // A tool's part is said again as it changes. Its end is passed on once: a command that exited with an
+              // error is completed, with its exit code, and a tool that threw is an error.
+              const part = p.part || {}, state = part.state || {}
+              if (!steps || part.type !== "tool" || !part.callID || (state.status !== "completed" && state.status !== "error")) break
+              if (ended.has(part.callID)) break
+              if (ended.size > 4096) ended.clear()
+              ended.add(part.callID)
+              const metadata = state.metadata || {}
+              const exit = typeof metadata.exit === "number" ? metadata.exit : null
+              tell("tool", { tool: part.tool, input: state.input || {}, status: state.status, exit, interrupted: !!metadata.interrupted,
+                             error: state.status === "error" ? state.error : exit ? state.output : null })
+              break
+            }
             case "session.idle":
               status.set(session, "idle")
               tell("session.idle", { error: errors.get(session) || null })
@@ -231,8 +256,9 @@ enum HookWiring {
     /// asks something, and the tokens of each reply.
     static let piExtension = #"""
     // Shellstar's extension for Pi, given to the chats it starts. It tells Shellstar what this chat is doing:
-    // working, asking you something, done or stopped in an error, and the tokens of each reply. Nothing else of the
-    // conversation leaves Pi, and what does goes to Shellstar on this Mac alone.
+    // working, asking you something, done or stopped in an error, and the tokens of each reply. With Notice Stuck
+    // Chats, Shellstar's helper is handed each tool call's end too, and passes on only fingerprints of it. Nothing
+    // else of the conversation leaves Pi, and what does goes to Shellstar on this Mac alone.
     const { spawn } = require("node:child_process")
 
     module.exports = function (pi) {
@@ -270,6 +296,13 @@ enum HookWiring {
       })
       pi.on("ui_prompt_start", async (event) => tell("ui_prompt_start", { kind: event && event.kind, title: event && event.title }))
       pi.on("ui_prompt_end", async () => tell("ui_prompt_end", { running }))
+      // With Notice Stuck Chats, the end of each tool call the model made, which the helper turns into fingerprints.
+      if (process.env.SHELLSTAR_HOOK_PRINT) pi.on("tool_result", async (event) => {
+        if (!event || event.parentToolCallId) return
+        const said = event.isError && Array.isArray(event.content)
+          ? event.content.filter((item) => item && item.type === "text").map((item) => item.text).join("\n") : null
+        tell("tool_result", { toolName: event.toolName, input: event.input || {}, isError: !!event.isError, error: said })
+      })
     }
 
     """#
@@ -279,8 +312,9 @@ enum HookWiring {
     /// keeps from the call until the approval is asked for.
     static let ompExtension = #"""
     // Shellstar's extension for Oh My Pi, given to the chats it starts. It tells Shellstar what this chat is doing:
-    // working, waiting for an approval, done or stopped in an error, and the tokens of each reply. Nothing else of the
-    // conversation leaves Oh My Pi, and what does goes to Shellstar on this Mac alone.
+    // working, waiting for an approval, done or stopped in an error, and the tokens of each reply. With Notice Stuck
+    // Chats, Shellstar's helper is handed each tool call's end too, and passes on only fingerprints of it. Nothing
+    // else of the conversation leaves Oh My Pi, and what does goes to Shellstar on this Mac alone.
     import { spawn } from "node:child_process"
 
     export default function (pi) {
@@ -328,6 +362,13 @@ enum HookWiring {
         tell("tool_approval_requested", { toolName: event && event.toolName, input: (event && inputs.get(event.toolCallId)) || {} })
       })
       pi.on("tool_approval_resolved", async () => tell("tool_approval_resolved", {}))
+      // With Notice Stuck Chats, the end of each tool call the model made, which the helper turns into fingerprints.
+      if (process.env.SHELLSTAR_HOOK_PRINT) pi.on("tool_result", async (event) => {
+        if (!event || event.parentToolCallId) return
+        const said = event.isError && Array.isArray(event.content)
+          ? event.content.filter((item) => item && item.type === "text").map((item) => item.text).join("\n") : null
+        tell("tool_result", { toolName: event.toolName, input: event.input || {}, isError: !!event.isError, error: said })
+      })
     }
 
     """#

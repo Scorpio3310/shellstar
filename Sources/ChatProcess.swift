@@ -63,7 +63,7 @@ enum ChatEnvironment {
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
         "SHELLSTAR_BROWSER_PATH",
         // And the hooks' from this app's own hook socket, or none.
-        "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS",
+        "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS", "SHELLSTAR_HOOK_PRINT",
         // And the proxy's from this app's own watch, or none.
         "SHELLSTAR_NET_PROXY", "SHELLSTAR_NET_NO_PROXY",
     ])
@@ -113,6 +113,8 @@ struct ChatSetup: Sendable {
     var browser: @Sendable () -> BrowserWiring.Setup? = { BrowserWiring.active }
     /// Where the hooks report to, read as each chat starts: nil while the hook socket does not listen.
     var hooks: @Sendable () -> HookWiring.Setup? = { HookWiring.active }
+    /// Whether a chat with hooks gets a key for the fingerprints of its tool calls: Notice Stuck Chats.
+    var steps: @Sendable () -> Bool = { HookWiring.steps }
     /// What gives the chat a proxy of its own, read as each chat starts: nil while the app does not watch.
     var network: @Sendable () -> NetworkWiring.Setup? = { NetworkWiring.active }
 }
@@ -158,7 +160,12 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // After the browser's: OpenCode's inline configuration then has both.
         if let hooks = hooking {
-            values.merge(HookWiring.environment(tool: tool, setup: hooks, base: values)) { $1 }
+            let wired = HookWiring.environment(tool: tool, setup: hooks, base: values)
+            values.merge(wired) { $1 }
+            // Notice Stuck Chats: a key of this run's own for the fingerprints of its tool calls. The app does not keep it.
+            if wired[HookWire.helperVariable] != nil, HookWiring.harnesses.contains(tool), setup.steps() {
+                values[HookPrint.keyVariable] = HookPrint.newKey()
+            }
         }
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
@@ -251,6 +258,8 @@ struct ChatCall: Equatable, Sendable {
     /// The chat stopped by itself: a turn that ended in an error, or a program that quit with one or was
     /// killed. It needs the person as a waiting chat does, and says why rather than what it waits for.
     var stopped = false
+    /// The chat may be going in circles (see `StuckWatch`). It needs the person as a waiting chat does.
+    var stuck = false
     /// Whose words the headlines are in, until a chat says which program runs in it.
     static let program = "Claude Code"
     private static let waits = " is waiting for you"
@@ -273,7 +282,7 @@ struct ChatCall: Equatable, Sendable {
     /// The same call, said of the program that runs in the chat.
     func said(of name: String) -> ChatCall {
         guard name != ChatCall.program, headline.hasPrefix(ChatCall.program) else { return self }
-        return ChatCall(headline: name + headline.dropFirst(ChatCall.program.count), text: text, stopped: stopped)
+        return ChatCall(headline: name + headline.dropFirst(ChatCall.program.count), text: text, stopped: stopped, stuck: stuck)
     }
 }
 

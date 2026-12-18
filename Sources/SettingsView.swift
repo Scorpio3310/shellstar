@@ -338,6 +338,8 @@ struct SettingsRow: View {
             }
         case "restore-chats":
             toggle(Binding(get: { state.restoresChats }, set: state.setRestoresChats))
+        case "stuck-chats":
+            toggle(Binding(get: { state.noticesStuck }, set: state.setNoticesStuck))
         case "network-watch":
             toggle(networkBinding(\.watch))
         case "network-history":

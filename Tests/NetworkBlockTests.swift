@@ -181,9 +181,10 @@ extension Tests {
         let hooks = wired?["hooks"] as? [String: Any]
         let pre = ((hooks?["PreToolUse"] as? [[String: Any]])?.first)
         let command = ((pre?["hooks"] as? [[String: Any]])?.first)?["command"] as? String
-        check(Set(hooks?.keys.map { $0 } ?? []) == ["PreToolUse", "PostToolUse"] && pre?["matcher"] as? String == "Bash|WebFetch|WebSearch"
-              && command == #""$SHELLSTAR_HOOK_HELPER" claude PreToolUse"#,
-              "Claude Code is given hooks only around the tools that may reach the network, through the helper's variable")
+        check(Set(hooks?.keys.map { $0 } ?? []) == ["PreToolUse", "PostToolUse", "PostToolUseFailure"] && pre?["matcher"] as? String == "Bash|WebFetch|WebSearch"
+              && command == #""$SHELLSTAR_HOOK_HELPER" claude PreToolUse"#
+              && report("claude", "PostToolUse", #"{"tool_name":"Read","tool_input":{"file_path":"/Users/person/a.swift"}}"#) == nil,
+              "Claude Code is given hooks before the tools that may reach the network, through the helper's variable. The end of another tool tells the network nothing")
     }
 
     static func toolLabels() {

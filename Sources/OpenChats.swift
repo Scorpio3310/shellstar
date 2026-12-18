@@ -71,6 +71,8 @@ final class OpenChats {
     @ObservationIgnored var effects = ChatEffects()
     /// Whether a waiting chat also shows a macOS notification. The mark and the Dock badge do not depend on it.
     @ObservationIgnored private(set) var notifies = true
+    /// Notice Stuck Chats: whether the chats say when they may be going in circles.
+    @ObservationIgnored private(set) var noticesStuck = true
     /// Called before the first chat is shown, so that the window can make room for a terminal.
     @ObservationIgnored var makeRoom: () -> Void = {}
     /// A page on this Mac that a chat's program printed, or that the person clicked in the terminal. True: it
@@ -120,6 +122,8 @@ final class OpenChats {
     func add(_ chat: OpenChat) {
         chat.signalled = { [weak self] in self?.signalled($0, $1) }
         chat.calmed = { [weak self] in self?.calmed($0) }
+        chat.stuckChanged = { [weak self] in self?.stuckChanged($0, fresh: $1) }
+        chat.noticesStuck = noticesStuck
         chat.finished = { [weak self] in self?.finished($0, failed: $1) }
         chat.ended = { [weak self] in self?.ended($0) }
         chat.bell = effects.bell
@@ -130,6 +134,12 @@ final class OpenChats {
         // A row from the last run has nothing to wait for yet.
         if notifies && !chat.dormant { effects.prepare() }
         report()
+    }
+    /// Notice Stuck Chats, on or off. Off takes away what the chats show of it.
+    func setNoticesStuck(_ on: Bool) {
+        guard noticesStuck != on else { return }
+        noticesStuck = on
+        for chat in chats { chat.noticesStuck = on }
     }
     /// Turns notifications on or off. Off takes back the ones that are showing.
     func setNotifies(_ on: Bool) {
@@ -195,6 +205,17 @@ final class OpenChats {
     private func calmed(_ chat: OpenChat) {
         settle(chat)
         report()
+    }
+    /// A chat may be going in circles: one that nobody is looking at is marked and the person told, as for a chat that
+    /// waits. What is no longer found takes its mark away again.
+    private func stuckChanged(_ chat: OpenChat, fresh: Bool) {
+        if let finding = chat.stuck {
+            guard fresh else { return }
+            signalled(chat, ChatCall(headline: chat.harness.name + " may be stuck", text: StuckWords.notice(finding), stuck: true))
+        } else if chat.attention, chat.call?.stuck == true {
+            settle(chat)
+            report()
+        }
     }
     /// A chat that nobody is looking at asked for attention. The first call marks it, bounces the Dock
     /// icon and notifies. While it waits, a later call that says more replaces what the notification says.

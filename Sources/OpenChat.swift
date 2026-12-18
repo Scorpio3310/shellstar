@@ -51,6 +51,15 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private(set) var activity: ChatActivity?
     /// What the harness's hooks have said about the chat's tokens. Nil until they say anything.
     private(set) var usage: HookUsage?
+    /// What the chat may be going in circles with, while its program is at work (see `StuckWatch`): the bar over its
+    /// terminal and its row say it. Nil while nothing is found, once the person put it away, and with Notice Stuck
+    /// Chats off.
+    private(set) var stuck: StuckFinding?
+    @ObservationIgnored private var watch = StuckWatch()
+    /// Notice Stuck Chats. `OpenChats` sets it.
+    @ObservationIgnored var noticesStuck = true {
+        didSet { if noticesStuck != oldValue { refreshStuck() } }
+    }
     /// Why the newest turn stopped, as a harness's hooks said it. Claude Code's comes from its transcript instead.
     @ObservationIgnored private(set) var turnReason: String?
     /// When the hook that last said what the chat does was started (mach absolute time). A harness may start its
@@ -93,6 +102,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var signalled: (OpenChat, ChatCall) -> Void = { _, _ in }
     /// The program went back to work by itself, so it no longer waits for anyone.
     @ObservationIgnored var calmed: (OpenChat) -> Void = { _ in }
+    /// What the chat may be going in circles with changed. True: something the person has not been told of in this turn.
+    @ObservationIgnored var stuckChanged: (OpenChat, Bool) -> Void = { _, _ in }
     /// The program says that it has finished what it was asked, or that it stopped in an error. What to tell the
     /// person depends on how the turn ended, which only the conversation's own record says. True: an error.
     @ObservationIgnored var finished: (OpenChat, Bool) -> Void = { _, _ in }
@@ -187,9 +198,13 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The second line of the chat's row. A chat that waits says what it waits for, and one that stopped says why.
     /// A full context is said while nothing else is going on.
     var subtitle: String {
-        if attention { return (call ?? ChatCall().said(of: harness.name)).line }
+        if attention {
+            if call?.stuck == true, let stuck { return StuckWords.line(stuck) }
+            return (call ?? ChatCall().said(of: harness.name)).line
+        }
         // Seen, but not over: the bar over its terminal still says why, and so does its row.
         if running, let trouble { return trouble.line }
+        if let stuck { return StuckWords.line(stuck) }
         if crowded && running && activity != .working { return OpenChat.crowdedLine }
         if !title.isEmpty && !OpenChat.namesOnly(name, title) { return title }
         if !topic.isEmpty { return topic }
@@ -234,7 +249,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     var status: String {
         stopped ? "Stopped" : attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended" : phase == .starting ? "Starting"
-            : asks ? "Waiting" : activity == .working ? "Working" : "Running"
+            : asks ? "Waiting" : stuck != nil ? "May be stuck" : activity == .working ? "Working" : "Running"
     }
     /// Its program says that it waits for the person.
     private var asks: Bool { if case .waiting = activity { true } else { false } }
@@ -354,6 +369,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         limit = nil
         activity = nil
         usage = nil
+        stuck = nil
+        watch = StuckWatch()
         turnReason = nil
         hookStarted = 0
         speaks = false
@@ -437,6 +454,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// program's, and `submitted` hears of it first.
     func intercept(_ event: NSEvent) -> Bool {
         guard running else { return false }
+        // The person types in the chat: what the model did in this turn so far is no longer its own doing alone.
+        if !event.modifierFlags.contains(.command) {
+            watch.begin(at: Date())
+            refreshStuck()
+        }
         let composing = view.hasMarkedText()
         if TerminalKeys.submits(keyCode: event.keyCode, modifiers: event.modifierFlags, composing: composing) {
             // The person has answered what the bell was for, as far as the app can tell.
@@ -464,6 +486,78 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         signal(call)
     }
 
+    // MARK: A chat that may be going in circles
+
+    /// What the engine says of the replies the chat's model is writing (see `StuckWatch.sample`).
+    func heard(replies: [EngineReply]?, at time: Date = Date()) {
+        guard running else { return }
+        watch.sample(replies, model: model, at: time)
+        refreshStuck()
+    }
+    /// The person put the bar away.
+    func dismissStuck() {
+        watch.dismiss()
+        refreshStuck()
+    }
+    /// What the bar and the row show: what the watch found, while the program is at work.
+    private func refreshStuck() {
+        let next = noticesStuck && running && activity == .working ? watch.shown : nil
+        guard next != stuck else { return }
+        stuck = next
+        let fresh = next.map { watch.tell($0) } ?? false
+        stuckChanged(self, fresh)
+    }
+    /// Whether Interrupt can be offered: the harness has a key that stops its turn and leaves it running.
+    var interrupts: Bool { running && StuckKeys.escapes(tool) != nil }
+    /// Whether Interrupt and Ask Why can be offered: the harness says when its turn is over, and there is a step to ask about.
+    var asksWhy: Bool { interrupts && StuckKeys.answers(tool) && stuck.flatMap(StuckWords.question) != nil }
+    /// Presses the harness's own key that stops its turn, as the person would.
+    func interrupt() {
+        guard interrupts, let presses = StuckKeys.escapes(tool) else { return }
+        let shown = view
+        shown.send(escape)
+        guard presses > 1 else { return }
+        Task { [weak self] in
+            for _ in 1 ..< presses {
+                // Two presses at once would read as one key with Option held.
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, self.view === shown, self.running else { return }
+                shown.send(self.escape)
+            }
+        }
+    }
+    /// Stops the turn, waits until the harness says it is over, then types the question about what it repeated and
+    /// sends it. Nothing is typed when the harness does not say so within a while, or asks something instead.
+    func interruptAndAsk() {
+        guard asksWhy, let finding = stuck, let question = StuckWords.question(finding) else { return }
+        _ = watch.tell(finding)
+        interrupt()
+        let shown = view
+        Task { [weak self] in
+            var over = false
+            for _ in 0 ..< 75 where !over {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, self.view === shown, self.running else { return }
+                over = self.activity.map(OpenChat.turnOver.contains) ?? false
+            }
+            guard over else { return }
+            // The harness puts its prompt back a moment after it says so.
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, self.view === shown, self.running, self.activity.map(OpenChat.turnOver.contains) ?? false else { return }
+            shown.pasteText(question)
+            try? await Task.sleep(for: .milliseconds(300))
+            guard self.view === shown, self.running else { return }
+            shown.send(self.enter)
+            // The question starts a turn of its own.
+            self.watch.begin(at: Date())
+            self.refreshStuck()
+        }
+    }
+    /// What a program says once its turn is over: finished, stopped, or interrupted.
+    private static let turnOver: [ChatActivity] = [.done, .failed, .idle]
+    private var escape: [UInt8] { StuckKeys.escape(enhanced: !view.keyboardEnhancementFlags.isEmpty) }
+    private var enter: [UInt8] { StuckKeys.enter(allKeys: view.keyboardEnhancementFlags.contains(.reportAllKeys)) }
+
     // MARK: LocalProcessTerminalViewDelegate. SwiftTerm calls these on the main actor.
 
     func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
@@ -485,6 +579,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         activity = nil
         trouble = nil
         phase = .ended(exitCode)
+        refreshStuck()
         ended(self)
     }
     func processFailedToStart(source: TerminalView, error: LocalProcessError) {
@@ -524,6 +619,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// is left out.
     func hookReported(_ report: HookReport, started: UInt64? = nil) {
         guard running else { return }
+        if let step = report.step {
+            watch.record(step, at: Date())
+            refreshStuck()
+        }
         let counted = (usage ?? HookUsage()).adding(report)
         if counted.known && counted != usage { usage = counted }
         // A chat that is not shown says that its context is almost full as well, and stops saying it after a compact.
@@ -571,6 +670,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let before = activity
         activity = next
         reports &+= 1
+        // The turn is over: finished, stopped, or interrupted. What it repeated counts no more.
+        if let next, OpenChat.turnOver.contains(next) { watch.begin(at: Date()) }
+        defer { refreshStuck() }
         // A program that is at work again, or asks something, has got past the stop. A new turn has no reason yet.
         if case .working = next { trouble = nil; turnReason = nil }
         if case .waiting = next { trouble = nil }

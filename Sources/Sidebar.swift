@@ -66,6 +66,8 @@ enum SidebarMood: Int, Comparable {
     case working
     /// Its turn has finished while nobody looked.
     case done
+    /// It is at work, and may be going in circles: the same failing step again and again, or one reply for minutes.
+    case stuck
     /// It waits for the person: an approval, a question, a sign-in, or a bell.
     case waiting
     /// It stopped by itself: its turn ended in an error, or its program quit with one.
@@ -78,8 +80,12 @@ enum SidebarMood: Int, Comparable {
     @MainActor static func of(_ chat: OpenChat) -> SidebarMood {
         if chat.stopped { return .stopped }
         // A turn that finished while nobody looked marks the chat as a call does. Its words are the harness's "is done".
-        if chat.attention { return chat.call == ChatCall.done.said(of: chat.harness.name) ? .done : .waiting }
+        if chat.attention {
+            if chat.call?.stuck == true { return .stuck }
+            return chat.call == ChatCall.done.said(of: chat.harness.name) ? .done : .waiting
+        }
         if chat.running, case .waiting = chat.activity { return .waiting }
+        if chat.stuck != nil { return .stuck }
         if chat.dormant { return .dormant }
         if chat.over { return .ended }
         if chat.phase == .starting { return .starting }
@@ -117,6 +123,7 @@ enum SidebarWords {
         switch SidebarMood.of(chat) {
         case .stopped: capitalized(((chat.attention ? chat.call : nil) ?? chat.trouble ?? chat.stop)?.line ?? chat.status)
         case .waiting: capitalized(((chat.attention ? chat.call : nil) ?? chat.waiting)?.line ?? chat.status)
+        case .stuck: chat.stuck.map(StuckWords.line) ?? (chat.call?.line ?? chat.status)
         case .done: "Done"
         case .working: "Working"
         case .running:

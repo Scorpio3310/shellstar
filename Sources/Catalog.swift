@@ -466,6 +466,34 @@ struct Catalog {
         }
         return found
     }
+    /// The replies each model is writing at this moment, from the same list: for how long each has been written, and its
+    /// tokens so far. Nothing of what they say. A model that writes none is left out. Nil when the answer is not that list.
+    static func writing(_ data: Data) -> [String: [EngineReply]]? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = (json["active_models"] as? [String: Any])?["models"] as? [Any] else { return nil }
+        func number(_ value: Any?) -> Double? {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite,
+                  number.doubleValue >= 0 else { return nil }
+            return number.doubleValue
+        }
+        var found: [String: [EngineReply]] = [:]
+        for case let model as [String: Any] in models {
+            guard let id = model["id"] as? String, !id.isEmpty else { continue }
+            let replies = ((model["generating"] as? [Any]) ?? []).compactMap { row -> EngineReply? in
+                guard let row = row as? [String: Any] else { return nil }
+                return EngineReply(seconds: number(row["elapsed_seconds"]),
+                                   tokens: number(row["generated_tokens"]).map { Int(min($0, Double(HookWire.mostTokens))) })
+            }
+            if !replies.isEmpty { found[id] = replies }
+        }
+        return found
+    }
+    static func writing(settings: LocalSettings? = try? LocalSettings.load()) async -> [String: [EngineReply]]? {
+        guard let settings, let link = ServerLink(settings, wait: 1, total: 2) else { return nil }
+        defer { link.close() }
+        guard let (code, body) = try? await link.send("/admin/api/activity"), code == 200 else { return nil }
+        return writing(body)
+    }
     /// The body of a GET that oMLX answers with 200, through the same loopback link. Nil for anything else.
     static func admin(_ endpoint: String, settings: LocalSettings) async -> Data? {
         guard let link = ServerLink(settings, wait: 2, total: 3) else { return nil }

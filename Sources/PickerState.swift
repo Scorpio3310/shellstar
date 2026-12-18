@@ -106,6 +106,10 @@ struct Services: Sendable {
         if engine.present() { return true }
         return [.ready, .empty, .loading].contains(await engine.health())
     }
+    /// The replies each model is writing, by the model, for Notice Stuck Chats. Only oMLX says. Nil when it does not.
+    var writing: @Sendable (any Engine) async -> [String: [EngineReply]]? = { engine in
+        engine.kind == .omlx ? await Catalog.writing() : nil
+    }
 }
 
 /// A change to a model that this window asked for and has not seen the end of.
@@ -280,6 +284,8 @@ final class PickerState {
     private(set) var chatPlace = ChatPlace.window
     /// Whether a chat that waits for an answer shows a macOS notification.
     private(set) var notifications = true
+    /// Settings › Chats › Notice Stuck Chats.
+    private(set) var noticesStuck = true
     /// What macOS lets the app do with notifications, as the app last read it. Unknown where there are none to
     /// give, as in the checks.
     enum NotificationLeave: Equatable { case unknown, notAsked, allowed, denied }
@@ -619,8 +625,26 @@ final class PickerState {
                 try? await Task.sleep(for: wait, tolerance: wait / 5)
             }
         }
+        // A chat whose model writes one reply for minutes may be going in circles. oMLX says how long each reply runs.
+        Task {
+            while !Task.isCancelled {
+                await watchReplies()
+                try? await Task.sleep(for: .seconds(20), tolerance: .seconds(4))
+            }
+        }
         watchLoad()
         watchChats()
+    }
+    /// Tells each chat at work on oMLX of the replies its model writes (see `StuckWatch.sample`). Asks nothing while none
+    /// is at work, or with Notice Stuck Chats off. Two chats at work on one model cannot be told apart, and neither is told.
+    func watchReplies(at time: Date? = nil) async {
+        let working = { [terminals] in terminals.chats.filter { $0.running && $0.activity == .working && $0.engine?.kind == .omlx } }
+        guard noticesStuck, let engine = working().first?.engine, let found = await services.writing(engine) else { return }
+        let now = time ?? Date(), chats = working()
+        for chat in chats {
+            let alone = chats.filter { $0.model == chat.model }.count == 1
+            chat.heard(replies: alone ? found[chat.model] : nil, at: now)
+        }
     }
     /// Starts and stops the readings of the Mac's load as `loadWanted` changes.
     func watchLoad() {
@@ -726,6 +750,8 @@ final class PickerState {
         chatPlace = store.chatPlace
         notifications = store.notifications
         terminals.setNotifies(notifications)
+        noticesStuck = store.noticesStuck
+        noticeStuck(noticesStuck)
         if fontSaves == 0 {
             if terminals.fontSize != store.fontSize { terminals.setFontSize(store.fontSize) }
             if terminals.fontFamily != store.fontFamily { terminals.setFontFamily(store.fontFamily) }
@@ -1113,6 +1139,25 @@ final class PickerState {
             catch { chatPlace = previous; settingsNotice = explain(error, "Could not save your preference.") }
         }
     }
+    /// Settings › Chats › Notice Stuck Chats. New chats with hooks get a key for the fingerprints of their tool calls
+    /// only while it is on.
+    func setNoticesStuck(_ next: Bool) {
+        let previous = noticesStuck
+        noticesStuck = next
+        noticeStuck(next)
+        enqueue { [self] in
+            do { try await save { try $0.setNoticesStuck(next) }; noticesStuck = next; settingsNotice = "" }
+            catch {
+                noticesStuck = previous
+                noticeStuck(previous)
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+    }
+    private func noticeStuck(_ on: Bool) {
+        terminals.setNoticesStuck(on)
+        HookWiring.setSteps(on)
+    }
     func setNotifications(_ next: Bool) {
         let previous = notifications
         notifications = next
@@ -1155,6 +1200,7 @@ final class PickerState {
         // Set again when it is on already, it would write over the record of the open chats.
         if !restoresChats { setRestoresChats(true) }
         setNotifications(true)
+        setNoticesStuck(true)
         setFontFamily(TerminalFont.system)
         setFontSize(TerminalFont.standard)
         forgetDefaultHarness()
@@ -2400,10 +2446,11 @@ final class PickerState {
         if terminals.shown === chat { terminals.focus() }
     }
     /// Whether Resume with Another Model is offered: under a chat that ended by itself, or over one whose turn
-    /// stopped while its program runs, when the project's harness can go on with a conversation.
+    /// stopped or that may be going in circles while its program runs, when the project's harness can go on with a
+    /// conversation.
     func resumesElsewhere(_ chat: OpenChat) -> Bool {
         guard !chat.dormant, goesOn(chat) else { return false }
-        return chat.running ? chat.trouble != nil : chat.stop != nil
+        return chat.running ? chat.trouble != nil || chat.stuck != nil : chat.stop != nil
     }
     /// Resume with Another Model: the model sheet, and with the model chosen there the chat's conversation goes on
     /// in its place, as Resume does. A program that still runs in it ends then, not before.

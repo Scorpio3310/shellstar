@@ -216,7 +216,9 @@ struct Tests {
         // The watch over running chats finds oMLX answering and the Mac's memory fine, and does not listen to macOS.
         health: { _ in .ready }, pressure: { .normal }, listens: false,
         // Ollama is not there, so a project's details look as they do with oMLX alone, unless a check says otherwise.
-        ollama: { _ in false })
+        ollama: { _ in false },
+        // Nor does oMLX say of the replies its models write, unless a check says otherwise.
+        writing: { _ in nil })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -316,8 +318,8 @@ struct Tests {
         let histories = Shared<[String: [Chat]]>([:])
         services.history = { tool, _ in histories.get()[tool] ?? [] }
         /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, =header only those of the
-        /// window's header, =sidebar only those of the sidebar with many chats, and =network only those of the chats'
-        /// connections, which is quicker.
+        /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
+        /// going in circles, and =network only those of the chats' connections, which is quicker.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
@@ -353,7 +355,7 @@ struct Tests {
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
-                || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar") {
+                || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar") || name.hasPrefix("Stuck") {
                 window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             } else {
                 window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
@@ -426,6 +428,7 @@ struct Tests {
                 // The pictures of open chats, Settings and the benchmark are about the sidebar's rows too, so they take
                 // this path with a display as well: there the glass layer leaves the list out of an off-screen picture.
                 let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings") || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar")
+                    || name.hasPrefix("Stuck")
                 // The sidebar's list is the leftmost: a SwiftUI table, as the benchmark's results have, is an outline too.
                 let lists = controls.compactMap { $0 as? NSOutlineView }
                 if NSScreen.screens.isEmpty || rowsMatter,
@@ -518,6 +521,10 @@ struct Tests {
                 try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "stuck" {
+                try renderStuck(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
                 let compact = size == LauncherLayout.minimum
                 try render(PickerView(state: state), "Projects-" + suffix + (compact ? "-Small" : ""), size, appearance)
@@ -607,6 +614,7 @@ struct Tests {
             state.readEngines()
             state.settingsNavigation.show(.general)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
+            try renderStuck(state, suffix) { try render($0, $1, $2, appearance) }
             try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance) }
             try renderHeader(state, suffix) { try render($0, $1, $2, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)
@@ -716,6 +724,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
         // Tests/hooks.sh runs the hooks' checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "hooks" { try await hooks(temp); return }
+        // SHELLSTAR_TEST_ONLY=stuck runs the checks of Notice Stuck Chats alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "stuck" { try await stuck(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }

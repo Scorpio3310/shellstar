@@ -9,7 +9,7 @@ enum LauncherLayout {
     static let standard = CGSize(width: 836, height: 698)
     /// The Settings window: room for each pane's rows beside the sidebar, with every row's line on one line. Browser for
     /// Agents, with nine rows in two sections, is the tallest pane that has to fit; Status Bar scrolls.
-    static let settings = CGSize(width: 760, height: 630)
+    static let settings = CGSize(width: 760, height: 640)
     static let settingsMinimum = CGSize(width: 640, height: 420)
     /// The Settings window's sidebar keeps this width.
     static let settingsSidebar: CGFloat = 210

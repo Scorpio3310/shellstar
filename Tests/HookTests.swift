@@ -54,6 +54,7 @@ extension Tests {
         try await hookChats(root)
         try await hookControl(root)
         try await hookHelper(root)
+        try await stuck(root)
     }
 
     // MARK: What each harness's payload says

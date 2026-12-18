@@ -414,20 +414,32 @@ extension Tests {
             NSGraphicsContext.restoreGraphicsState()
             return "data:image/png;base64," + rep.representation(using: .png, properties: [:])!.base64EncodedString()
         }
+        /// The middle pixel's values as they are, in the icon's own colour space (sRGB, as WebKit draws).
         func colour(_ image: NSImage?) -> NSColor? {
             guard let rep = image?.representations.first as? NSBitmapImageRep else { return nil }
-            return rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
+            return rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)
         }
         let blue = png(.blue)
         func data(_ text: String) -> String { "data:;base64," + Data(text.utf8).base64EncodedString() }
         let red = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" fill="red"/></svg>"#
-        check(BrowserTab.icon(from: blue)?.size == NSSize(width: 16, height: 16) && colour(BrowserTab.icon(from: blue))?.blueComponent ?? 0 > 0.9
-              && colour(BrowserTab.icon(from: data(red)))?.redComponent ?? 0 > 0.9 && BrowserTab.icon(from: png(.red, side: 300)) != nil,
-              "An icon is drawn at 16 points from a picture of the page's, PNG, SVG or another kind, larger ones made small")
-        check(BrowserTab.icon(from: png(.red, side: 2000)) == nil && BrowserTab.icon(from: data("<!doctype html><title>Not Found</title>")) == nil
-              && BrowserTab.icon(from: data(#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaa">]><svg xmlns="http://www.w3.org/2000/svg">&a;</svg>"#)) == nil
-              && BrowserTab.icon(from: "http://localhost:5173/favicon.ico") == nil && BrowserTab.icon(from: "data:;base64,AAAA") == nil,
-              "A picture larger than 1024 pixels a side, a page, an SVG with entities of its own, an address or bytes of no picture are no icon")
+        let painter = BrowserIconPainter.shared
+        func paint(_ answer: String) async -> NSImage? { await painter.paint(answer) }
+        let blueIcon = await paint(blue), redIcon = await paint(data(red)), large = await paint(png(.red, side: 300))
+        check(blueIcon?.size == NSSize(width: 16, height: 16) && colour(blueIcon)?.blueComponent ?? 0 > 0.9
+              && colour(redIcon)?.redComponent ?? 0 > 0.9 && large != nil && painter.open,
+              "An icon is drawn at 16 points from a picture of the page's, PNG, SVG or another kind, larger ones made small, in a web view of its own")
+        var none: [String: Bool] = [:]
+        for (name, answer) in [("huge", png(.red, side: 2000)), ("page", data("<!doctype html><title>Not Found</title>")),
+                               ("entities", data(#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaa">]><svg xmlns="http://www.w3.org/2000/svg">&a;</svg>"#)),
+                               ("address", "http://localhost:5173/favicon.ico"), ("bytes", "data:;base64,AAAA")] {
+            none[name] = await paint(answer) == nil
+        }
+        check(none.values.allSatisfy { $0 } && none.count == 5,
+              "A picture larger than 1024 pixels a side, a page, an SVG with entities of its own, an address or bytes of no picture are no icon: \(none)")
+        painter.close()
+        let reopened = await paint(blue)
+        check(BrowserIconPainter.image(Data(count: 10)) == nil && colour(reopened)?.blueComponent ?? 0 > 0.9,
+              "Pixels of the wrong length are no picture, and a painter that was closed opens again for the next icon")
         check(BrowserTab.origin(URL(string: "http://LOCALHOST:5173/cart?x=1")) == "http://localhost:5173"
               && BrowserTab.origin(URL(string: "https://example.com/a")) == "https://example.com"
               && BrowserTab.origin(URL(string: "http://[::1]:3000/")) == "http://[::1]:3000"

@@ -893,7 +893,7 @@ private struct Unchecked: @unchecked Sendable {
     /// The engine's world asks, where the page cannot see it, only the page's own origin, which the page may ask
     /// anyway, and follows no redirect: nothing loads that the page could not load itself, and the site policy is
     /// asked to allow nothing new. Its requests stay out of the page's own list and console. What comes is drawn
-    /// small here, from a few kinds of picture only.
+    /// small by `BrowserIconPainter`, in WebKit, from a few kinds of picture only: the app decodes none itself.
     private func readIcon() {
         iconRead?.cancel()
         let generation = generation, page = webView.url
@@ -904,9 +904,12 @@ private struct Unchecked: @unchecked Sendable {
             guard !Task.isCancelled, self.generation == generation, !links.isEmpty else { return }
             let asked = Set(links.filter { !$0.hasPrefix("data:") })
             iconAddresses.formUnion(asked)
-            let answer = try? await evaluate(Self.iconScript, arguments: ["links": links, "limit": Self.iconBytes], in: Self.engineWorld)
+            let answer = (try? await evaluate(Self.iconScript, arguments: ["links": links, "limit": Self.iconBytes], in: Self.engineWorld)) as? String
             guard !Task.isCancelled, self.generation == generation else { return }
-            keepIcon(answer as? String, of: page)
+            var image: NSImage?
+            if let answer { image = await BrowserIconPainter.shared.paint(answer) }
+            guard !Task.isCancelled, self.generation == generation else { return }
+            keepIcon(image, of: page, from: answer)
             // WebKit's network side may report a request a moment after the page has its answer. An address it never
             // reports, one the script did not get to, is the page's own again after that.
             try? await Task.sleep(for: .seconds(1))
@@ -914,13 +917,12 @@ private struct Unchecked: @unchecked Sendable {
         }
     }
 
-    /// Keeps a page's answer as its origin's icon, and shows it while the tab is on that origin. An answer that is
-    /// no picture counts as none.
-    func keepIcon(_ answer: String?, of page: URL?) {
+    /// Keeps a page's icon as its origin's, and shows it while the tab is on that origin. Nil: the page gave none, or
+    /// what it gave was no picture. `answer` is what it was drawn from, which tells the same icon again.
+    func keepIcon(_ image: NSImage?, of page: URL?, from answer: String? = nil) {
         guard let origin = Self.origin(page) else { return }
-        let image = answer.flatMap(Self.icon(from:))
         icons.removeAll { $0.origin == origin }
-        icons.append(Icon(origin: origin, key: image == nil ? nil : answer?.hashValue, image: image))
+        icons.append(Icon(origin: origin, key: image.map { answer?.hashValue ?? ObjectIdentifier($0).hashValue }, image: image))
         if icons.count > Self.iconOrigins { icons.removeFirst(icons.count - Self.iconOrigins) }
         if Self.origin(webView.url) == origin { showIcon(icons.last) }
     }
@@ -943,61 +945,6 @@ private struct Unchecked: @unchecked Sendable {
         guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
         return scheme + "://" + (host.contains(":") ? "[\(host)]" : host) + (url.port.map { ":\($0)" } ?? "")
-    }
-
-    /// The kinds of picture an icon may be, as ImageIO names them, besides SVG.
-    nonisolated static let iconKinds: Set<String> = ["public.png", "com.microsoft.ico", "com.compuserve.gif", "public.jpeg",
-                                                     "org.webmproject.webp", "com.microsoft.bmp"]
-
-    /// The icon in a page's answer, a `data:` URL of its bytes, drawn at `iconPixels` a side. PNG, ICO, GIF, JPEG,
-    /// WebP and BMP of at most 1024 pixels a side, and SVG without a DOCTYPE of its own; anything else is none.
-    nonisolated static func icon(from answer: String) -> NSImage? {
-        guard answer.hasPrefix("data:"), answer.utf8.count <= iconBytes * 4 / 3 + 200, let comma = answer.firstIndex(of: ","),
-              answer[..<comma].lowercased().hasSuffix(";base64"),
-              let data = Data(base64Encoded: String(answer[answer.index(after: comma)...])), !data.isEmpty, data.count <= iconBytes
-        else { return nil }
-        let side = iconPixels
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
-                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-              let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
-        /// A picture of `size` fitted into the square, in its middle.
-        func fitted(_ size: CGSize) -> CGRect {
-            let scale = min(CGFloat(side) / max(size.width, 1), CGFloat(side) / max(size.height, 1))
-            let width = size.width * scale, height = size.height * scale
-            return CGRect(x: (CGFloat(side) - width) / 2, y: (CGFloat(side) - height) / 2, width: width, height: height)
-        }
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        NSGraphicsContext.current = context
-        context.imageInterpolation = .high
-        if let text = String(data: data.prefix(1024), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           text.hasPrefix("<svg") || text.hasPrefix("<?xml") {
-            // Entities of its own could make a small file a large one.
-            guard let whole = String(data: data, encoding: .utf8)?.lowercased(), whole.contains("<svg"), !whole.contains("<!doctype"),
-                  !whole.contains("<!entity"), let image = NSImage(data: data), image.size.width > 0, image.size.height > 0
-            else { return nil }
-            image.draw(in: fitted(image.size))
-        } else {
-            guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-                  let kind = CGImageSourceGetType(source) as String?, iconKinds.contains(kind) else { return nil }
-            // An .ico holds several sizes: the one nearest the size shown, rather larger than smaller.
-            func distance(_ size: Int) -> Int { size < side ? (side - size) * 2 : size - side }
-            var best: (index: Int, size: Int)?
-            for index in 0 ..< min(CGImageSourceGetCount(source), 16) {
-                guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-                      let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                      (1 ... 1024).contains(width), (1 ... 1024).contains(height) else { continue }
-                if best.map({ distance(max(width, height)) < distance($0.size) }) ?? true { best = (index, max(width, height)) }
-            }
-            let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: side,
-                           kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-            guard let best, let picture = CGImageSourceCreateThumbnailAtIndex(source, best.index, options) else { return nil }
-            context.cgContext.draw(picture, in: fitted(CGSize(width: picture.width, height: picture.height)))
-        }
-        rep.size = NSSize(width: side / 2, height: side / 2)
-        let image = NSImage(size: rep.size)
-        image.addRepresentation(rep)
-        return image
     }
 
     // MARK: Requests, as WebKit reports them

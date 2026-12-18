@@ -779,7 +779,7 @@ extension Tests {
         }
         // Every way a tab shows, a row for each moment: the agent at work in front; behind the person's tab; done
         // a while ago; and waiting while the person has the browser.
-        let icon = BrowserTab.icon(from: Self.pictureIcon())
+        let icon: NSImage? = Self.pictureIcon()
         func item(_ name: String, _ title: String, site: String, front: Bool = false, agents: Bool = false, asking: Bool = false,
                  live: Bool = false, paused: Bool = false, icon: NSImage? = nil) -> BrowserTabStrip.Item {
             BrowserTabStrip.Item(name: name, title: title, address: site, site: site, front: front, agents: agents, asking: asking,
@@ -857,8 +857,8 @@ extension Tests {
         for each in state.terminals.chats { state.terminals.close(each) }
     }
 
-    /// A page's icon for the pictures, as a page would give it: a coffee bean on a round square.
-    static func pictureIcon() -> String {
+    /// A page's icon for the pictures, as the tab shows it: a coffee bean on a round square.
+    static func pictureIcon() -> NSImage {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         NSGraphicsContext.saveGraphicsState()
@@ -874,7 +874,10 @@ extension Tests {
         crease.lineWidth = 2
         crease.stroke()
         NSGraphicsContext.restoreGraphicsState()
-        return "data:image/png;base64," + rep.representation(using: .png, properties: [:])!.base64EncodedString()
+        rep.size = NSSize(width: 16, height: 16)
+        let image = NSImage(size: rep.size)
+        image.addRepresentation(rep)
+        return image
     }
 
     /// Turns black into white and grey into its opposite, and leaves coloured pixels alone, as `render(_:)` does

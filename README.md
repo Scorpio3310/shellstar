@@ -107,6 +107,15 @@ A chat runs in a built-in terminal and stays in the sidebar under its project un
   <img src="docs/images/chat-light.png" alt="A Claude Code chat that fixed a login redirect and asks whether it may run the tests, with the projects and their chats in the sidebar and the status bar under it" width="840">
 </picture></p>
 
+### When a chat goes in circles
+
+A local model sometimes gets stuck: it runs the same failing command again and again, keeps failing to edit one file, or writes one reply for minutes without doing anything. Within the turn, a bar over the chat's terminal says so, with **Interrupt**, **Interrupt and Ask Why**, which stops the turn and asks the model what blocks it, and **Resume with Another Model…**. The chat's row gets orange arrows in a circle and a line such as "Same failing command 5×", and a chat you are not looking at sends a notification. Only fingerprints of the tool calls are compared, never what they print. [When a chat may be stuck](docs/guide.md#when-a-chat-may-be-stuck) in the guide says what each harness reports.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/stuck-dark.png">
+  <img src="docs/images/stuck-light.png" alt="A Claude Code chat that ran the same failing command five times, with a bar over its terminal: Interrupt, Interrupt and Ask Why, and Resume with Another Model; its row in the sidebar says Same failing command 5×" width="840">
+</picture></p>
+
 ### Engines
 
 oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server such as llama-server or LM Studio that lists its models at `/v1/models`, run them as well. **Engine** in a project's details chooses the engine of that project alone, and **Settings › Engine › Default Engine** the one of new projects. The window lists the engine's models, loads and unloads them and shows the memory they take, as far as the engine tells it.
@@ -134,9 +143,18 @@ Under **Model** in a project's details, one line says whether the model is loade
   <img src="docs/images/models-light.png" alt="Choose Model: four models, loaded, on disk and too large, each with its context window, memory and speed, and the memory in use" width="840">
 </picture></p>
 
+### Check Setup
+
+**Window › Check Setup…** (⇧⌘K) checks in one window what a project's chats need: that the engine answers and the model is loaded, that the model really makes tool calls, with one short test request, that the harness expects no larger context window than the engine gave the model, that the model fits in memory, which harnesses have an update, and settings files of the harnesses that could send chats elsewhere. Each row that needs a look says why and offers the fix, such as **Load**, **Update…** or **Use 256K** for Codex's window. The bar over a chat that stopped because of its engine opens it too. [Check Setup](docs/guide.md#check-setup) in the guide has every check.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/check-setup-dark.png">
+  <img src="docs/images/check-setup-light.png" alt="Check Setup for a project with Codex on oMLX: the engine answers, the model is loaded and fits in memory, tool calls work, Codex knows the model's window, and Claude Code has an update" width="840">
+</picture></p>
+
 ### Browser for agents
 
-A chat can have a browser beside its terminal (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types, and reads the console and the page's requests, so that it can check what it builds. A second pointer with the harness's name shows each click, **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) types a line about the element you click into the chat. Pages on your Mac open at once; any other site asks you first.
+A chat can have a browser beside its terminal (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types, and reads the console and the page's requests, so that it can check what it builds. A second pointer with the harness's name shows each click, and while the agent works in the page your scroll waits, so that it doesn't lose its place. **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) types a line about the element you click into the chat. Pages on your Mac open at once; any other site asks you first.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
@@ -176,7 +194,8 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 - The app talks to oMLX and Ollama on this Mac alone. A custom endpoint on another computer gets nothing until you agree that chats go there, and its key stays in the Keychain.
 - It reads the harnesses' records of conversations and oMLX's usage history read-only, and takes of a conversation only what it shows, such as its title, size, model and token counts.
 - For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off, so that looking at a folder runs no code from it.
-- The hooks through which a harness says that its chat waits pass on only the state, one short line and token counts, never a prompt, a reply or a tool's output, over a socket that only your user can open. The notification is made on your Mac and sent nowhere.
+- The hooks through which a harness says that its chat waits pass on only the state, one short line and token counts, never a prompt, a reply or a tool's output, over a socket that only your user can open. To notice a chat that goes in circles they add fingerprints of each tool call, made with a key of that run's own, the tool's name, a command's first words and an edited file's name. The notification is made on your Mac and sent nowhere.
+- Check Setup's test of tool calls is one short request with a fixed prompt to the project's engine, sent only to a model that is loaded already. Of the harnesses' settings files it reads only the names of keys, never a value.
 - The browser for agents keeps each project's website data apart from Safari and from other projects, clears it when you ask, and a program outside the window's chats gets no browser. The one exception is a command Hermes Agent runs for one of its chats there, which carries a pass for that chat's project. Hermes's skills folder gets the browser's skill only when you turn it on in Settings.
 - Two requests leave your Mac on their own, once a day each: to the npm registry for the newest version of the harness you are looking at, and to GitHub for Shellstar's releases. Each names only the package or the repository, and each has its switch in Settings.
 - The Harness Benchmark runs only when you press **Start**, in a sandbox with no network but the engine, and a result leaves the Mac only when you export it and send it yourself.

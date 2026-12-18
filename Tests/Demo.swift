@@ -20,7 +20,7 @@
 // Mac. With SHELLSTAR_DEMO_REAL the real programs and the real registry are used.
 //
 // The stub loads and unloads its models after a short wait and counts their memory against a
-// limit of 48 GB. While the largest model is loaded it reports one request in progress, so
+// limit of 48 GB. Check Setup's test of tool calls gets a call of the test tool back, in each API. While the largest model is loaded it reports one request in progress, so
 // unloading then asks first. One model is larger than the limit and is refused.
 //
 // The stub also stands in for GitHub's list of releases, with a newer Shellstar, so that
@@ -184,6 +184,21 @@ final class Stub: Sendable {
                            "body": Stub.notes,
                            "assets": [["name": "Shellstar-\(version).dmg", "size": 14_680_064,
                                        "browser_download_url": "http://127.0.0.1:\(port)/Shellstar-\(version).dmg"]]]], 0.2)
+        // Check Setup's test of tool calls, in each of the three APIs: the model calls the test tool, as a model whose
+        // calls oMLX reads does. No other request reaches these.
+        case ("POST", "/v1/messages"):
+            return (200, ["id": "msg_demo", "type": "message", "role": "assistant", "model": large, "stop_reason": "tool_use",
+                          "content": [["type": "tool_use", "id": "toolu_demo_check", "name": "shellstar_check", "input": ["word": "ready"]]]], 1.2)
+        case ("POST", "/v1/responses"):
+            return (200, ["id": "resp_demo", "object": "response", "status": "completed", "model": large,
+                          "output": [["type": "function_call", "call_id": "call_demo_check", "name": "shellstar_check",
+                                      "arguments": #"{"word":"ready"}"#]]], 1.2)
+        case ("POST", "/v1/chat/completions"):
+            return (200, ["id": "chatcmpl-demo", "object": "chat.completion", "model": large,
+                          "choices": [["index": 0, "finish_reason": "tool_calls",
+                                       "message": ["role": "assistant", "content": NSNull(),
+                                                   "tool_calls": [["id": "call_demo_check", "type": "function",
+                                                                   "function": ["name": "shellstar_check", "arguments": #"{"word":"ready"}"#]]]]]]], 1.2)
         case ("GET", "/admin/api/activity"):
             // What oMLX keeps for its live displays. The largest model is at work while it is loaded:
             // it writes at a speed that wanders, and every twenty seconds it reads a prompt for four.
@@ -734,6 +749,8 @@ enum Wake {
     var failing: Double?
     /// The pretend agent's steps in the chat's browser, while they run.
     var browsing: Process?
+    /// Whether the turn of /stuck goes on, until Esc stops it.
+    var circling = false
     /// In a tidy chat, the command that the answer asks to run once its first part is out, and the part
     /// that follows once it may.
     var command = "", after: [Paragraph] = []
@@ -1061,6 +1078,12 @@ enum Wake {
                 (answer, told, command, after) = ([], 0, "", [])
                 title()
                 report("idle")
+            } else if circling {
+                // The turn of /stuck has no answer to cut: it stops, as Claude Code's does.
+                (circling, note) = (false, "")
+                say([remark("Interrupted."), Paragraph()])
+                title()
+                report("idle")
             } else if code == 99 {
                 if typed.isEmpty { quit(0) }
                 (typed, caret) = ([], 0)
@@ -1112,8 +1135,8 @@ enum Wake {
             remark("Every answer is the same canned text. /exit or Ctrl+D quits, /fail quits with status 3, "
                 + "/hang stops answering for good, /long prints 300 lines. /ask and /permit wait three "
                 + "seconds and then ask for an answer. /model and /effort with a name change what the "
-                + "next answer is recorded with. /oom ends a turn as oMLX's memory guard does, and "
-                + "/browse uses the browser beside the chat."),
+                + "next answer is recorded with. /oom ends a turn as oMLX's memory guard does, /stuck "
+                + "runs one failing command five times, and /browse uses the browser beside the chat."),
             Paragraph(),
         ]
         if last || ["--resume", "resume"].contains(own.first ?? "") {
@@ -1144,9 +1167,11 @@ enum Wake {
         }
         guard !message.isEmpty else { return }
         guard answer.isEmpty, asking == nil else { note = "Esc stops the answer"; return }
-        (typed, caret, note) = ([], 0, "")
-        // /oom stands for a prompt too long for the Mac's memory, and shows one.
-        let lines = (message == "/oom" ? PretendChat.longPrompt : message).split(separator: "\n", omittingEmptySubsequences: false)
+        (typed, caret, note, circling) = ([], 0, "", false)
+        // /oom stands for a prompt too long for the Mac's memory, and shows one; in a tidy chat /stuck shows the prompt
+        // that sent the model in circles.
+        let shown = message == "/oom" ? PretendChat.longPrompt : message == "/stuck" && PretendChat.tidy ? PretendChat.stuckPrompt : message
+        let lines = shown.split(separator: "\n", omittingEmptySubsequences: false)
         // A tidy chat wraps a long prompt between words, as a real one does.
         say(lines.enumerated().map {
             Paragraph(lead: $0.offset == 0 ? "\u{1B}[1m>\u{1B}[0m " : "  ",
@@ -1194,6 +1219,22 @@ enum Wake {
             report("working")
         case _ where message == "/browse" || message.hasPrefix("/browse "):
             browse(message == "/browse" ? "http://127.0.0.1:5173" : String(message.dropFirst("/browse ".count)).trimmingCharacters(in: .whitespaces))
+        case "/stuck":
+            // A turn that goes in circles: the same failing command, five times, told to the app's hook helper as
+            // Claude Code's hooks tell it, so the window says the chat may be stuck. The turn goes on until the
+            // person interrupts it or sends another message.
+            if topic.isEmpty { (topic, asked) = ("Make the contrast test pass", PretendChat.stuckPrompt) }
+            let test = "npm run test:contrast", error = "SyntaxError: tokens/color.json: Unexpected token } in JSON at position 1841"
+            var work = [Paragraph()] + PretendChat.said("I'll run the contrast test after the change to the tokens.")
+            for _ in 1...5 {
+                work += PretendChat.step("Bash(\(test))", "Error: " + error)
+                    + PretendChat.said("The test can't read the tokens. I'll run it again to see whether it passes now.")
+            }
+            say(work)
+            (note, circling) = ("running the contrast test", true)
+            report("working")
+            title()
+            PretendChat.fail(ToolUse(tool: "Bash", input: test), error: error, times: 5, session: session)
         case "/long":
             say((1...300).map { Paragraph(pieces: [Piece(text: String($0), style: "38;5;\(16 + $0 % 216)")] + words("of 300 pretend lines", "2")) })
         case _ where PretendChat.tidy && path.hasSuffix("/coffee-store"):
@@ -1218,6 +1259,7 @@ enum Wake {
         }
     }
     static let longPrompt = "Summarise every log in the project"
+    static let stuckPrompt = "The contrast test fails since my last change to the tokens. Make it pass."
     /// The end of a turn that oMLX refused for want of memory, as Claude Code shows and records it.
     func refused() {
         failing = nil
@@ -1406,13 +1448,27 @@ enum Wake {
             }
         }.start()
     }
+    /// Tells the hook helper of a call that failed `times` times with the same error, a second and a half apart, as
+    /// Claude Code's PreToolUse and PostToolUseFailure hooks tell of a command that exits with an error. The call is
+    /// not made.
+    nonisolated static func fail(_ call: ToolUse, error: String, times: Int, session: String) {
+        Thread {
+            for number in 1...times {
+                Thread.sleep(forTimeInterval: 1.5)
+                let id = "toolu_demo_\(session.prefix(8))_fail_\(number)"
+                hook("PreToolUse", call, id: id, session: session)
+                hook("PostToolUseFailure", call, id: id, session: session, error: "Exit code 1\n" + error)
+            }
+        }.start()
+    }
     /// Runs `shellstar-hook claude <event>` as the hooks the app gave the chat would, with Claude Code's payload.
     /// Nothing, in a chat the app gave no hooks.
-    nonisolated static func hook(_ event: String, _ call: ToolUse, id: String, session: String) {
+    nonisolated static func hook(_ event: String, _ call: ToolUse, id: String, session: String, error: String? = nil) {
         guard let helper = ProcessInfo.processInfo.environment["SHELLSTAR_HOOK_HELPER"], FileManager.default.isExecutableFile(atPath: helper) else { return }
         let input: [String: Any] = call.tool == "WebFetch" ? ["url": call.input, "prompt": "What contrast does it ask for?"] : ["command": call.input]
-        let payload: [String: Any] = ["session_id": session, "hook_event_name": event, "cwd": FileManager.default.currentDirectoryPath,
+        var payload: [String: Any] = ["session_id": session, "hook_event_name": event, "cwd": FileManager.default.currentDirectoryPath,
                                       "tool_name": call.tool, "tool_input": input, "tool_use_id": id]
+        if let error { payload["error"] = error }
         let process = Process(), feed = Pipe()
         process.executableURL = URL(fileURLWithPath: helper)
         process.arguments = ["claude", event]

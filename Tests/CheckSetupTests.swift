@@ -129,6 +129,10 @@ extension Tests {
         check(fits.verdict == .passed && fits.title == "Fits in memory"
               && fits.detail == "It takes 17 of 64 GB, and 22 GB of the Mac's memory is free. Its cache, which grows with a chat, is not counted.",
               "Check Setup: a loaded model's memory against the Mac's, and the cache is said not to be counted")
+        let swapped = try require(Checks.memory(model, catalog: codex, engine: "oMLX", used: 14 * gb, total: 15 * gb), "the memory row of a Mac with less memory")
+        check(swapped.verdict == .attention && swapped.title == "Larger than the Mac's memory"
+              && swapped.detail == "It takes 17 GB, and the Mac has 15 GB. macOS swaps to keep it loaded, which makes every reply slow.",
+              "Check Setup: a loaded model larger than the Mac's memory is to look at, not \"17 of 15 GB\"")
         var limited = codex
         limited.ceiling = 10 * Int(gb)
         check(Checks.memory(idleModel, catalog: codex, engine: "oMLX", used: 60 * gb, total: 64 * gb)?.title == "Needs more memory than is free"

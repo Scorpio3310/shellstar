@@ -417,6 +417,13 @@ enum Checks {
         let mac = Int(clamping: total), free = used.map { Int(clamping: total > $0 ? total - $0 : 0) }
         var row = CheckRow(id: "memory", verdict: .passed, title: "Fits in memory", detail: "")
         let cache = " Its cache, which grows with a chat, is not counted."
+        if model.loaded, need > mac {
+            // Loaded all the same: macOS keeps it in memory only by swapping, and every reply waits for the disk.
+            row.verdict = .attention
+            row.title = "Larger than the Mac's memory"
+            row.detail = "It takes \(Catalog.bytes(need)), and the Mac has \(Catalog.bytes(mac)). macOS swaps to keep it loaded, which makes every reply slow."
+            return row
+        }
         if model.loaded {
             row.detail = "It takes \(Catalog.share(need, of: mac))" + (free.map { ", and \(Catalog.bytes($0)) of the Mac's memory is free." } ?? ".") + cache
             return row

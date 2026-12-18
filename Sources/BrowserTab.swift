@@ -61,8 +61,9 @@ struct BrowserConsoleLine: Codable, Sendable, Equatable {
 final class BrowserWebView: WKWebView {
     /// The person clicked or typed in the page.
     var personActed: (() -> Void)?
-    /// Asked first about the person's click or key, but a ⌘-click or middle-click that may open a tab: true keeps it
-    /// from the page, with its drag and release, such as while the hub asks whether to take over.
+    /// Asked first about the person's click or key: true keeps it from the page, with its drag and release, such as
+    /// while the hub asks whether to take over. A ⌘-click or middle-click that may open a tab goes to the page first,
+    /// and is asked about only once no tab came of it: true then pauses the agent instead of handing the browser over.
     var holdsBack: ((BrowserPress) -> Bool)?
     /// Asked as the person's scroll starts: true keeps it from the page, with its momentum.
     var holdsScroll: (() -> Bool)?
@@ -100,9 +101,12 @@ final class BrowserWebView: WKWebView {
         held?.cancel()
         held = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.holdBack)
-            guard !Task.isCancelled else { return }
-            self?.held = nil
-            self?.personActed?()
+            guard !Task.isCancelled, let self else { return }
+            self.held = nil
+            // No tab came of it, so it was a click in the page. While the agent works there, that is asked about as
+            // any click is, and does not hand the browser over unasked.
+            if self.holdsBack?(.button) == true { return }
+            self.personActed?()
         }
         return true
     }
@@ -428,7 +432,8 @@ private struct Unchecked: @unchecked Sendable {
     /// The person clicked or typed in the page: the hub hands the browser to them.
     var userActed: (() -> Void)?
     /// Asked first about the person's click or key in the page: true keeps it from the page, such as while the hub
-    /// asks whether to take over. A ⌘-click or middle-click that may open a tab is not asked about.
+    /// asks whether to take over. A ⌘-click or middle-click that may open a tab is asked about only once no tab came
+    /// of it.
     var userPressed: ((BrowserPress) -> Bool)?
     /// Asked as the person's scroll in the page starts: true keeps it from the page, while the agent works there.
     var userScrolled: (() -> Bool)?

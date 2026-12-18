@@ -10,7 +10,8 @@ import AppKit
 /// A press of the person's in a page, as far as the question cares: whether it may reach the page, and whether it
 /// answers the question.
 enum BrowserPress: Equatable, Sendable {
-    /// A mouse button: the left one, or the right one. A ⌘-click and a middle-click, which may open a tab, are not asked about.
+    /// A mouse button: the left one, or the right one. A ⌘-click and a middle-click, which may open a tab, are asked
+    /// about only when no tab came of them.
     case button
     /// A key, by its virtual key code, and whether it is the repeat of a key held down.
     case key(UInt16, repeated: Bool)

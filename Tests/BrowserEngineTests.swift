@@ -398,16 +398,23 @@ extension Tests {
         check(focusStill == "name" && nameStill == nameBefore, "While the engine may not go on, its click and its keys stay out of the page")
         tab.proceeds = { true }
 
-        // A ⌘-click may open a tab: it is never asked about, and takes the browser over only when no tab came of it.
-        record.holds = true
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = NSEvent.mouseEvent(with: type, location: atEmail, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
-                                           windowNumber: window.windowNumber, context: nil, eventNumber: 3, clickCount: 1, pressure: 1)!
-            if type == .leftMouseDown { tab.webView.mouseDown(with: event) } else { tab.webView.mouseUp(with: event) }
+        // A ⌘-click may open a tab: it goes to the page, and is asked about only once no tab came of it. While the hub
+        // asks, it then pauses the agent instead of taking the browser over unasked; otherwise it takes it over, as before.
+        func commandClick() {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: atEmail, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 3, clickCount: 1, pressure: 1)!
+                if type == .leftMouseDown { tab.webView.mouseDown(with: event) } else { tab.webView.mouseUp(with: event) }
+            }
         }
-        check(record.pressed.count == 4 && record.acted == 2, "A ⌘-click is not asked about, and waits for the tab it may open")
-        check(await until(.seconds(3)) { record.acted == 3 } && record.pressed.count == 4, "No tab came of it: it takes the browser over, as before")
+        record.holds = true
+        commandClick()
+        check(record.pressed.count == 4 && record.acted == 2, "A ⌘-click is not asked about at first, and waits for the tab it may open")
+        check(await until(.seconds(3)) { record.pressed.count == 5 } && record.pressed.last == .button && record.acted == 2,
+              "No tab came of it: it is asked about as a click, and while the hub asks it does not take the browser over")
         record.holds = false
+        commandClick()
+        check(await until(.seconds(3)) { record.acted == 3 } && record.pressed.count == 6, "When nothing asks, it takes the browser over, as before")
 
         // In a window of the person's: the focus stays where it was, and the web view comes back when let go.
         let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 560), styleMask: [.titled], backing: .buffered, defer: true)

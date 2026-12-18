@@ -47,7 +47,8 @@ enum HookWiring {
     static let command = "\"$" + HookWire.helperVariable + "\""
     /// Codex's events, and the ones of Copilot CLI that the app reads.
     static let codexEvents = ["UserPromptSubmit", "PermissionRequest", "PostToolUse", "PostModelRequest", "Stop", "Interrupt"]
-    static let copilotEvents = ["userPromptSubmitted", "permissionRequest", "postToolUse", "postToolUseFailure", "agentStop", "errorOccurred"]
+    static let copilotEvents = ["userPromptSubmitted", "permissionRequest", "notification", "postToolUse", "postToolUseFailure", "agentStop",
+                                "errorOccurred"]
     /// Seconds a harness gives one hook. The helper is done in a few milliseconds, or gives up when the app does not
     /// answer. Codex holds its Interrupt hook to three and warns at every start about a longer one.
     static let timeout = 3

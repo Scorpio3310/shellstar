@@ -651,7 +651,20 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let reason = state == .failed ? report.text.map { TurnError.describe($0) ?? $0 } ?? "" : nil
         guard speaks else {
             turnReason = reason
+            // A hook that says the question shows now, after one that said it may come: the chat already waits for it.
+            if report.asks == true, case .waiting(let shown) = activity, case .waiting(let call) = said, shown.headline == call.headline {
+                return
+            }
             move(to: said)
+            return
+        }
+        // The program shows its question, as its hook for that says: the chat waits, whatever the terminal said, in
+        // the words a hook gave for the same request before, which are the app's own.
+        if report.asks == true, case .waiting(let call) = said {
+            let asked = hookCall.flatMap { $0.headline == call.headline ? $0 : nil } ?? call
+            hookCall = asked
+            if case .waiting(let shown) = activity, !shown.text.isEmpty || asked.text.isEmpty { return }
+            move(to: .waiting(asked))
             return
         }
         // The program says itself what it does. Its hooks add only what it leaves out: what it waits for, and why
@@ -668,6 +681,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             }
         case .working:
             turnReason = nil
+            // A tool ran or a prompt was sent: what a hook said it may wait for is over. Copilot CLI asks its hook
+            // about a tool it then approves on its own, and says nothing through the terminal in between.
+            hookCall = nil
         default: break
         }
     }

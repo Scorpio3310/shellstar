@@ -28,6 +28,9 @@ struct HookReport: Codable, Equatable, Sendable {
     var tool: HookTool?
     /// The end of a tool call in fingerprints, for Notice Stuck Chats. Only in a chat that was given a key for them.
     var step: HookStep?
+    /// For `waiting`: the program shows its question to the person now. A hook that says only that it may ask, as
+    /// Copilot CLI's permissionRequest does also for a tool it then runs on its own, leaves it out.
+    var asks: Bool?
 
     /// Says nothing the app would show.
     var empty: Bool {
@@ -245,6 +248,11 @@ enum HookEvents {
                                                           id: payload["toolCallId"]))
         case "permissionRequest":
             return HookReport(state: .waiting, kind: "permission", text: approve(payload["toolName"], payload["toolInput"]))
+        case "notification":
+            // Sent only while Copilot shows its question, unlike permissionRequest, which comes for every tool call
+            // that needs an approval, also one it then approves on its own.
+            guard (payload["notification_type"] ?? payload["notificationType"]) as? String == "permission_prompt" else { return nil }
+            return HookReport(state: .waiting, kind: "permission", text: line(payload["message"]), asks: true)
         case "agentStop": return HookReport(state: .done)
         case "errorOccurred":
             let error = payload["error"] as? [String: Any]

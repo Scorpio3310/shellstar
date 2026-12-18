@@ -94,8 +94,9 @@ extension Tests {
               "Copilot CLI works from the prompt on and is done when its agent stops")
         check(report("copilot", "permissionRequest", Recorded.copilotPermission)
                 == HookReport(state: .waiting, kind: "permission", text: "approve bash: touch hook-check.txt && echo written")
-              && report("copilot", "notification", Recorded.copilotNotification) == nil,
-              "Copilot CLI waiting for an approval says for which command; its notification about the same says nothing more")
+              && report("copilot", "notification", Recorded.copilotNotification)
+                == HookReport(state: .waiting, kind: "permission", text: "Run command: touch hook-check.txt && echo written", asks: true),
+              "Copilot CLI waiting for an approval says for which command; its notification about the same says that it shows the question now")
         check(report("copilot", "errorOccurred", Recorded.copilotError)
                 == HookReport(state: .failed, text: "Prompt is too long for the hook check (prefill_memory_exceeded)")
               && TurnError.describe("Prompt is too long for the hook check (prefill_memory_exceeded)") == TurnError.memoryExceeded
@@ -432,6 +433,51 @@ extension Tests {
         check(spoken.call == ChatCall(headline: "Codex stopped", text: TurnError.connection, stopped: true),
               "A failure whose hook comes after the turn's end still says why, in the app's words where it knows the error")
         chats.close(spoken)
+
+        // Copilot CLI reports through the terminal as well. It asks its permission hook also about a tool it then
+        // approves on its own, and its notification hook comes only while it shows the question. (Payloads as
+        // Copilot CLI 1.0.128 sends them.)
+        let asking = OpenChat.still(folder: project.path, model: "m", tool: "copilot", phase: .running)
+        chats.add(asking)
+        func copilotSays(_ body: String) async {
+            asking.view.feed(text: "\u{1B}]7501;" + body + "\u{1B}\\")
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        func copilotHook(_ event: String, _ payload: String) {
+            if let report = HookEvents.report(harness: "copilot", event: event, payload: Data(payload.utf8)) { asking.hookReported(report) }
+        }
+        let date = #"{"hookName":"permissionRequest","sessionId":"cd43","timestamp":1797559899437,"cwd":"/p","toolName":"bash","toolInput":{"command":"date"},"permissionSuggestions":[]}"#
+        let touch = date.replacingOccurrences(of: #""command":"date""#, with: #""command":"touch made.txt""#)
+        let ran = #"{"sessionId":"cd43","timestamp":1797559919263,"cwd":"/p","toolCallId":"call_1","toolName":"bash","toolArgs":{"command":"date","mode":"sync"},"toolResult":{"resultType":"success","textResultForLlm":"Fri"}}"#
+        let shows = #"{"sessionId":"cd43","timestamp":1797559899462,"cwd":"/p","message":"Run command: touch made.txt","title":"Permission needed","hook_event_name":"Notification","notification_type":"permission_prompt"}"#
+        let approval = HookEvents.report(harness: "copilot", event: "permissionRequest", payload: Data(touch.utf8))?.text ?? ""
+        check(HookWiring.copilotEvents.contains("notification") && HookEvents.report(harness: "copilot", event: "notification", payload: Data(shows.utf8))
+              == HookReport(state: .waiting, kind: "permission", text: "Run command: touch made.txt", asks: true)
+              && HookEvents.report(harness: "copilot", event: "notification", payload: Data(#"{"notification_type":"idle_prompt","message":"x"}"#.utf8)) == nil,
+              "Copilot's notification hook is asked for, and says that the chat waits only for a question it shows")
+        await copilotSays("state=working:app=copilot")
+        copilotHook("permissionRequest", date)
+        copilotHook("postToolUse", ran)
+        check(asking.activity == .working && !asking.attention, "A tool Copilot approved on its own leaves the chat at work")
+        await copilotSays("state=blocked:app=copilot:kind=permission")
+        check(asking.activity == .waiting(ChatCall(headline: permission)), "And its words are not used for the next request")
+        await copilotSays("state=working:app=copilot")
+        copilotHook("permissionRequest", touch)
+        check(asking.activity == .working, "A permission hook alone does not say that Copilot asks")
+        copilotHook("notification", shows)
+        check(!approval.isEmpty && asking.activity == .waiting(ChatCall(headline: permission, text: approval)) && asking.attention,
+              "Its notification hook marks the chat, though the terminal said nothing yet, in the permission hook's words")
+        let marked = notices.count
+        await copilotSays("state=blocked:app=copilot:kind=permission")
+        check(asking.activity == .waiting(ChatCall(headline: permission, text: approval)) && notices.count == marked,
+              "The terminal's report that comes after says nothing new")
+        await copilotSays("state=working:app=copilot")
+        copilotHook("postToolUse", ran)
+        check(asking.activity == .working, "Approved, it works again")
+        copilotHook("notification", shows)
+        check(asking.activity == .waiting(ChatCall(headline: permission, text: "Run command: touch made.txt")),
+              "A question whose permission hook did not come is told in the notification's words")
+        chats.close(asking)
 
         // Pi reports through the terminal as well, and its error record may carry the server's words. Either they or
         // its hook's say why the turn stopped, in the app's words for oMLX's memory guard, so that the bar offers what

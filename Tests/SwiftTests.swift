@@ -7574,15 +7574,22 @@ extension Tests {
         // Open: design-system's chats are below the fold, and the capsule at the bottom says so. The pointer is over api-gateway.
         state.sidebarSpan = nil
         try render(window(pointer: at("api-gateway")), "Sidebar-Many-" + suffix, LauncherLayout.chat)
-        let below = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below
-        check(state.sidebarInView?.lowerBound == 0 && below.waiting == 1 && below.stopped == 1 && below.nearest == chats[18].id,
+        /// The list measures the rows in view a few times over the moments after it is drawn, as its rows settle: what
+        /// it says is waited for, a while at most.
+        func settled(_ done: () -> Bool) -> Bool {
+            let end = Date(timeIntervalSinceNow: 3)
+            while !done() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
+            return done()
+        }
+        func below() -> PickerState.OutOfView { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below }
+        check(settled { state.sidebarInView?.lowerBound == 0 && below().waiting == 1 && below().stopped == 1 && below().nearest == chats[18].id },
               "The list says which rows are in view, and the capsule counts what waits and stopped below them · " + suffix)
         // The last chat shown: the list scrolls down to it, and a capsule with an arrow up counts shellstar's chat that waits.
         state.show(chats[17])
         state.sidebarSpan = nil
         try render(window(pointer: nil), "Sidebar-Top-" + suffix, LauncherLayout.chat)
-        let above = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above
-        check(above.waiting == 1 && above.stopped == 0 && above.nearest == chats[7].id,
+        func above() -> PickerState.OutOfView { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above }
+        check(settled { above().waiting == 1 && above().stopped == 0 && above().nearest == chats[7].id },
               "Scrolled to a chat further down, a capsule counts the chat that waits above · " + suffix)
         for chat in terminals.chats { terminals.close(chat) }
     }

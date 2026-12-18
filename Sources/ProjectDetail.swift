@@ -173,6 +173,14 @@ struct ProjectDetail: View {
     private var ready: Bool { state.catalog.state == .ready }
     private var available: Bool { !state.path.isEmpty && state.available(state.path) }
 
+    /// Whether the page, `content` high under a toolbar `top` high, fits in the window. The buttons under the chats keep
+    /// their room either way, and the bar pinned at the foot takes its height from the container and gives it back as the
+    /// bottom inset: so the answer is the same with the bar and without, and a window that grows back to where the page
+    /// fits has the buttons under the chats again, not only one that grows a bar's height past it.
+    nonisolated static func fits(content: CGFloat, top: CGFloat, container: CGFloat, bottom: CGFloat) -> Bool {
+        content + top <= container + bottom + 0.5
+    }
+
     var body: some View {
         if let project = state.selected {
             Form {
@@ -211,9 +219,9 @@ struct ProjectDetail: View {
                 recentChats
             }
             .formStyle(.grouped)
-            // The buttons under the chats keep their room either way, so the answer does not change with where they are.
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height + geometry.contentInsets.top <= geometry.containerSize.height + 0.5
+                Self.fits(content: geometry.contentSize.height, top: geometry.contentInsets.top,
+                          container: geometry.containerSize.height, bottom: geometry.contentInsets.bottom)
             } action: { _, now in fits = now }
             // In a short window the chats scroll under the buttons, so the bar fades them out.
             .safeAreaBar(edge: .bottom) {

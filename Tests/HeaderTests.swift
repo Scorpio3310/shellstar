@@ -237,6 +237,13 @@ extension Tests {
               "A frame saved smaller than the least size, 210 by 160, comes back as large as it, \(restored.size)")
         tiny.contentViewController = nil
         tiny.close()
+        // A project's page in a window 720 points high, measured: 612.5 points of page under a toolbar of 52, in 668 points,
+        // or in 612 with the bar pinned at the foot, which is 56 high. At 600 points, 548 or 492.
+        check(ProjectDetail.fits(content: 612.5, top: 52, container: 668, bottom: 0)
+              && ProjectDetail.fits(content: 612.5, top: 52, container: 612, bottom: 56)
+              && !ProjectDetail.fits(content: 612.5, top: 52, container: 548, bottom: 0)
+              && !ProjectDetail.fits(content: 612.5, top: 52, container: 492, bottom: 56),
+              "A window that grows back to where the project's page fits has Continue and New Chat under the chats again, as one that opens at that size has")
         narrowest.contentViewController = nil
         narrowest.close()
         terminals.close(long)

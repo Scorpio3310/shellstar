@@ -99,6 +99,8 @@ actor ClaudeStreamEngine: ChatEngine {
         /// Claude Code has asked the person about it.
         var asked = false
         var finished = false
+        /// TodoWrite's list, which is the plan once Claude Code has taken it.
+        var todos: [ChatTodo]?
     }
     /// How much of each streaming text, thinking and tool input has been passed on, in bytes.
     private var passed: [String: Int] = [:]
@@ -600,13 +602,14 @@ actor ClaudeStreamEngine: ChatEngine {
         item(.toolUpdated(id: id, ChatToolUpdate(title: title)), parent: call.parent)
     }
 
-    /// A call's input is whole: it is passed on with what it says, the plan for TodoWrite, and for an edit its diff.
+    /// A call's input is whole: it is passed on with what it says, and for an edit its diff. TodoWrite's list waits for
+    /// the call's result.
     private func settle(_ id: String, input: ClaudeStreamJSON) {
         guard var call = calls[id], !call.whole else { return }
         call.whole = true
         if call.hidden {
+            if call.name == "TodoWrite" { call.todos = ClaudeStreamTools.todos(input) }
             calls[id] = call
-            if call.name == "TodoWrite" { item(.plan(id: id, ClaudeStreamTools.todos(input)), parent: call.parent) }
             return
         }
         let title = ClaudeStreamTools.title(call.name, input: input, within: folders), renamed = title != call.title
@@ -668,6 +671,9 @@ actor ClaudeStreamEngine: ChatEngine {
             if call.name == "AskUserQuestion", result.isError, !call.asked, !result.text.isEmpty {
                 item(.notice(id: nil, ChatNote(level: .warning, text: result.text)), parent: call.parent)
             }
+            // A plan Claude Code did not take is none: 2.1.353 has no TodoWrite in -p, and a model that calls it all the
+            // same is told "No such tool available".
+            if let todos = call.todos, !result.isError { item(.plan(id: id, todos), parent: call.parent) }
             return
         }
         // The change an edit made, as Claude Code reports it: it replaces the one read from the input.

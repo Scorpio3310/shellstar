@@ -356,6 +356,88 @@ struct Tests {
                 }
             }
         }
+        /// The sidebar's search field and the bar at its bottom (Open Folder…) are vibrant on the sidebar's glass: what
+        /// they draw is a mask, and where it covers, the window server shows what is behind it through a colour matrix
+        /// (`vibrantColorMatrix`) that the appearance picks, a little darker in a light window and lighter in a dark one.
+        /// Off screen nothing does that, and the field's fill comes out as the white it is drawn in and Open Folder… as its
+        /// black, in a dark window too. Here each such layer of the sidebar is drawn on its own for its mask and filled with
+        /// what its matrix makes of the sidebar's own colour, in a layer in its place, until the returned closure puts the
+        /// window back. The list's rows are left to the pictures' own way with them, below.
+        func vibrancy(_ window: NSWindow, in controls: [NSView], _ appearance: NSAppearance?) -> () -> Void {
+            let bounds = window.contentView?.superview?.bounds ?? .zero
+            guard let glass = controls.first(where: {
+                $0 is NSGlassEffectView && $0.superview?.className.contains("SplitViewItem") == true
+                    && $0.convert($0.bounds, to: nil).minX == 0 && $0.bounds.width < bounds.width / 2
+            }), let root = glass.layer else { return {} }
+            let lists = Set(children(glass).filter { $0 is NSScrollView }.compactMap { $0.layer.map(ObjectIdentifier.init) })
+            func matrix(_ layer: CALayer) -> [CGFloat]? {
+                for case let filter as NSObject in layer.filters ?? [] where (filter.value(forKey: "name") as? String) == "vibrantColorMatrix" {
+                    guard let value = filter.value(forKey: "inputColorMatrix") as? NSValue else { return nil }
+                    var numbers = [Float](repeating: 0, count: 20)
+                    numbers.withUnsafeMutableBytes { value.getValue($0.baseAddress!, size: $0.count) }
+                    return numbers.map { CGFloat($0) }
+                }
+                return nil
+            }
+            var vibrant: [(layer: CALayer, matrix: [CGFloat])] = []
+            func walk(_ layer: CALayer) {
+                guard !lists.contains(ObjectIdentifier(layer)), !layer.isHidden, layer.opacity > 0 else { return }
+                if let m = matrix(layer) { vibrant.append((layer, m)) } else { (layer.sublayers ?? []).forEach(walk) }
+            }
+            walk(root)
+            vibrant.forEach { $0.layer.isHidden = true }
+            // The sidebar's colour, from the window as drawn without them, halfway down its left edge, where nothing else is.
+            var behind: [CGFloat] = [0, 0, 0, 1]
+            (appearance ?? window.effectiveAppearance).performAsCurrentDrawingAppearance {
+                if let colour = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) {
+                    behind = [colour.redComponent, colour.greenComponent, colour.blueComponent, 1]
+                }
+            }
+            if let frame = window.contentView?.superview?.layer, let context = CGContext(
+                data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+               let data = context.data?.assumingMemoryBound(to: UInt8.self) {
+                context.translateBy(x: -4, y: -bounds.midY)
+                frame.render(in: context)
+                if data[3] == 255 { behind = (0 ..< 4).map { CGFloat(data[$0]) / 255 } }
+            }
+            let scale = window.backingScaleFactor
+            var undo: [() -> Void] = vibrant.map { item in { item.layer.isHidden = false } }
+            for (layer, m) in vibrant {
+                // What the matrix makes of that colour, and how much of it shows where the mask covers.
+                let row = { (r: Int) in (0 ..< 4).reduce(m[r * 5 + 4]) { $0 + m[r * 5 + $1] * behind[$1] } }
+                let shown = (0 ..< 3).map { min(1, max(0, row($0))) }
+                let cover = min(1, max(0, row(3)))
+                let width = Int((layer.bounds.width * scale).rounded(.up)), height = Int((layer.bounds.height * scale).rounded(.up))
+                guard cover > 0, width > 0, height > 0, let parent = layer.superlayer,
+                      let mask = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                           space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                      let data = mask.data?.assumingMemoryBound(to: UInt8.self) else { continue }
+                // The layer's own drawing comes out upside down in a bitmap's coordinates.
+                mask.translateBy(x: 0, y: CGFloat(height))
+                mask.scaleBy(x: scale, y: -scale)
+                layer.isHidden = false
+                layer.render(in: mask)
+                layer.isHidden = true
+                for y in 0 ..< height {
+                    for x in 0 ..< width {
+                        let pixel = data + y * mask.bytesPerRow + x * 4
+                        let alpha = CGFloat(pixel[3]) / 255 * cover
+                        for i in 0 ..< 3 { pixel[i] = UInt8((shown[i] * alpha * 255).rounded()) }
+                        pixel[3] = UInt8((alpha * 255).rounded())
+                    }
+                }
+                let stand = CALayer()
+                stand.frame = layer.frame
+                stand.contents = mask.makeImage()
+                stand.contentsScale = scale
+                stand.contentsGravity = .resize
+                parent.insertSublayer(stand, above: layer)
+                undo.append { stand.removeFromSuperlayer() }
+            }
+            return { undo.forEach { $0() } }
+        }
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
@@ -436,6 +518,8 @@ struct Tests {
                 ? controls.compactMap({ $0 as? NSOutlineView }).min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
                 : nil
             sidebarList?.isHidden = true
+            let vibrant = vibrancy(window, in: controls, appearance)
+            defer { vibrant() }
             appearance?.performAsCurrentDrawingAppearance { output.cacheDisplay(in: bounds, to: rep) }
             sidebarList?.isHidden = false
             // The Chat view's conversation scrolls under the toolbar, where a window fades it out with the scroll edge

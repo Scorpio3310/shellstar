@@ -101,8 +101,9 @@ extension Tests {
         func button(_ label: String) -> Element? { found.first { $0.text == label && $0.role == "AXButton" } }
         /// The status bar's first item.
         func lead() -> Element? {
-            // The bar is at the window's foot, where the screen's y starts.
-            let parts = found.filter { $0.role == "AXMenuButton" && $0.frame.minY < 30 }
+            // The bar is at the window's foot. Screen coordinates, whose y starts at the screen's foot: a window that is never
+            // shown is still kept above the Dock, so its foot is where the screen's visible frame starts, not at 0.
+            let parts = found.filter { $0.role == "AXMenuButton" && $0.frame.minY < window.frame.minY + 30 }
             return parts.count == 1 ? parts[0] : nil
         }
         func awake() -> Element? { found.first { $0.text == "Keep Mac Awake" && ["AXButton", "AXCheckBox"].contains($0.role) } }

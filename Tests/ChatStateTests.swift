@@ -499,6 +499,68 @@ extension Tests {
         return (home, id, file)
     }
 
+    /// Codex 0.179's finished items in the shapes the recorded rollout has them, for what that recording has none of: a
+    /// command Codex read as reading a file, one it read as a search, and a new file the person refused.
+    static func chatStateCodexItems() {
+        let folder = "/Users/someone/projects/webshop"
+        func line(_ type: String, _ payload: [String: Any]) -> String {
+            String(decoding: try! JSONSerialization.data(withJSONObject: ["timestamp": "2026-12-20T16:47:06.000Z", "type": type, "payload": payload]), as: UTF8.self)
+        }
+        func call(_ id: String, _ command: String) -> String {
+            line("response_item", ["type": "function_call", "name": "exec_command", "call_id": id,
+                                   "arguments": #"{"cmd":"\#(command)","workdir":"\#(folder)"}"#])
+        }
+        func output(_ id: String) -> String {
+            line("response_item", ["type": "function_call_output", "call_id": id, "output": "Chunk ID: 1\nWall time: 0.0 seconds\nProcess exited with code 0\nOutput:\nthe model's copy"])
+        }
+        func command(_ id: String, _ command: String, _ parsed: [[String: Any]], status: String = "completed", printed: String = "") -> String {
+            line("event_msg", ["type": "item_completed", "thread_id": "t", "turn_id": "turn-1",
+                               "item": ["type": "CommandExecution", "id": id, "command": ["/bin/zsh", "-lc", command], "cwd": "file://" + folder,
+                                        "parsed_cmd": parsed, "source": "agent", "status": status, "aggregated_output": printed, "exit_code": 0]])
+        }
+        let lines = [
+            line("session_meta", ["id": "session-1", "cwd": folder]),
+            line("turn_context", ["turn_id": "turn-1", "cwd": folder, "model": "demo-model"]),
+            line("event_msg", ["type": "task_started", "turn_id": "turn-1"]),
+            line("event_msg", ["type": "item_completed", "thread_id": "t", "turn_id": "turn-1",
+                               "item": ["type": "UserMessage", "id": "u-1", "content": [["type": "text", "text": "Look around"]]]]),
+            call("call_read", "sed -n 1,20p notes.txt"),
+            command("call_read", "sed -n 1,20p notes.txt", [["type": "read", "cmd": "sed -n 1,20p notes.txt", "name": "notes.txt", "path": folder + "/notes.txt"]],
+                    printed: "Release notes\n"),
+            output("call_read"),
+            call("call_search", "rg -n TODO src"),
+            command("call_search", "rg -n TODO src", [["type": "search", "cmd": "rg -n TODO src", "query": "TODO", "path": "src"]]),
+            output("call_search"),
+            call("call_list", "ls"),
+            command("call_list", "ls", [["type": "list_files", "cmd": "ls"]]),
+            output("call_list"),
+            call("call_patch", "apply_patch <<'EOF'"),
+            line("event_msg", ["type": "item_completed", "thread_id": "t", "turn_id": "turn-1",
+                               "item": ["type": "FileChange", "id": "call_patch", "status": "declined",
+                                        "changes": [folder + "/draft.txt": ["type": "add", "content": "added by the patch\n"]]]]),
+            output("call_patch"),
+            line("response_item", ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "Done."]]]),
+            line("event_msg", ["type": "task_complete", "turn_id": "turn-1"]),
+        ].map { Substring($0) }
+        var transcript = ChatTranscript(session: ChatSession(harness: "codex", folder: folder, model: "", permission: .ask))
+        for event in CodexHistory.events(lines) { transcript.apply(event) }
+        let items = transcript.turns.first?.items ?? []
+        let calls = items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+        check(calls.map(ChatToolWords.verb) == ["Read", "Searched", "Searched", "Add"] && calls.map(\.kind) == [.read, .search, .search, .edit],
+              "A read, a search and a list of files read back as Codex read them, as the live view says them: \(calls.map(ChatToolWords.verb))")
+        check(calls.first?.output == "Release notes\n" && calls.first?.locations.map(\.path) == [folder + "/notes.txt"]
+              && calls.dropFirst().first?.output.isEmpty == true,
+              "Each shows what it printed, not the model's copy of it, and the file it read")
+        let refusal = items.compactMap { if case .approval(let approval) = $0.content { approval } else { nil } }
+        if let patch = calls.last, let asked = refusal.first {
+            check(patch.title == "draft.txt" && patch.diffs.map(\.created) == [true] && patch.status == .failed
+                  && asked.resolution == .chosen(.deny) && ChatApprovalWords.summary(asked, call: patch) == "Add draft.txt",
+                  "A new file the person refused keeps its diff, and says Denied: Add draft.txt: \(patch.status) \(asked.summary)")
+        } else {
+            check(false, "A refused change reads back with its refusal")
+        }
+    }
+
     /// The lines Codex puts over a command's output for the model, in the shapes its records keep them.
     static func chatStateCodexFraming() {
         func unframed(_ text: String) -> [String?] {
@@ -552,9 +614,18 @@ extension Tests {
             check(false, "Codex 0.179.0's commands read back as commands")
         }
         let outputs = turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call.output } else { nil } }
-        check(!outputs.isEmpty && !outputs.contains { $0.contains("Chunk ID") || $0.contains("Wall time") || $0.contains("Original token count") || $0.contains("Output:") }
-              && outputs.contains("Success. Updated the following files:\nA added.txt\nM notes.txt\n"),
-              "No call shows Codex's lines over its output; the patch run as a command shows what it said: \(outputs)")
+        check(!outputs.isEmpty && !outputs.contains { $0.contains("Chunk ID") || $0.contains("Wall time") || $0.contains("Original token count") || $0.contains("Output:") },
+              "No call shows Codex's lines over its output: \(outputs)")
+        // As the live view has them: from Codex's finished items, not from the commands that went to the model.
+        let refusal = turns[2].items.compactMap { if case .approval(let approval) = $0.content { approval } else { nil } }
+        check(refusal.map(\.summary) == ["Run touch denied.txt"] && refusal.first?.resolution == .chosen(.deny),
+              "The command the person refused says so, as the live view did: \(refusal)")
+        let patch = turns[5].items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+        check(patch.map(\.name) == ["fileChange"] && patch.first?.kind == .edit && patch.first?.title == "added.txt, notes.txt"
+              && patch.first?.diffs.map(\.path) == [folder + "/added.txt", folder + "/notes.txt"] && patch.first?.diffs.map(\.created) == [true, false]
+              && patch.first?.status == .done && patch.first.map(ChatToolWords.verb) == "Edited",
+              "The patch is a change with each file's diff, not the command that ran it: \(patch.map { ($0.name, $0.title) })")
+        chatStateCodexItems()
         chatStateCodexFraming()
         check(history.model == "demo-model" && history.usage?.window == 124_518, "The model and the window come with it")
         check(history.permission == .ask && history.effort == nil,

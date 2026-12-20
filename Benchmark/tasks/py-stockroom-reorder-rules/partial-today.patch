@@ -1,0 +1,443 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -21,6 +21,8 @@
+ - `stock history SKU`: an item's movements with the running balance, overall or per warehouse or bin.
+ - `stock label item/bin/lot`: labels as framed text or ZPL.
+ - Schema step 5.
++- Seasonal reorder rules: `stock reorder add/list/remove`. While a rule is in effect on the day an order would
++  arrive, its reorder point and quantity replace the item's own in `low-stock` and `po suggest`. Schema step 6.
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -51,6 +51,7 @@
+ | `transfer new/add/remove/send/receive/cancel/list/show` | send stock to another warehouse |
+ | `po new/add/remove/send/receive/cancel/list/show/suggest` | purchase orders |
+ | `price set/remove/list` | suppliers' price lists |
++| `reorder add/list/remove` | seasonal reorder rules, which replace an item's reorder point for a while |
+ | `report` | stock levels, one row per item and bin |
+ | `valuation` | what the stock is worth, item by item |
+ | `movements` | the ledger |
+diff --git a/docs/commands.md b/docs/commands.md
+--- a/docs/commands.md
++++ b/docs/commands.md
+@@ -135,6 +135,30 @@
+ : Books a delivery into one bin, each line at its order price, with the order number as the reference.
+   Without `--line`, everything outstanding arrived. The order is `partial` until every line is in, then
+   `received`. Items that track lots need their `--lot`.
++
++## Reorder rules
++
++An item's reorder point and reorder quantity can change with the season: a rule gives an item another point and
++quantity from one day to another, both days included. While a rule is in effect it takes the place of the item's
++own, everywhere `low-stock` suggestions are used (`low-stock` and `po suggest`). Purchasing plans for the day an
++order placed today would arrive, so the rule that counts is the one in effect on today plus the item's lead
++days (the `lead_days` that `low-stock` shows: the supplier's lead time, or `reorder.default_lead_days`, plus
++`reorder.safety_days`). Outside every rule, the item's own point and quantity apply. A rule with a point of 0
++stops the item being reordered in its season; a rule with a point above 0 reorders it even if its own point is 0.
++Retired items are never reordered.
++
++`stock reorder add SKU --from DATE --until DATE --point N --qty N`
++: Adds a rule, numbered 1, 2, 3 ... in the order rules are added:
++  `added rule 3 for FAN-30: 2026-06-01 to 2026-08-31, reorder at 40 (order 60)`. The rules of one item may not
++  overlap, both days counted: a rule from 2026-06-30 overlaps one that ends that day, and the error names it
++  (`stock: overlaps rule 3 for FAN-30 (2026-06-01 to 2026-06-30)`).
++
++`stock reorder list [SKU] [--format F]`
++: Rules by SKU, then by their first day: `id`, `sku`, `from`, `until`, `reorder_point`, `reorder_qty`. A table
++  with none says `no reorder rules`.
++
++`stock reorder remove ID`
++: Removes a rule: `removed rule 3 for FAN-30`.
+ 
+ ## Price lists
+ 
+@@ -184,7 +208,8 @@
+ `stock low-stock [--supplier S] [--warehouse W] [--format F]`
+ : Items whose stock on hand plus on order is at or below their reorder point, the furthest below first, with
+   how many to order (topping up to the reorder point plus the reorder quantity, in whole packs of the
+-  supplier's price list, else of `reorder.pack_size`) and how many days the stock must last.
++  supplier's price list, else of `reorder.pack_size`) and how many days the stock must last. An item with a reorder rule
++  in effect on the day an order would arrive is judged by the rule's point and quantity (see Reorder rules).
+ 
+ `stock history SKU [--warehouse W | --bin LOCATION] [--since DATE] [--last N] [--format F]`
+ : One item's movements, each with the change it made and the balance after it: of all stock, or of one
+diff --git a/stockroom/cli/app.py b/stockroom/cli/app.py
+--- a/stockroom/cli/app.py
++++ b/stockroom/cli/app.py
+@@ -14,12 +14,12 @@
+ from .. import __version__
+ from ..config import loader
+ from ..errors import ImportFailed, StockError
+-from . import (config_cmd, history, items, labels, locations, lots, maintenance, prices, purchasing, reports, stock,
+-               transfer, transfers)
++from . import (config_cmd, history, items, labels, locations, lots, maintenance, prices, purchasing, reorder, reports,
++               stock, transfer, transfers)
+ from .context import Context
+ 
+-MODULES = (items, locations, stock, lots, transfers, purchasing, prices, reports, history, transfer, maintenance,
+-           labels, config_cmd)
++MODULES = (items, locations, stock, lots, transfers, purchasing, prices, reorder, reports, history, transfer,
++           maintenance, labels, config_cmd)
+ 
+ 
+ class Parser(argparse.ArgumentParser):
+diff --git a/stockroom/cli/reorder.py b/stockroom/cli/reorder.py
+new file mode 100644
+--- /dev/null
++++ b/stockroom/cli/reorder.py
+@@ -0,0 +1,72 @@
++"""`stock reorder ...`: seasonal reorder rules, which replace an item's reorder point and quantity for a while."""
++
++from __future__ import annotations
++
++import argparse
++
++from ..errors import ValidationError
++from ..reports import output
++from ..reports.fields import Field
++from ..services import reorder
++from .context import Context
++from .reports import _format_option
++
++FIELDS = (
++    Field("id", "int"),
++    Field("sku"),
++    Field("from"),
++    Field("until"),
++    Field("reorder_point", "int"),
++    Field("reorder_qty", "int"),
++)
++
++
++def register(commands: argparse._SubParsersAction) -> None:
++    rules = commands.add_parser("reorder", help="seasonal reorder rules: add, list, remove")
++    actions = rules.add_subparsers(dest="action", metavar="ACTION", parser_class=type(rules))
++    actions.required = True
++
++    add = actions.add_parser("add", help="give an item another reorder point and quantity for a while")
++    add.add_argument("sku")
++    add.add_argument("--from", dest="starts_on", required=True, metavar="DATE", help="the first day (YYYY-MM-DD)")
++    add.add_argument("--until", dest="ends_on", required=True, metavar="DATE", help="the last day (YYYY-MM-DD)")
++    add.add_argument("--point", required=True, help="the reorder point while the rule is in effect")
++    add.add_argument("--qty", required=True, help="the reorder quantity while the rule is in effect")
++    add.set_defaults(run=run_add)
++
++    listing = actions.add_parser("list", help="the rules, by SKU and start")
++    listing.add_argument("sku", nargs="?")
++    _format_option(listing)
++    listing.set_defaults(run=run_list)
++
++    remove = actions.add_parser("remove", help="remove a rule")
++    remove.add_argument("id")
++    remove.set_defaults(run=run_remove)
++
++
++def run_add(ctx: Context, args: argparse.Namespace) -> int:
++    rule = reorder.add_rule(ctx.db(), args.sku, args.starts_on, args.ends_on, args.point, args.qty)
++    ctx.say("added rule %d for %s: %s to %s, reorder at %d (order %d)" % (
++        rule.id, rule.sku, rule.starts_on, rule.ends_on, rule.reorder_point, rule.reorder_qty))
++    return 0
++
++
++def run_list(ctx: Context, args: argparse.Namespace) -> int:
++    found = [{"id": rule.id, "sku": rule.sku, "from": rule.starts_on, "until": rule.ends_on,
++              "reorder_point": rule.reorder_point, "reorder_qty": rule.reorder_qty}
++             for rule in reorder.rules(ctx.db(), args.sku)]
++    if not found and args.format == "table":
++        ctx.say("no reorder rules")
++        return 0
++    output.write(ctx.out, args.format, FIELDS, found, ctx.decimals)
++    return 0
++
++
++def run_remove(ctx: Context, args: argparse.Namespace) -> int:
++    try:
++        number = int(args.id.strip())
++    except ValueError:
++        raise ValidationError("not a rule number: %r" % args.id, "id")
++    rule = reorder.remove_rule(ctx.db(), number)
++    ctx.say("removed rule %d for %s" % (rule.id, rule.sku))
++    return 0
+diff --git a/stockroom/db/migrations.py b/stockroom/db/migrations.py
+--- a/stockroom/db/migrations.py
++++ b/stockroom/db/migrations.py
+@@ -145,6 +145,20 @@
+     );
+     CREATE INDEX movements_by_reference ON movements (reference);
+     """,
++    # 6: seasonal reorder rules. While a rule is in effect, its point and quantity replace the item's own; the
++    # rules of one item never overlap, both of a rule's days included.
++    """
++    CREATE TABLE reorder_rules (
++        id INTEGER PRIMARY KEY AUTOINCREMENT,
++        sku TEXT NOT NULL REFERENCES items(sku),
++        starts_on TEXT NOT NULL,
++        ends_on TEXT NOT NULL,
++        reorder_point INTEGER NOT NULL CHECK (reorder_point >= 0),
++        reorder_qty INTEGER NOT NULL CHECK (reorder_qty >= 0),
++        CHECK (starts_on <= ends_on)
++    );
++    CREATE INDEX reorder_rules_by_sku ON reorder_rules (sku, starts_on);
++    """,
+ )
+ 
+ LATEST = len(STEPS)
+diff --git a/stockroom/model.py b/stockroom/model.py
+--- a/stockroom/model.py
++++ b/stockroom/model.py
+@@ -163,6 +163,26 @@
+     updated_at: str = ""
+ 
+ 
++@dataclass
++class ReorderRule:
++    """A season of an item's: from ``starts_on`` to ``ends_on`` (YYYY-MM-DD, both days included) its reorder point
++    and reorder quantity are these instead of its own."""
++
++    sku: str
++    starts_on: str
++    ends_on: str
++    reorder_point: int
++    reorder_qty: int
++    id: Optional[int] = None
++
++    def covers(self, day: str) -> bool:
++        """Whether the rule is in effect on ``day`` (YYYY-MM-DD)."""
++        return self.starts_on <= day <= self.ends_on
++
++    def overlaps(self, other: "ReorderRule") -> bool:
++        return self.starts_on <= other.ends_on and other.starts_on <= self.ends_on
++
++
+ PO_STATUSES = ("draft", "sent", "partial", "received", "cancelled")
+ 
+ 
+diff --git a/stockroom/repo/reorder_rules.py b/stockroom/repo/reorder_rules.py
+new file mode 100644
+--- /dev/null
++++ b/stockroom/repo/reorder_rules.py
+@@ -0,0 +1,52 @@
++"""Reading and writing seasonal reorder rules."""
++
++from __future__ import annotations
++
++import sqlite3
++from typing import Optional
++
++from ..errors import NotFound
++from ..model import ReorderRule
++
++COLUMNS = "id, sku, starts_on, ends_on, reorder_point, reorder_qty"
++
++
++def _rule(row: sqlite3.Row) -> ReorderRule:
++    return ReorderRule(id=row["id"], sku=row["sku"], starts_on=row["starts_on"], ends_on=row["ends_on"],
++                       reorder_point=row["reorder_point"], reorder_qty=row["reorder_qty"])
++
++
++def insert(conn: sqlite3.Connection, rule: ReorderRule) -> ReorderRule:
++    done = conn.execute(
++        "INSERT INTO reorder_rules (sku, starts_on, ends_on, reorder_point, reorder_qty) VALUES (?, ?, ?, ?, ?)",
++        (rule.sku, rule.starts_on, rule.ends_on, rule.reorder_point, rule.reorder_qty))
++    rule.id = done.lastrowid
++    return rule
++
++
++def get(conn: sqlite3.Connection, rule_id: int) -> ReorderRule:
++    row = conn.execute("SELECT %s FROM reorder_rules WHERE id = ?" % COLUMNS, (rule_id,)).fetchone()
++    if row is None:
++        raise NotFound("reorder rule", str(rule_id))
++    return _rule(row)
++
++
++def delete(conn: sqlite3.Connection, rule_id: int) -> None:
++    conn.execute("DELETE FROM reorder_rules WHERE id = ?", (rule_id,))
++
++
++def listing(conn: sqlite3.Connection, sku: Optional[str] = None) -> list[ReorderRule]:
++    """Rules by SKU, then by the day they start."""
++    if sku is None:
++        rows = conn.execute("SELECT %s FROM reorder_rules ORDER BY sku, starts_on, id" % COLUMNS)
++    else:
++        rows = conn.execute("SELECT %s FROM reorder_rules WHERE sku = ? ORDER BY starts_on, id" % COLUMNS, (sku,))
++    return [_rule(row) for row in rows]
++
++
++def by_sku(conn: sqlite3.Connection) -> dict[str, list[ReorderRule]]:
++    """Every rule, grouped by SKU, each item's in the order they start."""
++    found: dict[str, list[ReorderRule]] = {}
++    for rule in listing(conn):
++        found.setdefault(rule.sku, []).append(rule)
++    return found
+diff --git a/stockroom/services/reorder.py b/stockroom/services/reorder.py
+--- a/stockroom/services/reorder.py
++++ b/stockroom/services/reorder.py
+@@ -3,21 +3,31 @@
+ whole packs: the pack its supplier's price list sells it in, else ``reorder.pack_size``.
+ 
+ Items with a reorder point of zero are never suggested: zero means "we don't reorder this automatically".
++
++An item may have seasonal rules: from one day to another (both included) a rule's reorder point and quantity take
++the place of the item's own while the rule is in effect. A rule's point of zero stops the item being
++reordered in its season; a point above zero reorders it even when its own point is zero.
+ """
+ 
+ from __future__ import annotations
+ 
++import dataclasses
+ import sqlite3
+ from dataclasses import dataclass
+-from typing import Optional
++from typing import Any, Optional, Sequence
+ 
+ from ..config import Config
+-from ..model import Item
++from ..db import transaction
++from ..errors import ValidationError
++from ..model import Item, ReorderRule
+ from ..repo import items as item_repo
+ from ..repo import prices as price_repo
+ from ..repo import purchase_orders as po_repo
++from ..repo import reorder_rules as rule_repo
+ from ..repo import stock as stock_repo
+ from ..repo import suppliers as supplier_repo
++from ..util import clock, dates, text
++from . import catalog
+ 
+ 
+ @dataclass
+@@ -54,11 +64,60 @@
+     return item.active and item.reorder_point > 0 and on_hand + on_order <= item.reorder_point
+ 
+ 
++def add_rule(conn: sqlite3.Connection, sku: str, starts_on: str, ends_on: str, reorder_point: Any,
++             reorder_qty: Any) -> ReorderRule:
++    """Adds a seasonal rule to an item. Its days may not overlap another rule of the same item's."""
++    code = text.sku(sku)
++    start = dates.parse_date(starts_on, "from")
++    end = dates.parse_date(ends_on, "until")
++    if end < start:
++        raise ValidationError("%s is before from %s" % (end.isoformat(), start.isoformat()), "until")
++    rule = ReorderRule(code, start.isoformat(), end.isoformat(), catalog.whole_number(reorder_point, "point"),
++                       catalog.whole_number(reorder_qty, "qty"))
++    with transaction(conn):
++        item_repo.get(conn, code)
++        for other in rule_repo.listing(conn, code):
++            if rule.overlaps(other):
++                raise ValidationError("overlaps rule %d for %s (%s to %s)" % (other.id, code, other.starts_on,
++                                                                             other.ends_on))
++        return rule_repo.insert(conn, rule)
++
++
++def remove_rule(conn: sqlite3.Connection, rule_id: int) -> ReorderRule:
++    with transaction(conn):
++        rule = rule_repo.get(conn, rule_id)
++        rule_repo.delete(conn, rule_id)
++    return rule
++
++
++def rules(conn: sqlite3.Connection, sku: Optional[str] = None) -> list[ReorderRule]:
++    """An item's rules, or every item's, by SKU and then the day they start."""
++    if sku is None:
++        return rule_repo.listing(conn)
++    return rule_repo.listing(conn, item_repo.get(conn, text.sku(sku)).sku)
++
++
++def rule_on(item_rules: Sequence[ReorderRule], day: str) -> Optional[ReorderRule]:
++    """The rule in effect on ``day``, if any. Rules of one item never overlap, so there is at most one."""
++    for rule in item_rules:
++        if rule.covers(day):
++            return rule
++    return None
++
++
++def with_rule(item: Item, rule: Optional[ReorderRule]) -> Item:
++    """The item as the reorder rules see it: with the rule's point and quantity while one is in effect."""
++    if rule is None:
++        return item
++    return dataclasses.replace(item, reorder_point=rule.reorder_point, reorder_qty=rule.reorder_qty)
++
++
+ def suggestions(conn: sqlite3.Connection, config: Config, *, supplier: Optional[str] = None,
+                 warehouse: Optional[str] = None) -> list[Suggestion]:
+     """Every item that needs ordering, the furthest below its reorder point first, then by SKU.
+ 
+-    With ``warehouse`` only stock in that warehouse counts as on hand, for sites that reorder separately.
++    With ``warehouse`` only stock in that warehouse counts as on hand, for sites that reorder separately. An item
++    with a rule in effect today is judged by the rule.
+     """
+     held = stock_repo.totals(conn, warehouse)
+     ordered = po_repo.on_order(conn)
+@@ -66,16 +125,18 @@
+     default_lead = config["reorder.default_lead_days"]
+     pack = config["reorder.pack_size"]
+     packs = price_repo.packs(conn)
++    seasons = rule_repo.by_sku(conn)
++    today = clock.now().date()
+     found = []
+-    for item in item_repo.listing(conn, supplier=supplier):
++    for listed in item_repo.listing(conn, supplier=supplier):
++        days = lead.get(listed.supplier) if listed.supplier else None
++        lead_days = (days if days is not None else default_lead) + config["reorder.safety_days"]
++        item = with_rule(listed, rule_on(seasons.get(listed.sku, ()), today.isoformat()))
+         on_hand = held.get(item.sku, 0)
+         on_order = ordered.get(item.sku, 0)
+         if not needs_order(item, on_hand, on_order):
+             continue
+-        days = lead.get(item.supplier) if item.supplier else None
+         item_pack = packs.get((item.supplier, item.sku), pack)
+-        found.append(Suggestion(item, on_hand, suggest_qty(item, on_hand, item_pack, on_order),
+-                                (days if days is not None else default_lead) + config["reorder.safety_days"],
+-                                on_order))
++        found.append(Suggestion(item, on_hand, suggest_qty(item, on_hand, item_pack, on_order), lead_days, on_order))
+     found.sort(key=lambda suggestion: (-suggestion.shortfall, suggestion.item.sku))
+     return found
+diff --git a/tests/test_cli_basics.py b/tests/test_cli_basics.py
+--- a/tests/test_cli_basics.py
++++ b/tests/test_cli_basics.py
+@@ -26,7 +26,7 @@
+     def test_init_makes_a_database(self):
+         path = os.path.join(self.folder, "new.db")
+         code, out, _ = run(["--db", path, "init"])
+-        self.assertEqual((code, out), (0, "database %s is ready (schema 5)\n" % path))
++        self.assertEqual((code, out), (0, "database %s is ready (schema 6)\n" % path))
+         self.assertTrue(os.path.exists(path))
+ 
+     def test_other_commands_need_one(self):
+diff --git a/tests/test_reorder_rules.py b/tests/test_reorder_rules.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_reorder_rules.py
+@@ -0,0 +1,28 @@
++from __future__ import annotations
++
++import json
++
++from tests.helpers import StockroomTest
++
++
++class ReorderRulesTest(StockroomTest):
++    def test_add_list_remove(self):
++        result = self.stock("reorder", "add", "tape-pvc", "--from", "2026-04-01", "--until", "2026-04-30",
++                            "--point", "40", "--qty", "80")
++        self.assertEqual((result.code, result.out),
++                         (0, "added rule 1 for TAPE-PVC: 2026-04-01 to 2026-04-30, reorder at 40 (order 80)\n"))
++        self.assertEqual(json.loads(self.stock("reorder", "list", "--format", "json").out),
++                         [{"id": 1, "sku": "TAPE-PVC", "from": "2026-04-01", "until": "2026-04-30",
++                           "reorder_point": 40, "reorder_qty": 80}])
++        self.assertEqual(self.stock("reorder", "remove", "1").out, "removed rule 1 for TAPE-PVC\n")
++        self.assertEqual(self.stock("reorder", "list").out, "no reorder rules\n")
++
++    def test_rules_of_one_item_do_not_overlap(self):
++        self.stock("reorder", "add", "NUT-M8", "--from", "2026-04-01", "--until", "2026-04-30", "--point", "1",
++                   "--qty", "1")
++        result = self.stock("reorder", "add", "NUT-M8", "--from", "2026-04-30", "--until", "2026-05-31",
++                            "--point", "1", "--qty", "1")
++        self.assertEqual((result.code, result.err),
++                         (2, "stock: overlaps rule 1 for NUT-M8 (2026-04-01 to 2026-04-30)\n"))
++        self.assertEqual(self.stock("reorder", "add", "NUT-M8", "--from", "2026-05-01", "--until", "2026-05-31",
++                                    "--point", "1", "--qty", "1").code, 0)

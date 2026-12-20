@@ -1,0 +1,31 @@
+{
+  "id": "py-stockroom-reorder-rules",
+  "title": "Seasonal reorder rules",
+  "version": 1,
+  "language": "python",
+  "kind": "feature",
+  "order": 3,
+  "difficulty": "hard",
+  "tags": ["feature", "multi-file", "cli", "dates", "migration"],
+  "timeout": 1800,
+  "maxTurns": 150,
+  "minutes": 15,
+  "requires": ["python3>=3.9"],
+  "protected": ["tests/"],
+  "testCommands": ["python3 -m unittest", "python -m unittest"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "README.md",
+    "docs/commands.md",
+    "stockroom/cli/app.py",
+    "stockroom/cli/reorder.py",
+    "stockroom/db/migrations.py",
+    "stockroom/model.py",
+    "stockroom/repo/reorder_rules.py",
+    "stockroom/services/reorder.py",
+    "tests/test_cli_basics.py",
+    "tests/test_reorder_rules.py"
+  ],
+  "canary": "fd3786bc-9a85-47ed-b4bf-8e2cc9e21b55",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
+}

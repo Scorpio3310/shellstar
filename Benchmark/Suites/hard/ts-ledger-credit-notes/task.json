@@ -4,7 +4,7 @@
   "version": 1,
   "language": "typescript",
   "kind": "feature",
-  "order": 2,
+  "order": 4,
   "difficulty": "hard",
   "tags": ["feature", "cross-cutting", "existing-pattern", "reports", "as-of", "api", "typescript", "node"],
   "timeout": 1800,

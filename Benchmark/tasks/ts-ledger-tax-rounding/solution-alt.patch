@@ -1,0 +1,349 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,9 @@
+ # Changelog
++
++## Unreleased
++
++- Customers have `tax_rounding`: `invoice` rounds each tax rate once per invoice, as Norwegian and Danish
++  VAT is checked. Invoices say which rounding they were issued with.
+ 
+ ## 4.2.1 (2026-12-09)
+ 
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -90,8 +90,13 @@
+ | `GET /v1/customers/:id/statement` | `from` and `to` required; `format=text` for a printable statement. |
+ 
+ Fields: `name`, `email` (unique, compared without case), `currency`, `locale` (default from the
+-configuration, `en-US`), `payment_terms_days` (0 to 365, default 30), `tax_exempt`, `tax_id`, and
+-`address` with `line1`, `line2`, `city`, `postal_code` and `country`.
++configuration, `en-US`), `payment_terms_days` (0 to 365, default 30), `tax_exempt`, `tax_id`,
++`address` with `line1`, `line2`, `city`, `postal_code` and `country`, and `tax_rounding`.
++
++`tax_rounding` is `line` (the default) or `invoice`. With `line`, every line's tax is rounded on its own.
++With `invoice`, each tax rate's tax is worked out once for the whole invoice, rounded half to even, and
++divided among the rate's lines; see [rounding.md](rounding.md). Invoices show the rounding they use as
++`tax_rounding`: once finalized, an invoice keeps the one its customer had then.
+ 
+ The locale decides how amounts and dates look in everything the customer reads: rendered invoices,
+ emails, reminders and statements.
+@@ -197,6 +202,7 @@
+   "amount_paid": "0.00",
+   "amount_due": "1955.30",
+   "memo": null,
++  "tax_rounding": "line",
+   "po_number": "NW-4410",
+   "created_at": "2026-03-02T09:00:00.000Z",
+   "issued_on": "2026-03-02",
+diff --git a/src/customers/customer.ts b/src/customers/customer.ts
+--- a/src/customers/customer.ts
++++ b/src/customers/customer.ts
+@@ -1,3 +1,5 @@
++import type { TaxRoundingMode } from "../invoices/invoice-tax.ts";
++
+ export interface Address {
+   line1: string;
+   line2: string | null;
+@@ -17,6 +19,8 @@
+   /** Days from issue to due date. */
+   payment_terms_days: number;
+   tax_exempt: boolean;
++  /** Set on every customer; the migrations give older ones `line`. */
++  tax_rounding: TaxRoundingMode;
+   tax_id: string | null;
+   address: Address | null;
+   created_at: string;
+diff --git a/src/customers/service.ts b/src/customers/service.ts
+--- a/src/customers/service.ts
++++ b/src/customers/service.ts
+@@ -36,6 +36,7 @@
+       address: input.address ?? null,
+       created_at: toIsoInstant(clock.now()),
+       archived_at: null,
++      tax_rounding: input.tax_rounding ?? "line",
+     };
+     this.repo.insert(customer);
+     this.#events.record("customer.created", customer.id, { email: customer.email, currency: customer.currency });
+diff --git a/src/customers/validation.ts b/src/customers/validation.ts
+--- a/src/customers/validation.ts
++++ b/src/customers/validation.ts
+@@ -14,6 +14,8 @@
+ } from "../validation/fields.ts";
+ import type { Input } from "../validation/fields.ts";
+ import type { Address } from "./customer.ts";
++import { isTaxRoundingMode } from "../invoices/invoice-tax.ts";
++import type { TaxRoundingMode } from "../invoices/invoice-tax.ts";
+ 
+ export interface NewCustomer {
+   name: string;
+@@ -23,12 +25,21 @@
+   payment_terms_days?: number;
+   tax_exempt?: boolean;
+   tax_id?: string | null;
++  tax_rounding?: TaxRoundingMode;
+   address?: Address | null;
+ }
+ 
+ export type CustomerChanges = Partial<Omit<NewCustomer, "currency">>;
+ 
+-const FIELDS = ["name", "email", "currency", "locale", "payment_terms_days", "tax_exempt", "tax_id", "address"];
++const FIELDS = ["name", "email", "currency", "locale", "payment_terms_days", "tax_exempt", "tax_id", "address", "tax_rounding"];
++
++/** Puts `tax_rounding` on `target` when the body has one, after checking it. */
++function readRounding(input: Input, target: { tax_rounding?: TaxRoundingMode }): void {
++  if (!has(input, "tax_rounding")) return;
++  const value = input.tax_rounding;
++  if (!isTaxRoundingMode(value)) throw new ValidationError("tax_rounding must be one of line, invoice", "tax_rounding");
++  target.tax_rounding = value;
++}
+ 
+ function readLocale(input: Input): string | undefined {
+   if (!has(input, "locale")) return undefined;
+@@ -58,7 +69,7 @@
+ export function parseNewCustomer(body: unknown): NewCustomer {
+   const input = asInput(body);
+   rejectUnknown(input, FIELDS);
+-  return {
++  const parsed: NewCustomer = {
+     name: requireString(input, "name", 200),
+     email: requireEmail(input),
+     currency: requireCurrency(input),
+@@ -68,6 +79,8 @@
+     tax_id: optionalString(input, "tax_id", 50),
+     address: readAddress(input),
+   };
++  readRounding(input, parsed);
++  return parsed;
+ }
+ 
+ export function parseCustomerChanges(body: unknown): CustomerChanges {
+@@ -89,5 +102,6 @@
+   if (taxId !== undefined) changes.tax_id = taxId;
+   const address = readAddress(input);
+   if (address !== undefined) changes.address = address;
++  readRounding(input, changes);
+   return changes;
+ }
+diff --git a/src/invoices/invoice-tax.ts b/src/invoices/invoice-tax.ts
+new file mode 100644
+--- /dev/null
++++ b/src/invoices/invoice-tax.ts
+@@ -0,0 +1,63 @@
++import { money } from "../money/money.ts";
++import type { Money } from "../money/money.ts";
++import { parseDecimal } from "../money/decimal.ts";
++import type { TaxRate } from "../tax/tax-rate.ts";
++
++/** `line`: each line's tax rounded on its own; `invoice`: each rate's tax rounded once for the invoice. */
++export type TaxRoundingMode = "line" | "invoice";
++
++export const TAX_ROUNDING_MODES = ["line", "invoice"] as const;
++
++export function isTaxRoundingMode(value: unknown): value is TaxRoundingMode {
++  return value === "line" || value === "invoice";
++}
++
++/** n / d rounded to a whole number, ties to the even one. d > 0, n >= 0. */
++function roundTiesToEven(n: bigint, d: bigint): bigint {
++  const q = n / d;
++  const r = n - q * d;
++  if (2n * r > d) return q + 1n;
++  if (2n * r < d) return q;
++  return q % 2n === 0n ? q : q + 1n;
++}
++
++/**
++ * The taxes of an invoice taxed per invoice, line by line (docs/rounding.md, "Tax per invoice"): per rate,
++ * the rate times the rate's net, rounded once with ties to even, then shared out over the rate's lines by
++ * largest remainder. `rates[i]` is line i's rate, or null for a line without tax.
++ */
++export function taxesPerInvoice(nets: readonly Money[], rates: readonly (TaxRate | null)[], currency: string): Money[] {
++  const result: bigint[] = nets.map(() => 0n);
++  const seen = new Set<string>();
++  for (let first = 0; first < rates.length; first++) {
++    const rate = rates[first];
++    if (rate === null || seen.has(rate.id)) continue;
++    seen.add(rate.id);
++    const members: number[] = [];
++    rates.forEach((other, index) => {
++      if (other !== null && other.id === rate.id) members.push(index);
++    });
++    const percent = parseDecimal(rate.percent);
++    // tax = net × percent.units / (100 × 10^scale), in minor units
++    const denominator = 100n * 10n ** BigInt(percent.scale);
++    let net = 0n;
++    for (const index of members) net += BigInt(nets[index].minor);
++    if (net === 0n) continue;
++    const tax = roundTiesToEven(net * percent.units, denominator);
++    // Shares in proportion to the nets: floor first, then the largest remainders, earlier first on ties.
++    const shares = members.map((index) => {
++      const weight = BigInt(nets[index].minor);
++      return { index, floor: (tax * weight) / net, rest: (tax * weight) % net };
++    });
++    let left = tax - shares.reduce((total, share) => total + share.floor, 0n);
++    const order = [...shares].sort((a, b) => (a.rest === b.rest ? a.index - b.index : a.rest > b.rest ? -1 : 1));
++    for (const share of order) {
++      if (left <= 0n) break;
++      if (nets[share.index].minor === 0) continue;
++      share.floor += 1n;
++      left -= 1n;
++    }
++    for (const share of shares) result[share.index] = share.floor;
++  }
++  return result.map((units) => money(Number(units), currency));
++}
+diff --git a/src/invoices/invoice.ts b/src/invoices/invoice.ts
+--- a/src/invoices/invoice.ts
++++ b/src/invoices/invoice.ts
+@@ -1,3 +1,5 @@
++import type { TaxRoundingMode } from "./invoice-tax.ts";
++
+ export type InvoiceStatus = "draft" | "open" | "paid" | "void" | "uncollectible";
+ 
+ export const INVOICE_STATUSES: readonly InvoiceStatus[] = ["draft", "open", "paid", "void", "uncollectible"];
+@@ -33,6 +35,8 @@
+   paid_at: string | null;
+   voided_at: string | null;
+   marked_uncollectible_at: string | null;
++  /** Set when the invoice is finalized, from its customer; never changed after. Unset on drafts. */
++  tax_rounding?: TaxRoundingMode;
+ }
+ 
+ export function isStatus(text: string): text is InvoiceStatus {
+diff --git a/src/invoices/service.ts b/src/invoices/service.ts
+--- a/src/invoices/service.ts
++++ b/src/invoices/service.ts
+@@ -121,10 +121,13 @@
+ 
+   totalsFor(invoice: Invoice): InvoiceTotals {
+     const customer = this.#customers.require(invoice.customer_id);
++    // Issued invoices keep what they were issued with; drafts take the customer's setting of today.
++    const rounding = invoice.status === "draft" ? customer.tax_rounding : invoice.tax_rounding;
+     return computeTotals({
+       invoice,
+       taxRates: this.#taxRates.byId(),
+       taxExempt: customer.tax_exempt,
++      rounding: rounding ?? "line",
+       payments: this.#payments.forInvoice(invoice.id),
+       creditNotes: this.#creditNotes.forInvoice(invoice.id),
+     });
+@@ -208,6 +211,7 @@
+     const issuedOn = toIsoDate(now);
+     const finalized: Invoice = {
+       ...invoice,
++      tax_rounding: customer.tax_rounding ?? "line",
+       status: "open",
+       number: nextInvoiceNumber(this.#deps.store.sequences, now.getUTCFullYear()),
+       issued_on: issuedOn,
+diff --git a/src/invoices/totals.ts b/src/invoices/totals.ts
+--- a/src/invoices/totals.ts
++++ b/src/invoices/totals.ts
+@@ -2,6 +2,8 @@
+ import { fromDecimal, subtract, sum, zero, money } from "../money/money.ts";
+ import type { Money } from "../money/money.ts";
+ import { taxFor } from "../tax/tax.ts";
++import { taxesPerInvoice } from "./invoice-tax.ts";
++import type { TaxRoundingMode } from "./invoice-tax.ts";
+ import type { TaxRate } from "../tax/tax-rate.ts";
+ import type { Payment } from "../payments/payment.ts";
+ import type { CreditNote } from "../credit-notes/credit-note.ts";
+@@ -23,6 +25,8 @@
+ 
+ export interface InvoiceTotals {
+   currency: string;
++  /** Whether the tax was rounded per line or per invoice. */
++  rounding: TaxRoundingMode;
+   lines: LineTotals[];
+   subtotal: Money;
+   tax: Money;
+@@ -39,6 +43,8 @@
+   invoice: Invoice;
+   taxRates: ReadonlyMap<string, TaxRate>;
+   taxExempt: boolean;
++  /** Per line unless said otherwise. */
++  rounding?: TaxRoundingMode;
+   payments: readonly Payment[];
+   creditNotes: readonly CreditNote[];
+ }
+@@ -55,10 +61,14 @@
+ export function computeTotals(input: TotalsInput): InvoiceTotals {
+   const { invoice, taxRates, taxExempt } = input;
+   const currency = invoice.currency;
+-  const lines = invoice.lines.map((line): LineTotals => {
+-    const rate = !taxExempt && line.tax_rate_id !== null ? (taxRates.get(line.tax_rate_id) ?? null) : null;
+-    const net = lineNet(line, currency);
+-    const tax = taxFor(net, rate);
++  const rounding = input.rounding ?? "line";
++  const rates = invoice.lines.map((line) => (!taxExempt && line.tax_rate_id !== null ? (taxRates.get(line.tax_rate_id) ?? null) : null));
++  const nets = invoice.lines.map((line) => lineNet(line, currency));
++  const shared = rounding === "invoice" ? taxesPerInvoice(nets, rates, currency) : null;
++  const lines = invoice.lines.map((line, index): LineTotals => {
++    const rate = rates[index];
++    const net = nets[index];
++    const tax = shared !== null ? shared[index] : taxFor(net, rate);
+     return { line_id: line.id, net, tax, total: sum([net, tax], currency), rate };
+   });
+   const subtotal = sum(lines.map((line) => line.net), currency);
+@@ -67,7 +77,7 @@
+   const credited = sum(input.creditNotes.map((note) => money(note.amount_minor, currency)), currency);
+   const paid = sum(input.payments.map((payment) => money(payment.amount_minor, currency)), currency);
+   const due = invoice.status === "void" ? zero(currency) : subtract(subtract(total, credited), paid);
+-  return { currency, lines, subtotal, tax, total, credited, paid, due, taxSummary: summarizeTax(lines, currency) };
++  return { currency, rounding, lines, subtotal, tax, total, credited, paid, due, taxSummary: summarizeTax(lines, currency) };
+ }
+ 
+ function summarizeTax(lines: readonly LineTotals[], currency: string): TaxSummary[] {
+diff --git a/src/serializers/customer.ts b/src/serializers/customer.ts
+--- a/src/serializers/customer.ts
++++ b/src/serializers/customer.ts
+@@ -11,6 +11,7 @@
+     payment_terms_days: customer.payment_terms_days,
+     tax_exempt: customer.tax_exempt,
+     tax_id: customer.tax_id,
++    tax_rounding: customer.tax_rounding,
+     address: customer.address,
+     created_at: customer.created_at,
+     archived_at: customer.archived_at,
+diff --git a/src/serializers/invoice.ts b/src/serializers/invoice.ts
+--- a/src/serializers/invoice.ts
++++ b/src/serializers/invoice.ts
+@@ -30,6 +30,7 @@
+     amount_credited: toDecimalString(totals.credited),
+     amount_paid: toDecimalString(totals.paid),
+     amount_due: toDecimalString(totals.due),
++    tax_rounding: totals.rounding,
+     memo: invoice.memo,
+     po_number: invoice.po_number,
+     created_at: invoice.created_at,
+diff --git a/src/store/migrations.ts b/src/store/migrations.ts
+--- a/src/store/migrations.ts
++++ b/src/store/migrations.ts
+@@ -49,6 +49,18 @@
+ 
+ const STEPS: Record<number, (data: Raw) => Raw> = { 0: fromVersion0 };
+ 
++/**
++ * Fields added within version 1, filled in for files written before them. Since 4.3 every customer has a
++ * `tax_rounding`, and every issued invoice the one it was issued with: before 4.3 that was always `line`.
++ */
++function fillDefaults(data: Raw): Raw {
++  for (const customer of records(data, "customers")) customer.tax_rounding ??= "line";
++  for (const invoice of records(data, "invoices")) {
++    if (typeof invoice.status === "string" && invoice.status !== "draft") invoice.tax_rounding ??= "line";
++  }
++  return data;
++}
++
+ /** The file's data in the current layout. Files from a newer release are refused rather than guessed at. */
+ export function migrate(data: Raw): Raw {
+   let version = data.version === undefined ? 0 : data.version;
+@@ -63,5 +75,5 @@
+     current = step(current);
+     version += 1;
+   }
+-  return current;
++  return fillDefaults(current);
+ }

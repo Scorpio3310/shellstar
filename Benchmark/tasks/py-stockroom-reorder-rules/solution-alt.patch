@@ -1,0 +1,334 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -21,6 +21,8 @@
+ - `stock history SKU`: an item's movements with the running balance, overall or per warehouse or bin.
+ - `stock label item/bin/lot`: labels as framed text or ZPL.
+ - Schema step 5.
++- `stock reorder add/list/remove`: seasonal reorder points and quantities for low-stock and po suggest
++  (schema step 6).
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/docs/commands.md b/docs/commands.md
+--- a/docs/commands.md
++++ b/docs/commands.md
+@@ -155,6 +155,18 @@
+ `stock po list [--status S ...] [--open] [--supplier CODE] [--format F]`, `stock po show NUMBER`
+ : Orders by number; one order with its lines. Units on sent and partly received orders count as on order for
+   `low-stock`.
++
++## Seasonal reorder rules
++
++`stock reorder add SKU --from DATE --until DATE --point N --qty N`
++: Gives an item another reorder point and reorder quantity from one day to another, both days included. An
++  item's rules may not share a day. While a rule holds on the day an order placed today would be delivered
++  (today plus the `lead_days` that `low-stock` shows), `low-stock` and `po suggest` use its point and quantity in
++  place of the item's own. A point of 0 means no reordering in that season; a point above 0 reorders an item
++  even if its own point is 0.
++
++`stock reorder list [SKU] [--format F]`, `stock reorder remove ID`
++: The rules by SKU and first day; removing one by its number.
+ 
+ ## Reports
+ 
+diff --git a/stockroom/cli/app.py b/stockroom/cli/app.py
+--- a/stockroom/cli/app.py
++++ b/stockroom/cli/app.py
+@@ -14,12 +14,12 @@
+ from .. import __version__
+ from ..config import loader
+ from ..errors import ImportFailed, StockError
+-from . import (config_cmd, history, items, labels, locations, lots, maintenance, prices, purchasing, reports, stock,
+-               transfer, transfers)
++from . import (config_cmd, history, items, labels, locations, lots, maintenance, prices, purchasing, reports, seasons,
++               stock, transfer, transfers)
+ from .context import Context
+ 
+ MODULES = (items, locations, stock, lots, transfers, purchasing, prices, reports, history, transfer, maintenance,
+-           labels, config_cmd)
++           labels, config_cmd, seasons)
+ 
+ 
+ class Parser(argparse.ArgumentParser):
+diff --git a/stockroom/cli/seasons.py b/stockroom/cli/seasons.py
+new file mode 100644
+--- /dev/null
++++ b/stockroom/cli/seasons.py
+@@ -0,0 +1,59 @@
++"""`stock reorder add|list|remove`: an item's reorder point and quantity for a season."""
++
++from __future__ import annotations
++
++import argparse
++
++from ..errors import UsageError
++from ..reports import output
++from ..reports.fields import Field
++from ..services import seasons
++from .context import Context
++
++COLUMNS = (Field("id", "int"), Field("sku"), Field("from"), Field("until"), Field("reorder_point", "int"),
++           Field("reorder_qty", "int"))
++
++
++def register(commands: argparse._SubParsersAction) -> None:
++    reorder = commands.add_parser("reorder", help="seasonal reorder points")
++    sub = reorder.add_subparsers(dest="action", metavar="ACTION", parser_class=type(reorder))
++    sub.required = True
++    add = sub.add_parser("add", help="a reorder point and quantity for a season")
++    add.add_argument("sku")
++    add.add_argument("--from", dest="first", required=True)
++    add.add_argument("--until", dest="last", required=True)
++    add.add_argument("--point", required=True)
++    add.add_argument("--qty", required=True)
++    add.set_defaults(run=added)
++    listing = sub.add_parser("list", help="the seasons, by SKU and first day")
++    listing.add_argument("sku", nargs="?")
++    listing.add_argument("--format", choices=output.FORMATS, default="table")
++    listing.set_defaults(run=listed)
++    remove = sub.add_parser("remove", help="drop a season")
++    remove.add_argument("number")
++    remove.set_defaults(run=removed)
++
++
++def added(ctx: Context, args: argparse.Namespace) -> int:
++    season = seasons.add(ctx.db(), args.sku, args.first, args.last, args.point, args.qty)
++    ctx.say("added rule {0.number} for {0.sku}: {0.first} to {0.last}, reorder at {0.point} (order {0.qty})"
++            .format(season))
++    return 0
++
++
++def listed(ctx: Context, args: argparse.Namespace) -> int:
++    rows = [{"id": s.number, "sku": s.sku, "from": s.first.isoformat(), "until": s.last.isoformat(),
++             "reorder_point": s.point, "reorder_qty": s.qty} for s in seasons.listing(ctx.db(), args.sku)]
++    if rows or args.format != "table":
++        output.write(ctx.out, args.format, COLUMNS, rows, ctx.decimals)
++    else:
++        ctx.say("no reorder rules")
++    return 0
++
++
++def removed(ctx: Context, args: argparse.Namespace) -> int:
++    if not args.number.isdigit():
++        raise UsageError("a rule is given by its number, not %r" % args.number)
++    season = seasons.remove(ctx.db(), int(args.number))
++    ctx.say("removed rule %d for %s" % (season.number, season.sku))
++    return 0
+diff --git a/stockroom/db/migrations.py b/stockroom/db/migrations.py
+--- a/stockroom/db/migrations.py
++++ b/stockroom/db/migrations.py
+@@ -145,6 +145,18 @@
+     );
+     CREATE INDEX movements_by_reference ON movements (reference);
+     """,
++    # 6: seasons. An item's reorder point and quantity for a stretch of days, both ends included.
++    """
++    CREATE TABLE seasonal_reorder (
++        rule INTEGER PRIMARY KEY AUTOINCREMENT,
++        item TEXT NOT NULL REFERENCES items(sku),
++        first_day TEXT NOT NULL,
++        last_day TEXT NOT NULL,
++        point INTEGER NOT NULL,
++        qty INTEGER NOT NULL
++    );
++    CREATE INDEX seasonal_reorder_by_item ON seasonal_reorder (item, first_day);
++    """,
+ )
+ 
+ LATEST = len(STEPS)
+diff --git a/stockroom/reports/low_stock.py b/stockroom/reports/low_stock.py
+--- a/stockroom/reports/low_stock.py
++++ b/stockroom/reports/low_stock.py
+@@ -31,7 +31,7 @@
+             "supplier": suggestion.item.supplier,
+             "on_hand": suggestion.on_hand,
+             "on_order": suggestion.on_order,
+-            "reorder_point": suggestion.item.reorder_point,
++            "reorder_point": suggestion.reorder_point,
+             "shortfall": suggestion.shortfall,
+             "suggest": suggestion.suggest,
+             "lead_days": suggestion.lead_days,
+diff --git a/stockroom/services/reorder.py b/stockroom/services/reorder.py
+--- a/stockroom/services/reorder.py
++++ b/stockroom/services/reorder.py
+@@ -9,6 +9,7 @@
+ 
+ import sqlite3
+ from dataclasses import dataclass
++from datetime import timedelta
+ from typing import Optional
+ 
+ from ..config import Config
+@@ -18,6 +19,8 @@
+ from ..repo import purchase_orders as po_repo
+ from ..repo import stock as stock_repo
+ from ..repo import suppliers as supplier_repo
++from ..util import clock
++from . import seasons
+ 
+ 
+ @dataclass
+@@ -30,11 +33,17 @@
+     suggest: int
+     lead_days: int
+     on_order: int = 0
++    #: The point the item was judged by: a season's, where one applies, else None for the item's own.
++    season_point: Optional[int] = None
++
++    @property
++    def reorder_point(self) -> int:
++        return self.item.reorder_point if self.season_point is None else self.season_point
+ 
+     @property
+     def shortfall(self) -> int:
+         """How far below its reorder point the item is, counting what is on order; zero when it is exactly at it."""
+-        return max(0, self.item.reorder_point - self.on_hand - self.on_order)
++        return max(0, self.reorder_point - self.on_hand - self.on_order)
+ 
+ 
+ def round_up(qty: int, pack: int) -> int:
+@@ -66,16 +75,22 @@
+     default_lead = config["reorder.default_lead_days"]
+     pack = config["reorder.pack_size"]
+     packs = price_repo.packs(conn)
++    today = clock.now().date()
+     found = []
+     for item in item_repo.listing(conn, supplier=supplier):
+         on_hand = held.get(item.sku, 0)
+         on_order = ordered.get(item.sku, 0)
+-        if not needs_order(item, on_hand, on_order):
++        days = lead.get(item.supplier) if item.supplier else None
++        lead_days = (days if days is not None else default_lead) + config["reorder.safety_days"]
++        # What counts is the season the order would be delivered in.
++        season = seasons.on(conn, item.sku, today + timedelta(days=lead_days))
++        point = item.reorder_point if season is None else season.point
++        top_up = item.reorder_qty if season is None else season.qty
++        if not item.active or point == 0 or on_hand + on_order > point:
+             continue
+-        days = lead.get(item.supplier) if item.supplier else None
+         item_pack = packs.get((item.supplier, item.sku), pack)
+-        found.append(Suggestion(item, on_hand, suggest_qty(item, on_hand, item_pack, on_order),
+-                                (days if days is not None else default_lead) + config["reorder.safety_days"],
+-                                on_order))
++        wanted = round_up(max(point + top_up - on_hand - on_order, 1), item_pack)
++        found.append(Suggestion(item, on_hand, wanted, lead_days, on_order,
++                                None if season is None else season.point))
+     found.sort(key=lambda suggestion: (-suggestion.shortfall, suggestion.item.sku))
+     return found
+diff --git a/stockroom/services/seasons.py b/stockroom/services/seasons.py
+new file mode 100644
+--- /dev/null
++++ b/stockroom/services/seasons.py
+@@ -0,0 +1,82 @@
++"""Seasons: stretches of days in which an item reorders at another point and quantity than its own.
++
++A season runs from its first day to its last, both included, and an item's seasons never share a day. The one
++that matters for a suggestion is the season of the day an order placed now would be delivered.
++"""
++
++from __future__ import annotations
++
++import sqlite3
++from dataclasses import dataclass
++from datetime import date
++from typing import Any, Optional
++
++from ..db import transaction
++from ..errors import NotFound, ValidationError
++from ..repo import items as item_repo
++from ..util import dates, text
++from .catalog import whole_number
++
++
++@dataclass(frozen=True)
++class Season:
++    number: int
++    sku: str
++    first: date
++    last: date
++    point: int
++    qty: int
++
++
++def _season(row: sqlite3.Row) -> Season:
++    return Season(row["rule"], row["item"], date.fromisoformat(row["first_day"]), date.fromisoformat(row["last_day"]),
++                  row["point"], row["qty"])
++
++
++_SELECT = "SELECT rule, item, first_day, last_day, point, qty FROM seasonal_reorder"
++
++
++def add(conn: sqlite3.Connection, sku: str, first: str, last: str, point: Any, qty: Any) -> Season:
++    code = text.sku(sku)
++    begins = dates.parse_date(first, "from")
++    ends = dates.parse_date(last, "until")
++    if ends < begins:
++        raise ValidationError("%s is before from %s" % (ends, begins), "until")
++    points = whole_number(point, "point")
++    units = whole_number(qty, "qty")
++    with transaction(conn):
++        item = item_repo.get(conn, code)
++        clash = conn.execute(_SELECT + " WHERE item = ? AND first_day <= ? AND last_day >= ? ORDER BY first_day LIMIT 1",
++                             (item.sku, ends.isoformat(), begins.isoformat())).fetchone()
++        if clash is not None:
++            other = _season(clash)
++            raise ValidationError("overlaps rule %d for %s (%s to %s)" % (other.number, other.sku, other.first,
++                                                                         other.last))
++        cursor = conn.execute("INSERT INTO seasonal_reorder (item, first_day, last_day, point, qty) "
++                              "VALUES (?, ?, ?, ?, ?)", (item.sku, begins.isoformat(), ends.isoformat(), points, units))
++        return Season(cursor.lastrowid, item.sku, begins, ends, points, units)
++
++
++def remove(conn: sqlite3.Connection, number: int) -> Season:
++    with transaction(conn):
++        row = conn.execute(_SELECT + " WHERE rule = ?", (number,)).fetchone()
++        if row is None:
++            raise NotFound("reorder rule", str(number))
++        conn.execute("DELETE FROM seasonal_reorder WHERE rule = ?", (number,))
++    return _season(row)
++
++
++def listing(conn: sqlite3.Connection, sku: Optional[str] = None) -> list[Season]:
++    if sku is None:
++        rows = conn.execute(_SELECT + " ORDER BY item, first_day")
++    else:
++        code = item_repo.get(conn, text.sku(sku)).sku
++        rows = conn.execute(_SELECT + " WHERE item = ? ORDER BY first_day", (code,))
++    return [_season(row) for row in rows]
++
++
++def on(conn: sqlite3.Connection, sku: str, day: date) -> Optional[Season]:
++    """The item's season that ``day`` falls in, if it has one."""
++    row = conn.execute(_SELECT + " WHERE item = ? AND first_day <= ? AND last_day >= ?",
++                       (sku, day.isoformat(), day.isoformat())).fetchone()
++    return _season(row) if row else None
+diff --git a/tests/test_cli_basics.py b/tests/test_cli_basics.py
+--- a/tests/test_cli_basics.py
++++ b/tests/test_cli_basics.py
+@@ -26,7 +26,7 @@
+     def test_init_makes_a_database(self):
+         path = os.path.join(self.folder, "new.db")
+         code, out, _ = run(["--db", path, "init"])
+-        self.assertEqual((code, out), (0, "database %s is ready (schema 5)\n" % path))
++        self.assertEqual((code, out), (0, "database %s is ready (schema 6)\n" % path))
+         self.assertTrue(os.path.exists(path))
+ 
+     def test_other_commands_need_one(self):
+diff --git a/tests/test_seasons.py b/tests/test_seasons.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_seasons.py
+@@ -0,0 +1,12 @@
++from __future__ import annotations
++
++from stockroom.services import reorder
++from tests.helpers import StockroomTest
++
++
++class SeasonsTest(StockroomTest):
++    def test_a_season_counts_from_the_day_an_order_would_arrive(self):
++        # NUT-M8 (ACME, 5 days + 2): an order placed on 14 March arrives on 21 March.
++        self.assertEqual(self.stock("reorder", "add", "NUT-M8", "--from", "2026-03-21", "--until", "2026-03-31",
++                                    "--point", "0", "--qty", "0").code, 0)
++        self.assertEqual([s.item.sku for s in reorder.suggestions(self.conn, self.config())], ["TAPE-PVC"])

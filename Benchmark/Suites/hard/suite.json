@@ -6,7 +6,10 @@
   "preview": true,
   "tasks": [
     "py-stockroom-phantom-stock",
+    "ts-ledger-split-billing",
+    "py-stockroom-reorder-rules",
     "ts-ledger-credit-notes",
-    "py-stockroom-event-replay"
+    "py-stockroom-event-replay",
+    "ts-ledger-tax-rounding"
   ]
 }

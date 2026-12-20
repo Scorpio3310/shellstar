@@ -1,0 +1,33 @@
+{
+  "id": "ts-ledger-tax-rounding",
+  "title": "Tax rounded per invoice",
+  "version": 1,
+  "language": "typescript",
+  "kind": "feature",
+  "order": 6,
+  "difficulty": "hard",
+  "tags": ["feature", "multi-file", "money", "rounding", "spec", "typescript", "node"],
+  "timeout": 1800,
+  "maxTurns": 150,
+  "minutes": 20,
+  "requires": ["node>=22.18"],
+  "protected": ["test/"],
+  "testCommands": ["node --test", "npm test", "npm run test"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "docs/api.md",
+    "src/customers/customer.ts",
+    "src/customers/service.ts",
+    "src/customers/validation.ts",
+    "src/invoices/invoice.ts",
+    "src/invoices/service.ts",
+    "src/invoices/totals.ts",
+    "src/money/decimal.ts",
+    "src/serializers/customer.ts",
+    "src/serializers/invoice.ts",
+    "src/tax/rounding.ts",
+    "test/api/tax-rounding.test.ts"
+  ],
+  "canary": "e02fdb6a-ce3f-4dd5-b099-c5b593b356ad",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
+}

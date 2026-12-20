@@ -1,0 +1,22 @@
+{
+  "id": "py-stockroom-phantom-stock",
+  "title": "Glue shipped from an empty bin",
+  "version": 1,
+  "language": "python",
+  "kind": "bug",
+  "order": 1,
+  "difficulty": "hard",
+  "tags": ["bug", "root-cause", "misleading-symptom", "lots", "sqlite"],
+  "timeout": 1200,
+  "maxTurns": 150,
+  "minutes": 10,
+  "requires": ["python3>=3.9"],
+  "protected": ["tests/"],
+  "testCommands": ["python3 -m unittest", "python -m unittest"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "stockroom/repo/lots.py"
+  ],
+  "canary": "c334c782-4abd-4297-9fcc-fa3ffbd1c9c2",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
+}

@@ -1,0 +1,265 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,11 @@
+ # Changelog
++
++## Unreleased
++
++- `POST /v1/credit_notes/:id/void` voids a credit note issued by mistake. Credit notes have a `status`
++  (`issued` or `void`) and `voided_at`. A void note no longer counts in the invoice's amounts, in
++  statements or in reports over a period; an invoice it had paid is owed again; reports as of a day before
++  the void still count it. New event `credit_note.voided`.
+ 
+ ## 4.2.1 (2026-12-09)
+ 
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -167,7 +167,7 @@
+ ### States
+ 
+ ```
+-draft ──finalize──▶ open ──payments, credit notes──▶ paid
++draft ──finalize──▶ open ──payments, credit notes──▶ paid ──a credit note voided──▶ open
+                      │  └──mark_uncollectible──▶ uncollectible ──payments──▶ paid
+                      └──void──▶ void
+ ```
+@@ -241,14 +241,22 @@
+ 
+ ## Credit notes
+ 
+-`GET /v1/credit_notes` (`invoice` filters), `POST /v1/credit_notes`, `GET /v1/credit_notes/:id`. A credit
+-note lowers what is due on an open or uncollectible invoice, by at most what is due:
++`GET /v1/credit_notes` (`invoice` filters), `POST /v1/credit_notes`, `GET /v1/credit_notes/:id`,
++`POST /v1/credit_notes/:id/void`. A credit note lowers what is due on an open or uncollectible invoice, by
++at most what is due:
+ 
+ ```json
+ { "invoice": "inv_…", "amount": "25.00", "reason": "Delivered late" }
+ ```
+ 
+-Credit notes are numbered `CN-2026-0001`, … An invoice credited in full becomes `paid`.
++Credit notes are numbered `CN-2026-0001`, … An invoice credited in full becomes `paid`. A credit note's
++`status` is `issued`, or `void` once it is voided, when `voided_at` says when (`null` until then).
++
++`POST /v1/credit_notes/:id/void` voids a credit note issued by mistake: it keeps its number and stays in
++the lists, but no longer counts in the invoice's `amount_credited` and `amount_due`, in statements or in
++reports over a period, as a void invoice does not. An invoice it had paid in full is owed again: `open`,
++or `uncollectible` if it had been marked so, with `paid_at` null. Reports as of a day before the void
++still count it. Voiding a void credit note is `409 invalid_state`.
+ 
+ ## Reminders
+ 
+@@ -312,7 +320,8 @@
+ `GET /v1/events` lists what happened, newest first and paged; `type` and `subject` (a record's id)
+ filter. Event types: `customer.created`, `customer.updated`, `customer.archived`, `tax_rate.created`,
+ `invoice.created`, `invoice.finalized`, `invoice.paid`, `invoice.voided`, `invoice.marked_uncollectible`,
+-`invoice.sent`, `invoice.reminded`, `payment.recorded`, `credit_note.issued`, `recurring.invoiced`.
++`invoice.sent`, `invoice.reminded`, `payment.recorded`, `credit_note.issued`, `credit_note.voided`,
++`recurring.invoiced`.
+ 
+ Webhook endpoints receive events as they happen:
+ 
+diff --git a/docs/reports.md b/docs/reports.md
+--- a/docs/reports.md
++++ b/docs/reports.md
+@@ -556,7 +556,7 @@
+ 
+ ### credit-notes
+ 
+-Credit notes issued over a period. Takes: `period`, `customer`, `currency`.
++Credit notes issued over a period; void ones are left out. Takes: `period`, `customer`, `currency`.
+ 
+ | Column | Header | Kind | Shown |
+ | --- | --- | --- | --- |
+diff --git a/src/credit-notes/credit-note.ts b/src/credit-notes/credit-note.ts
+--- a/src/credit-notes/credit-note.ts
++++ b/src/credit-notes/credit-note.ts
+@@ -1,3 +1,6 @@
++/** A credit note is issued, and stays so unless it is voided because it was issued by mistake. */
++export type CreditNoteStatus = "issued" | "void";
++
+ export interface CreditNote {
+   id: string;
+   number: string;
+@@ -6,5 +9,18 @@
+   amount_minor: number;
+   currency: string;
+   reason: string;
++  /** Absent in data files from before 4.3: those notes are issued. */
++  status?: CreditNoteStatus;
+   created_at: string;
++  /** When it was voided; null (or absent) while it is issued. */
++  voided_at?: string | null;
+ }
++
++export function statusOf(note: CreditNote): CreditNoteStatus {
++  return note.status ?? "issued";
++}
++
++/** Whether the note still lowers what its invoice is owed: it is not void. */
++export function isIssued(note: CreditNote): boolean {
++  return statusOf(note) === "issued";
++}
+diff --git a/src/credit-notes/service.ts b/src/credit-notes/service.ts
+--- a/src/credit-notes/service.ts
++++ b/src/credit-notes/service.ts
+@@ -6,9 +6,11 @@
+ import { asInput, rejectUnknown, requireString } from "../validation/fields.ts";
+ import { nextCreditNoteNumber } from "../invoices/numbering.ts";
+ import { isPayable } from "../invoices/lifecycle.ts";
++import { money } from "../money/money.ts";
+ import type { InvoiceService } from "../invoices/service.ts";
+ import type { Deps } from "../deps.ts";
+ import { EventLog } from "../events/log.ts";
++import { isIssued } from "./credit-note.ts";
+ import type { CreditNote } from "./credit-note.ts";
+ 
+ export interface NewCreditNote {
+@@ -67,7 +69,9 @@
+       amount_minor: amount.minor,
+       currency: invoice.currency,
+       reason: input.reason,
++      status: "issued",
+       created_at: toIsoInstant(now),
++      voided_at: null,
+     };
+     this.repo.insert(note);
+     new EventLog(this.#deps).record("credit_note.issued", note.id, {
+@@ -79,6 +83,24 @@
+     return note;
+   }
+ 
++  /**
++   * Voids a credit note issued by mistake: it no longer lowers what is due, and an invoice it had paid in
++   * full is owed again. The note keeps its number; voiding cannot be undone.
++   */
++  void(id: string): CreditNote {
++    const note = this.repo.require(id);
++    if (!isIssued(note)) throw new ConflictError("invalid_state", `Credit note ${note.number} is already void`);
++    const voided: CreditNote = { ...note, status: "void", voided_at: toIsoInstant(this.#deps.clock.now()) };
++    this.repo.update(voided);
++    new EventLog(this.#deps).record("credit_note.voided", note.id, {
++      invoice: note.invoice_id,
++      number: note.number,
++      amount: toDecimalString(money(note.amount_minor, note.currency)),
++    });
++    this.#invoices.reopen(note.invoice_id);
++    return voided;
++  }
++
+   forInvoice(invoiceId: string): CreditNote[] {
+     return this.repo.forInvoice(invoiceId);
+   }
+diff --git a/src/events/event.ts b/src/events/event.ts
+--- a/src/events/event.ts
++++ b/src/events/event.ts
+@@ -16,6 +16,7 @@
+   "invoice.reminded",
+   "payment.recorded",
+   "credit_note.issued",
++  "credit_note.voided",
+   "recurring.invoiced",
+ ] as const;
+ 
+diff --git a/src/invoices/service.ts b/src/invoices/service.ts
+--- a/src/invoices/service.ts
++++ b/src/invoices/service.ts
+@@ -245,6 +245,16 @@
+     return marked;
+   }
+ 
++  /** After a credit note is voided: a paid invoice with something to pay again is owed again. */
++  reopen(id: string): Invoice {
++    const invoice = this.repo.require(id);
++    if (invoice.status !== "paid" || !isPositive(this.totalsFor(invoice).due)) return invoice;
++    const status = invoice.marked_uncollectible_at !== null ? ("uncollectible" as const) : ("open" as const);
++    const reopened = { ...invoice, status, paid_at: null };
++    this.repo.update(reopened);
++    return reopened;
++  }
++
+   /** After a payment or a credit note: an invoice with nothing left to pay is paid. */
+   settle(id: string): Invoice {
+     const invoice = this.repo.require(id);
+diff --git a/src/reports/source.ts b/src/reports/source.ts
+--- a/src/reports/source.ts
++++ b/src/reports/source.ts
+@@ -6,6 +6,7 @@
+ import type { Invoice } from "../invoices/invoice.ts";
+ import type { Customer } from "../customers/customer.ts";
+ import type { Payment } from "../payments/payment.ts";
++import { isIssued } from "../credit-notes/credit-note.ts";
+ import type { CreditNote } from "../credit-notes/credit-note.ts";
+ import type { TaxRate } from "../tax/tax-rate.ts";
+ import type { Product } from "../products/product.ts";
+@@ -138,6 +139,7 @@
+   creditNotesIssuedIn(params: ReportParams): CreditNote[] {
+     return this.#store.creditNotes
+       .all()
++      .filter(isIssued)
+       .filter((note) => inRange(dateOf(note.created_at), params.from, params.to))
+       .filter((note) => this.matches(this.invoice(note.invoice_id), params))
+       .sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.number < b.number ? -1 : 1));
+diff --git a/src/routes/credit-notes.ts b/src/routes/credit-notes.ts
+--- a/src/routes/credit-notes.ts
++++ b/src/routes/credit-notes.ts
+@@ -20,4 +20,6 @@
+   );
+ 
+   router.get("/v1/credit_notes/:id", (request) => json(200, serializeCreditNote(creditNotes.get(request.params.id))));
++
++  router.post("/v1/credit_notes/:id/void", (request) => json(200, serializeCreditNote(creditNotes.void(request.params.id))));
+ }
+diff --git a/src/serializers/credit-note.ts b/src/serializers/credit-note.ts
+--- a/src/serializers/credit-note.ts
++++ b/src/serializers/credit-note.ts
+@@ -1,4 +1,5 @@
+ import { money, toDecimalString } from "../money/money.ts";
++import { statusOf } from "../credit-notes/credit-note.ts";
+ import type { CreditNote } from "../credit-notes/credit-note.ts";
+ 
+ export function serializeCreditNote(note: CreditNote): Record<string, unknown> {
+@@ -10,6 +11,8 @@
+     amount: toDecimalString(money(note.amount_minor, note.currency)),
+     currency: note.currency,
+     reason: note.reason,
++    status: statusOf(note),
+     created_at: note.created_at,
++    voided_at: note.voided_at ?? null,
+   };
+ }
+diff --git a/src/store/credit-notes-repo.ts b/src/store/credit-notes-repo.ts
+--- a/src/store/credit-notes-repo.ts
++++ b/src/store/credit-notes-repo.ts
+@@ -1,6 +1,7 @@
+ import { NotFoundError } from "../util/errors.ts";
+ import { newestFirst } from "./page.ts";
+ import type { Store } from "./store.ts";
++import { isIssued } from "../credit-notes/credit-note.ts";
+ import type { CreditNote } from "../credit-notes/credit-note.ts";
+ 
+ export class CreditNoteRepository {
+@@ -16,10 +17,11 @@
+     return note;
+   }
+ 
++  /** The invoice's credit notes that count: void ones are left out, so totals, statements and reports skip them. */
+   forInvoice(invoiceId: string): CreditNote[] {
+     return this.#store.creditNotes
+       .all()
+-      .filter((note) => note.invoice_id === invoiceId)
++      .filter((note) => note.invoice_id === invoiceId && isIssued(note))
+       .sort(newestFirst);
+   }
+ 
+@@ -30,4 +32,8 @@
+   insert(note: CreditNote): void {
+     this.#store.creditNotes.insert(note);
+   }
++
++  update(note: CreditNote): void {
++    this.#store.creditNotes.update(note);
++  }
+ }

@@ -1,0 +1,23 @@
+{
+  "id": "py-stockroom-event-replay",
+  "title": "Handheld scans booked out of order",
+  "version": 1,
+  "language": "python",
+  "kind": "bug",
+  "order": 3,
+  "difficulty": "hard",
+  "tags": ["bug", "ordering", "time-zones", "import", "edge-cases"],
+  "timeout": 1200,
+  "maxTurns": 150,
+  "minutes": 12,
+  "requires": ["python3>=3.9"],
+  "protected": ["tests/"],
+  "testCommands": ["python3 -m unittest", "python -m unittest"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "docs/commands.md",
+    "stockroom/importer/scans.py"
+  ],
+  "canary": "a870e558-bdfb-4a75-835d-15b417b6b5d4",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
+}

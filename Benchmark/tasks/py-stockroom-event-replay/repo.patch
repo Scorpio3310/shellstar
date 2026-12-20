@@ -1,0 +1,440 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -21,6 +21,9 @@
+ - `stock history SKU`: an item's movements with the running balance, overall or per warehouse or bin.
+ - `stock label item/bin/lot`: labels as framed text or ZPL.
+ - Schema step 5.
++- `stock import scans FILE...`: the handhelds' end-of-shift files (JSON Lines), each scan booked as a receipt,
++  shipment, move or count with the scan's time and `SCAN <handheld>#<number>` as its reference. All or nothing.
++  `inventory.count` takes a `reference`, as the other bookings do.
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/docs/commands.md b/docs/commands.md
+--- a/docs/commands.md
++++ b/docs/commands.md
+@@ -223,6 +223,16 @@
+   send it. A row replaces the line the supplier had for the item. With `--replace` the file is the whole list
+   of each supplier in it, and their lines it does not have are removed.
+ 
++`stock import scans FILE... [--dry-run]`
++: The handhelds' scans, from the JSON Lines files the scanners write at the end of a shift: one scan a line,
++  for example `{"device": "H2", "seq": 57, "at": "2026-03-13T09:40:12+01:00", "op": "move", "sku": "BOLT-M8",
++  "qty": 200, "from": "MAIN/A-01", "to": "MAIN/B-01"}`. `device` is the handheld, `seq` the number it gave the
++  scan (each handheld numbers its own scans, counting up), `at` its clock with the UTC offset (or `Z`). `op` is
++  `receive` (into `to`), `ship` (out of `from`), `move` (`from` and `to`) or `count` (`bin`, with what was
++  counted as `qty`); `lot` is optional. Each scan is booked as the command of the same name books it, stamped
++  with the scan's time in UTC and with `SCAN H2#57` as its reference. Give the files of a shift in one import.
++  A scan number that appears twice in one import is refused.
++
+ Imports are all or nothing: every problem is reported as `FILE:LINE: message` (up to `import.max_errors`) and
+ nothing is written.
+ 
+diff --git a/stockroom/cli/transfer.py b/stockroom/cli/transfer.py
+--- a/stockroom/cli/transfer.py
++++ b/stockroom/cli/transfer.py
+@@ -1,4 +1,4 @@
+-"""`stock import` and `stock export`: CSV in and out."""
++"""`stock import` and `stock export`: CSV in and out, and the handhelds' scans in."""
+ 
+ from __future__ import annotations
+ 
+@@ -29,6 +29,10 @@
+                         help="the file is each of its suppliers' whole list: remove the lines it does not have")
+     prices.add_argument("--dry-run", action="store_true", help="check the file and say what would change")
+     prices.set_defaults(run=run_import_prices)
++    scans = kinds.add_parser("scans", help="the handhelds' scans: JSON Lines files, one scan a line")
++    scans.add_argument("files", nargs="+", metavar="FILE")
++    scans.add_argument("--dry-run", action="store_true", help="check the files and say what would be booked")
++    scans.set_defaults(run=run_import_scans)
+ 
+     dump = commands.add_parser("export", help="export items, stock or movements as CSV")
+     dump.add_argument("kind", choices=exporting.KINDS)
+@@ -58,6 +62,14 @@
+     return 0
+ 
+ 
++def run_import_scans(ctx: Context, args: argparse.Namespace) -> int:
++    count = importer.import_scans(ctx.db(), args.files, ctx.config, dry_run=args.dry_run)
++    files = len(args.files)
++    ctx.say("%s %d scan%s from %d file%s" % ("would book" if args.dry_run else "booked", count,
++                                            "" if count == 1 else "s", files, "" if files == 1 else "s"))
++    return 0
++
++
+ def run_export(ctx: Context, args: argparse.Namespace) -> int:
+     conn = ctx.db()
+     if args.out:
+diff --git a/stockroom/errors.py b/stockroom/errors.py
+--- a/stockroom/errors.py
++++ b/stockroom/errors.py
+@@ -77,3 +77,17 @@
+ 
+     def lines(self) -> list[str]:
+         return ["%s:%d: %s" % (self.source, line, problem) for line, problem in self.problems]
++
++
++class ScansFailed(ImportFailed):
++    """An import of handheld scans with scans that cannot be booked. The scans come from several files, so each
++    problem names its file as well as its line."""
++
++    def __init__(self, problems: list[tuple[str, int, str]]):
++        super().__init__(problems[0][0], [(line, problem) for _, line, problem in problems])
++        self.located = problems
++        if len(problems) > 1:
++            self.message = "%s:%d: %s (and %d more)" % (problems[0] + (len(problems) - 1,))
++
++    def lines(self) -> list[str]:
++        return ["%s:%d: %s" % problem for problem in self.located]
+diff --git a/stockroom/importer/__init__.py b/stockroom/importer/__init__.py
+--- a/stockroom/importer/__init__.py
++++ b/stockroom/importer/__init__.py
+@@ -1,10 +1,11 @@
+-"""CSV imports of items, stock and suppliers' price lists. Each import is all or nothing and reports every bad
+-row with its line."""
++"""CSV imports of items, stock and suppliers' price lists, and the handhelds' scans (JSON Lines). Each import is
++all or nothing and reports every bad row with its line."""
+ 
+ from __future__ import annotations
+ 
+ from .items import import_items
+ from .prices import import_prices
++from .scans import import_scans
+ from .stock import import_stock
+ 
+-__all__ = ["import_items", "import_prices", "import_stock"]
++__all__ = ["import_items", "import_prices", "import_scans", "import_stock"]
+diff --git a/stockroom/importer/scans.py b/stockroom/importer/scans.py
+new file mode 100644
+--- /dev/null
++++ b/stockroom/importer/scans.py
+@@ -0,0 +1,169 @@
++"""Importing the handhelds' scans: the JSON Lines files the scanners write at the end of a shift, one scan a line.
++Each scan is booked as `stock receive`, `ship`, `move` or `count` would book it, stamped with the scan's time in
++UTC and with the handheld and the scan's number as its reference (``SCAN H2#57``). All or nothing, like the CSV
++imports.
++
++A scan::
++
++    {"device": "H2", "seq": 57, "at": "2026-03-13T09:40:12+01:00", "op": "move", "sku": "BOLT-M8", "qty": 200,
++     "from": "MAIN/A-01", "to": "MAIN/B-01"}
++
++``device`` is the handheld's code and ``seq`` the number it gave the scan (each handheld counts its own scans
++up), ``at`` the handheld's clock with its UTC offset (or Z). ``op`` is ``receive`` (into ``to``), ``ship`` (out
++of ``from``), ``move`` (``from`` and ``to``) or ``count`` (``bin``; ``qty`` is what was counted). ``lot`` is
++optional, for items that track lots. Blank lines are skipped.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++import sqlite3
++from dataclasses import dataclass
++from datetime import datetime
++from typing import Any, Iterator, Optional, Sequence
++
++from ..config import Config
++from ..errors import ScansFailed, StockError, ValidationError
++from ..services import inventory, lots
++from ..util import dates
++
++PLACES = {"receive": ("to",), "ship": ("from",), "move": ("from", "to"), "count": ("bin",)}
++
++
++@dataclass
++class Scan:
++    source: str
++    line: int
++    device: str
++    seq: int
++    at: datetime
++    op: str
++    sku: str
++    qty: Any
++    places: dict
++    lot: Optional[str] = None
++
++    @property
++    def name(self) -> str:
++        """The scan as people name it: the handheld and its number, "H2#57"."""
++        return "%s#%d" % (self.device, self.seq)
++
++    @property
++    def where(self) -> str:
++        return "%s:%d" % (self.source, self.line)
++
++
++def parse_time(value: Any) -> datetime:
++    """A scan's time: ISO 8601 with a UTC offset or Z, to the second."""
++    if not isinstance(value, str) or not value.strip():
++        raise ValidationError("missing", "at")
++    cleaned = value.strip()
++    if cleaned[-1:] in ("Z", "z"):
++        cleaned = cleaned[:-1] + "+00:00"
++    try:
++        parsed = datetime.fromisoformat(cleaned)
++    except ValueError:
++        parsed = None
++    if parsed is None or parsed.tzinfo is None:
++        raise ValidationError("not a time with a UTC offset: %r" % value, "at")
++    return parsed.replace(microsecond=0)
++
++
++def _text(record: dict, field: str) -> str:
++    value = record.get(field)
++    if not isinstance(value, str) or not value.strip():
++        raise ValidationError("missing", field)
++    return value.strip()
++
++
++def parse(source: str, line: int, text: str) -> Scan:
++    """One line of a scanner's file."""
++    try:
++        record = json.loads(text)
++    except ValueError:
++        record = None
++    if not isinstance(record, dict):
++        raise ValidationError("not a JSON object")
++    device = _text(record, "device").upper()
++    seq = record.get("seq")
++    if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
++        raise ValidationError("not a whole number above zero: %r" % (seq,), "seq")
++    at = parse_time(record.get("at"))
++    op = record.get("op")
++    if op not in PLACES:
++        raise ValidationError("must be receive, ship, move or count: %r" % (op,), "op")
++    places = {field: _text(record, field) for field in PLACES[op]}
++    lot = record.get("lot")
++    if lot is not None and not isinstance(lot, str):
++        raise ValidationError("not a lot: %r" % (lot,), "lot")
++    return Scan(source, line, device, seq, at, op, _text(record, "sku"), record.get("qty"), places, lot or None)
++
++
++def read(path: str) -> Iterator[tuple[int, str]]:
++    """The lines of a file that are not blank, with their numbers."""
++    try:
++        handle = open(path, encoding="utf-8")
++    except OSError as error:
++        raise StockError("cannot read %s: %s" % (path, error.strerror or error))
++    with handle:
++        try:
++            for number, text in enumerate(handle, start=1):
++                if text.strip():
++                    yield number, text
++        except UnicodeDecodeError as error:
++            raise StockError("cannot read %s: %s" % (path, error))
++
++
++def book(conn: sqlite3.Connection, scan: Scan, config: Config) -> None:
++    """Books one scan, stamped with its time."""
++    at = dates.stamp(scan.at)
++    reference = "SCAN " + scan.name
++    if scan.op == "receive":
++        inventory.receive(conn, scan.sku, scan.qty, scan.places["to"], reference=reference,
++                          costing_method=config["stock.costing"], lot=scan.lot, at=at)
++    elif scan.op == "ship":
++        lots.ship(conn, scan.sku, scan.qty, scan.places["from"], lot=scan.lot, reference=reference,
++                  allow_negative=config["stock.allow_negative"], at=at)
++    elif scan.op == "move":
++        lots.move(conn, scan.sku, scan.qty, scan.places["from"], scan.places["to"], lot=scan.lot,
++                  reference=reference, at=at)
++    else:
++        inventory.count(conn, scan.sku, scan.places["bin"], scan.qty, lot=scan.lot, reference=reference, at=at)
++
++
++def import_scans(conn: sqlite3.Connection, paths: Sequence[str], config: Config, *, dry_run: bool = False) -> int:
++    """Books every scan of the files, a file at a time, in the order given; returns how many were booked. Give
++    the files of one shift together: each handheld writes its scans in the order it made them."""
++    limit = config["import.max_errors"]
++    problems: list[tuple[str, int, str]] = []
++    first: dict[tuple[str, int], str] = {}
++    booked = 0
++    # One transaction around every scan: each booking joins it, and a bad scan anywhere undoes them all.
++    conn.execute("BEGIN IMMEDIATE")
++    try:
++        for path in paths:
++            source = os.path.basename(path)
++            for line, text in read(path):
++                try:
++                    scan = parse(source, line, text)
++                    seen = first.setdefault((scan.device, scan.seq), scan.where)
++                    if seen != scan.where:
++                        raise ValidationError("%s appears again (first at %s)" % (scan.name, seen), "seq")
++                    book(conn, scan, config)
++                    booked += 1
++                except StockError as error:
++                    problems.append((source, line, str(error)))
++                    if len(problems) >= limit:
++                        break
++            if len(problems) >= limit:
++                break
++    except BaseException:
++        conn.execute("ROLLBACK")
++        raise
++    if not booked and not problems:
++        problems.append((os.path.basename(paths[0]), 1, "no scans to import"))
++    conn.execute("ROLLBACK" if problems or dry_run else "COMMIT")
++    if problems:
++        raise ScansFailed(problems)
++    return booked
+diff --git a/stockroom/services/inventory.py b/stockroom/services/inventory.py
+--- a/stockroom/services/inventory.py
++++ b/stockroom/services/inventory.py
+@@ -185,7 +185,8 @@
+ 
+ 
+ def _book_difference(conn: sqlite3.Connection, kind: str, sku: str, place: Location, new_level: int,
+-                     note: Optional[str], at: Optional[str], code: Optional[str] = None) -> Optional[Movement]:
++                     note: Optional[str], at: Optional[str], code: Optional[str] = None,
++                     reference: Optional[str] = None) -> Optional[Movement]:
+     """Sets a bin's level of an item (or of one lot of it) and books the difference."""
+     held = _held(conn, sku, place, code)
+     difference = new_level - held
+@@ -196,7 +197,8 @@
+     stock_repo.change(conn, sku, place, difference)
+     return movement_repo.record(conn, Movement(
+         kind=kind, sku=sku, qty=abs(difference), source=place if difference < 0 else None,
+-        target=place if difference >= 0 else None, note=note, at=_stamp(at), lot=code))
++        target=place if difference >= 0 else None, reference=_reference(reference), note=note, at=_stamp(at),
++        lot=code))
+ 
+ 
+ def adjust(conn: sqlite3.Connection, sku: str, location: Any, to: Any, *, reason: str, lot: Optional[str] = None,
+@@ -229,7 +231,7 @@
+ 
+ 
+ def count(conn: sqlite3.Connection, sku: str, location: Any, counted: Any, *, lot: Optional[str] = None,
+-          at: Optional[str] = None) -> CountResult:
++          reference: Optional[str] = None, at: Optional[str] = None) -> CountResult:
+     """Records a cycle count (of one lot, for an item that tracks lots). A count is always written to the ledger,
+     even when it found what was expected: the ledger then shows when each bin was last counted."""
+     found = quantity(counted, "counted", allow_zero=True)
+@@ -240,5 +242,5 @@
+         catalog.require_location(conn, place)
+         expected = _held(conn, item.sku, place, code)
+         _book_difference(conn, "count", item.sku, place, found, "counted %d, expected %d" % (found, expected), at,
+-                         code)
++                         code, reference)
+     return CountResult(item.sku, place, expected, found, code)
+diff --git a/tests/test_scans.py b/tests/test_scans.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_scans.py
+@@ -0,0 +1,115 @@
++from __future__ import annotations
++
++import json
++
++from stockroom.errors import ImportFailed
++from stockroom.importer import import_scans
++from stockroom.model import Location
++from stockroom.repo import movements as movement_repo
++from stockroom.repo import stock as stock_repo
++from tests.helpers import StockroomTest
++
++
++def scans(*records: dict) -> str:
++    return "".join(json.dumps(record) + "\n" for record in records)
++
++
++SHIFT = scans(
++    {"device": "H1", "seq": 11, "at": "2026-03-14T13:05:00+01:00", "op": "receive", "sku": "NUT-M8", "qty": 100,
++     "to": "MAIN/B-01"},
++    {"device": "H1", "seq": 12, "at": "2026-03-14T13:20:41+01:00", "op": "move", "sku": "NUT-M8", "qty": 40,
++     "from": "MAIN/B-01", "to": "MAIN/A-02"},
++    {"device": "H1", "seq": 13, "at": "2026-03-14T14:02:09+01:00", "op": "ship", "sku": "BOLT-M8", "qty": 30,
++     "from": "MAIN/A-01"},
++    {"device": "H1", "seq": 14, "at": "2026-03-14T14:30:00+01:00", "op": "count", "sku": "TAPE-PVC", "qty": 17,
++     "bin": "MAIN/A-02"},
++)
++
++
++class ScanImportTest(StockroomTest):
++    def level(self, sku: str, where: str) -> int:
++        return stock_repo.level(self.conn, sku, Location.parse(where))
++
++    def test_one_handhelds_shift(self):
++        path = self.write("h1.jsonl", SHIFT)
++        self.assertEqual(import_scans(self.conn, [path], self.config()), 4)
++        self.assertEqual(self.level("NUT-M8", "MAIN/B-01"), 60)
++        self.assertEqual(self.level("NUT-M8", "MAIN/A-02"), 40)
++        self.assertEqual(self.level("BOLT-M8", "MAIN/A-01"), 470)
++        self.assertEqual(self.level("TAPE-PVC", "MAIN/A-02"), 17)
++        booked = [m for m in movement_repo.search(self.conn) if (m.reference or "").startswith("SCAN ")]
++        self.assertEqual([(m.at, m.kind, m.sku, m.qty, m.reference) for m in booked], [
++            ("2026-03-14T12:05:00Z", "receive", "NUT-M8", 100, "SCAN H1#11"),
++            ("2026-03-14T12:20:41Z", "move", "NUT-M8", 40, "SCAN H1#12"),
++            ("2026-03-14T13:02:09Z", "ship", "BOLT-M8", 30, "SCAN H1#13"),
++            ("2026-03-14T13:30:00Z", "count", "TAPE-PVC", 1, "SCAN H1#14"),
++        ])
++        self.assertEqual(booked[-1].note, "counted 17, expected 18")
++
++    def test_two_handhelds(self):
++        first = self.write("h1.jsonl", SHIFT)
++        second = self.write("h2.jsonl", scans(
++            {"device": "h2", "seq": 3, "at": "2026-03-14T15:10:00+01:00", "op": "ship", "sku": "NUT-M8", "qty": 60,
++             "from": "MAIN/B-01"},
++            {"device": "h2", "seq": 4, "at": "2026-03-14T14:15:00Z", "op": "move", "sku": "NUT-M8", "qty": 40,
++             "from": "MAIN/A-02", "to": "MAIN/A-01"},
++        ))
++        result = self.stock("import", "scans", first, second)
++        self.assertEqual((result.code, result.out, result.err), (0, "booked 6 scans from 2 files\n", ""))
++        self.assertEqual(self.level("NUT-M8", "MAIN/B-01"), 0)
++        self.assertEqual(self.level("NUT-M8", "MAIN/A-01"), 190)
++        self.assertEqual([m.reference for m in movement_repo.search(self.conn, sku="NUT-M8")][-2:],
++                         ["SCAN H2#3", "SCAN H2#4"])
++
++    def test_every_bad_scan_is_reported_with_its_line(self):
++        path = self.write("h1.jsonl", SHIFT + "\n" + "not json\n" + scans(
++            {"device": "H1", "seq": 15, "at": "2026-03-14 15:00:00", "op": "ship", "sku": "BOLT-M8", "qty": 5,
++             "from": "MAIN/A-01"},
++            {"device": "H1", "seq": 16, "at": "2026-03-14T15:01:00Z", "op": "pick", "sku": "BOLT-M8", "qty": 5,
++             "from": "MAIN/A-01"},
++            {"device": "H1", "seq": 17, "at": "2026-03-14T15:02:00Z", "op": "ship", "sku": "BOLT-M8", "qty": 0,
++             "from": "MAIN/A-01"},
++            {"device": "H1", "seq": 18, "at": "2026-03-14T15:03:00Z", "op": "receive", "sku": "BOLT-M8", "qty": 5,
++             "to": "MAIN/Z-99"},
++            {"device": "H1", "seq": 12, "at": "2026-03-14T15:04:00Z", "op": "ship", "sku": "BOLT-M8", "qty": 5,
++             "from": "MAIN/A-01"},
++            {"device": "H1", "seq": 19, "at": "2026-03-14T15:05:00Z", "op": "ship", "sku": "HELMET", "qty": 7,
++             "from": "MAIN/B-01"},
++        ))
++        with self.assertRaises(ImportFailed) as caught:
++            import_scans(self.conn, [path], self.config())
++        self.assertEqual(caught.exception.lines(), [
++            "h1.jsonl:6: not a JSON object",
++            "h1.jsonl:7: at: not a time with a UTC offset: '2026-03-14 15:00:00'",
++            "h1.jsonl:8: op: must be receive, ship, move or count: 'pick'",
++            "h1.jsonl:9: qty: must be more than zero: 0",
++            "h1.jsonl:10: no such bin: MAIN/Z-99",
++            "h1.jsonl:11: seq: H1#12 appears again (first at h1.jsonl:2)",
++            "h1.jsonl:12: not enough HELMET in MAIN/B-01: 6 on hand, 7 requested",
++        ])
++        self.assertEqual(self.level("NUT-M8", "MAIN/B-01"), 0)
++        self.assertEqual(self.level("BOLT-M8", "MAIN/A-01"), 500)
++
++    def test_the_command_lists_every_problem(self):
++        path = self.write("h1.jsonl", scans(
++            {"device": "H1", "seq": 1, "at": "2026-03-14T13:00:00Z", "op": "ship", "sku": "NOPE-1", "qty": 1,
++             "from": "MAIN/A-01"},
++            {"device": "H1", "seq": 2, "at": "2026-03-14T13:01:00Z", "op": "move", "sku": "BOLT-M8", "qty": 1,
++             "from": "MAIN/A-01"},
++        ))
++        result = self.stock("import", "scans", path)
++        self.assertEqual((result.code, result.out), (2, ""))
++        self.assertEqual(result.err, "stock: h1.jsonl:1: no such item: NOPE-1\nstock: h1.jsonl:2: to: missing\n")
++
++    def test_dry_run(self):
++        path = self.write("h1.jsonl", SHIFT)
++        result = self.stock("import", "scans", path, "--dry-run")
++        self.assertEqual(result.out, "would book 4 scans from 1 file\n")
++        self.assertEqual(self.level("NUT-M8", "MAIN/B-01"), 0)
++        self.assertEqual(self.stock("check").out, "ok: the stock levels match the movements ledger\n")
++
++    def test_an_empty_file(self):
++        path = self.write("h1.jsonl", "\n")
++        with self.assertRaises(ImportFailed) as caught:
++            import_scans(self.conn, [path], self.config())
++        self.assertEqual(caught.exception.lines(), ["h1.jsonl:1: no scans to import"])

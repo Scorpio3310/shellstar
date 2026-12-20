@@ -1,0 +1,726 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,11 @@
+ # Changelog
++
++## Unreleased
++
++- Fixed: a recurring schedule could be made with a product that is not sold or a tax rate that is not in
++  use, and its run then failed. Its lines are now checked when it is made, as an invoice's are.
++- Internal: `InvoiceService` hands its work to `InvoiceReader`, `InvoiceDrafts` and `InvoiceIssuing`, and
++  lines are checked and priced in `invoices/pricing.ts`.
+ 
+ ## 4.1.2 (2026-11-24)
+ 
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -267,6 +267,12 @@
+ one open invoice) for every period that has started since the last run. Periods keep to the start day of
+ the month, or the month's last day when it is shorter.
+ 
++A schedule's lines are checked when it is made, as an invoice's lines are, in the customer's currency: a
++product that does not exist, is no longer sold or has no price in that currency, and a tax rate that does
++not exist or is no longer in use, are refused with the same `400 invalid_parameter` and `param`
++(`lines[1].tax_rate`) as `POST /v1/invoices` gives. A schedule keeps its lines as they were sent: a
++product's price is looked up again at every run.
++
+ ## Exports
+ 
+ `GET /v1/exports/invoices.csv` and `GET /v1/exports/payments.csv`, with optional `from` and `to` (issue
+diff --git a/docs/architecture.md b/docs/architecture.md
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -21,6 +21,14 @@
+ `reminders/`, `statements/`, `webhooks/`). Each folder has the record's type, the parsing of request
+ bodies into inputs (`validation.ts` or `parse…` functions), and a service class that does the work and
+ throws domain errors (`util/errors.ts`). Services know nothing of HTTP.
++
++**Invoices** (`invoices/`). `InvoiceService` is what the routes, the command line and the other services
++use, and it does no work of its own: it hands each call to one of three parts, which can also be built on
++their own from the same `deps`. `InvoiceReader` (`reader.ts`) reads invoices and works out their amounts;
++`InvoiceDrafts` (`drafts.ts`) makes drafts and changes their lines; `InvoiceIssuing` (`issuing.ts`)
++finalizes, voids, writes off and settles. Lines are checked and priced in `pricing.ts`: `checkLines` looks
++up products and checks tax rates and makes nothing, so recurring schedules check their lines with it when
++they are made; `priceLines` also gives each line its id, for an invoice.
+ 
+ **Money** (`money/`). Amounts are `Money`: a whole number of the currency's minor unit and a currency
+ code. Decimal text from clients is parsed into `Decimal` (a `bigint` and a scale) so that quantities and
+diff --git a/src/invoices/drafts.ts b/src/invoices/drafts.ts
+new file mode 100644
+--- /dev/null
++++ b/src/invoices/drafts.ts
+@@ -0,0 +1,102 @@
++import { ConflictError, ValidationError } from "../util/errors.ts";
++import { toIsoInstant } from "../util/dates.ts";
++import { CustomerRepository } from "../store/customers-repo.ts";
++import { InvoiceRepository } from "../store/invoices-repo.ts";
++import type { Deps } from "../deps.ts";
++import { EventLog } from "../events/log.ts";
++import { assertDraft } from "./lifecycle.ts";
++import { priceLines } from "./pricing.ts";
++import type { Invoice } from "./invoice.ts";
++import type { InvoiceChanges, NewInvoice, NewLine } from "./validation.ts";
++
++/** Drafts: making them, changing their lines, memo and PO number, copying and deleting them. */
++export class InvoiceDrafts {
++  readonly #deps: Deps;
++  readonly #repo: InvoiceRepository;
++  readonly #customers: CustomerRepository;
++  readonly #events: EventLog;
++
++  constructor(deps: Deps) {
++    this.#deps = deps;
++    this.#repo = new InvoiceRepository(deps.store);
++    this.#customers = new CustomerRepository(deps.store);
++    this.#events = new EventLog(deps);
++  }
++
++  create(input: NewInvoice): Invoice {
++    const customer = this.#customers.find(input.customer_id);
++    if (!customer) throw new ValidationError(`No such customer: ${input.customer_id}`, "customer");
++    if (customer.archived_at !== null) {
++      throw new ConflictError("customer_archived", `Customer ${customer.id} is archived and gets no new invoices`);
++    }
++    const invoice: Invoice = {
++      id: this.#deps.ids.next("inv"),
++      number: null,
++      customer_id: customer.id,
++      currency: customer.currency,
++      status: "draft",
++      lines: priceLines(this.#deps, input.lines, customer.currency),
++      memo: input.memo,
++      po_number: input.po_number,
++      created_at: toIsoInstant(this.#deps.clock.now()),
++      issued_on: null,
++      due_on: null,
++      paid_at: null,
++      voided_at: null,
++      marked_uncollectible_at: null,
++    };
++    this.#repo.insert(invoice);
++    this.#events.record("invoice.created", invoice.id, { customer: invoice.customer_id });
++    return invoice;
++  }
++
++  update(id: string, changes: InvoiceChanges): Invoice {
++    const invoice = this.#repo.require(id);
++    assertDraft(invoice);
++    const updated: Invoice = { ...invoice };
++    if (changes.memo !== undefined) updated.memo = changes.memo;
++    if (changes.po_number !== undefined) updated.po_number = changes.po_number;
++    if (changes.lines !== undefined) updated.lines = priceLines(this.#deps, changes.lines, invoice.currency);
++    this.#repo.update(updated);
++    return updated;
++  }
++
++  /** A new draft with the same customer, lines and memo. Prices are copied as they are, not looked up again. */
++  duplicate(id: string): Invoice {
++    const source = this.#repo.require(id);
++    const copy = this.create({
++      customer_id: source.customer_id,
++      lines: source.lines.map(({ description, quantity, unit_price, tax_rate_id }) => ({ description, quantity, unit_price, tax_rate_id })),
++      memo: source.memo,
++      po_number: null,
++    });
++    const lines = copy.lines.map((line, index) => ({ ...line, product_id: source.lines[index].product_id ?? null }));
++    const updated = { ...copy, lines };
++    this.#repo.update(updated);
++    return updated;
++  }
++
++  addLine(id: string, line: NewLine): Invoice {
++    const invoice = this.#repo.require(id);
++    assertDraft(invoice);
++    if (invoice.lines.length >= 200) throw new ValidationError("An invoice has at most 200 lines", "lines");
++    const updated = { ...invoice, lines: [...invoice.lines, ...priceLines(this.#deps, [line], invoice.currency, invoice.lines.length)] };
++    this.#repo.update(updated);
++    return updated;
++  }
++
++  removeLine(id: string, lineId: string): Invoice {
++    const invoice = this.#repo.require(id);
++    assertDraft(invoice);
++    const lines = invoice.lines.filter((line) => line.id !== lineId);
++    if (lines.length === invoice.lines.length) throw new ValidationError(`No such line: ${lineId}`, "line");
++    const updated = { ...invoice, lines };
++    this.#repo.update(updated);
++    return updated;
++  }
++
++  deleteDraft(id: string): void {
++    assertDraft(this.#repo.require(id));
++    this.#repo.delete(id);
++  }
++}
+diff --git a/src/invoices/issuing.ts b/src/invoices/issuing.ts
+new file mode 100644
+--- /dev/null
++++ b/src/invoices/issuing.ts
+@@ -0,0 +1,97 @@
++import { ConflictError } from "../util/errors.ts";
++import { toIsoDate, toIsoInstant } from "../util/dates.ts";
++import { isPositive, isZero, toDecimalString } from "../money/money.ts";
++import { CustomerRepository } from "../store/customers-repo.ts";
++import { InvoiceRepository } from "../store/invoices-repo.ts";
++import { PaymentRepository } from "../store/payments-repo.ts";
++import type { Deps } from "../deps.ts";
++import { EventLog } from "../events/log.ts";
++import { nextInvoiceNumber } from "./numbering.ts";
++import { dueOn } from "./due-dates.ts";
++import { assertMove } from "./lifecycle.ts";
++import { InvoiceReader } from "./reader.ts";
++import type { Invoice } from "./invoice.ts";
++
++/** An invoice's life after its draft: issuing it, voiding it, writing it off, and marking it paid. */
++export class InvoiceIssuing {
++  readonly #deps: Deps;
++  readonly #repo: InvoiceRepository;
++  readonly #reader: InvoiceReader;
++  readonly #customers: CustomerRepository;
++  readonly #payments: PaymentRepository;
++  readonly #events: EventLog;
++
++  constructor(deps: Deps) {
++    this.#deps = deps;
++    this.#repo = new InvoiceRepository(deps.store);
++    this.#reader = new InvoiceReader(deps);
++    this.#customers = new CustomerRepository(deps.store);
++    this.#payments = new PaymentRepository(deps.store);
++    this.#events = new EventLog(deps);
++  }
++
++  #now(): string {
++    return toIsoInstant(this.#deps.clock.now());
++  }
++
++  /**
++   * Issues a draft: it gets the next number of the year, today's date and a due date from the customer's
++   * terms, and can no longer change. An invoice that comes to nothing is paid at once.
++   */
++  finalize(id: string): Invoice {
++    const invoice = this.#repo.require(id);
++    assertMove(invoice, "open");
++    if (invoice.lines.length === 0) throw new ConflictError("no_lines", "An invoice needs at least one line to be finalized");
++    const customer = this.#customers.require(invoice.customer_id);
++    const now = this.#deps.clock.now();
++    const issuedOn = toIsoDate(now);
++    const finalized: Invoice = {
++      ...invoice,
++      status: "open",
++      number: nextInvoiceNumber(this.#deps.store.sequences, now.getUTCFullYear()),
++      issued_on: issuedOn,
++      due_on: dueOn(issuedOn, customer.payment_terms_days),
++    };
++    const totals = this.#reader.totalsFor(finalized);
++    if (!isPositive(totals.due)) {
++      finalized.status = "paid";
++      finalized.paid_at = toIsoInstant(now);
++    }
++    this.#repo.update(finalized);
++    this.#events.record("invoice.finalized", id, { number: finalized.number, total: toDecimalString(totals.total), currency: finalized.currency });
++    if (finalized.status === "paid") this.#events.record("invoice.paid", id, { number: finalized.number });
++    return finalized;
++  }
++
++  void(id: string): Invoice {
++    const invoice = this.#repo.require(id);
++    assertMove(invoice, "void");
++    if (this.#payments.forInvoice(id).length > 0) {
++      throw new ConflictError("has_payments", "An invoice with payments cannot be voided; issue a credit note instead");
++    }
++    const voided = { ...invoice, status: "void" as const, voided_at: this.#now() };
++    this.#repo.update(voided);
++    this.#events.record("invoice.voided", id, { number: invoice.number });
++    return voided;
++  }
++
++  markUncollectible(id: string): Invoice {
++    const invoice = this.#repo.require(id);
++    assertMove(invoice, "uncollectible");
++    const marked = { ...invoice, status: "uncollectible" as const, marked_uncollectible_at: this.#now() };
++    this.#repo.update(marked);
++    this.#events.record("invoice.marked_uncollectible", id, { number: invoice.number });
++    return marked;
++  }
++
++  /** After a payment or a credit note: an invoice with nothing left to pay is paid. */
++  settle(id: string): Invoice {
++    const invoice = this.#repo.require(id);
++    if (invoice.status !== "open" && invoice.status !== "uncollectible") return invoice;
++    if (!isZero(this.#reader.totalsFor(invoice).due)) return invoice;
++    const paid = { ...invoice, status: "paid" as const, paid_at: this.#now() };
++    this.#repo.update(paid);
++    this.#events.record("invoice.paid", id, { number: invoice.number });
++    return paid;
++  }
++}
+diff --git a/src/invoices/pricing.ts b/src/invoices/pricing.ts
+new file mode 100644
+--- /dev/null
++++ b/src/invoices/pricing.ts
+@@ -0,0 +1,53 @@
++import { ValidationError } from "../util/errors.ts";
++import { TaxRateRepository } from "../store/tax-rates-repo.ts";
++import type { Deps } from "../deps.ts";
++import type { LineItem } from "./invoice.ts";
++import type { NewLine } from "./validation.ts";
++
++/** A line as it will be stored, before it has an id: products looked up, the tax rate checked. */
++export interface PricedLine {
++  description: string;
++  quantity: string;
++  unit_price: string;
++  tax_rate_id: string | null;
++  product_id: string | null;
++}
++
++/**
++ * Lines as a request gives them, checked and priced in `currency`: a product line takes the product's name,
++ * price and tax rate where it leaves them out. Errors name the line by its place, counted from `offset`
++ * (`lines[2].tax_rate`). Nothing is stored and no id is used, so anything may check lines before it makes
++ * something of them.
++ */
++export function checkLines(deps: Deps, lines: readonly NewLine[], currency: string, offset = 0): PricedLine[] {
++  const taxRates = new TaxRateRepository(deps.store);
++  return lines.map((line, position) => {
++    const index = offset + position;
++    let { description, unit_price: unitPrice, tax_rate_id: taxRateId } = line;
++    const productId = line.product_id ?? null;
++    if (productId !== null) {
++      const product = deps.store.products.get(productId);
++      if (!product) throw new ValidationError(`No such product: ${productId}`, `lines[${index}].product`);
++      if (!product.active) throw new ValidationError(`Product ${productId} is no longer sold`, `lines[${index}].product`);
++      const price = product.prices[currency];
++      if (unitPrice === null && price === undefined) {
++        throw new ValidationError(`Product ${productId} has no price in ${currency}`, `lines[${index}].product`);
++      }
++      description ??= product.name;
++      unitPrice ??= price ?? null;
++      taxRateId ??= product.tax_rate_id;
++    }
++    if (description === null || unitPrice === null) throw new ValidationError("A line needs a description and a unit price, or a product", `lines[${index}]`);
++    if (taxRateId !== null) {
++      const rate = taxRates.find(taxRateId);
++      if (!rate) throw new ValidationError(`No such tax rate: ${taxRateId}`, `lines[${index}].tax_rate`);
++      if (!rate.active) throw new ValidationError(`Tax rate ${rate.id} is no longer in use`, `lines[${index}].tax_rate`);
++    }
++    return { description, quantity: line.quantity, unit_price: unitPrice, tax_rate_id: taxRateId, product_id: productId };
++  });
++}
++
++/** Lines as an invoice stores them: checked as `checkLines` checks them, then each given an id, in order. */
++export function priceLines(deps: Deps, lines: readonly NewLine[], currency: string, offset = 0): LineItem[] {
++  return checkLines(deps, lines, currency, offset).map((line) => ({ id: deps.ids.next("li"), ...line }));
++}
+diff --git a/src/invoices/reader.ts b/src/invoices/reader.ts
+new file mode 100644
+--- /dev/null
++++ b/src/invoices/reader.ts
+@@ -0,0 +1,70 @@
++import { CustomerRepository } from "../store/customers-repo.ts";
++import { InvoiceRepository } from "../store/invoices-repo.ts";
++import type { InvoiceFilter } from "../store/invoices-repo.ts";
++import { PaymentRepository } from "../store/payments-repo.ts";
++import { TaxRateRepository } from "../store/tax-rates-repo.ts";
++import { CreditNoteRepository } from "../store/credit-notes-repo.ts";
++import type { PageRequest, PageResult } from "../store/page.ts";
++import type { Deps } from "../deps.ts";
++import type { Customer } from "../customers/customer.ts";
++import type { Payment } from "../payments/payment.ts";
++import type { CreditNote } from "../credit-notes/credit-note.ts";
++import { computeTotals } from "./totals.ts";
++import type { InvoiceTotals } from "./totals.ts";
++import type { Invoice } from "./invoice.ts";
++
++/** An invoice with everything needed to show it: its customer, its amounts, and what was paid and credited. */
++export interface InvoiceDetails {
++  invoice: Invoice;
++  customer: Customer;
++  totals: InvoiceTotals;
++  payments: Payment[];
++  creditNotes: CreditNote[];
++}
++
++/** Reading invoices: one, a page of them, and their amounts. It changes nothing. */
++export class InvoiceReader {
++  readonly repo: InvoiceRepository;
++  readonly #customers: CustomerRepository;
++  readonly #payments: PaymentRepository;
++  readonly #taxRates: TaxRateRepository;
++  readonly #creditNotes: CreditNoteRepository;
++
++  constructor(deps: Deps) {
++    this.repo = new InvoiceRepository(deps.store);
++    this.#customers = new CustomerRepository(deps.store);
++    this.#payments = new PaymentRepository(deps.store);
++    this.#taxRates = new TaxRateRepository(deps.store);
++    this.#creditNotes = new CreditNoteRepository(deps.store);
++  }
++
++  get(id: string): Invoice {
++    return this.repo.require(id);
++  }
++
++  totalsFor(invoice: Invoice): InvoiceTotals {
++    const customer = this.#customers.require(invoice.customer_id);
++    return computeTotals({
++      invoice,
++      taxRates: this.#taxRates.byId(),
++      taxExempt: customer.tax_exempt,
++      payments: this.#payments.forInvoice(invoice.id),
++      creditNotes: this.#creditNotes.forInvoice(invoice.id),
++    });
++  }
++
++  details(id: string): InvoiceDetails {
++    const invoice = this.repo.require(id);
++    return {
++      invoice,
++      customer: this.#customers.require(invoice.customer_id),
++      totals: this.totalsFor(invoice),
++      payments: this.#payments.forInvoice(id),
++      creditNotes: this.#creditNotes.forInvoice(id),
++    };
++  }
++
++  list(filter: InvoiceFilter, page: PageRequest): PageResult<Invoice> {
++    return this.repo.list(filter, page);
++  }
++}
+diff --git a/src/invoices/service.ts b/src/invoices/service.ts
+--- a/src/invoices/service.ts
++++ b/src/invoices/service.ts
+@@ -1,258 +1,88 @@
+-import { ConflictError, ValidationError } from "../util/errors.ts";
+-import { toIsoDate, toIsoInstant } from "../util/dates.ts";
+-import { isPositive, isZero, toDecimalString } from "../money/money.ts";
+-import { CustomerRepository } from "../store/customers-repo.ts";
+-import { InvoiceRepository } from "../store/invoices-repo.ts";
++import type { InvoiceRepository } from "../store/invoices-repo.ts";
+ import type { InvoiceFilter } from "../store/invoices-repo.ts";
+-import { PaymentRepository } from "../store/payments-repo.ts";
+-import { TaxRateRepository } from "../store/tax-rates-repo.ts";
+-import { CreditNoteRepository } from "../store/credit-notes-repo.ts";
+ import type { PageRequest, PageResult } from "../store/page.ts";
+ import type { Deps } from "../deps.ts";
+-import { EventLog } from "../events/log.ts";
+-import type { Customer } from "../customers/customer.ts";
+-import type { Payment } from "../payments/payment.ts";
+-import type { CreditNote } from "../credit-notes/credit-note.ts";
+-import { computeTotals } from "./totals.ts";
+ import type { InvoiceTotals } from "./totals.ts";
+-import { nextInvoiceNumber } from "./numbering.ts";
+-import { dueOn } from "./due-dates.ts";
+-import { assertDraft, assertMove } from "./lifecycle.ts";
+-import type { Invoice, LineItem } from "./invoice.ts";
++import { InvoiceDrafts } from "./drafts.ts";
++import { InvoiceIssuing } from "./issuing.ts";
++import { InvoiceReader } from "./reader.ts";
++import type { InvoiceDetails } from "./reader.ts";
++import type { Invoice } from "./invoice.ts";
+ import type { InvoiceChanges, NewInvoice, NewLine } from "./validation.ts";
+ 
+-/** An invoice with everything needed to show it: its customer, its amounts, and what was paid and credited. */
+-export interface InvoiceDetails {
+-  invoice: Invoice;
+-  customer: Customer;
+-  totals: InvoiceTotals;
+-  payments: Payment[];
+-  creditNotes: CreditNote[];
+-}
++export type { InvoiceDetails } from "./reader.ts";
+ 
++/**
++ * Everything about invoices, in one place for the routes, the command line and the other services. The work
++ * is done by three parts, which can also be used on their own: `reader` (reading and amounts), `drafts`
++ * (making and changing drafts) and `issuing` (finalizing, voiding, writing off, settling).
++ */
+ export class InvoiceService {
+-  readonly #deps: Deps;
++  readonly reader: InvoiceReader;
++  readonly drafts: InvoiceDrafts;
++  readonly issuing: InvoiceIssuing;
+   readonly repo: InvoiceRepository;
+-  readonly #customers: CustomerRepository;
+-  readonly #payments: PaymentRepository;
+-  readonly #taxRates: TaxRateRepository;
+-  readonly #creditNotes: CreditNoteRepository;
+-  readonly #events: EventLog;
+ 
+   constructor(deps: Deps) {
+-    this.#deps = deps;
+-    this.#events = new EventLog(deps);
+-    this.repo = new InvoiceRepository(deps.store);
+-    this.#customers = new CustomerRepository(deps.store);
+-    this.#payments = new PaymentRepository(deps.store);
+-    this.#taxRates = new TaxRateRepository(deps.store);
+-    this.#creditNotes = new CreditNoteRepository(deps.store);
+-  }
+-
+-  #now(): string {
+-    return toIsoInstant(this.#deps.clock.now());
+-  }
+-
+-  /** Lines as stored: products looked up, tax rates checked. */
+-  #lines(lines: readonly NewLine[], currency: string, offset = 0): LineItem[] {
+-    return lines.map((line, position) => {
+-      const index = offset + position;
+-      let { description, unit_price: unitPrice, tax_rate_id: taxRateId } = line;
+-      const productId = line.product_id ?? null;
+-      if (productId !== null) {
+-        const product = this.#deps.store.products.get(productId);
+-        if (!product) throw new ValidationError(`No such product: ${productId}`, `lines[${index}].product`);
+-        if (!product.active) throw new ValidationError(`Product ${productId} is no longer sold`, `lines[${index}].product`);
+-        const price = product.prices[currency];
+-        if (unitPrice === null && price === undefined) {
+-          throw new ValidationError(`Product ${productId} has no price in ${currency}`, `lines[${index}].product`);
+-        }
+-        description ??= product.name;
+-        unitPrice ??= price ?? null;
+-        taxRateId ??= product.tax_rate_id;
+-      }
+-      if (description === null || unitPrice === null) throw new ValidationError("A line needs a description and a unit price, or a product", `lines[${index}]`);
+-      if (taxRateId !== null) {
+-        const rate = this.#taxRates.find(taxRateId);
+-        if (!rate) throw new ValidationError(`No such tax rate: ${taxRateId}`, `lines[${index}].tax_rate`);
+-        if (!rate.active) throw new ValidationError(`Tax rate ${rate.id} is no longer in use`, `lines[${index}].tax_rate`);
+-      }
+-      return {
+-        id: this.#deps.ids.next("li"),
+-        description,
+-        quantity: line.quantity,
+-        unit_price: unitPrice,
+-        tax_rate_id: taxRateId,
+-        product_id: productId,
+-      };
+-    });
++    this.reader = new InvoiceReader(deps);
++    this.drafts = new InvoiceDrafts(deps);
++    this.issuing = new InvoiceIssuing(deps);
++    this.repo = this.reader.repo;
+   }
+ 
+   create(input: NewInvoice): Invoice {
+-    const customer = this.#customers.find(input.customer_id);
+-    if (!customer) throw new ValidationError(`No such customer: ${input.customer_id}`, "customer");
+-    if (customer.archived_at !== null) {
+-      throw new ConflictError("customer_archived", `Customer ${customer.id} is archived and gets no new invoices`);
+-    }
+-    const invoice: Invoice = {
+-      id: this.#deps.ids.next("inv"),
+-      number: null,
+-      customer_id: customer.id,
+-      currency: customer.currency,
+-      status: "draft",
+-      lines: this.#lines(input.lines, customer.currency),
+-      memo: input.memo,
+-      po_number: input.po_number,
+-      created_at: this.#now(),
+-      issued_on: null,
+-      due_on: null,
+-      paid_at: null,
+-      voided_at: null,
+-      marked_uncollectible_at: null,
+-    };
+-    this.repo.insert(invoice);
+-    this.#events.record("invoice.created", invoice.id, { customer: invoice.customer_id });
+-    return invoice;
++    return this.drafts.create(input);
+   }
+ 
+   get(id: string): Invoice {
+-    return this.repo.require(id);
++    return this.reader.get(id);
+   }
+ 
+   totalsFor(invoice: Invoice): InvoiceTotals {
+-    const customer = this.#customers.require(invoice.customer_id);
+-    return computeTotals({
+-      invoice,
+-      taxRates: this.#taxRates.byId(),
+-      taxExempt: customer.tax_exempt,
+-      payments: this.#payments.forInvoice(invoice.id),
+-      creditNotes: this.#creditNotes.forInvoice(invoice.id),
+-    });
++    return this.reader.totalsFor(invoice);
+   }
+ 
+   details(id: string): InvoiceDetails {
+-    const invoice = this.repo.require(id);
+-    return {
+-      invoice,
+-      customer: this.#customers.require(invoice.customer_id),
+-      totals: this.totalsFor(invoice),
+-      payments: this.#payments.forInvoice(id),
+-      creditNotes: this.#creditNotes.forInvoice(id),
+-    };
++    return this.reader.details(id);
+   }
+ 
+   list(filter: InvoiceFilter, page: PageRequest): PageResult<Invoice> {
+-    return this.repo.list(filter, page);
++    return this.reader.list(filter, page);
+   }
+ 
+   update(id: string, changes: InvoiceChanges): Invoice {
+-    const invoice = this.repo.require(id);
+-    assertDraft(invoice);
+-    const updated: Invoice = { ...invoice };
+-    if (changes.memo !== undefined) updated.memo = changes.memo;
+-    if (changes.po_number !== undefined) updated.po_number = changes.po_number;
+-    if (changes.lines !== undefined) updated.lines = this.#lines(changes.lines, invoice.currency);
+-    this.repo.update(updated);
+-    return updated;
++    return this.drafts.update(id, changes);
+   }
+ 
+-  /** A new draft with the same customer, lines and memo. Prices are copied as they are, not looked up again. */
+   duplicate(id: string): Invoice {
+-    const source = this.repo.require(id);
+-    const copy = this.create({
+-      customer_id: source.customer_id,
+-      lines: source.lines.map(({ description, quantity, unit_price, tax_rate_id }) => ({ description, quantity, unit_price, tax_rate_id })),
+-      memo: source.memo,
+-      po_number: null,
+-    });
+-    const lines = copy.lines.map((line, index) => ({ ...line, product_id: source.lines[index].product_id ?? null }));
+-    const updated = { ...copy, lines };
+-    this.repo.update(updated);
+-    return updated;
++    return this.drafts.duplicate(id);
+   }
+ 
+   addLine(id: string, line: NewLine): Invoice {
+-    const invoice = this.repo.require(id);
+-    assertDraft(invoice);
+-    if (invoice.lines.length >= 200) throw new ValidationError("An invoice has at most 200 lines", "lines");
+-    const updated = { ...invoice, lines: [...invoice.lines, ...this.#lines([line], invoice.currency, invoice.lines.length)] };
+-    this.repo.update(updated);
+-    return updated;
++    return this.drafts.addLine(id, line);
+   }
+ 
+   removeLine(id: string, lineId: string): Invoice {
+-    const invoice = this.repo.require(id);
+-    assertDraft(invoice);
+-    const lines = invoice.lines.filter((line) => line.id !== lineId);
+-    if (lines.length === invoice.lines.length) throw new ValidationError(`No such line: ${lineId}`, "line");
+-    const updated = { ...invoice, lines };
+-    this.repo.update(updated);
+-    return updated;
++    return this.drafts.removeLine(id, lineId);
+   }
+ 
+   deleteDraft(id: string): void {
+-    assertDraft(this.repo.require(id));
+-    this.repo.delete(id);
++    this.drafts.deleteDraft(id);
+   }
+ 
+-  /**
+-   * Issues a draft: it gets the next number of the year, today's date and a due date from the customer's
+-   * terms, and can no longer change. An invoice that comes to nothing is paid at once.
+-   */
+   finalize(id: string): Invoice {
+-    const invoice = this.repo.require(id);
+-    assertMove(invoice, "open");
+-    if (invoice.lines.length === 0) throw new ConflictError("no_lines", "An invoice needs at least one line to be finalized");
+-    const customer = this.#customers.require(invoice.customer_id);
+-    const now = this.#deps.clock.now();
+-    const issuedOn = toIsoDate(now);
+-    const finalized: Invoice = {
+-      ...invoice,
+-      status: "open",
+-      number: nextInvoiceNumber(this.#deps.store.sequences, now.getUTCFullYear()),
+-      issued_on: issuedOn,
+-      due_on: dueOn(issuedOn, customer.payment_terms_days),
+-    };
+-    const totals = this.totalsFor(finalized);
+-    if (!isPositive(totals.due)) {
+-      finalized.status = "paid";
+-      finalized.paid_at = toIsoInstant(now);
+-    }
+-    this.repo.update(finalized);
+-    this.#events.record("invoice.finalized", id, { number: finalized.number, total: toDecimalString(totals.total), currency: finalized.currency });
+-    if (finalized.status === "paid") this.#events.record("invoice.paid", id, { number: finalized.number });
+-    return finalized;
++    return this.issuing.finalize(id);
+   }
+ 
+   void(id: string): Invoice {
+-    const invoice = this.repo.require(id);
+-    assertMove(invoice, "void");
+-    if (this.#payments.forInvoice(id).length > 0) {
+-      throw new ConflictError("has_payments", "An invoice with payments cannot be voided; issue a credit note instead");
+-    }
+-    const voided = { ...invoice, status: "void" as const, voided_at: this.#now() };
+-    this.repo.update(voided);
+-    this.#events.record("invoice.voided", id, { number: invoice.number });
+-    return voided;
++    return this.issuing.void(id);
+   }
+ 
+   markUncollectible(id: string): Invoice {
+-    const invoice = this.repo.require(id);
+-    assertMove(invoice, "uncollectible");
+-    const marked = { ...invoice, status: "uncollectible" as const, marked_uncollectible_at: this.#now() };
+-    this.repo.update(marked);
+-    this.#events.record("invoice.marked_uncollectible", id, { number: invoice.number });
+-    return marked;
++    return this.issuing.markUncollectible(id);
+   }
+ 
+-  /** After a payment or a credit note: an invoice with nothing left to pay is paid. */
+   settle(id: string): Invoice {
+-    const invoice = this.repo.require(id);
+-    if (invoice.status !== "open" && invoice.status !== "uncollectible") return invoice;
+-    if (!isZero(this.totalsFor(invoice).due)) return invoice;
+-    const paid = { ...invoice, status: "paid" as const, paid_at: this.#now() };
+-    this.repo.update(paid);
+-    this.#events.record("invoice.paid", id, { number: invoice.number });
+-    return paid;
++    return this.issuing.settle(id);
+   }
+ }
+diff --git a/src/recurring/service.ts b/src/recurring/service.ts
+--- a/src/recurring/service.ts
++++ b/src/recurring/service.ts
+@@ -14,6 +14,7 @@
+   requireString,
+ } from "../validation/fields.ts";
+ import { parseLine } from "../invoices/validation.ts";
++import { checkLines } from "../invoices/pricing.ts";
+ import type { InvoiceService } from "../invoices/service.ts";
+ import type { Invoice } from "../invoices/invoice.ts";
+ import { EventLog } from "../events/log.ts";
+@@ -71,6 +72,9 @@
+     const customer = this.#deps.store.customers.get(input.customer_id);
+     if (!customer) throw new ValidationError(`No such customer: ${input.customer_id}`, "customer");
+     if (customer.archived_at !== null) throw new ConflictError("customer_archived", `Customer ${customer.id} is archived`);
++    // The lines are checked as an invoice's are, so that no run is refused later for a line it was given; they
++    // are kept as given, and a product's price is looked up again at every run.
++    checkLines(this.#deps, input.lines, customer.currency);
+     const schedule: RecurringSchedule = {
+       id: this.#deps.ids.next("rec"),
+       customer_id: customer.id,
+diff --git a/test/api/recurring.test.ts b/test/api/recurring.test.ts
+--- a/test/api/recurring.test.ts
++++ b/test/api/recurring.test.ts
+@@ -70,3 +70,15 @@
+   assert.equal((await post(t, "/v1/recurring", { ...base, interval: "weekly" })).body.error.param, "interval");
+   assert.equal((await post(t, "/v1/recurring", { ...base, end_on: "2025-12-31" })).body.error.param, "end_on");
+ });
++
++test("a schedule's lines are checked when it is made, as an invoice's are", async () => {
++  const t = makeApp();
++  const customer = await createCustomer(t);
++  const lines = [{ description: "Hosting", quantity: "1", unit_price: "20.00" }, { description: "Backups", quantity: "1", unit_price: "5.00", tax_rate: "txr_missing" }];
++  const schedule = await post(t, "/v1/recurring", { customer: customer.id, start_on: "2026-04-01", interval: "monthly", lines });
++  const invoice = await post(t, "/v1/invoices", { customer: customer.id, lines });
++  assert.equal(schedule.status, 400);
++  assert.deepEqual(schedule.body, invoice.body);
++  assert.equal(schedule.body.error.param, "lines[1].tax_rate");
++  assert.deepEqual((await get(t, "/v1/recurring")).body.data, []);
++});

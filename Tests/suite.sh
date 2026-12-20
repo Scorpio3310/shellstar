@@ -335,7 +335,12 @@ if "groups" in v:
     assert v["groups"] == ["target", "keep"], "groups are target and keep"
     # A task with groups is a v2 task: all of its words are there.
     assert t["kind"] in ("bug", "feature", "refactor", "debug", "tests", "ops"), "a kind"
-    assert t["tier"] in ("quick", "standard", "full"), "a tier"
+    # A suite with tiers puts each task in one of them; a suite without tiers is all one, and its tasks name none.
+    tiers = json.load(open(os.path.join(os.path.dirname(folder), "suite.json"))).get("tiers")
+    if tiers:
+        assert t.get("tier") in tiers, "a tier of the suite's"
+    else:
+        assert "tier" not in t, "no tier: the suite has none"
     assert isinstance(t["order"], int) and t["order"] > 0, "an order"
     assert isinstance(t["minutes"], int) and 0 < t["minutes"] * 60 < t["timeout"], "minutes, within the timeout"
     assert t["testCommands"] and all(isinstance(x, str) and x for x in t["testCommands"]), "testCommands"

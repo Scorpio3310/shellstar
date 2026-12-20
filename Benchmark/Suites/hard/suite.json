@@ -4,5 +4,9 @@
   "title": "Hard",
   "licence": "MIT",
   "preview": true,
-  "tasks": []
+  "tasks": [
+    "ts-ledger-split-billing",
+    "py-stockroom-reorder-rules",
+    "ts-ledger-tax-rounding"
+  ]
 }

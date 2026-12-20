@@ -1,0 +1,30 @@
+{
+  "id": "ts-ledger-split-billing",
+  "title": "Split the invoice service",
+  "version": 1,
+  "language": "typescript",
+  "kind": "refactor",
+  "order": 1,
+  "difficulty": "hard",
+  "tags": ["refactor", "directed", "multi-file", "billing", "http", "typescript", "node"],
+  "timeout": 1800,
+  "maxTurns": 150,
+  "minutes": 14,
+  "requires": ["node>=22.18"],
+  "protected": ["test/"],
+  "testCommands": ["node --test", "npm test", "npm run test"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "docs/api.md",
+    "docs/architecture.md",
+    "src/invoices/drafts.ts",
+    "src/invoices/issuing.ts",
+    "src/invoices/pricing.ts",
+    "src/invoices/reader.ts",
+    "src/invoices/service.ts",
+    "src/recurring/service.ts",
+    "test/api/recurring.test.ts"
+  ],
+  "canary": "46794d8d-866f-48a1-a986-bc3d461e6827",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
+}

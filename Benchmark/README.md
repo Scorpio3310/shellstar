@@ -6,6 +6,7 @@ The suites the Harness Benchmark runs, and what makes and checks them. [The Harn
 | --- | --- |
 | `Suites/work/` | The Work suite, the default, in three tiers. The build copies `Suites/` into the app |
 | `Suites/core/` | Classic, the eight tasks of before |
+| `Suites/hard/` | Hard, a preview without tiers: tasks a local model fails about half the time |
 | `bases/` | The codebases of our own that Work's tasks are made from: `ledger`, `ledger-full`, `stockroom`, `shortlink`, `verspec` |
 | `tasks/` | For each task made from a base, its `make.json` and patches |
 | `tools/` | `make-task.py`, which makes those tasks; the hidden tests' runners, with `score.py` and `score.mjs`; and the scripts that make the big file and the long log of two Classic tasks |
@@ -69,6 +70,7 @@ Version 2 adds optional fields. A task with `verify.groups` must have all of the
 - `testCommands` mark a run of the visible tests in a harness's commands.
 - `minutes` is an expert's estimate for one harness at the reference speed, about a 30B-A3B model at 4 bits on a Max-class Mac.
 - `canary` is a GUID that appears in `task.json` and in every hidden test file, and never in `repo/`.
+- `tier` is one of the suite's tiers, `quick`, `standard` or `full` in Work; a suite without tiers, as Hard, has none, and its tasks name no `tier`.
 - In `suite.json`, the tasks are listed in their `order` (1, 2, 3 …), and a smaller tier's tasks come first.
 - `verify.channel` is `true` for every task: the runner says its verdict on the verifier's channel (below), and the app reads it there and nowhere else.
 

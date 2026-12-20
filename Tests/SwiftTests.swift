@@ -320,8 +320,9 @@ struct Tests {
         services.history = { tool, _ in histories.get()[tool] ?? [] }
         /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, =header only those of the
         /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
-        /// going in circles, =network only those of the chats' connections, and =checksetup only Check Setup's, which
-        /// is quicker. =context draws only those of the context's item in the status bar and of its popover.
+        /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
+        /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
+        /// bar and of its popover.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -358,7 +359,7 @@ struct Tests {
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
-                || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar") || name.hasPrefix("Stuck") {
+                || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar") || name.hasPrefix("Stuck") || name.hasPrefix("ChatView") {
                 window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             } else {
                 window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
@@ -424,6 +425,24 @@ struct Tests {
             sidebarList?.isHidden = true
             appearance?.performAsCurrentDrawingAppearance { output.cacheDisplay(in: bounds, to: rep) }
             sidebarList?.isHidden = false
+            // The Chat view's conversation scrolls under the toolbar, where a window fades it out with the scroll edge
+            // effect. Off screen it is drawn sharp, through the toolbar: the band over the conversation is drawn again
+            // without it, as the faded edge looks.
+            if name.hasPrefix("ChatView"), let window = output.window,
+               let scroll = controls.compactMap({ $0 as? NSScrollView }).filter({ !($0.documentView is NSOutlineView) })
+                .max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
+                let frame = scroll.convert(scroll.bounds, to: nil), top = window.contentLayoutRect.maxY
+                let band = output.convert(NSRect(x: frame.minX, y: top, width: frame.width, height: max(0, frame.maxY - top)), from: nil)
+                if band.height > 0, let over = output.bitmapImageRepForCachingDisplay(in: band), let graphics = NSGraphicsContext(bitmapImageRep: rep) {
+                    scroll.isHidden = true
+                    appearance?.performAsCurrentDrawingAppearance { output.cacheDisplay(in: band, to: over) }
+                    scroll.isHidden = false
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = graphics
+                    over.draw(in: band, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+            }
             // Off-screen windows do not have a desktop behind their translucent sidebar.
             if let graphics = NSGraphicsContext(bitmapImageRep: rep) {
                 NSGraphicsContext.saveGraphicsState()
@@ -431,7 +450,7 @@ struct Tests {
                 // The pictures of open chats, Settings and the benchmark are about the sidebar's rows too, so they take
                 // this path with a display as well: there the glass layer leaves the list out of an off-screen picture.
                 let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings") || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar")
-                    || name.hasPrefix("Stuck")
+                    || name.hasPrefix("Stuck") || name.hasPrefix("ChatView")
                 // The sidebar's list is the leftmost: a SwiftUI table, as the benchmark's results have, is an outline too.
                 let lists = controls.compactMap { $0 as? NSOutlineView }
                 if NSScreen.screens.isEmpty || rowsMatter,
@@ -528,6 +547,10 @@ struct Tests {
                 try renderStuck(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "chatview" {
+                try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "context" {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -622,6 +645,7 @@ struct Tests {
             state.settingsNavigation.show(.general)
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
             try renderStuck(state, suffix) { try render($0, $1, $2, appearance) }
+            try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }
             try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance) }
             try renderHeader(state, suffix) { try render($0, $1, $2, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)

@@ -20,12 +20,13 @@ extension PickerState {
         return host
     }
 
-    /// Moves a chat to the other mode. The notice line says why it did not, or what to know now that it did.
+    /// Moves a chat to the other mode. The notice line says why it did not, or what to know now that it did. In the
+    /// Chat view the conversation says that itself, over the composer, until the next turn has ended.
     func move(_ chat: OpenChat, to surface: ChatSurface) async {
         let outcome = surface == .chat ? await chat.switchToChat() : await chat.switchToTerminal()
         switch outcome {
         case .refused(let reason): notice = reason
-        case .switched(let note): if let note { notice = note }
+        case .switched(let note): if let note, surface == .terminal { notice = note }
         }
     }
 

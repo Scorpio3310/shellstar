@@ -43,8 +43,15 @@ struct PickerView: View {
                 // Under the chat's folder, where it is: the model, the harness and the engine are in the capsule.
                 .navigationSubtitle(state.terminals.shown.map { shortened($0.folder) } ?? "")
                 .toolbar {
+                    // Chat | Terminal, for a harness that has a Chat view, in a capsule of its own, as far as the toolbar has
+                    // room for it beside the harness's capsule, which gives it the room it takes. See `ChatSurfacePicker.fit`.
+                    let fit = ChatSurfacePicker.fit(state.terminals.shown, room: headerRoom)
+                    if let chat = state.terminals.shown, let fit {
+                        ToolbarItem(placement: .status) { ChatSurfacePicker(state: state, chat: chat, compact: fit == .symbols) }
+                        ToolbarSpacer(.fixed, placement: .status)
+                    }
                     // What the chat runs on, with Start or Reload when the engine is not ready. See `ChatHeader`.
-                    ToolbarItem(placement: .status) { ChatHeader(state: state, room: headerRoom) }
+                    ToolbarItem(placement: .status) { ChatHeader(state: state, room: headerRoom.map { ChatSurfacePicker.rest($0, fit) }) }
                     ToolbarItemGroup(placement: .primaryAction) {
                         if let chat = state.terminals.shown {
                             KeepAwakeToggle(state: state, chat: chat).help(KeepAwakeToggle.help)

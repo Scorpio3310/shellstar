@@ -50,6 +50,16 @@ protocol ChatEngine: AnyObject, Sendable {
     func answer(_ question: String, with answers: [[String]]) async throws
     func setModel(_ model: String) async throws
     func setPermission(_ permission: ChatPermission) async throws
+    /// The reasoning efforts the model takes here, in the harness's own words, least first. Empty when it takes none.
+    var efforts: [String] { get }
+    /// The reasoning effort for the next turns, one of `efforts`.
+    func setEffort(_ effort: String) async throws
     /// Ends the program and everything it started, as closing a chat in the window does.
     func stop() async
+}
+
+extension ChatEngine {
+    /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
+    nonisolated var efforts: [String] { [] }
+    func setEffort(_ effort: String) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }
 }

@@ -28,31 +28,42 @@ struct ChatEndBar: View {
                 .foregroundStyle(.secondary).lineLimit(1)
                 .accessibilityLabel(chat.outcome)
             Spacer(minLength: 12)
-            Button("Close") { state.requestClose(chat) }
-                .help(chat.mode == .update ? "Close this update" : "Close this chat. It stays saved and can be resumed later.")
-            if chat.mode == .update {
-                // After an update the next thing is a chat with what was updated.
-                Button(state.title(.newChat)) { state.restart(chat) }
-                    .buttonStyle(.borderedProminent)
-                    .help("Start a new chat in \(chat.name), here")
+            if chat.conversation != nil {
+                // In the Chat view the next message starts the harness again on the same conversation.
+                Text("Send a message to go on.").foregroundStyle(.secondary).lineLimit(1)
+                Button("Close") { state.requestClose(chat) }
+                    .help("Close this chat. It stays saved and can be resumed later.")
             } else {
-                Button(state.title(.newChat)) { state.restart(chat) }
-                    .help("Start a new chat in \(chat.name), here")
-            }
-            // A chat that stopped by itself may have stopped for its model: too large for memory, or failing.
-            if state.resumesElsewhere(chat) {
-                Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
-                    .help("Choose a model, then go on with this conversation, here")
-            }
-            // What starts is the harness the chat ran in, which may be another than the project's own by now.
-            if state.goesOn(chat) {
-                let harness = state.harness(chat.tool).name
-                Button(chat.dormant ? "Continue" : "Resume") { state.resume(in: chat) }
-                    .buttonStyle(.borderedProminent)
-                    .help(state.resumes(chat) ? "Go on with this conversation in \(harness), here" : "Continue the last \(harness) chat of \(chat.name), here")
+                endActions
             }
         }
         .controlSize(.large)
+    }
+
+    @ViewBuilder private var endActions: some View {
+        Button("Close") { state.requestClose(chat) }
+            .help(chat.mode == .update ? "Close this update" : "Close this chat. It stays saved and can be resumed later.")
+        if chat.mode == .update {
+            // After an update the next thing is a chat with what was updated.
+            Button(state.title(.newChat)) { state.restart(chat) }
+                .buttonStyle(.borderedProminent)
+                .help("Start a new chat in \(chat.name), here")
+        } else {
+            Button(state.title(.newChat)) { state.restart(chat) }
+                .help("Start a new chat in \(chat.name), here")
+        }
+        // A chat that stopped by itself may have stopped for its model: too large for memory, or failing.
+        if state.resumesElsewhere(chat) {
+            Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
+                .help("Choose a model, then go on with this conversation, here")
+        }
+        // What starts is the harness the chat ran in, which may be another than the project's own by now.
+        if state.goesOn(chat) {
+            let harness = state.harness(chat.tool).name
+            Button(chat.dormant ? "Continue" : "Resume") { state.resume(in: chat) }
+                .buttonStyle(.borderedProminent)
+                .help(state.resumes(chat) ? "Go on with this conversation in \(harness), here" : "Continue the last \(harness) chat of \(chat.name), here")
+        }
     }
 }
 
@@ -114,7 +125,10 @@ struct ChatDetail: View {
                 StuckBar(state: state, chat: chat, finding: stuck)
                 Divider()
             }
-            if let standIn { standIn } else {
+            if let conversation = chat.conversation {
+                // In Chat mode the conversation takes the terminal's place.
+                ChatConversationView(state: state, chat: chat, conversation: conversation)
+            } else if let standIn { standIn } else {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,
                              focusRequests: terminals.focusRequests, elsewhere: elsewhere)
             }

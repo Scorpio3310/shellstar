@@ -59,6 +59,17 @@ final class ChatSessionController {
     private(set) var notice: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
     var draft = ""
+    /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
+    private(set) var efforts: [String] = []
+    private(set) var effort: String?
+    /// What the Chat view has open: the tool call looked at, thinking, a turn's changes.
+    var folds = ChatFolds()
+    /// When the turn that runs began, for the line under it. Nil while no turn runs.
+    var turnBegan: Date?
+    /// How long the model thought, by the thinking's id, for "Thought for 9 s". Thinking read from the records has none.
+    var thought: [String: TimeInterval] = [:]
+    /// When each thinking that still comes in began.
+    @ObservationIgnored private var thinkingSince: [String: Date] = [:]
 
     /// The chat that this controller is for listens here.
     @ObservationIgnored var heard: (Update) -> Void = { _ in }
@@ -163,6 +174,8 @@ final class ChatSessionController {
         if let usage = transcript.usage { before = usage }
         transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
         state = ChatRunState()
+        turnBegan = nil
+        thinkingSince = [:]
         replaying = harness == "codex" && session != nil
         stopping = false
         heardAt = ContinuousClock.now
@@ -172,6 +185,7 @@ final class ChatSessionController {
         let made: any ChatEngine
         do { made = try make(start) } catch { failed(error, run: run); return }
         engine = made
+        efforts = made.efforts
         let events = made.events, hold = hold
         listening = Task { [weak self] in
             for await event in events { self?.take(event, run: run) }
@@ -207,8 +221,17 @@ final class ChatSessionController {
     func answer(_ id: String, with answers: [[String]]) async throws { try await live().answer(id, with: answers) }
     /// The model, for the program that runs and for the next one.
     func setModel(_ next: String) async throws {
-        if let engine { try await engine.setModel(next) }
+        if let engine {
+            try await engine.setModel(next)
+            efforts = engine.efforts
+            if let effort, !efforts.contains(effort) { self.effort = nil }
+        }
         model = next
+    }
+    /// The reasoning effort for the next turns, while the program runs.
+    func setEffort(_ next: String) async throws {
+        try await live().setEffort(next)
+        effort = next
     }
     /// How far the harness may go without asking, for the program that runs and for the next one.
     func setPermission(_ next: ChatPermission) async throws {
@@ -249,6 +272,7 @@ final class ChatSessionController {
         // Codex goes on with a conversation by saying its turns again: they replace the ones read from its records.
         if replaying, case .turnStarted = event, !earlier.isEmpty { earlier = [] }
         transcript.apply(event)
+        time(event)
         switch event {
         case .session(let id, let named, let mode):
             if let id, KeptChat.named(id), id != session {
@@ -277,6 +301,31 @@ final class ChatSessionController {
         heard(.activity(said.activity, reason: said.reason))
     }
 
+    /// Notes when a turn began and how long the model thought, as the events come.
+    private func time(_ event: ChatEvent) {
+        let now = Date()
+        if transcript.openTurn == nil {
+            if turnBegan != nil { turnBegan = nil }
+        } else if turnBegan == nil {
+            turnBegan = now
+        }
+        var inner = event
+        while case .child(_, let next) = inner { inner = next }
+        switch inner {
+        case .thinkingDelta(let id, _), .thinkingSummaryDelta(let id, _):
+            if thinkingSince[id] == nil, thought[id] == nil { thinkingSince[id] = now }
+        default:
+            break
+        }
+        for (id, since) in thinkingSince {
+            guard case .thinking(let thinking)? = transcript.item(id)?.content, thinking.streaming else {
+                thinkingSince[id] = nil
+                thought[id] = now.timeIntervalSince(since)
+                continue
+            }
+        }
+    }
+
     /// The program has gone: it said so, or its stream ended.
     private func over(_ run: Int) {
         guard run == runs else { return }
@@ -287,6 +336,7 @@ final class ChatSessionController {
         engine = nil
         starting = nil
         listening = nil
+        turnBegan = nil
         phase = .ended(error: error)
         heard(.ended(error: error))
     }

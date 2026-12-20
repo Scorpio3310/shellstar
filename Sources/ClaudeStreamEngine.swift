@@ -157,7 +157,9 @@ actor ClaudeStreamEngine: ChatEngine {
     }
 
     /// The words that make Claude Code speak stream-json on its pipes and ask the app for permissions, with the
-    /// chat's permission mode, which `-p` does not keep for a chat it resumes.
+    /// chat's permission mode, which `-p` does not keep for a chat it resumes. A new conversation the app has an id for
+    /// takes it (`--session-id`): Claude Code 2.1.353 begins one under it, and writes its transcript with the first
+    /// message, after which `--resume` goes on with it.
     static func words(_ start: ChatStart) -> [String] {
         let mode = ClaudeStreamPermissionMode(start.permission)
         var words = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -166,6 +168,7 @@ actor ClaudeStreamEngine: ChatEngine {
         // Claude Code takes the mode that never asks only when it is allowed to.
         if mode == .bypassPermissions { words.append("--allow-dangerously-skip-permissions") }
         if let effort = start.effort, !effort.isEmpty { words += ["--effort", effort] }
+        if start.resume == nil, let id = start.named, UUID(uuidString: id) != nil { words += ["--session-id", id] }
         return words
     }
 
@@ -755,10 +758,10 @@ actor ClaudeStreamEngine: ChatEngine {
             // The first thing the program says: it is there, and waits for a message.
             models = answer?["models"]?.array?.compactMap(ClaudeStreamModel.init) ?? []
             offer(model ?? begun?.model)
-            say(.session(id: begun?.resume, model: nil, permission: nil))
+            say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
         case (.initialize, .error(let words)):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not take the chat's first request: \(words)")))
-            say(.session(id: begun?.resume, model: nil, permission: nil))
+            say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
         case (.interrupt, .success):
             break
         case (.interrupt, .error):

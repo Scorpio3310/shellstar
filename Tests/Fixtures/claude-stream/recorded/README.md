@@ -51,3 +51,9 @@ What the recordings settled, for the engine:
   set_max_thinking_tokens answers success and changes nothing in the request.
 - TodoWrite is not among the tools in -p (2.1.353): the model's call of it fails with "No such tool available", and the
   engine shows no plan for it.
+- A new conversation has no transcript until its first message, on pipes and in the terminal alike, though the
+  terminal says its id at once (`sessions/<pid>.json`). `--resume` of one without a transcript ends at once with an
+  `error_during_execution` result, `errors` ["No conversation found with session ID: …"], status 1.
+  `--session-id <id>` begins a new one under that id, on pipes and in the terminal; `system/init` says it, and the
+  transcript is written with the first message, after which `--resume` goes on with it. `--session-id` of one that has
+  a transcript ends with "Error: Session ID … is already in use." on standard error, status 1.

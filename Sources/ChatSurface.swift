@@ -64,6 +64,18 @@ enum ChatSurface: String, Codable, Sendable {
         }
         return words
     }
+
+    /// Whether the harness has written the conversation down, so that a program can go on with it by its id. Claude
+    /// Code says a new conversation's id as it starts, but writes its transcript only with the first message, and
+    /// refuses to go on with one it has not: "No conversation found with session ID". The app knows a Codex
+    /// conversation only from its rollout, which is written by then.
+    static func recorded(harness: String, folder: String, session: String, claude: URL = Sessions.root) -> Bool {
+        guard harness == "claude" else { return true }
+        guard UUID(uuidString: session) != nil, folder.hasPrefix("/"),
+              let url = LiveSession.transcript(LiveSession.Entry(id: session, folder: folder), in: claude),
+              let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int else { return false }
+        return size > 0
+    }
 }
 
 /// What came of asking a chat to move to the other mode.
@@ -82,12 +94,18 @@ struct ChatModeHost {
         throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view here")
     }
     /// Starts the chat again in its terminal, going on with the conversation by this id, with these words for the
-    /// harness (see `ChatSurface.terminalWords`).
-    var resume: @MainActor (_ chat: OpenChat, _ id: String, _ words: [String]) -> Void = { _, _, _ in }
+    /// harness (see `ChatSurface.terminalWords`). Without an id it begins a new one: the harness had not written the
+    /// conversation down, so there is nothing to go on with.
+    var resume: @MainActor (_ chat: OpenChat, _ id: String?, _ words: [String]) -> Void = { _, _, _ in }
     /// The conversation's turns from the harness's own records, read without starting the harness. It runs away from
     /// the main actor. Nil when there are none to read.
     var history: @Sendable (_ harness: String, _ folder: String, _ session: String) -> ChatHistory? = {
         ChatHistory.read(harness: $0, folder: $1, session: $2)
+    }
+    /// Whether the harness has written the conversation down, so that a program can go on with it by its id (see
+    /// `ChatSurface.recorded`). It runs away from the main actor.
+    var recorded: @Sendable (_ harness: String, _ folder: String, _ session: String) -> Bool = {
+        ChatSurface.recorded(harness: $0, folder: $1, session: $2)
     }
     /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
     /// then ends it as it ends what a closed chat left.

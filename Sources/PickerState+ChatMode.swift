@@ -5,7 +5,7 @@ import Foundation
 extension PickerState {
     /// What a chat in Chat mode needs of the app. Its engines start the harness as a chat in the window does, through the
     /// launcher script with the chat's engine and network switches. Going back to the terminal is Resume, by the
-    /// conversation's id, in the same row.
+    /// conversation's id, in the same row, or New Chat there for a conversation the harness had not written down.
     func chatModeHost() -> ChatModeHost {
         var host = ChatModeHost()
         host.engine = { [weak self] chat, _ in
@@ -15,6 +15,7 @@ extension PickerState {
         host.resume = { [weak self] chat, id, words in
             // A chat closed while its program ended is not opened again.
             guard let self, self.terminals.chats.contains(where: { $0 === chat }), self.adopt(chat) else { return }
+            guard let id else { self.launch("new", tool: chat.tool, words: words, replacing: chat); return }
             // The row keeps the conversation's title until the terminal gives it one of its own.
             self.launch("resume", chat: id, tool: chat.tool, topic: SidebarWords.own(chat) ?? "", words: words, replacing: chat)
         }

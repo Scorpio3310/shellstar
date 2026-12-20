@@ -22,6 +22,7 @@ extension Tests {
         chatStatePatch()
         try chatStateKept(root)
         try await chatStateSwitch(root)
+        try await chatStateFresh(root)
         try await chatStateRefused()
         try await chatStateCodex(root)
         try chatStateClaudeHistory(root)
@@ -52,6 +53,8 @@ extension Tests {
         let seen = Seen(), chats = OpenChats()
         chats.effects = ChatEffects(active: { false }, bounce: {}, badge: { seen.badges.append($0) }, bell: { _ in },
                                     notify: { seen.notices.append($0) }, withdraw: { _ in })
+        // The conversations these chats go on with are written down, unless a check says otherwise.
+        chats.chatMode.recorded = { _, _, _ in true }
         return (chats, { seen.notices }, { seen.badges })
     }
 
@@ -240,7 +243,7 @@ extension Tests {
         check(draft && conversation.draft == "@a.swift", "What the browser points at goes into the message being written")
 
         let before = notices().count
-        chat.chatMode.resume = { _, id, _ in log.lines.append("resume \(id), \(conversation.running ? "still running" : "after it ended")") }
+        chat.chatMode.resume = { _, id, _ in log.lines.append("resume \(id ?? "new"), \(conversation.running ? "still running" : "after it ended")") }
         let back = await chat.switchToTerminal(), asked = await engine.asked
         check(back == .switched(note: note) && asked.last == "stop" && chat.surface == .terminal && chat.conversation == nil
               && chat.over && chat.stop == nil && SidebarMood.of(chat) == .ended && notices().count == before,
@@ -248,6 +251,63 @@ extension Tests {
         check(log.lines.dropFirst(3) == ["resume \(id), after it ended"],
               "The terminal starts again on the same conversation once the Chat view's program has gone, and nothing else started meanwhile")
         _ = chats
+    }
+
+    /// A new Claude Code chat moved to the Chat view before its first message: Claude Code says the conversation's id as
+    /// it starts, but has no transcript of it yet and refuses to go on with it. The Chat view begins it under the same
+    /// id, and goes on with it once a message has gone. Moved back with no message, its terminal begins a new one.
+    static func chatStateFresh(_ root: URL) async throws {
+        let home = root.appendingPathComponent("fresh-claude-projects"), folder = root.appendingPathComponent("fresh").path
+        let id = "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a69"
+        let place = home.appendingPathComponent(Sessions.folderName(folder))
+        try fm.createDirectory(at: place, withIntermediateDirectories: true)
+        let transcript = place.appendingPathComponent(id + ".jsonl")
+        check(!ChatSurface.recorded(harness: "claude", folder: folder, session: id, claude: home)
+              && ChatSurface.recorded(harness: "codex", folder: folder, session: id, claude: home)
+              && !ChatSurface.recorded(harness: "claude", folder: folder, session: "not-an-id", claude: home),
+              "A Claude Code conversation with no transcript is not written down; a Codex one the app knows always is")
+        try Data().write(to: transcript)
+        check(!ChatSurface.recorded(harness: "claude", folder: folder, session: id, claude: home), "Nor is one with an empty transcript")
+        try fm.removeItem(at: transcript)
+
+        let (chats, _, _) = watched()
+        let log = ChatStateLog()
+        chats.chatMode.engine = { _, start in log.starts.append(start); return FakeChatEngine() }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in }
+        chats.chatMode.recorded = { ChatSurface.recorded(harness: $0, folder: $1, session: $2, claude: home) }
+        chats.chatMode.resume = { _, id, words in log.lines.append("terminal \(id ?? "new"): \(words.joined(separator: " "))") }
+        let chat = OpenChat.still(folder: folder, model: "demo-model", tool: "claude", phase: .running, activity: .idle)
+        chat.note(session: id)
+        chats.add(chat)
+
+        let moved = await chat.switchToChat()
+        guard let first = chat.conversation else { check(false, "A new chat moves to the Chat view"); return }
+        check(moved == .switched(note: nil) && first.notice == nil, "There is nothing to read again, and the move says nothing of it")
+        check(await until { chat.running }
+              && log.starts == [ChatStart(folder: folder, model: "demo-model", permission: .ask, resume: nil, named: id)]
+              && first.session == id && chat.session == id && !first.recorded,
+              "Its harness begins the conversation in the Chat view under the id its terminal said, rather than resuming it: \(log.starts)")
+        let back = await chat.switchToTerminal()
+        check(back == .switched(note: nil) && log.lines == ["terminal new: --permission-mode default"] && chat.surface == .terminal,
+              "Moved back before any message, its terminal begins a new conversation, in the mode the chat had")
+
+        // Again, and a message goes: the conversation is written from then on.
+        log.lines = []
+        _ = await chat.switchToChat()
+        guard let second = chat.conversation else { check(false, "It moves to the Chat view again"); return }
+        _ = await until { chat.running }
+        try await second.send("Hello")
+        try "{}\n".write(to: transcript, atomically: true, encoding: .utf8)
+        await second.restart()
+        check(await until { log.starts.count == 3 && chat.running }
+              && log.starts.last == ChatStart(folder: folder, model: "demo-model", permission: .ask, resume: id) && second.recorded,
+              "Once a message has gone, the next program goes on with the conversation by its id: \(log.starts.last.map { "\($0)" } ?? "none")")
+        let again = await chat.switchToTerminal()
+        check(again == .switched(note: ChatSurface.prefill(chat.harness)) && log.lines == ["terminal \(id): --permission-mode default"],
+              "Moved back then, its terminal goes on with it")
+        chats.close(chat)
+        _ = await until { !chats.busy }
     }
 
     /// A chat that cannot move says why, and stays as it was.
@@ -586,6 +646,7 @@ extension Tests {
             return engine
         }
         chats.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, claude: home) }
+        chats.chatMode.recorded = { ChatSurface.recorded(harness: $0, folder: $1, session: $2, claude: home) }
         chats.restore([KeptChat(folder: project, harness: "claude", model: "demo-model", session: id, surface: .chat),
                        KeptChat(folder: project, harness: "claude", model: "demo-model", session: id)])
         guard let chat = chats.chats.first, let conversation = chat.conversation else { check(false, "A chat in Chat mode comes back in it"); return }

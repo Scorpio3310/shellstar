@@ -321,6 +321,7 @@ extension Tests {
         try await chatClaudeRecordedQuestions()
         try await chatClaudeRecordedEffort()
         try chatClaudeRecordedUnanswered()
+        chatClaudeNewConversation()
     }
 
     /// Claude Code writes "No response requested." in place of the reply to a turn that was interrupted, as it goes on
@@ -349,6 +350,17 @@ extension Tests {
         } else {
             check(false, "Claude Code's other words in place of a reply stay")
         }
+    }
+
+    /// A new conversation under the id the chat knows from its terminal, which Claude Code had not written down yet:
+    /// `--session-id` instead of `--resume`, as the VM showed Claude Code 2.1.353 takes it.
+    static func chatClaudeNewConversation() {
+        let id = "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a69"
+        let named = ClaudeStreamEngine.words(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask, resume: nil, named: id))
+        let resumed = ClaudeStreamEngine.words(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask, resume: id, named: id))
+        let bad = ClaudeStreamEngine.words(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask, resume: nil, named: "not-an-id"))
+        check(named.suffix(2) == ["--session-id", id] && !resumed.contains("--session-id") && !bad.contains("--session-id"),
+              "A new conversation takes the chat's id, one that goes on is resumed by it, and a word that is no id is not passed")
     }
 
     /// AskUserQuestion answered as the question card answers it: a choice, several, words of the person's own, a skip,

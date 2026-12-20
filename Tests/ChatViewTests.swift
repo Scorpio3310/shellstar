@@ -506,7 +506,8 @@ extension Tests {
         chat.chatMode.engine = { _, _ in chatEngine }
         chat.chatMode.history = { _, _, _ in nil }
         chat.chatMode.retire = { _ in }
-        chat.chatMode.resume = { _, id, _ in moves.resumed.append(id) }
+        chat.chatMode.recorded = { _, _, _ in true }
+        chat.chatMode.resume = { _, id, _ in moves.resumed.append(id ?? "new") }
         state.show(chat)
         check(state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "A Claude Code chat in its terminal can move to the Chat view")
         state.perform(.chatView)
@@ -615,6 +616,7 @@ extension Tests {
             return made
         }
         chat.chatMode.history = { _, _, _ in ChatHistory(turns: [], permission: .auto, effort: "high") }
+        chat.chatMode.recorded = { _, _, _ in true }
         let there = await chat.switchToChat()
         guard case .switched = there, let conversation = chat.conversation, let first = engines.withLock({ $0.first }) else {
             check(false, "The chat moves to the Chat view: \(there)")

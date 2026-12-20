@@ -382,6 +382,7 @@ extension Tests {
             return engine
         }
         host.history = { _, _, _ in nil }
+        host.recorded = { _, _, _ in true }
         picker.terminals.chatMode = host
 
         picker.launch("new")

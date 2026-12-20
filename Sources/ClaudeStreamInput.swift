@@ -1,0 +1,133 @@
+import Foundation
+
+// What the app writes to Claude Code's standard input with `--input-format stream-json`: one JSON object a line. The
+// shapes are the Agent SDKs' (see ClaudeStreamMessage.swift): the user message of SDKUserMessage, the control requests
+// of SDKControlRequest, and a can_use_tool answer framed as the Python SDK frames it.
+
+/// A message of the person's: text and images.
+struct ClaudeStreamPrompt: Sendable, Equatable {
+    /// When a message sent during a turn reaches the model: `now`, `next` or `later` (SDKUserMessage's `priority`).
+    enum Priority: String, Sendable { case now, next, later }
+    var text: String
+    var images: [ClaudeStreamImage] = []
+    var sessionID: String? = nil
+    /// An id of the app's, which the echoed message and the turn's result (`user_message_uuids`) carry back.
+    var uuid: String? = nil
+    var priority: Priority? = nil
+}
+
+/// A request of the app's to the running Claude Code. Claude Code answers each with a `control_response` of its id.
+enum ClaudeStreamControl: Sendable, Equatable {
+    /// The first request of a session, before any message: Claude Code answers with its commands, models and account.
+    case initialize
+    /// Ends the turn that runs. The turn ends with an `error_during_execution` result.
+    case interrupt
+    /// Nil goes back to the default model.
+    case setModel(String?)
+    case setPermissionMode(ClaudeStreamPermissionMode)
+}
+
+/// The app's answer to a can_use_tool request.
+enum ClaudeStreamPermissionAnswer: Sendable, Equatable {
+    /// The tool runs with this input: the one asked about, or one the person changed. `remember` holds suggestions of
+    /// the request's, sent back so that Claude Code does not ask again for calls like this one.
+    case allow(input: ClaudeStreamJSON, remember: [ClaudeStreamJSON])
+    /// The tool does not run, and the model reads the message. `interrupt` ends the turn as well.
+    case deny(message: String, interrupt: Bool)
+}
+
+extension ClaudeStreamPermission {
+    /// Lets the call run, with its own input unless another is given. Claude Code before 2.1.207 refused an allow without
+    /// an input, so one is always sent.
+    func allow(_ changed: ClaudeStreamJSON? = nil, remember: [ClaudeStreamJSON] = []) -> ClaudeStreamPermissionAnswer {
+        .allow(input: changed ?? input, remember: remember)
+    }
+
+    /// Refuses the call. Without a message, the model reads the words the Python SDK sends.
+    func deny(_ message: String = "", interrupt: Bool = false) -> ClaudeStreamPermissionAnswer {
+        let words = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .deny(message: words.isEmpty ? "Permission to use \(toolName) has been denied." : message, interrupt: interrupt)
+    }
+
+    /// Answers AskUserQuestion: for each question's text the labels the person chose, or the words they typed. Several
+    /// labels go as one text, joined with ", ", which the docs allow for a question with more than one choice.
+    func answer(_ answers: [String: [String]]) -> ClaudeStreamPermissionAnswer {
+        var input = input.object ?? [:]
+        input["answers"] = .object(answers.mapValues { .string($0.joined(separator: ", ")) })
+        return .allow(input: .object(input), remember: [])
+    }
+}
+
+/// One line the app writes to Claude Code.
+enum ClaudeStreamInput: Sendable, Equatable {
+    case user(ClaudeStreamPrompt)
+    case control(requestID: String, ClaudeStreamControl)
+    /// The answer to Claude Code's can_use_tool request of this id.
+    case permission(requestID: String, ClaudeStreamPermissionAnswer)
+    /// An error for a request of Claude Code's that the app does not handle, so that Claude Code does not wait for it.
+    case refusal(requestID: String, error: String)
+
+    var json: ClaudeStreamJSON {
+        switch self {
+        case .user(let prompt):
+            var content: ClaudeStreamJSON = .string(prompt.text)
+            if !prompt.images.isEmpty {
+                var parts: [ClaudeStreamJSON] = prompt.text.isEmpty ? [] : [.object(["type": .string("text"), "text": .string(prompt.text)])]
+                for image in prompt.images {
+                    parts.append(.object(["type": .string("image"), "source": .object([
+                        "type": .string("base64"), "media_type": .string(image.mediaType), "data": .string(image.data),
+                    ])]))
+                }
+                content = .array(parts)
+            }
+            var line: [String: ClaudeStreamJSON] = [
+                "type": .string("user"),
+                "message": .object(["role": .string("user"), "content": content]),
+                "parent_tool_use_id": .null,
+            ]
+            if let session = prompt.sessionID { line["session_id"] = .string(session) }
+            if let uuid = prompt.uuid { line["uuid"] = .string(uuid) }
+            if let priority = prompt.priority { line["priority"] = .string(priority.rawValue) }
+            return .object(line)
+        case .control(let id, let control):
+            let request: [String: ClaudeStreamJSON] = switch control {
+            // The Python SDK sends `hooks` as null when it has none.
+            case .initialize: ["subtype": .string("initialize"), "hooks": .null]
+            case .interrupt: ["subtype": .string("interrupt")]
+            case .setModel(let model): ["subtype": .string("set_model"), "model": model.map { .string($0) } ?? .null]
+            case .setPermissionMode(let mode): ["subtype": .string("set_permission_mode"), "mode": .string(mode.rawValue)]
+            }
+            return .object(["type": .string("control_request"), "request_id": .string(id), "request": .object(request)])
+        case .permission(let id, let answer):
+            var response: [String: ClaudeStreamJSON]
+            switch answer {
+            case .allow(let input, let remember):
+                response = ["behavior": .string("allow"), "updatedInput": input]
+                if !remember.isEmpty { response["updatedPermissions"] = .array(remember) }
+            case .deny(let message, let interrupt):
+                response = ["behavior": .string("deny"), "message": .string(message)]
+                if interrupt { response["interrupt"] = .bool(true) }
+            }
+            return .object(["type": .string("control_response"), "response": .object([
+                "subtype": .string("success"), "request_id": .string(id), "response": .object(response),
+            ])])
+        case .refusal(let id, let error):
+            return .object(["type": .string("control_response"), "response": .object([
+                "subtype": .string("error"), "request_id": .string(id), "error": .string(error),
+            ])])
+        }
+    }
+
+    /// The line as it is written: compact JSON and a newline.
+    var line: Data { Data((json.text + "\n").utf8) }
+}
+
+/// Ids for the app's control requests, in the Python SDK's form: `req_1_` and eight hex digits.
+struct ClaudeStreamRequestIDs: Sendable {
+    private var count = 0
+
+    mutating func next() -> String {
+        count += 1
+        return "req_\(count)_" + String(format: "%08x", UInt32.random(in: .min ... .max))
+    }
+}

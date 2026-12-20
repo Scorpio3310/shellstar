@@ -730,6 +730,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=stuck runs the checks of Notice Stuck Chats alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "stuck" { try await stuck(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
+        // SHELLSTAR_TEST_ONLY=chatclaude runs the checks of Claude Code's stream for the Chat view alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatclaude" { try chatClaude(); return }
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "header" { try await header(temp); return }
@@ -1510,6 +1512,7 @@ struct Tests {
         try await benchMatrix(temp)
         try await browser(temp)
         try await hooks(temp)
+        try chatClaude()
         try await network(temp)
         try await checkSetup(temp)
     }

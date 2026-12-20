@@ -414,10 +414,11 @@ extension Tests {
         await deep.end()
     }
 
-    // MARK: The menu
+    // MARK: The menu and the status bar
 
     /// View › Show in Chat View, or Show in Terminal: Chat | Terminal from the menu bar and with ⌘J, which a toolbar
-    /// without room for the switch still has.
+    /// without room for the switch still has. And the status bar of a chat in the Chat view, whose context counts against
+    /// the window the harness said, as the context's popover does.
     static func chatViewMenu(_ root: URL) async throws {
         final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
         let target = Target()
@@ -436,9 +437,12 @@ extension Tests {
         let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
         let state = PickerState(store: Store(root.appendingPathComponent("chat-view-menu")), handoff: { _ in }, chats: { _ in [] },
                                 fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
-        let folder = CartScript().folder
+        let folder = CartScript().folder, million = 1024 * 1024
         state.projects = [Project(path: folder, time: 1_700_000_000)]
         state.path = folder
+        // The engine lists the model with a window of a million tokens; the harness works with 128K of it.
+        state.catalog = Catalog(state: .ready, models: [Model(id: large, alias: "", loaded: true, loading: false, favorite: false,
+                                                              limit: million, reason: "", blocked: false, estimated: false)])
         let terminals = state.terminals
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         check(!state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "Without a chat shown there is nothing to move")
@@ -467,10 +471,22 @@ extension Tests {
         check(await soon { chat.surface == .chat && chat.running } && state.title(.chatView) == "Show in Terminal" && state.enabled(.chatView),
               "Show in Chat View moves it there, and the item becomes Show in Terminal")
 
+        await chatEngine.say(.usage(ChatUsage(input: 1200, cachedInput: 52_000, output: 310, context: 54 * 1024, window: 128 * 1024)))
+        let context = { state.status(of: chat).first { $0.kind == .context } }
+        check(await soon { context()?.text == "54K of 128K" } && state.chatContext[chat.id]?.window == 128 * 1024
+              && abs((context()?.fraction ?? 0) - 54.0 / 128) < 0.001,
+              "In the Chat view the status bar counts the context against the window the harness said, not the engine's million")
+        let other = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running)
+        terminals.add(other)
+        state.chatFacts[other.id] = ChatFacts(model: large, tokens: 54 * 1024)
+        state.chatContext[other.id] = ContextReport.total(54 * 1024, window: 128 * 1024, harnessWindow: true, at: Date())
+        check(state.status(of: other).first { $0.kind == .context }?.text == "54K of " + Catalog.size(million),
+              "In its terminal a chat counts it against the engine's window for the model, as before")
+
         state.perform(.chatView)
         check(await soon { chat.surface == .terminal && moves.resumed == [id] } && state.title(.chatView) == "Show in Chat View",
               "Show in Terminal moves it back, and the same conversation goes on in a terminal")
-        for open in [pi, fresh, chat] { terminals.close(open) }
+        for open in [pi, fresh, chat, other] { terminals.close(open) }
     }
 
     // MARK: Pictures
@@ -519,7 +535,7 @@ extension Tests {
         state.show(claude)
         let line = state.status(of: claude).map(\.text)
         check(claude.surface == .chat && claude.running && cart.pendingApproval?.id == "ask-1"
-              && line.contains { $0.hasPrefix("54K of") } && line.contains("47 tok/s") && line.first == large,
+              && line.contains("54K of 128K") && line.contains("47 tok/s") && line.first == large,
               "A Claude Code chat in the Chat view waits for an approval, and the line under it has the engine's tokens · " + suffix)
         try render(window, "ChatView-Claude-" + suffix, Self.chatViewSize)
 

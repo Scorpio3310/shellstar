@@ -287,9 +287,11 @@ struct StatusItem: Identifiable, Equatable {
     /// The facts about a chat, in the bar's own order.
     /// `launched` is the model the chat was started with. A reply names the model that answered,
     /// which is another one after `/model`. `live` holds what oMLX does at this moment, `recent` the
-    /// speeds of the last hours, `typical` those of a week.
+    /// speeds of the last hours, `typical` those of a week. `window` is the context window the harness counts against,
+    /// where it says one, which stands over the one the engine lists for the model.
     static func line(launched: String, facts: ChatFacts?, catalog: Catalog, live: [String: Pace] = [:],
-                     recent: [String: Speed] = [:], typical: [String: Speed] = [:], usage: HookUsage? = nil) -> [StatusItem] {
+                     recent: [String: Speed] = [:], typical: [String: Speed] = [:], usage: HookUsage? = nil,
+                     window: Int? = nil) -> [StatusItem] {
         let said = facts?.model ?? ""
         let known = model(launched: launched, facts: facts, catalog: catalog)
         let name = known?.id ?? (said.isEmpty ? launched : said)
@@ -303,14 +305,15 @@ struct StatusItem: Identifiable, Equatable {
         }
         let tokens = Self.tokens(facts: facts, usage: usage)
         if tokens > 0 {
-            let limit = known?.limit.map { " of " + Catalog.size($0) } ?? ""
-            let full = crowded(tokens: tokens, limit: known?.limit)
+            let window = window.flatMap { $0 > 0 ? $0 : nil } ?? known?.limit
+            let limit = window.map { " of " + Catalog.size($0) } ?? ""
+            let full = crowded(tokens: tokens, limit: window)
             // Without a window to count against, the number says what it is.
             items.append(StatusItem(kind: .context, text: Chat.size(tokens) + (limit.isEmpty ? " tokens" : limit), help: "Tokens the conversation takes"
                 + (limit.isEmpty ? "" : ", of the model's context window")
                 + (full ? ", which is almost full" : "") + totals(usage),
                 pressure: full ? .warning : .normal,
-                fraction: known?.limit.flatMap { $0 > 0 ? Double(tokens) / Double($0) : nil }))
+                fraction: window.flatMap { $0 > 0 ? Double(tokens) / Double($0) : nil }))
         }
         // oMLX files its numbers under the name it was asked by.
         func speed(_ speeds: [String: Speed]) -> Speed? {

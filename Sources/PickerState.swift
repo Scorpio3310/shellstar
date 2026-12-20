@@ -1054,8 +1054,12 @@ final class PickerState {
         // An update run is no conversation: no model answers in it.
         guard statusBar, !chat.over, chat.mode != .update else { return [] }
         let kinds = statusItems
+        // In the Chat view the context's window is the one its report has, which the harness said, as the context's
+        // popover has it: Claude Code's own count gives it. In the terminal it is the engine's for the model, as ever.
+        let window = chat.conversation == nil ? nil : chatContext[chat.id]?.window
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
-            launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds, usage: chat.usage)
+            launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds,
+            usage: chat.usage, window: window)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }

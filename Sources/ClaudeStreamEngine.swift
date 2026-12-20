@@ -16,6 +16,7 @@ import Foundation
 // - interrupt: the `interrupt` control request. Ctrl+C to the program's group when that cannot be written, is refused,
 //   or has no answer within `grace`.
 // - setModel and setPermission: the `set_model` and `set_permission_mode` control requests, which wait for the answer.
+// - contextUsage: the `get_context_usage` control request, Claude Code's own count of what fills the context.
 // - stop: the program ends as a closed chat's does, and whatever waited for it is cancelled.
 
 /// What `ClaudeStreamEngine` speaks with: Claude Code on its pipes (see `ChatPipe`), or in the checks a script that
@@ -267,6 +268,14 @@ actor ClaudeStreamEngine: ChatEngine {
         let mode = ClaudeStreamPermissionMode(permission)
         _ = try await request(.setPermissionMode(mode))
         say(.session(id: nil, model: nil, permission: mode.permission))
+    }
+
+    /// What fills the context window now, by Claude Code's own count, part by part (the `get_context_usage` request).
+    func contextUsage() async throws -> ClaudeStreamContextUsage {
+        guard let usage = ClaudeStreamContextUsage(try await request(.contextUsage)) else {
+            throw ChatEngineError.refused("Claude Code did not say what fills the context.")
+        }
+        return usage
     }
 
     func stop() async {

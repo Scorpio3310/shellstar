@@ -78,12 +78,19 @@ struct ContextReport: Equatable, Sendable {
     var window: Int?
     /// The harness itself said the window, rather than the app's list of the engine's models.
     var harnessWindow = false
-    /// What fills the context and what is left of the window, in the order the harness fills it. A part of no tokens
-    /// is left out.
+    /// What fills the context and what is left of the window, in the order the harness fills it. A part the conversation
+    /// takes is left out when it takes no tokens; the free space and the buffer for compacting stay at none, for a full
+    /// window says so.
     var categories: [Part]
     var source: Source
     /// When the harness counted the total.
     var measuredAt: Date
+    /// Where Claude Code begins compacting the conversation by itself, in tokens: where its own count says, or where its
+    /// rule puts it for the window (`claudeCompaction`). Nil while it is off or not known, and for Codex.
+    var compactsAt: Int? = nil
+    /// The part of the window the harness fills, where it says one smaller than the model's window: Codex keeps the rest
+    /// of it to itself (see `codexWindow`).
+    var usable: Int? = nil
 
     /// Every part is counted, none estimated.
     var exact: Bool { categories.allSatisfy(\.exact) }
@@ -171,21 +178,24 @@ extension ContextReport {
         let parts = tokens.map { Part(kind: $0.key, tokens: $0.value, exact: true,
                                       items: (listed[$0.key] ?? []).filter { $0.tokens > 0 }.sorted { $0.tokens > $1.tokens }) }
         let whole = window ?? (kept ? tokens.values.reduce(0, +) : nil)
+        // Compacting begins where the buffer does.
+        let point = tokens[.autoCompactBuffer].flatMap { buffer in whole.map { $0 - buffer } }
         return ContextReport(total: total, window: whole, harnessWindow: whole != nil, categories: arranged(parts),
-                             source: .claudeCode, measuredAt: at)
+                             source: .claudeCode, measuredAt: at, compactsAt: point)
     }
     /// Claude Code's own count in the Chat view: its answer to the `get_context_usage` request, the parts /context shows.
     /// Every part is exact. The answer's parts leave the messages out, and its total with them: the messages are the
     /// sum of their breakdown (tool results, tool calls, the model's replies and the person's prompts, without what
-    /// Claude Code adds to them itself), and the total is the answer's and theirs together, as /context says it. Should
-    /// a newer Claude Code count the messages among its parts, those are taken as they are. The tools whose definitions
-    /// wait until they are looked for take nothing of the context and are left out. What is free is the window less the
-    /// total and the buffer kept for compacting. Nil when nothing is used.
+    /// Claude Code adds to them itself), and the total is the answer's and theirs together, as /context says it. Where
+    /// Claude Code counts the messages among its parts, as it does once a request has been answered, those are taken as
+    /// they are, with what its total holds beyond its parts. The tools whose definitions wait until they are looked for
+    /// take nothing of the context and are left out. The buffer kept for compacting and what is free take the rest of the
+    /// window, so that every part adds up to it. Nil when nothing is used.
     static func claudeCode(_ usage: ClaudeStreamContextUsage, at: Date) -> ContextReport? {
         let talk = usage.messages
-        let counted = usage.parts.filter { kind(claude: $0.id) == .messages }.reduce(0) { $0 + max(0, $1.tokens) }
-        let conversation = counted > 0 ? counted : talk?.total ?? 0
-        let total = usage.total + (counted > 0 ? 0 : conversation)
+        let said = usage.parts.filter { kind(claude: $0.id) == .messages }.reduce(0) { $0 + max(0, $1.tokens) }
+        var conversation = said > 0 ? said : talk?.total ?? 0
+        var total = usage.total + (said > 0 ? 0 : conversation)
         guard total > 0 else { return nil }
         let window = usage.window > 0 ? usage.window : nil
         // The MCP tools by their servers: the server a tool names, else the one its name holds (`mcp__server__tool`).
@@ -208,6 +218,12 @@ extension ContextReport {
             guard let kind = kind(claude: part.id), ![.messages, .toolResults, .freeSpace].contains(kind) else { continue }
             tokens[kind, default: 0] += part.tokens
         }
+        // Past its auto-compact point Claude Code's parts stop at the point, while its total, the model's own count of the
+        // newest request, goes on: the rest of it is messages its parts leave out (Claude Code 2.1.353 says 111,553 of
+        // 131,072 with parts of 98,072, its point). They go back to the messages, so that the parts add up to the total.
+        let buffer = tokens.removeValue(forKey: .autoCompactBuffer) ?? 0
+        let counted = tokens.values.reduce(0, +) + conversation
+        if total > counted { conversation += total - counted } else { total = counted }
         var parts = tokens.map { Part(kind: $0.key, tokens: $0.value, exact: true,
                                       items: (listed[$0.key] ?? []).filter { $0.tokens > 0 }.sorted { $0.tokens > $1.tokens }) }
         // The messages: their tool results apart, and the rest as the tool calls, the replies and the prompts.
@@ -219,12 +235,53 @@ extension ContextReport {
                      Item(name: user, tokens: rest - calls - assistant)].filter { $0.tokens > 0 }
         }
         parts += [Part(kind: .messages, tokens: rest, exact: true, items: items), Part(kind: .toolResults, tokens: results, exact: true)]
-        if let window {
-            parts.append(Part(kind: .freeSpace, tokens: max(0, window - total - (tokens[.autoCompactBuffer] ?? 0)), exact: true))
-        }
+        // The buffer and the free space share what the conversation leaves of the window, so that the parts, the buffer
+        // and the free space add up to it: past the point the buffer is what is left, and nothing is free.
+        let left = window.map { max(0, $0 - total) }
+        if buffer > 0 { parts.append(Part(kind: .autoCompactBuffer, tokens: left.map { min(buffer, $0) } ?? buffer, exact: true)) }
+        if let left { parts.append(Part(kind: .freeSpace, tokens: max(0, left - buffer), exact: true)) }
+        // Where it compacts, as Claude Code says it, while its count keeps the buffer apart.
+        let point = buffer > 0 ? usage.compactsAt ?? window.map { $0 - buffer } : nil
         return ContextReport(total: total, window: window, harnessWindow: window != nil, categories: arranged(parts),
-                             source: .claudeCode, measuredAt: at)
+                             source: .claudeCode, measuredAt: at, compactsAt: point)
     }
+    /// The report with the room Claude Code keeps at the window's end for compacting, from `threshold` on, taken from
+    /// what is free: the conversation may have taken some of it already. `exact` when Claude Code said the point itself,
+    /// rather than its rule giving it. The same report where the window is not known or the point is not in it, and for
+    /// Claude Code's own count, which says its buffer itself.
+    func compacting(at threshold: Int, exact: Bool) -> ContextReport {
+        guard source != .claudeCode, let window, threshold > 0, threshold < window else { return self }
+        let left = max(0, window - total), buffer = window - threshold
+        var next = self
+        next.categories = Self.arranged(categories.filter { $0.kind.used } + [
+            Part(kind: .freeSpace, tokens: max(0, left - buffer), exact: exact),
+            Part(kind: .autoCompactBuffer, tokens: min(buffer, left), exact: exact),
+        ])
+        next.compactsAt = threshold
+        return next
+    }
+    /// Where Claude Code begins compacting by itself in a window, by its rule, for when nothing it said is known: it keeps
+    /// 13,000 tokens and room for the summary, its replies' longest up to 20,000, at the window's end. Claude Code 2.1.353
+    /// keeps 33,000 of 131,072 and of 1,000,000, 29,000 with replies of 16,000 at most, and 21,000 with 8,000. The
+    /// replies' longest is the one the app gives an engine's chats (`EngineRun.output`), and Claude Code's own 32,000
+    /// gives the same room. Nil where that leaves nothing.
+    static func claudeCompaction(window: Int) -> Int? {
+        let point = window - 13_000 - min(EngineRun.output(window), 20_000)
+        return point > 0 ? point : nil
+    }
+    /// The window a Codex chat's context is counted against, from the one the engine lists for the model (`listed`) and
+    /// Codex's own (`own`). Codex fills only part of the model's window, 95% of it (its `effective_context_window_percent`),
+    /// and says that part: 124,518 of 131,072. Where its window is that part of the listed one, the model's window stands,
+    /// as in the status bar, and Codex's part is said apart (`usable`). Any other window of Codex's is the one it was
+    /// given, and stands. `harness` when the window is the one Codex said.
+    static func codexWindow(own: Int?, listed: Int?) -> (window: Int?, usable: Int?, harness: Bool) {
+        let own = own.flatMap { $0 > 0 ? $0 : nil }, listed = listed.flatMap { $0 > 0 ? $0 : nil }
+        guard let own else { return (listed, nil, false) }
+        guard let listed, own < listed, abs(own - listed * codexShare / 100) <= 1 else { return (own, nil, true) }
+        return (listed, own, false)
+    }
+    /// The share of the model's window, in percent, that Codex fills.
+    static let codexShare = 95
     /// A category of Claude Code's count, by its name or its id. Nil for one that is not in the context: the tools whose
     /// definitions Claude Code holds back until they are looked for. One that is not known here is `other`.
     static func kind(claude name: String) -> Kind? {
@@ -251,7 +308,7 @@ extension ContextReport {
         func place(_ part: Part) -> Int {
             (part.includes + [part.kind]).compactMap { Kind.allCases.firstIndex(of: $0) }.min() ?? Kind.allCases.count
         }
-        return parts.filter { $0.tokens > 0 }.sorted { place($0) < place($1) }
+        return parts.filter { $0.tokens > 0 || !$0.kind.used }.sorted { place($0) < place($1) }
     }
 }
 
@@ -517,16 +574,20 @@ struct ContextTally: Sendable {
                                       results: newest.results, rest: [.systemPrompt, .systemTools, .mcpTools, .skills],
                                       source: .claudeTranscript, at: newest.at ?? stamp ?? .distantPast, talk: newest.talk)
     }
-    /// Codex's report. Its window is Codex's own, else `window`. Nil until the conversation has a count.
+    /// Codex's report. Its window is the model's, `window`, with Codex's own part of it said apart, else Codex's own (see
+    /// `ContextReport.codexWindow`). Nil until the conversation has a count.
     func codexReport(window: Int?) -> ContextReport? {
         guard let newest else { return nil }
         let memory = ContextReport.tokens(characters: newest.memory)
+        let counted = ContextReport.codexWindow(own: newest.window, listed: window)
         // The reply's reasoning is with the rest: the system prompt and the tools.
-        return ContextReport.estimate(total: newest.total, window: newest.window ?? window, fixed: (fixed ?? 0) + newest.reasoning + memory,
-                                      memory: memory > 0 ? [ContextReport.Item(name: memoryName, tokens: memory)] : [],
-                                      messages: newest.messages, results: newest.results, rest: [.systemPrompt, .systemTools, .mcpTools],
-                                      source: .codexRollout, at: newest.at ?? stamp ?? .distantPast, talk: newest.talk,
-                                      harnessWindow: newest.window != nil)
+        var report = ContextReport.estimate(total: newest.total, window: counted.window, fixed: (fixed ?? 0) + newest.reasoning + memory,
+                                            memory: memory > 0 ? [ContextReport.Item(name: memoryName, tokens: memory)] : [],
+                                            messages: newest.messages, results: newest.results, rest: [.systemPrompt, .systemTools, .mcpTools],
+                                            source: .codexRollout, at: newest.at ?? stamp ?? .distantPast, talk: newest.talk,
+                                            harnessWindow: counted.harness)
+        report.usable = counted.usable
+        return report
     }
 }
 

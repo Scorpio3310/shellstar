@@ -159,7 +159,10 @@ extension ContextPanel {
         var footer: [String] = []
         if let window {
             let engine = chat.engineWindow
-            if report?.harnessWindow == true {
+            if let usable = report?.usable {
+                // Codex fills only part of the model's window: the status bar's window, with Codex's part of it.
+                footer.append("Window \(number(window)) tokens from \(chat.engine); \(harness.name) uses \(number(usable)).")
+            } else if report?.harnessWindow == true {
                 footer.append(engine == nil ? "Window \(number(window)) tokens from \(harness.name)."
                               : engine == window ? "Window \(number(window)) tokens from \(chat.engine); \(harness.name) agrees."
                               : "Window \(number(window)) tokens from \(harness.name); \(chat.engine) lists \(number(engine ?? 0)).")
@@ -169,18 +172,22 @@ extension ContextPanel {
         } else {
             footer.append("The model's context window is not known.")
         }
-        var second: [String] = []
-        if let window, let buffer = parts.first(where: { $0.kind == .autoCompactBuffer })?.tokens, buffer < window {
-            second.append("Auto-compact at \(number(window - buffer)) (\(percent(Double(window - buffer) / Double(window))))")
+        var second: [String] = [], why: String?
+        // Where Claude Code compacts: "about" there where its rule gives the point, rather than its own count.
+        if let window, let point = report?.compactsAt, point < window {
+            let about = parts.first { $0.kind == .autoCompactBuffer }?.exact == false ? "about " : ""
+            second.append("Auto-compact at \(about)\(number(point)) (\(percent(Double(point) / Double(window))))")
         }
         switch report?.source {
-        case .claudeTranscript?, .codexRollout?: second.append("Only the total is exact; parts are estimated")
+        case .claudeTranscript?, .codexRollout?: why = "Only the total is exact; parts are estimated"
         case .total?:
             // In the Chat view Claude Code says what fills it when it is asked between turns (see `countingContext`).
-            second.append(!chat.chatMode ? "What fills it is read after the next reply"
-                          : chat.tool == "claude" ? "Claude Code says what fills it between turns" : "The Chat view reports the total alone")
+            why = !chat.chatMode ? "What fills it is read after the next reply"
+                : chat.tool == "claude" ? "Claude Code says what fills it between turns" : "The Chat view reports the total alone"
         case .claudeCode?, nil: break
         }
+        // What is exact shares the line with the time, unless the auto-compact point is there: then it has a line of its own.
+        if let reason = why, second.isEmpty { second.append(reason); why = nil }
         let time = report.flatMap { $0.measuredAt > .distantPast ? $0.measuredAt.formatted(clock) : nil }
         if report?.source == .claudeCode {
             second.append("counted by \(harness.name)" + (time.map { " at \($0)" } ?? ""))
@@ -188,6 +195,7 @@ extension ContextPanel {
             second.append("updated " + time)
         }
         if !second.isEmpty { footer.append(second.joined(separator: " · ")) }
+        if let why { footer.append(why) }
 
         // The buttons, and why Compact cannot be used now.
         let command = harness.compact
@@ -583,12 +591,14 @@ struct ContextBar: View {
 
     var body: some View {
         let whole = Double(max(1, panel.window ?? panel.total)), gap: CGFloat = 1.5
+        // A part of no tokens, as the free space of a full window, takes no room.
+        let segments = panel.segments.filter { $0.tokens > 0 }
         GeometryReader { proxy in
             let width = proxy.size.width
             // The gaps between the parts are taken from their room, so that the bar ends where the window does.
-            let unit = max(0, width - gap * CGFloat(max(0, panel.segments.count - 1))) / whole
+            let unit = max(0, width - gap * CGFloat(max(0, segments.count - 1))) / whole
             HStack(spacing: gap) {
-                ForEach(Array(panel.segments.enumerated()), id: \.offset) { _, segment in
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                     let span = max(2, unit * Double(segment.tokens))
                     switch segment.kind {
                     case .freeSpace: Color.clear.frame(width: span)

@@ -5,18 +5,24 @@ extension PickerState {
     /// Whether the app works out what fills a chat's context: Claude Code's and Codex's, in their terminal or the Chat view.
     func measures(_ chat: OpenChat) -> Bool { ["claude", "codex"].contains(chat.tool) }
 
+    /// The model's context window as the engine lists it, as the status bar has it. The list is of the selected project's
+    /// engine: a chat on another engine keeps the window it had from it. In the Chat view the chat keeps the window its
+    /// harness said, which is no word of the engine's.
+    func listedWindow(_ chat: OpenChat) -> Int? {
+        let facts = chat.conversation?.facts ?? chatFacts[chat.id]
+        let sameEngine = (chat.engine ?? engine).identity == engine.identity
+        return sameEngine ? StatusItem.model(launched: chat.model, facts: facts, catalog: catalog)?.limit
+            : chat.conversation == nil ? chat.limit : nil
+    }
+
     /// What the context popover shows for a chat: its report, else the status bar's tokens alone.
     func contextPanel(_ chat: OpenChat) -> ContextPanel {
         let facts = chat.conversation?.facts ?? chatFacts[chat.id]
         let known = StatusItem.model(launched: chat.model, facts: facts, catalog: catalog)
-        // The window's list is of the selected project's engine: a chat on another engine keeps the window it had from it.
-        // In the Chat view the chat keeps the window its harness said, which is no word of the engine's.
-        let sameEngine = (chat.engine ?? engine).identity == engine.identity
-        let listed = sameEngine ? known?.limit : chat.conversation == nil ? chat.limit : nil
         let said = facts?.model ?? ""
         return ContextPanel.make(chatContext[chat.id], ContextPanel.Facts(
             tool: chat.tool, model: known?.id ?? (said.isEmpty ? chat.model : said), engine: (chat.engine ?? engine).name,
-            engineWindow: listed, tokens: StatusItem.tokens(facts: facts, usage: chat.usage),
+            engineWindow: listedWindow(chat), tokens: StatusItem.tokens(facts: facts, usage: chat.usage),
             folder: chat.folder, running: chat.running, chatMode: chat.conversation != nil, busy: ContextPanel.busy(chat.activity),
             memoryFile: ContextFiles.memory(chat.tool, folder: chat.folder), mcpFile: ContextFiles.mcp(chat.tool, folder: chat.folder)))
     }

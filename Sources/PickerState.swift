@@ -522,6 +522,9 @@ final class PickerState {
     }
     /// The engines of the Claude Code chats in the Chat view, which are asked for that count (see `countingContext`).
     @ObservationIgnored var contextCounters: [OpenChat.ID: ContextCounter] = [:]
+    /// Where Claude Code begins compacting by itself, by the window, as its own count in the Chat view last said it: 0
+    /// where it said that it does not. The estimates of its chats in their terminal take it (see `compacted`).
+    @ObservationIgnored var compactPoints: [Int: Int] = [:]
     /// The chats whose context is being read, and those of them that had news while it was.
     @ObservationIgnored private var measuringContext: Set<OpenChat.ID> = []
     @ObservationIgnored private var contextAgain: Set<OpenChat.ID> = []
@@ -999,12 +1002,14 @@ final class PickerState {
             if countsContext(chat) { return }
             let found = chatModeTotal(chat)
             if chatContext[chat.id]?.total != found?.total || chatContext[chat.id]?.window != found?.window { chatContext[chat.id] = found }
+            markCrowded(chat)
             return
         }
         guard let leader = chat.process else { return }
         let id = chat.id
         guard measuringContext.insert(id).inserted else { contextAgain.insert(id); return }
-        let services = services, tool = chat.tool, place = sole(chat), opened = chat.session, window = chat.limit
+        // The window is the status bar's: a chat back from the Chat view keeps the one its harness said until it is looked at.
+        let services = services, tool = chat.tool, place = sole(chat), opened = chat.session, window = listedWindow(chat) ?? chat.limit
         Task {
             // Codex's conversation is the one it writes now, and until it has written, the one the chat was opened with.
             let found = await Histories.reading {
@@ -1014,7 +1019,10 @@ final class PickerState {
             let again = contextAgain.remove(id) != nil
             // The chat may have been closed or started again while the files were read.
             guard terminals.chats.contains(where: { $0.id == id }), chat.process == leader else { return }
-            if let found, chatContext[id] != found { chatContext[id] = found }
+            // Claude Code's room for compacting, which its files do not say.
+            if let found, case let report = found.map({ tool == "claude" ? compacted($0) : $0 }), chatContext[id] != report {
+                chatContext[id] = report
+            }
             if again { measureContext(chat) }
         }
     }
@@ -1054,12 +1062,19 @@ final class PickerState {
         // An update run is no conversation: no model answers in it.
         guard statusBar, !chat.over, chat.mode != .update else { return [] }
         let kinds = statusItems
-        // In the Chat view the context's window is the one its report has, which the harness said, as the context's
-        // popover has it: Claude Code's own count gives it. In the terminal it is the engine's for the model, as ever.
+        // In the Chat view the context's window is the one its report has, as the context's popover has it: Claude Code's
+        // own, and for Codex the model's (see `ContextReport.codexWindow`). In the terminal it is the engine's for the model,
+        // as ever. Its tokens are Claude Code's own count while that is newer than the engine's (see `newestExact`).
         let window = chat.conversation == nil ? nil : chatContext[chat.id]?.window
+        var usage = chat.usage
+        if let exact = newestExact(chat) {
+            var counted = usage ?? HookUsage()
+            counted.context = exact.total
+            usage = counted
+        }
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
             launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds,
-            usage: chat.usage, window: window)
+            usage: usage, window: window)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }

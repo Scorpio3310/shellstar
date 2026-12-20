@@ -278,6 +278,17 @@ struct StatusItem: Identifiable, Equatable {
         usage.flatMap { $0.context > 0 ? $0.context : nil } ?? facts?.tokens ?? 0
     }
 
+    /// A context window as the bar says it: "128K" and "1M" for the sizes engines list, in K of 1,024 tokens as the
+    /// bar's tokens, "200K" and "1M" for the round thousands a model's maker names, and the nearest K for the rest, as
+    /// the part of a window that Codex fills.
+    static func window(_ size: Int) -> String {
+        if size % 1024 == 0 { return Catalog.size(size) }
+        if size % 1_000_000 == 0 { return "\(size / 1_000_000)M" }
+        if size % 1_000 == 0, size < 1_000_000 { return "\(size / 1_000)K" }
+        if size >= 1_048_576 { return String(format: "%.1fM", Double(size) / 1_048_576) }
+        return "\(Int((Double(size) / 1024).rounded()))K"
+    }
+
     /// ". The chat has read 1.2M tokens and written 34K so far", where a harness's hooks counted them.
     static func totals(_ usage: HookUsage?) -> String {
         guard let usage, usage.input > 0 || usage.output > 0 else { return "" }
@@ -306,7 +317,7 @@ struct StatusItem: Identifiable, Equatable {
         let tokens = Self.tokens(facts: facts, usage: usage)
         if tokens > 0 {
             let window = window.flatMap { $0 > 0 ? $0 : nil } ?? known?.limit
-            let limit = window.map { " of " + Catalog.size($0) } ?? ""
+            let limit = window.map { " of " + Self.window($0) } ?? ""
             let full = crowded(tokens: tokens, limit: window)
             // Without a window to count against, the number says what it is.
             items.append(StatusItem(kind: .context, text: Chat.size(tokens) + (limit.isEmpty ? " tokens" : limit), help: "Tokens the conversation takes"

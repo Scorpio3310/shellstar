@@ -24,6 +24,7 @@ extension Tests {
         try await contextChatMode(root)
         try contextUsageReports()
         try await contextChatModeExact(root)
+        try await contextChatModeStale(root)
         try contextActions(root)
     }
 
@@ -761,6 +762,61 @@ extension Tests {
 
         state.terminals.close(chat)
         check(await until { state.contextCounters[chat.id] == nil }, "A closed chat's engine is asked nothing more")
+    }
+
+    /// Claude Code's answers, each when the check lets it go.
+    final class HeldAsks: Sendable {
+        private let state = Mutex<(asked: Int, answers: [ClaudeStreamContextUsage?])>((0, []))
+        var asked: Int { state.withLock { $0.asked } }
+        func release(_ answer: ClaudeStreamContextUsage?) { state.withLock { $0.answers.append(answer) } }
+        func ask() async throws -> ClaudeStreamContextUsage {
+            let mine = state.withLock { $0.asked += 1; return $0.asked }
+            while state.withLock({ $0.answers.count < mine }) { try await Task.sleep(for: .milliseconds(5)) }
+            guard let answer = state.withLock({ $0.answers[mine - 1] }) else { throw ChatEngineError.refused("Claude Code did not answer.") }
+            return answer
+        }
+    }
+
+    /// An answer asked for before a turn that has run since is not the chat's count, though the chat is idle again
+    /// when it comes: Claude Code is asked once more.
+    static func contextChatModeStale(_ root: URL) async throws {
+        let config = Store(root.appendingPathComponent("context-chat-mode-stale"))
+        let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        let engine = FakeChatEngine(), asks = HeldAsks()
+        state.askContext = { _ in try await asks.ask() }
+        var host = ChatModeHost()
+        host.engine = { _, _ in engine }
+        host.history = { _, _, _ in nil }
+        host.retire = { _ in }
+        state.terminals.chatMode = state.countingContext(host)
+        let chat = OpenChat.still(folder: root.path, model: "demo-model", tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c42")
+        state.terminals.add(chat)
+        _ = await chat.switchToChat()
+        func until(_ done: () -> Bool) async -> Bool {
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while !done() {
+                if clock.now >= end { return false }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return true
+        }
+        let report = { state.chatContext[chat.id] }
+        check(await until { chat.running && asks.asked == 1 }, "Once the program has started, Claude Code is asked for its count")
+        // A turn runs and ends while the question is out.
+        try await chat.conversation?.send("Check the cart")
+        check(await until { ContextPanel.busy(chat.activity) }, "A turn begins")
+        await engine.say(.turnEnded(.endTurn, usage: ChatUsage(context: 40_000, window: 1_000_000)))
+        check(await until { !ContextPanel.busy(chat.activity) }, "and ends")
+        guard let old = try recordedContextUsage("session", 0), let new = try recordedContextUsage("session", 1),
+              let fresh = ContextReport.claudeCode(new, at: Date()) else { check(false, "Two recorded answers"); return }
+        asks.release(old)
+        check(await until { asks.asked == 2 } && report()?.source != .claudeCode,
+              "The answer to the question from before the turn is not the chat's count, and Claude Code is asked again")
+        asks.release(new)
+        check(await until { report()?.source == .claudeCode } && report()?.total == fresh.total && asks.asked == 2,
+              "The answer to that is: \(String(describing: report()?.total)) \(fresh.total)")
+        state.terminals.close(chat)
     }
 
     // MARK: What the buttons do

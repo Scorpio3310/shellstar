@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import Synchronization
 
 /// What the checks of Chat mode note down, in order, from the stand-ins they hand the app.
 @MainActor private final class ChatStateLog {
@@ -26,6 +27,12 @@ extension Tests {
         try chatStateClaudeHistory(root)
         try chatStateCodexHistory(root)
         try await chatStateRestored(root)
+        try await chatStateKeptEnded(root)
+        try await chatStateRestartWaits(root)
+        try await chatStateMoving(root)
+        try await chatStateLateStart(root)
+        try await chatStateReplay(root)
+        try await chatStateJoined(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -501,5 +508,255 @@ extension Tests {
               "The harness starts when a message is sent, on the same conversation, after the turns from before")
         chats.close(chat)
         check(await until { await engine.asked.last == "stop" } && chats.chats.count == 1, "Closing it ends its program")
+    }
+
+    /// A chat in Chat mode whose program has ended is still the chat: the next message goes on with it. Quitting keeps
+    /// it, and the next start has it in the Chat view again.
+    static func chatStateKeptEnded(_ root: URL) async throws {
+        let store = Store(root.appendingPathComponent("chat-state-kept-ended"))
+        let project = root.appendingPathComponent("kept-ended-shop")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let id = "5e4d3c2b-1a09-4f8e-9d7c-6b5a49382716"
+        let kept = KeptChat(folder: project.path, harness: "claude", model: "demo-model", session: id, surface: .chat)
+        try store.keep(chats: [kept])
+        func window(_ engine: FakeChatEngine) -> PickerState {
+            let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+            var host = ChatModeHost()
+            host.engine = { _, _ in engine }
+            host.history = { _, _, _ in nil }
+            host.retire = { _ in }
+            state.terminals.chatMode = host
+            return state
+        }
+        let engine = FakeChatEngine(), first = window(engine)
+        first.restoreChats()
+        check(await until { first.chatsRestored } && first.terminals.chats.first?.conversation != nil, "The chat comes back in the Chat view")
+        guard let chat = first.terminals.chats.first, let conversation = chat.conversation else { return }
+        try await conversation.send("Fix the build")
+        check(await until { chat.running && chat.activity == .working }, "A message starts its program")
+        await engine.say(.turnEnded(.endTurn, usage: nil), .ended(error: "Claude Code stopped."))
+        check(await until { chat.over } && chat.surface == .chat, "The program ends by itself, and the chat stays in the Chat view")
+        await first.remember()
+        await first.settled()
+        check(store.openChats() == [kept], "A chat in Chat mode whose program ended is kept for the next start: \(store.openChats())")
+        first.freeze()
+        first.terminals.endAll()
+        _ = await until { !first.terminals.busy }
+        check(store.openChats() == [kept], "Quitting keeps it")
+
+        let second = window(FakeChatEngine())
+        second.restoreChats()
+        check(await until { second.chatsRestored } && second.terminals.chats.count == 1
+              && second.terminals.chats.first?.surface == .chat && second.terminals.chats.first?.session == id,
+              "The next start has it in the Chat view, on the same conversation")
+        second.terminals.endAll()
+        _ = await until { !second.terminals.busy }
+    }
+
+    // MARK: One program at a time
+
+    /// A chat started again in its row starts its program only once the one that ran there has gone: both would write
+    /// to the same conversation. And a terminal's program is forked while no pipe of the Chat view's is open to it.
+    static func chatStateRestartWaits(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("restart-waits")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = folder.appendingPathComponent("stub.command")
+        try stub.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        // The first program takes its time to go once it is told to; the next says whether it is still there.
+        try #"""
+        if [ "$2" = new ]; then
+          echo $$ > "$3/old"
+          trap 'sleep 1; exit 0' HUP
+          while :; do sleep 0.05; done
+        fi
+        s=$(ps -o stat= -p "$(cat "$3/old")" 2>/dev/null)
+        case $s in ""|Z*) echo alone > "$3/marker.tmp" ;; *) echo "overlap $s" > "$3/marker.tmp" ;; esac
+        mv "$3/marker.tmp" "$3/marker"
+        while :; do sleep 0.05; done
+        """#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.environment = ["HOME": folder.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        setup.browser = { nil }
+        setup.hooks = { nil }
+        setup.network = { nil }
+        let (chats, _, _) = watched()
+        let chat = chats.open(try ChatLaunch.make(mode: .new, path: folder.path, model: "m", setup: setup), mode: .new, model: "m")
+        // A Chat view's pipes are being made: the terminal's fork waits until they are close-on-exec.
+        final class Held: Sendable { let state = Mutex(false) }
+        let held = Held()
+        Thread { ChatPipe.forking { held.state.withLock { $0 = true }; Thread.sleep(forTimeInterval: 0.3) } }.start()
+        _ = await until { held.state.withLock { $0 } }
+        let clock = ContinuousClock(), asked = clock.now
+        chat.begin()
+        check(clock.now - asked >= .milliseconds(200), "A terminal's program is forked only while no pipe of a chat's is open without close-on-exec")
+        check(await until { number(folder, "old") != nil && chat.running }, "A chat runs")
+        let old = number(folder, "old")
+        chats.restart(chat, try ChatLaunch.make(mode: .continue, path: folder.path, model: "m", setup: setup), mode: .continue, model: "m")
+        // The window places the new terminal at once, and asks it to start.
+        chat.begin()
+        let marker = folder.appendingPathComponent("marker")
+        check(await until(.seconds(8)) { FileManager.default.fileExists(atPath: marker.path) }
+              && (try? String(contentsOf: marker, encoding: .utf8)) == "alone\n" && gone(old) && chat.running,
+              "Started again in its row, the chat's next program begins only once the one before it has gone: \((try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "none")")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+    }
+
+    /// A second move while the first is still ending what ran waits: it would start a program beside the one that is
+    /// about to start.
+    static func chatStateMoving(_ root: URL) async throws {
+        let (chats, _, _) = watched()
+        let log = ChatStateLog(), engine = FakeChatEngine()
+        chats.chatMode.engine = { _, start in log.starts.append(start); return engine }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in try? await Task.sleep(for: .milliseconds(300)) }
+        chats.chatMode.resume = { _, _ in log.lines.append("resume") }
+        let chat = OpenChat.still(folder: root.appendingPathComponent("moving").path, model: "demo-model", tool: "claude", mode: .resume,
+                                  phase: .running, activity: .idle)
+        chat.note(session: "3c2b1a09-8f7e-4d6c-9b5a-493827160fe2")
+        chats.add(chat)
+        let moving = Task { await chat.switchToChat() }
+        check(await until { chat.surface == .chat && chat.moving }, "The move to the Chat view begins")
+        let back = await chat.switchToTerminal()
+        let moved = await moving.value
+        check(back == .refused("This chat is still moving. Try again in a moment.") && moved == .switched(note: ChatSurface.prefill(chat.harness))
+              && log.lines.isEmpty && chat.surface == .chat,
+              "Moving back while the terminal still ends is refused, and the first move goes through: \(back) \(moved)")
+        check(await until { chat.running } && log.starts.count == 1 && !chat.moving && chat.refusal(to: .terminal) == nil,
+              "One program runs, in the Chat view, and the chat may move again")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+    }
+
+    /// Claude Code starts at once and says which conversation it is only later, while the first message may already be
+    /// at work: that turn shows as working, and Stop stops it.
+    static func chatStateLateStart(_ root: URL) async throws {
+        actor LateEngine: ChatEngine {
+            nonisolated let harness = "claude"
+            nonisolated let events: AsyncStream<ChatEvent>
+            private let continuation: AsyncStream<ChatEvent>.Continuation
+            private(set) var asked: [String] = []
+            init() { (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
+            func start(_ start: ChatStart) async throws { asked.append("start") }
+            func send(_ message: ChatUserMessage) async throws {
+                asked.append("send")
+                continuation.yield(.turnStarted(id: "late-1"))
+                continuation.yield(.user(id: "late-user-1", message))
+            }
+            func interrupt() async {
+                asked.append("interrupt")
+                continuation.yield(.turnEnded(.cancelled, usage: nil))
+            }
+            func respond(to approval: String, with option: ChatApproval.Option) async throws {}
+            func answer(_ question: String, with answers: [[String]]) async throws {}
+            func setModel(_ model: String) async throws {}
+            func setPermission(_ permission: ChatPermission) async throws {}
+            func stop() async {
+                asked.append("stop")
+                continuation.yield(.ended(error: nil))
+                continuation.finish()
+            }
+            func initialized(_ id: String) { continuation.yield(.session(id: id, model: "demo-model", permission: .ask)) }
+        }
+        let (chats, _, _) = watched()
+        let engine = LateEngine(), id = "6f5e4d3c-2b1a-4098-8f7e-6d5c4b3a2918"
+        chats.chatMode.engine = { _, _ in engine }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.restore([KeptChat(folder: root.appendingPathComponent("late").path, harness: "claude", model: "demo-model", session: id, surface: .chat)])
+        guard let chat = chats.chats.last, let conversation = chat.conversation else { check(false, "A chat in the Chat view"); return }
+        try await conversation.send("Fix the build")
+        check(await until { chat.activity == .working } && chat.running && conversation.running && SidebarMood.of(chat) == .working,
+              "The first turn shows as working before the program has said which conversation it is")
+        chat.interrupt()
+        check(await until { await engine.asked.contains("interrupt") && chat.activity == .idle }, "Stop stops it then as well")
+        await engine.initialized(id)
+        check(await until { chat.session == id } && chat.running, "What the program says later changes nothing of that")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+    }
+
+    /// Codex says the past turns of a conversation as it goes on with it. What it says just after its start returned is
+    /// heard out before the message goes, and is no news of this run's.
+    static func chatStateReplay(_ root: URL) async throws {
+        actor ReplayingEngine: ChatEngine {
+            nonisolated let harness = "codex"
+            nonisolated let events: AsyncStream<ChatEvent>
+            private let continuation: AsyncStream<ChatEvent>.Continuation
+            init() { (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
+            func start(_ start: ChatStart) async throws {
+                // The app-server takes a while to answer, and its past turns come just after.
+                continuation.yield(.session(id: start.resume, model: start.model, permission: start.permission))
+                try await Task.sleep(for: .milliseconds(120))
+                let continuation = continuation
+                Task {
+                    try? await Task.sleep(for: .milliseconds(15))
+                    continuation.yield(.turnStarted(id: "old-turn"))
+                    continuation.yield(.user(id: "old-user", ChatUserMessage(text: "Earlier")))
+                    continuation.yield(.usage(ChatUsage(input: 500, cachedInput: 0, output: 20, context: 520, window: 32768)))
+                    continuation.yield(.turnEnded(.endTurn, usage: nil))
+                }
+            }
+            func send(_ message: ChatUserMessage) async throws {
+                continuation.yield(.turnStarted(id: "new-turn"))
+                continuation.yield(.user(id: "new-user", message))
+            }
+            func interrupt() async {}
+            func respond(to approval: String, with option: ChatApproval.Option) async throws {}
+            func answer(_ question: String, with answers: [[String]]) async throws {}
+            func setModel(_ model: String) async throws {}
+            func setPermission(_ permission: ChatPermission) async throws {}
+            func stop() async {
+                continuation.yield(.ended(error: nil))
+                continuation.finish()
+            }
+        }
+        let engine = ReplayingEngine()
+        let controller = ChatSessionController(harness: "codex", folder: root.path, model: "m", session: "019a0000-0000-7000-8000-000000000001") { _ in engine }
+        var heard: [ChatSessionController.Update] = []
+        controller.heard = { heard.append($0) }
+        try await controller.send("Go on")
+        check(await until { controller.turns.map(\.id) == ["old-turn", "new-turn"] }
+              && !heard.contains { if case .report = $0 { true } else { false } }
+              && !heard.contains { if case .activity(let activity, _) = $0 { activity != .working } else { false } },
+              "The past turns come before the new one and tell nothing: \(heard)")
+        await controller.end()
+    }
+
+    /// A program started again counts its own ids from the start. Each item of the chat still has an id of its own,
+    /// and the running program's keep the ones it is answered by.
+    static func chatStateJoined(_ root: URL) async throws {
+        let note = ChatNote(level: .info, text: "Noted")
+        let before = [ChatTurn(id: "turn-1", items: [ChatItem(id: "user-1", content: .user(ChatUserMessage(text: "a"))),
+                                                     ChatItem(id: "call-1", content: .notice(note)),
+                                                     ChatItem(id: "inner", content: .notice(note), parent: "call-1")])]
+        let next = [ChatTurn(id: "turn-1", items: [ChatItem(id: "user-1", content: .user(ChatUserMessage(text: "b"))),
+                                                   ChatItem(id: "call-1", content: .notice(note))])]
+        let all = ChatSessionController.joined(before, next), ids = all.flatMap(\.items).map(\.id)
+        check(Set(ids).count == ids.count && all.map(\.id) == ["turn-1", "turn-1-2"] && all[1].items.map(\.id) == ["user-1", "call-1"]
+              && all[0].items.map(\.id) == ["user-1-2", "call-1-2", "inner"] && all[0].items[2].parent == "call-1-2",
+              "An earlier item whose id comes again is renamed, with what it is the parent of: \(ids)")
+
+        let first = FakeChatEngine(), second = FakeChatEngine()
+        var engines = [first, second]
+        let controller = ChatSessionController(harness: "claude", folder: root.path, model: "m", session: "2a1b0c9d-8e7f-4a6b-9c5d-4e3f2a1b0c9d") { _ in
+            engines.removeFirst()
+        }
+        try await controller.send("One")
+        await first.say(.notice(id: nil, note), .approval(id: "ask-1", ChatApproval(tool: nil, kind: .execute, summary: "Run it")))
+        check(await until { controller.pendingApproval?.id == "ask-1" }, "The first run asks")
+        await first.say(.approvalResolved(id: "ask-1", .chosen(.once)), .turnEnded(.endTurn, usage: nil))
+        await controller.end()
+        try await controller.send("Two")
+        await second.say(.notice(id: nil, note), .approval(id: "ask-1", ChatApproval(tool: nil, kind: .execute, summary: "Run it again")))
+        check(await until { controller.pendingApproval?.id == "ask-1" }, "The second run asks, by the same id")
+        let shown = controller.items.map(\.id)
+        check(Set(shown).count == shown.count && controller.transcript.turns.last?.items.map(\.id) == ["user-1", "note-1", "ask-1"],
+              "Every item of the chat has an id of its own, and the running program's keep theirs: \(shown)")
+        try await controller.approve("ask-1")
+        check(await until { await second.asked.last == "respond ask-1 once" }, "Its approval goes to the program by its own id")
+        await controller.end()
     }
 }

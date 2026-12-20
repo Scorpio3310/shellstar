@@ -86,6 +86,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private(set) var view: LocalProcessTerminalView
 
     @ObservationIgnored private var launch: ChatLaunch?
+    /// What the row ran before this run, while it is still being ended: the run starts once that has gone, since two
+    /// programs on one conversation lose each other's messages (see `hold(until:)`).
+    @ObservationIgnored private var holding: Task<Void, Never>?
+    @ObservationIgnored private var holds = 0
+    /// `begin` was asked for while the run waited.
+    @ObservationIgnored private var beginsHeld = false
     /// A Hermes Agent chat's pass for the browser, for this run. Its folder goes when the run ends.
     @ObservationIgnored private(set) var browserPass: HermesBrowser.Pass?
     /// The run's own proxy, which watches its connections. It stops when the run ends.
@@ -314,12 +320,17 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
     }
 
-    /// Starts the process. The window calls this once the view has its size. A second call does nothing.
+    /// Starts the process. The window calls this once the view has its size. A second call does nothing. While what
+    /// ran in the row before is still being ended, the process starts once that has gone.
     func begin() {
         guard phase == .starting, let launch else { return }
+        guard holding == nil else { beginsHeld = true; return }
         self.launch = nil
-        view.startProcess(executable: launch.executable, args: launch.arguments,
-                          environment: launch.environment, currentDirectory: launch.start)
+        // The fork passes on every descriptor that is not close-on-exec: none of a Chat view's pipes, which would stay open.
+        ChatPipe.forking {
+            view.startProcess(executable: launch.executable, args: launch.arguments,
+                              environment: launch.environment, currentDirectory: launch.start)
+        }
         let pid = view.process.shellPid
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)
@@ -387,6 +398,22 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         adopt(view, theme: theme)
         return old
     }
+    /// The run waits for `ending`, and for what it waited for already: what ran in the row before, being ended.
+    func hold(until ending: Task<Void, Never>) {
+        let before = holding
+        let both = before == nil ? ending : Task { await before?.value; await ending.value }
+        holds &+= 1
+        let held = holds
+        holding = both
+        Task { [weak self] in
+            await both.value
+            guard let self, self.holds == held else { return }
+            self.holding = nil
+            guard self.beginsHeld else { return }
+            self.beginsHeld = false
+            self.begin()
+        }
+    }
     /// Takes the terminal down for good and returns what is left to do about it.
     /// The chat itself is done after this, unless `restart` gives it a new run.
     func discard() -> Retired {
@@ -433,6 +460,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// What Chat mode needs of the app. `OpenChats` sets it.
     @ObservationIgnored var chatMode = ChatModeHost()
     var surface: ChatSurface { conversation == nil ? .terminal : .chat }
+    /// A move to the other mode is under way: what ran is being ended. Another move waits until it is over
+    /// (see `switchToChat`).
+    @ObservationIgnored var moving = false
 
     /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
     /// with nothing running, until a message is sent; another is about to start its run.
@@ -473,6 +503,18 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         if !over { phase = .ended(0) }
         refreshStuck()
         return controller
+    }
+    /// Starts the program in Chat mode again on the same conversation, once the one that runs has gone: after Block
+    /// Internet or Quiet was switched, which its next engine is made with, or on another model, which the chat runs on
+    /// from then on. A chat whose program does not run takes them with its next message.
+    func restartChat(model next: String? = nil, engine runs: (any Engine)? = nil) async {
+        guard let controller = conversation else { return }
+        if let next {
+            model = next
+            if let runs { engine = runs }
+        }
+        // The chat may be closed meanwhile, or moved to its terminal: nothing starts then.
+        await controller.restart(model: next) { [weak self] in self?.conversation !== controller }
     }
     /// How the run in Chat mode goes, said as the terminal and the hooks say it for a chat in its terminal.
     private func heard(_ update: ChatSessionController.Update) {
@@ -608,7 +650,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var asksWhy: Bool { interrupts && conversation == nil && StuckKeys.answers(tool) && stuck.flatMap(StuckWords.question) != nil }
     /// Presses the harness's own key that stops its turn, as the person would. In Chat mode the engine stops it.
     func interrupt() {
-        if let conversation, running { Task { await conversation.stop() }; return }
+        if let conversation {
+            if !over { Task { await conversation.stop() } }
+            return
+        }
         guard interrupts, let presses = StuckKeys.escapes(tool) else { return }
         let shown = view
         shown.send(escape)

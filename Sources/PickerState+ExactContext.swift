@@ -75,9 +75,10 @@ extension PickerState {
     }
 
     /// Asks the engine, away from the main actor, and keeps the answer if the chat is still idle in the Chat view when it
-    /// comes: an answer from before a turn began says nothing of the turn.
+    /// comes, with no turn and no tokens since it was asked: an answer from before a turn began says nothing of the
+    /// turn, even once the chat is idle again. Asked again then.
     private func count(_ chat: OpenChat, _ counter: ContextCounter) {
-        let usage = chat.conversation?.usage, id = chat.id
+        let usage = chat.conversation?.usage, id = chat.id, turns = chat.conversation?.turns.count
         if counter.answered, counter.answeredAt == usage, chatContext[id]?.source == .claudeCode { return }
         guard !counter.asking else { counter.again = true; return }
         guard let engine = counter.engine else { return }
@@ -87,6 +88,11 @@ extension PickerState {
             let answer = try? await ask(engine)
             counter.asking = false
             guard let self, let chat, self.contextCounters[id] === counter, self.idleInChat(chat) else { return }
+            guard chat.conversation?.turns.count == turns, chat.conversation?.usage == usage else {
+                counter.again = false
+                self.count(chat, counter)
+                return
+            }
             if let answer, let report = ContextReport.claudeCode(answer, at: Date()) {
                 counter.answered = true
                 counter.answeredAt = usage

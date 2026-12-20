@@ -127,6 +127,13 @@ final class ChatPipe: Sendable {
         var leftovers: [ProcessEntry] = []
     }
 
+    /// Held while the pipes are made, until they are close-on-exec, and while a terminal's program is forked (`forking`).
+    /// A fork passes on every descriptor that is not close-on-exec, and a terminal's program that got the end of a
+    /// pipe would hold it open: the program on the pipe's other end would never see it close.
+    private static let spawning = Mutex(())
+    /// Runs `body`, a fork of a terminal's program, while no pipe of a chat's is open without close-on-exec.
+    static func forking(_ body: () -> Void) { spawning.withLock { _ in body() } }
+
     /// A chat's launch, as `ChatLaunch.make` and `piped(_:)` made it. It starts where its shell starts, the home folder.
     static func start(_ launch: ChatLaunch) throws -> ChatPipe {
         try start([launch.executable] + launch.arguments, environment: launch.environment, directory: launch.start)
@@ -136,13 +143,17 @@ final class ChatPipe: Sendable {
     static func start(_ command: [String], environment: [String], directory: String) throws -> ChatPipe {
         guard let program = command.first, program.hasPrefix("/") else { throw Fault.spawn(command.first ?? "", ENOENT) }
         var input: [Int32] = [-1, -1], output: [Int32] = [-1, -1], errors: [Int32] = [-1, -1]
-        guard pipe(&input) == 0, pipe(&output) == 0, pipe(&errors) == 0 else {
-            let code = errno
-            for fd in input + output + errors where fd >= 0 { close(fd) }
-            throw Fault.spawn(program, code)
+        // No other program the app starts gets these, and a program that stops reading does not end the app. A
+        // terminal's start forks and passes on whatever is not close-on-exec yet, so the two do not overlap.
+        let made: Int32 = spawning.withLock { _ in
+            guard pipe(&input) == 0, pipe(&output) == 0, pipe(&errors) == 0 else { return errno }
+            for fd in input + output + errors { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+            return 0
         }
-        // No other program the app starts gets these, and a program that stops reading does not end the app.
-        for fd in input + output + errors { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        guard made == 0 else {
+            for fd in input + output + errors where fd >= 0 { close(fd) }
+            throw Fault.spawn(program, made)
+        }
         _ = fcntl(input[1], F_SETNOSIGPIPE, 1)
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)

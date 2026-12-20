@@ -81,6 +81,8 @@ final class ChatSessionController {
     /// What has to be over before a program may start: the chat's terminal and what it ran, which wrote to the same
     /// conversation. Two programs on one conversation lose each other's messages.
     @ObservationIgnored private var hold: Task<Void, Never>?
+    /// The program is being ended to start again (see `restart`). A message waits for the next one.
+    @ObservationIgnored private var restarting: Task<Void, Never>?
     @ObservationIgnored private var runs = 0
     @ObservationIgnored private var state = ChatRunState()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
@@ -121,6 +123,8 @@ final class ChatSessionController {
         }
     }
     var running: Bool { phase == .running }
+    /// A program runs, or is on its way.
+    var active: Bool { engine != nil }
     var pendingApproval: (id: String, approval: ChatApproval)? { transcript.pendingApproval }
     var pendingQuestion: (id: String, question: ChatQuestion)? { transcript.pendingQuestion }
     /// The newest request's tokens.
@@ -195,6 +199,9 @@ final class ChatSessionController {
             await hold?.value
             do {
                 try await made.start(start)
+                // The program runs and takes messages, also where it says so only later, as Claude Code does: its
+                // first turn may be under way before then, and is stopped and told of as any other.
+                self?.started(run)
                 return true
             } catch {
                 self?.failed(error, run: run)
@@ -205,6 +212,7 @@ final class ChatSessionController {
 
     /// Sends the person's message. A chat with nothing running starts its harness first.
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        if let restarting { await restarting.value }
         if engine == nil { begin() }
         guard let engine, let starting else { throw ChatEngineError.notRunning }
         guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
@@ -241,6 +249,7 @@ final class ChatSessionController {
     /// Ends the program and everything it started, and returns once it has gone. The turns stay.
     func end() async {
         guard let engine else { return }
+        let run = runs
         stopping = true
         let listening = listening
         await engine.stop()
@@ -251,12 +260,30 @@ final class ChatSessionController {
             await group.next()
             group.cancelAll()
         }
+        // The run is over then, whatever its stream did, and the next one may begin.
+        over(run)
+    }
+    /// Ends the program that runs and starts the next one on the same conversation once it has gone, for what a
+    /// program takes only as it starts: Block Internet and Quiet, which the next engine is made with, or another model.
+    /// With nothing running nothing starts, and the next message starts the program with them. Nothing starts either
+    /// when `gone` says the chat has left Chat mode meanwhile.
+    func restart(model next: String? = nil, unless gone: @MainActor () -> Bool = { false }) async {
+        if let next { model = next }
+        guard engine != nil else { return }
+        let ending = Task { await end() }
+        restarting = ending
+        await ending.value
+        if restarting == ending { restarting = nil }
+        // A message sent meanwhile has started the next program already.
+        guard engine == nil, !gone() else { return }
+        begin()
     }
 
-    /// Returns once the engine has said nothing for a moment, or after a second.
+    /// Returns once the engine has said nothing for a moment, or after a second. The moment counts from now at the
+    /// earliest: what the engine said as its start returned may not have been taken yet.
     private func settled() async {
-        let clock = ContinuousClock(), limit = clock.now + .seconds(1)
-        while clock.now < limit, clock.now - heardAt < .milliseconds(50) { try? await Task.sleep(for: .milliseconds(10)) }
+        let clock = ContinuousClock(), now = clock.now, limit = now + .seconds(1)
+        while clock.now < limit, clock.now - max(heardAt, now) < .milliseconds(50) { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     private func live() throws -> any ChatEngine {
@@ -286,10 +313,7 @@ final class ChatSessionController {
                 efforts = engine.efforts
                 if let effort, !efforts.contains(effort) { self.effort = nil }
             }
-            if phase == .starting {
-                phase = .running
-                heard(.started)
-            }
+            started(run)
         case .usage(let usage):
             report(usage, request: true)
         case .turnEnded(_, let usage):
@@ -331,6 +355,12 @@ final class ChatSessionController {
         }
     }
 
+    /// The program has started.
+    private func started(_ run: Int) {
+        guard run == runs, phase == .starting else { return }
+        phase = .running
+        heard(.started)
+    }
     /// The program has gone: it said so, or its stream ended.
     private func over(_ run: Int) {
         guard run == runs else { return }
@@ -391,9 +421,12 @@ final class ChatSessionController {
     }
 
     /// `next` after `before`, a turn whose id is taken renamed, so that each turn of the chat has an id of its own.
+    /// Items too: the Chat view tells them apart by their ids, and a program started again counts its own from the
+    /// start, as `note-1`. One of `before` whose id comes again in `next` is renamed, as are the items it is the parent
+    /// of: `next`'s keep the program's ids, by which it is answered.
     static func joined(_ before: [ChatTurn], _ next: [ChatTurn]) -> [ChatTurn] {
         guard !before.isEmpty else { return next }
-        var taken = Set(before.map(\.id)), all = before
+        var taken = Set(before.map(\.id)), all = distinct(before, from: next)
         for turn in next {
             var id = turn.id, number = 2
             while taken.contains(id) {
@@ -404,6 +437,28 @@ final class ChatSessionController {
             all.append(id == turn.id ? turn : ChatTurn(id: id, items: turn.items, stop: turn.stop, usage: turn.usage, diffs: turn.diffs))
         }
         return all
+    }
+    /// `before` with each item whose id is one of `next`'s renamed.
+    private static func distinct(_ before: [ChatTurn], from next: [ChatTurn]) -> [ChatTurn] {
+        let coming = Set(next.lazy.flatMap(\.items).map(\.id))
+        guard !coming.isEmpty, before.contains(where: { $0.items.contains { coming.contains($0.id) } }) else { return before }
+        var used = coming.union(before.lazy.flatMap(\.items).map(\.id)), renamed: [String: String] = [:]
+        for turn in before {
+            for item in turn.items where coming.contains(item.id) && renamed[item.id] == nil {
+                var number = 2
+                while used.contains("\(item.id)-\(number)") { number += 1 }
+                renamed[item.id] = "\(item.id)-\(number)"
+                used.insert("\(item.id)-\(number)")
+            }
+        }
+        return before.map { turn in
+            guard turn.items.contains(where: { renamed[$0.id] != nil || $0.parent.flatMap { renamed[$0] } != nil }) else { return turn }
+            var changed = turn
+            changed.items = turn.items.map { item in
+                ChatItem(id: renamed[item.id] ?? item.id, content: item.content, parent: item.parent.map { renamed[$0] ?? $0 })
+            }
+            return changed
+        }
     }
 }
 

@@ -159,11 +159,14 @@ final class OpenChats {
             for chat in chats where chat.attention { effects.withdraw(chat.id) }
         }
     }
-    /// Runs an ended chat again in the same row and the same place in the window.
+    /// Runs an ended chat again in the same row and the same place in the window. A program that still runs there is
+    /// ended first: the new one starts once it has gone, as it may write to the same conversation.
     func restart(_ chat: OpenChat, _ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard,
                  session: String? = nil, engine: (any Engine)? = nil) {
         settle(chat)
-        end(chat.restart(launch, mode: mode, model: model, tool: tool, session: session, engine: engine, font: font, theme: theme))
+        if let ending = end(chat.restart(launch, mode: mode, model: model, tool: tool, session: session, engine: engine, font: font, theme: theme)) {
+            chat.hold(until: ending)
+        }
         if notifies { effects.prepare() }
         show(chat, focus: true)
         startSoon(chat)

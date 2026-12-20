@@ -23,6 +23,9 @@ extension PickerState {
     /// Moves a chat to the other mode. The notice line says why it did not, or what to know now that it did. In the
     /// Chat view the conversation says that itself, over the composer, until the next turn has ended.
     func move(_ chat: OpenChat, to surface: ChatSurface) async {
+        // The conversation that runs in the terminal at this moment: the harness may have begun another in the same
+        // process since it was last asked, as after /clear.
+        if surface == .chat, chat.surface == .terminal { await identify(chat) }
         let outcome = surface == .chat ? await chat.switchToChat() : await chat.switchToTerminal()
         switch outcome {
         case .refused(let reason): notice = reason

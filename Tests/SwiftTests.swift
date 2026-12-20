@@ -374,7 +374,7 @@ struct Tests {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
             // The benchmark's sidebar makes its list a turn after the window's first layout, and the toolbar's capsule
             // takes the room it has a turn after it.
-            if name.hasPrefix("Benchmark") || name.hasPrefix("Header") {
+            if name.hasPrefix("Benchmark") || name.hasPrefix("Header") || name.hasPrefix("ChatView") {
                 window.displayIfNeeded()
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
             }
@@ -414,6 +414,19 @@ struct Tests {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
                       && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == sample.count,
                       "Chat search field and one row per chat · " + name)
+            }
+            if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
+               let span = reading.span {
+                // Chat | Terminal and the capsule have the room the toolbar has, as in a window in use, not what the capsule
+                // takes before the room is known: the switch in words, and a capsule wider than that, with the model's name.
+                let room = ToolbarRoom.room(width: window.frame.width, title: reading.title, span: span)
+                let unlabeled = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
+                check(ChatSurfacePicker.fit(chat, room: room) == .words && unlabeled.count == 2
+                      && unlabeled.allSatisfy { toolbar.visibleItems?.contains($0) == true }
+                      && (unlabeled.last?.view?.frame.width ?? 0) > ChatHeader.provisional,
+                      "Chat | Terminal and the capsule with the model's name are in the toolbar · " + name)
+            } else if name.hasPrefix("ChatView") {
+                check(false, "The toolbar of the Chat view's picture can be measured · " + name)
             }
             guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds) else { fatalError() }
             // In a window the rows that scroll under the toolbar, the search field and the bar at the bottom are faded

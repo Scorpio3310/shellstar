@@ -221,6 +221,20 @@ extension Tests {
               "Wider still, the model's whole name too")
         window.setContentSize(LauncherLayout.chat)
         try await settled()
+        // Claude Code has the longer name of the two harnesses with a Chat view. With its engine running, a window of the size
+        // a chat's window opens at has Chat | Terminal beside the capsule, and the capsule the harness and the model's name.
+        let claude = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running)
+        terminals.add(claude)
+        state.show(claude)
+        state.catalog = Catalog(state: .ready)
+        try await settled()
+        found = elements(window)
+        check(inView() && surface() && part("Harness")?.value == "Claude Code" && (part("Model")?.frame.width ?? 0) >= ChatHeader.modelMinimum - 1,
+              "A Claude Code chat at the size a chat's window opens at has Chat | Terminal, and its capsule the harness and the model's name")
+        state.show(long)
+        terminals.close(claude)
+        state.catalog = Catalog(state: .offline)
+        try await settled()
         // A window that opens as narrow as it gets: the capsule starts small, and grows into the room it has.
         let narrowest = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())),
                                             size: LauncherLayout.minimum)

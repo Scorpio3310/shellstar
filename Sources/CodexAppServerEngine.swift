@@ -99,6 +99,11 @@ actor CodexAppServerEngine: ChatEngine {
     private var files: [String: [String]] = [:]
     /// The last lines of standard error.
     private var errors: [String] = []
+    /// The warnings said in this chat. Codex says some on every turn: 0.179.0 says that it has no metadata for the model
+    /// with each turn/start, which is every turn for a model it does not know, as every local one.
+    private var warned: Set<String> = []
+    /// Warnings that came with the engine's message before its turn was named, for that turn.
+    private var held: [ChatNote] = []
     private var stopping = false, ended = false
     /// Why the program ended, when it ended in an error.
     private var reason: String?
@@ -202,6 +207,7 @@ actor CodexAppServerEngine: ChatEngine {
             if sending?.id == id {
                 sending = nil
                 interruptOnStart = false
+                say(held)
             }
             if nextModel == nil { nextModel = model }
             if nextPolicy == nil { nextPolicy = policy }
@@ -413,8 +419,10 @@ actor CodexAppServerEngine: ChatEngine {
             guard ours(event.threadId) else { return }
             failed(event)
         case .warning(let warning):
-            guard warning.threadId.map(ours) ?? true else { return }
-            emit(.notice(id: nil, ChatNote(level: .warning, text: warning.message)))
+            guard warning.threadId.map(ours) ?? true, warned.insert(warning.message).inserted else { return }
+            // Codex says it before its answer to turn/start: it goes in the turn, after the person's message.
+            let note = ChatNote(level: .warning, text: warning.message)
+            if sending != nil { held.append(note) } else { emit(.notice(id: nil, note)) }
         // The thread's own state follows from its turns and approvals, and the reasoning's parts from their deltas.
         case .threadStarted, .threadStatusChanged, .reasoningSummaryPartAdded, .unknown: break
         }
@@ -439,6 +447,7 @@ actor CodexAppServerEngine: ChatEngine {
             unsaid.insert(id)
             emit(.user(id: waiting.id, waiting.message))
         }
+        say(held)
         if interruptOnStart {
             interruptOnStart = false
             sendInterrupt()
@@ -655,6 +664,11 @@ actor CodexAppServerEngine: ChatEngine {
     }
 
     private func emit(_ event: ChatEvent) { continuation.yield(event) }
+    /// The warnings held for a turn, now.
+    private func say(_ notes: [ChatNote]) {
+        held = []
+        for note in notes { emit(.notice(id: nil, note)) }
+    }
 
     // MARK: Words
 

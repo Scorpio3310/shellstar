@@ -51,6 +51,7 @@ extension OpenChat {
         moving = true
         defer { moving = false }
         await controller.end()
+        leftChatView = (id, controller.permission)
         let written = await recorded(id)
         chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
         return .switched(note: written ? ChatSurface.prefill(harness) : nil)
@@ -77,11 +78,16 @@ extension OpenChat {
     }
 
     /// Reads the conversation's turns away from the main actor and shows them, unless the chat has left Chat mode since.
+    /// A conversation back from its terminal goes on in the mode it left the Chat view in, where the terminal only had
+    /// the nearest to that one (see `ChatSurface.returning`).
     private func readHistory(into controller: ChatSessionController) async {
         guard let id = controller.session else { controller.load(nil); return }
         let read = chatMode.history, harness = tool, place = folder
-        let history = await Task.detached { read(harness, place, id) }.value
+        var history = await Task.detached { read(harness, place, id) }.value
         guard conversation === controller else { return }
+        if let left = leftChatView, left.session == id, let said = history?.permission {
+            history?.permission = ChatSurface.returning(said, left: left.permission, harness: harness)
+        }
         controller.load(history)
     }
 

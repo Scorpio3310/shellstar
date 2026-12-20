@@ -23,6 +23,7 @@ extension Tests {
         try chatStateKept(root)
         try await chatStateSwitch(root)
         try await chatStateFresh(root)
+        try await chatStateCodexAskFirst(root)
         try await chatStateRefused()
         try await chatStateCodex(root)
         try chatStateClaudeHistory(root)
@@ -306,6 +307,40 @@ extension Tests {
         let again = await chat.switchToTerminal()
         check(again == .switched(note: ChatSurface.prefill(chat.harness)) && log.lines == ["terminal \(id): --permission-mode default"],
               "Moved back then, its terminal goes on with it")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+    }
+
+    /// Codex's terminal has no Ask First: a chat in it moves to its terminal in Read Only, and comes back in Ask First
+    /// while the terminal stayed there.
+    static func chatStateCodexAskFirst(_ root: URL) async throws {
+        let (chats, _, _) = watched()
+        let log = ChatStateLog(), id = "019b2c3d-4e5f-7a6b-8c7d-9e0f1a2b3c4d"
+        let read = Mutex<ChatPermission?>(nil)
+        chats.chatMode.engine = { _, start in log.starts.append(start); return FakeChatEngine(harness: "codex") }
+        chats.chatMode.history = { _, _, _ in ChatHistory(turns: [], permission: read.withLock { $0 }) }
+        chats.chatMode.retire = { _ in }
+        chats.chatMode.resume = { _, id, words in log.lines.append("terminal \(id ?? "new"): \(words.joined(separator: " "))") }
+        let chat = OpenChat.still(folder: root.appendingPathComponent("codex-ask").path, model: "demo-model", tool: "codex", mode: .resume,
+                                  phase: .running, activity: .idle)
+        chat.note(session: id)
+        chats.add(chat)
+        _ = await chat.switchToChat()
+        guard let conversation = chat.conversation else { check(false, "The Codex chat moves to the Chat view"); return }
+        _ = await until { chat.running }
+        try await conversation.setPermission(.ask)
+        _ = await chat.switchToTerminal()
+        check(log.lines == ["terminal \(id): -a on-request -s read-only"], "Ask First starts Codex's terminal in Read Only: \(log.lines)")
+
+        read.withLock { $0 = .plan }
+        _ = await chat.switchToChat()
+        check(await until { chat.running } && chat.conversation?.permission == .ask,
+              "Back while the terminal was still in Read Only, it goes on in Ask First")
+        _ = await chat.switchToTerminal()
+        read.withLock { $0 = .bypass }
+        _ = await chat.switchToChat()
+        check(await until { chat.running } && chat.conversation?.permission == .bypass,
+              "A mode the person chose in the terminal is the one it goes on in")
         chats.close(chat)
         _ = await until { !chats.busy }
     }

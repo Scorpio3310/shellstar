@@ -463,6 +463,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A move to the other mode is under way: what ran is being ended. Another move waits until it is over
     /// (see `switchToChat`).
     @ObservationIgnored var moving = false
+    /// The conversation that last moved from the Chat view to the terminal, and the mode it had there.
+    @ObservationIgnored var leftChatView: (session: String, permission: ChatPermission)?
 
     /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
     /// with nothing running, until a message is sent; another is about to start its run.

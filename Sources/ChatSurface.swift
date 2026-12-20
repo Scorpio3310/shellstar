@@ -44,7 +44,9 @@ enum ChatSurface: String, Codable, Sendable {
 
     /// The words that start the harness in its terminal in the mode and at the effort the chat had in the Chat view: a
     /// harness that goes on with a conversation starts in its own default mode otherwise. Claude Code takes them as
-    /// options; Codex as settings, as the app's hooks are given to it. A word that is not plain is left out.
+    /// options. Codex takes the mode as its options for it, `-a` and `-s`, in the nearest it has to the chat's (see
+    /// `CodexAppServerEngine.terminalPolicy`), and the effort as a setting, as the app's hooks are given to it: it has
+    /// no option for that. A word that is not plain is left out.
     static func terminalWords(_ harness: String, permission: ChatPermission, effort: String?) -> [String] {
         let effort = effort.flatMap { ChatHistory.plain($0) ? $0 : nil }
         var words: [String] = []
@@ -54,15 +56,24 @@ enum ChatSurface: String, Codable, Sendable {
             if ChatHistory.plain(mode) { words += ["--permission-mode", mode] }
             if let effort { words += ["--effort", effort] }
         case "codex":
-            if let policy = CodexAppServerEngine.policy(permission),
+            if let policy = CodexAppServerEngine.terminalPolicy(permission),
                ChatHistory.plain(policy.approval.rawValue), ChatHistory.plain(policy.sandbox.rawValue) {
-                words += ["-c", "approval_policy=\"\(policy.approval.rawValue)\"", "-c", "sandbox_mode=\"\(policy.sandbox.rawValue)\""]
+                words += ["-a", policy.approval.rawValue, "-s", policy.sandbox.rawValue]
             }
             if let effort { words += ["-c", "model_reasoning_effort=\"\(effort)\""] }
         default:
             break
         }
         return words
+    }
+
+    /// The mode a chat that comes back to the Chat view goes on in, when its records say `read`: the one it left the
+    /// Chat view in, while its terminal is still in the mode it was started in for that one. Codex's terminal has
+    /// the nearest it has to some modes, as Read Only for Ask First, and the records say that one.
+    static func returning(_ read: ChatPermission?, left: ChatPermission?, harness: String) -> ChatPermission? {
+        guard harness == "codex", let read, let left, let started = CodexAppServerEngine.terminalPolicy(left),
+              CodexAppServerEngine.permission(started) == read else { return read }
+        return left
     }
 
     /// Whether the harness has written the conversation down, so that a program can go on with it by its id. Claude

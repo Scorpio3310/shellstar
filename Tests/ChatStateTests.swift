@@ -681,7 +681,7 @@ extension Tests {
         chats.chatMode.engine = { _, start in log.starts.append(start); return engine }
         chats.chatMode.history = { _, _, _ in nil }
         chats.chatMode.retire = { _ in try? await Task.sleep(for: .milliseconds(300)) }
-        chats.chatMode.resume = { _, _ in log.lines.append("resume") }
+        chats.chatMode.resume = { _, _, _ in log.lines.append("resume") }
         let chat = OpenChat.still(folder: root.appendingPathComponent("moving").path, model: "demo-model", tool: "claude", mode: .resume,
                                   phase: .running, activity: .idle)
         chat.note(session: "3c2b1a09-8f7e-4d6c-9b5a-493827160fe2")

@@ -76,6 +76,7 @@ actor CodexAppServerEngine: ChatEngine {
     /// What the next `turn/start` changes. Codex keeps both for the turns after it.
     private var nextModel: String?
     private var nextPolicy: Policy?
+    private var nextEffort: String?
     /// The turn that runs, once the server has named it.
     private var turn: String?
     /// The person's message whose turn the server has not named yet.
@@ -90,6 +91,7 @@ actor CodexAppServerEngine: ChatEngine {
     /// How often the open turn's requests were tried again.
     private var retries = 0
     private var approvals: [String: Asked] = [:]
+    private var questions: [String: Question] = [:]
     /// Every approval id given out, so that none is used twice.
     private var given: Set<String> = []
     private var asking = 0
@@ -125,6 +127,14 @@ actor CodexAppServerEngine: ChatEngine {
         let number: Int
     }
 
+    /// Questions of the model's that wait for the person (request_user_input).
+    private struct Question {
+        let request: CodexAppServer.RequestID
+        let turn: String
+        /// The ids of its questions, in the order of the parts shown.
+        let ids: [String]
+    }
+
     private struct Thought {
         var text = ""
         var part: Int?
@@ -154,6 +164,7 @@ actor CodexAppServerEngine: ChatEngine {
         }
         folder = start.folder
         permission = start.permission
+        nextEffort = start.effort.flatMap { efforts.contains($0) ? $0 : nil }
         let connection: Connection
         do { connection = try connect(start, Self.words) } catch {
             finish(error: Self.describe(error))
@@ -198,9 +209,10 @@ actor CodexAppServerEngine: ChatEngine {
         guard connection != nil, !ended, let thread else { throw ChatEngineError.notRunning }
         messages += 1
         let id = "\(tag)-\(messages)"
-        let model = nextModel, policy = nextPolicy
+        let model = nextModel, policy = nextPolicy, effort = nextEffort
         nextModel = nil
         nextPolicy = nil
+        nextEffort = nil
         sent.insert(id)
         sending = (id, message)
         func undo() {
@@ -211,10 +223,11 @@ actor CodexAppServerEngine: ChatEngine {
             }
             if nextModel == nil { nextModel = model }
             if nextPolicy == nil { nextPolicy = policy }
+            if nextEffort == nil { nextEffort = effort }
         }
         let reply: CodexAppServer.Reply
         do {
-            reply = try await request(.turnStart(.init(threadId: thread, input: Self.input(message), model: model,
+            reply = try await request(.turnStart(.init(threadId: thread, input: Self.input(message), model: model, effort: effort,
                                                        approvalPolicy: policy?.approval, sandboxPolicy: policy.map { .init($0.sandbox) },
                                                        clientUserMessageId: id)))
         } catch {
@@ -231,6 +244,7 @@ actor CodexAppServerEngine: ChatEngine {
     func interrupt() async {
         guard connection != nil, !ended else { return }
         cancelApprovals()
+        cancelQuestions()
         if turn != nil { sendInterrupt() } else if sending != nil { interruptOnStart = true }
     }
 
@@ -260,9 +274,30 @@ actor CodexAppServerEngine: ChatEngine {
         if option != .deny { emit(.toolUpdated(id: asked.tool, ChatToolUpdate(status: .running))) }
     }
 
-    /// Codex's questions come as a request the engine refuses, so none waits for an answer.
+    /// Answers request_user_input with what was said to each part. A part with nothing is left out of the answer, which
+    /// is how Codex says a question nobody answered; all left out skip the whole.
     func answer(_ question: String, with answers: [[String]]) async throws {
-        throw ChatEngineError.unknown(question)
+        guard let asked = questions[question] else { throw ChatEngineError.unknown(question) }
+        var said: [String: [String]] = [:]
+        for (id, words) in zip(asked.ids, answers) {
+            let words = words.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if !words.isEmpty { said[id] = words }
+        }
+        guard write(try CodexAppServer.answer(asked.request, userInput: said)) else { throw ChatEngineError.notRunning }
+        questions[question] = nil
+        emit(.questionResolved(id: question, .answered(answers)))
+    }
+
+    /// The efforts Codex is asked for on `turn/start`. Codex sends the word to the provider as `reasoning.effort`
+    /// whatever it is, and keeps it for the turns after; `model/list` has only Codex's own models, never the local one
+    /// the chat uses. These are the words every Responses server knows, and the provider decides what each does.
+    nonisolated let efforts = ["low", "medium", "high"]
+
+    /// From the next turn on, as the model.
+    func setEffort(_ effort: String) async throws {
+        guard connection != nil, !ended else { throw ChatEngineError.notRunning }
+        guard efforts.contains(effort) else { throw ChatEngineError.unsupported("think at “\(effort)”") }
+        nextEffort = effort
     }
 
     /// From the next turn on: `turn/start` carries it, and Codex keeps it for the turns after.
@@ -288,6 +323,7 @@ actor CodexAppServerEngine: ChatEngine {
         guard let connection else { return finish(error: nil) }
         stopping = true
         cancelApprovals()
+        cancelQuestions()
         await connection.stop()
         finish(error: nil)
     }
@@ -327,6 +363,12 @@ actor CodexAppServerEngine: ChatEngine {
             emit(.approvalResolved(id: id, .cancelled))
         }
         approvals = [:]
+    }
+
+    /// Questions that wait are not answered: Codex lets go of them itself when their turn stops.
+    private func cancelQuestions() {
+        for id in questions.keys.sorted() { emit(.questionResolved(id: id, .cancelled)) }
+        questions = [:]
     }
 
     // MARK: What the program says
@@ -412,6 +454,10 @@ actor CodexAppServerEngine: ChatEngine {
             emit(.usage(Self.usage(event.tokenUsage)))
         case .serverRequestResolved(let event):
             // Answered elsewhere, or no longer asked, as when its turn was stopped.
+            if let (id, _) = questions.first(where: { $0.value.request == event.requestId }) {
+                questions[id] = nil
+                emit(.questionResolved(id: id, .cancelled))
+            }
             guard let (id, _) = approvals.first(where: { $0.value.request == event.requestId }) else { return }
             approvals[id] = nil
             emit(.approvalResolved(id: id, .cancelled))
@@ -458,6 +504,7 @@ actor CodexAppServerEngine: ChatEngine {
         guard turn == nil || turn == ended.id else { return }
         // Codex no longer waits for what it asked in the turn.
         for (id, asked) in approvals where asked.turn == ended.id { approvals[id] = nil }
+        for (id, asked) in questions where asked.turn == ended.id { questions[id] = nil }
         unsaid.remove(ended.id)
         turn = nil
         emit(.turnEnded(Self.stop(ended), usage: nil))
@@ -623,6 +670,14 @@ actor CodexAppServerEngine: ChatEngine {
             wait(id, .fileChange, tool: asked.itemId, turn: asked.turnId, approval: nil,
                  ChatApproval(tool: asked.itemId, kind: .edit, summary: paths.isEmpty ? "Change files" : "Edit \(title(paths))",
                               detail: detail, options: [.once, .session, .deny]))
+        case .userInput(let asked):
+            join(asked.turnId)
+            let key = "question:" + asked.itemId + (questions.keys.contains("question:" + asked.itemId) ? ":" + id.description : "")
+            questions[key] = Question(request: id, turn: asked.turnId, ids: asked.questions.map(\.id))
+            emit(.question(id: key, ChatQuestion(parts: asked.questions.map { question in
+                ChatQuestion.Part(header: question.header.flatMap { $0.isEmpty ? nil : $0 }, text: question.question,
+                                  choices: (question.options ?? []).map { ChatQuestion.Choice(label: $0.label, detail: $0.description) })
+            })))
         case .unknown(let method, _):
             if let line = try? CodexAppServer.refuse(id, message: "\(appName) does not answer \(method).") { write(line) }
         }
@@ -656,6 +711,7 @@ actor CodexAppServerEngine: ChatEngine {
         for waiter in waiters.values { waiter.resume(throwing: failure) }
         waiters = [:]
         approvals = [:]
+        questions = [:]
         sending = nil
         interruptOnStart = false
         turn = nil

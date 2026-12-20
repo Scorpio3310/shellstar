@@ -209,8 +209,21 @@ extension Tests {
               && first.kind == "command" && first.approvalId == nil && first.proposedExecpolicyAmendment == ["npm", "run", "test:contrast"]
               && second.proposedExecpolicyAmendment == nil && second.cwd == "/Users/person/project",
               "Codex: a command's approval names its item, the command, where it runs and the rule the server proposes")
-        check(method == "item/tool/requestUserInput" && params["questions"]?.array?.count == 1,
+        check(method == "mcpServer/elicitation/request" && params["serverName"]?.string == "docs",
               "Codex: a request the app does not know keeps its method and params")
+        // The model's questions (request_user_input), as Codex 0.179.0 sends them, and their answer.
+        let asked = CodexAppServer.ServerRequest(method: "item/tool/requestUserInput", params: try JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(
+            #"{"threadId":"t","turnId":"u","itemId":"call_9","questions":[{"id":"colour","header":"Colour","question":"Which colour?","isOther":true,"isSecret":false,"options":[{"label":"Violet","description":"The agent colour"}]}],"isBlocking":false,"autoResolutionMs":null}"#.utf8)))
+        if case .userInput(let input) = asked {
+            check(input.itemId == "call_9" && input.questions.first?.id == "colour" && input.questions.first?.options?.first?.label == "Violet"
+                  && input.questions.first?.isOther == true && input.isBlocking == false,
+                  "Codex: request_user_input reads with its questions, their ids and their choices")
+        } else {
+            check(false, "Codex: request_user_input reads with its questions, their ids and their choices")
+        }
+        check(try value(CodexAppServer.answer(.int(3), userInput: ["colour": ["Violet"]])) == value(#"{"id":3,"result":{"answers":{"colour":{"answers":["Violet"]}}}}"#)
+              && value(CodexAppServer.answer(.int(4), userInput: [:])) == value(#"{"id":4,"result":{"answers":{}}}"#),
+              "Codex: questions are answered by their ids, and a skip leaves them out")
         var correlator = CodexAppServer.Correlator()
         check(session.incoming.allSatisfy { correlator.settle($0) == nil },
               "Codex: the server's own requests are not taken for responses to the app's")

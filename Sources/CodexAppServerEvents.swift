@@ -89,6 +89,8 @@ extension CodexAppServer {
         case commandApproval(CommandApproval)
         /// `item/fileChange/requestApproval`, answered with `answer(_:fileChange:)`.
         case fileChangeApproval(FileChangeApproval)
+        /// `item/tool/requestUserInput`, the model's request_user_input, answered with `answer(_:userInput:)`.
+        case userInput(UserInputRequest)
         case unknown(method: String, params: JSON)
 
         init(method: String, params: JSON) {
@@ -98,6 +100,7 @@ extension CodexAppServer {
             switch method {
             case "item/commandExecution/requestApproval": self = read(ServerRequest.commandApproval)
             case "item/fileChange/requestApproval": self = read(ServerRequest.fileChangeApproval)
+            case "item/tool/requestUserInput": self = read(ServerRequest.userInput)
             default: self = .unknown(method: method, params: params)
             }
         }
@@ -496,5 +499,33 @@ extension CodexAppServer {
         /// A folder the agent asks to write under for the rest of the session. The protocol marks it unstable.
         var grantRoot: String?
         var startedAtMs: Int?
+    }
+
+    /// Questions of the model's for the person, each with choices. The protocol marks them experimental. Codex 0.179.0
+    /// sends them in Plan mode, which takes the experimental API, and in the default mode only with the feature
+    /// `default_mode_request_user_input`, which is under development; otherwise the model is told the tool is not there.
+    /// The call has no item of its own: the thread's status says `waitingOnUserInput` meanwhile.
+    struct UserInputRequest: Decodable, Equatable, Sendable {
+        struct Question: Decodable, Equatable, Sendable {
+            struct Option: Decodable, Equatable, Sendable {
+                var label: String
+                var description: String?
+            }
+            /// The key of its answer.
+            var id: String
+            var header: String?
+            var question: String
+            /// Whether the person may answer in words of their own. Codex sets it for every question.
+            var isOther: Bool?
+            /// Whether the answer is a secret, not to be shown. Codex sets it for none.
+            var isSecret: Bool?
+            var options: [Option]?
+        }
+        var threadId: String
+        var turnId: String
+        /// The model's call.
+        var itemId: String
+        var questions: [Question]
+        var isBlocking: Bool?
     }
 }

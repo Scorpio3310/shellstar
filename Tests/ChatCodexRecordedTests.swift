@@ -14,6 +14,7 @@ private func recordedValue(_ line: String) -> CodexAppServer.JSON? {
 private struct CodexReplay {
     var script: CodexScript
     var watch: CodexWatch
+    var engine: CodexAppServerEngine
     /// What the app wrote in the recording, but for the requests the engine has no call for.
     var expected: [CodexAppServer.JSON?]
     var chat: ChatTranscript { watch.chat }
@@ -31,7 +32,7 @@ private struct CodexReplay {
 /// Plays a recording to an engine and does at each line of the app's what the person did then: sends the message,
 /// answers the approval, stops the turn. The model and thread lists the recordings ask for are left out: the engine
 /// has no call for them.
-private func codexReplayed(_ name: String, permission: ChatPermission, resume: String? = nil) async throws -> CodexReplay {
+private func codexReplayed(_ name: String, permission: ChatPermission, resume: String? = nil, effort: String? = nil) async throws -> CodexReplay {
     var steps = try CodexScript.steps("recorded/" + name)
     let lists = steps.compactMap { step -> CodexAppServer.JSON? in
         guard case .app(let line) = step, let value = recordedValue(line),
@@ -54,7 +55,13 @@ private func codexReplayed(_ name: String, permission: ChatPermission, resume: S
     let script = CodexScript(steps)
     let engine = CodexAppServerEngine(messages: "message") { _, _ in script.connection }
     let watch = CodexWatch(engine, model: "demo-model", permission: permission)
-    try await engine.start(ChatStart(folder: recordedCodexProject, model: "demo-model", permission: permission, resume: resume))
+    try await engine.start(ChatStart(folder: recordedCodexProject, model: "demo-model", permission: permission, resume: resume, effort: effort))
+    // The server's questions, by their ids, for the ids of their parts.
+    let asked = steps.compactMap { step -> (CodexAppServer.JSON, [String])? in
+        guard case .server(let line) = step, let value = recordedValue(line), value["method"]?.string == "item/tool/requestUserInput",
+              let id = value["id"] else { return nil }
+        return (id, value["params"]?["questions"]?.array?.compactMap { $0["id"]?.string } ?? [])
+    }
     var rounds = 0
     while let line = script.waiting, rounds < 200 {
         rounds += 1
@@ -63,9 +70,18 @@ private func codexReplayed(_ name: String, permission: ChatPermission, resume: S
         let value = recordedValue(line)
         if value?["method"]?.string == "turn/start" {
             let text = value?["params"]?["input"]?.array?.first?["text"]?.string ?? ""
+            if let effort = value?["params"]?["effort"]?.string { try await engine.setEffort(effort) }
             try await engine.send(ChatUserMessage(text: text))
         } else if value?["method"]?.string == "turn/interrupt" {
             await engine.interrupt()
+        } else if let answers = value?["result"]?["answers"] {
+            // As the question card answers: what was said to each part, nothing to a part skipped.
+            guard let question = watch.chat.pendingQuestion?.id else { throw ChatEngineError.refused("no question waits for \(line)") }
+            let ids = asked.first { $0.0 == value?["id"] }?.1 ?? []
+            try await engine.answer(question, with: ids.map { id -> [String] in
+                guard case .array(let said)? = answers[id]?["answers"] else { return [] }
+                return said.compactMap { $0.string }
+            })
         } else if let decision = value?["result"]?["decision"] {
             guard let asked = watch.chat.pendingApproval?.id else { throw ChatEngineError.refused("no approval waits for \(line)") }
             switch decision.string {
@@ -88,7 +104,7 @@ private func codexReplayed(_ name: String, permission: ChatPermission, resume: S
     await quiet(watch)
     await engine.stop()
     await watch.wait()
-    return CodexReplay(script: script, watch: watch, expected: expected)
+    return CodexReplay(script: script, watch: watch, engine: engine, expected: expected)
 }
 
 /// Waits until no event has come for a moment: the engine has taken what it was given.
@@ -116,6 +132,62 @@ extension Tests {
         try await chatCodexRecordedInterrupt()
         try await chatCodexRecordedResume()
         try await chatCodexRecordedAuto()
+        try await chatCodexRecordedQuestions()
+        try await chatCodexRecordedEffort()
+    }
+
+    /// request_user_input, which Codex sends in the default mode with the feature under development that allows it:
+    /// a choice, words of the person's own, a skip, one question of two skipped, and one the person stops the turn at.
+    static func chatCodexRecordedQuestions() async throws {
+        let replay = try await codexReplayed("ask.jsonl", permission: .auto)
+        let chat = replay.chat
+        check(replay.faithful, "Codex: the engine answers questions as the app did in the recording: \(replay.problems)")
+        let questions = chat.codexItems.compactMap { if case .question(let question) = $0.content { question } else { nil } }
+        check(questions.map(\.resolution) == [.answered([["Violet"]]), .answered([["Teal, with a darker border"]]), .answered([[]]),
+                                               .answered([["Coral"], []]), .cancelled],
+              "Codex: each question is resolved as it was answered, and the one the turn stopped at is cancelled: \(questions.map(\.resolution))")
+        check(questions.first?.parts == [ChatQuestion.Part(header: "Colour", text: "Which colour should the button be?",
+                                                           choices: [.init(label: "Violet", detail: "The agent colour"), .init(label: "Coral", detail: "The fallback")])]
+              && questions[3].parts.map(\.header) == ["Colour", "Size"],
+              "Codex: a question has its header, its words and its choices, and two asked together are two parts: \(questions.first?.parts ?? [])")
+        let stops = chat.turns.map(\.stop)
+        check(stops.count == 6 && stops[4] == .cancelled && stops.enumerated().allSatisfy { $0.offset == 4 || $0.element == .endTurn },
+              "Codex: the turn stopped at its question is cancelled, and every other ends: \(stops)")
+        let recorded = try String(contentsOfFile: "Tests/Fixtures/codex-app-server/recorded/ask.jsonl", encoding: .utf8)
+        check(recorded.contains(#"# the model was sent for call_fake0033: "{\"answers\":{}}""#)
+              && recorded.contains(#"# the model was sent for call_fake0035: "{\"answers\":{\"colour\":{\"answers\":[\"Coral\"]}}}""#),
+              "Codex: the model reads the answer as it is, with nothing for a question skipped")
+        let plain = try await codexReplayed("ask-default.jsonl", permission: .auto)
+        check(plain.faithful && !plain.chat.codexItems.contains { if case .question = $0.content { true } else { false } },
+              "Codex: without the feature nothing is asked, and the model is told the tool is not there: \(plain.problems)")
+    }
+
+    /// The effort on turn/start, which Codex keeps for the turns after and sends to the provider as reasoning.effort.
+    static func chatCodexRecordedEffort() async throws {
+        let replay = try await codexReplayed("effort.jsonl", permission: .auto)
+        check(replay.faithful, "Codex: the engine sends the effort on the next turn/start, once, as the app did: \(replay.problems)")
+        check(replay.engine.efforts == ["low", "medium", "high"], "Codex: the engine offers the efforts every Responses server knows")
+        let recorded = try String(contentsOfFile: "Tests/Fixtures/codex-app-server/recorded/effort.jsonl", encoding: .utf8)
+        check(recorded.contains(#"# no effort after low: the request carried reasoning {"effort":"low","summary":"auto"}"#),
+              "Codex: Codex keeps the effort for the turns after the one that set it")
+        do {
+            try await replay.engine.setEffort("max")
+            check(false, "Codex: an effort the engine does not offer is refused")
+        } catch {
+            check(error as? ChatEngineError == .notRunning || error as? ChatEngineError == .unsupported("think at “max”"),
+                  "Codex: an effort the engine does not offer is refused")
+        }
+        // An effort the chat began with goes on its first turn.
+        let script = CodexScript(try CodexScript.handshake())
+        let engine = CodexAppServerEngine(messages: "message") { _, _ in script.connection }
+        try await engine.start(ChatStart(folder: recordedCodexProject, model: "demo-model", permission: .ask, effort: "medium"))
+        let sending = Task { try await engine.send(ChatUserMessage(text: "Hello")) }
+        let clock = ContinuousClock(), end = clock.now + .seconds(3)
+        while !script.log.contains(where: { $0.contains(#""method":"turn/start""#) }), clock.now < end { try await Task.sleep(for: .milliseconds(5)) }
+        let first = script.log.first { $0.contains(#""method":"turn/start""#) }.flatMap(recordedValue)
+        check(first?["params"]?["effort"]?.string == "medium", "Codex: the effort a chat began with goes on its first turn/start: \(script.log.last ?? "")")
+        sending.cancel()
+        await engine.stop()
     }
 
     /// A session in Ask (untrusted, workspace-write): commands and patches answered every way the person can.

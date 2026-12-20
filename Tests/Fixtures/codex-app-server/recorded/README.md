@@ -1,5 +1,6 @@
 Recorded from codex-cli 0.179.0 (`codex … app-server`) in a macOS VM, against a canned OpenAI Responses API server
-(fake-openai.js, which answers by a keyword in the prompt: `[cmd …]`, `[patch …]`, `[think]`, `[slow]`), with the
+(fake-openai.js, which answers by a keyword in the prompt: `[cmd …]`, `[patch …]`, `[think]`, `[slow]`, `[ask]`,
+`[ask two]`), with the
 provider in -c words as the app's recipe has them and model_context_window=32768. The driver answered as the engine
 answers. "> " what the app wrote, "< " what the server wrote on standard output, "! " on standard error, "# " a note.
 Home folders and the host's name are scrubbed to /Users/someone and Someones-Mac; the project is /Users/someone/project.
@@ -12,6 +13,9 @@ Home folders and the host's name are scrubbed to /Users/someone and Someones-Mac
 - words-after: the provider's -c words after `app-server`, which work as well as before it.
 - resume, resume-back, resume-terminal: thread/resume of session.jsonl's thread, again after `codex exec resume` went on
   with it in a terminal, and of a thread `codex exec` began.
+- ask: item/tool/requestUserInput answered as the engine answers it (a choice, the person's words, a skip, one of two
+  skipped, a stop at the question), with `--enable default_mode_request_user_input`. ask-default: without it.
+- effort: turn/start with effort low, none, and high.
 
 What the recordings settled, for the engine:
 - initialize's result echoes clientInfo in `userAgent` ("shellstar/0.179.0 (…) unknown (shellstar; 1.0)").
@@ -24,3 +28,13 @@ What the recordings settled, for the engine:
   command, and the amendment is written to $CODEX_HOME/rules/default.rules as a prefix_rule, for every project.
 - `thread/tokenUsage/updated` has `total`, `last` and `modelContextWindow` (31129 for model_context_window=32768).
 - model/list answers Codex's own models, not the provider's.
+- turn/start's `effort` goes to the provider as `reasoning.effort`, any word (none, minimal, max and turbo as well), and
+  Codex keeps it for the turns after and with the thread (thread/resume's `reasoningEffort`); thread/start's is null for
+  a model Codex does not know.
+- The model's request_user_input reaches the app as `item/tool/requestUserInput` only in Plan mode (turn/start's
+  `collaborationMode`, which takes the experimental API) or with the feature `default_mode_request_user_input`, under
+  development, which Codex warns of with every turn. Otherwise the model reads "request_user_input is unavailable in
+  Default mode". Codex wants choices for every question, and sets isOther. Meanwhile the thread's status has
+  `waitingOnUserInput`; there is no item for the call. The answer `{answers:{id:{answers:[…]}}}` is what the model
+  reads, as it is: a question left out (`{answers:{}}` for all) is a skip. An error answer reads as `{"answers":{}}` too.
+  turn/interrupt resolves the request (`serverRequest/resolved`) without an answer.

@@ -181,7 +181,8 @@ extension CodexAppServer {
         var input: [UserInput]
         /// Another model for this turn and the turns after it.
         var model: String?
-        /// Another reasoning effort for this turn and the turns after it, one of those `model/list` gives the model.
+        /// Another reasoning effort for this turn and the turns after it. Codex 0.179.0 takes any word and sends it to the
+        /// provider as the request's `reasoning.effort`; `model/list` gives the ones Codex's own models take.
         var effort: String?
         /// How the model's reasoning is summed up: `auto`, `concise`, `detailed` or `none`.
         var summary: String?

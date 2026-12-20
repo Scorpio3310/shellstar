@@ -381,7 +381,7 @@ extension Tests {
                 codexTurn(3, "Run the contrast check"),
                 codexValue(#"{"id":0,"result":{"decision":"accept"}}"#),
                 codexValue(#"{"id":1,"result":{"decision":"decline"}}"#),
-                codexValue(#"{"id":2,"error":{"code":-32601,"message":"\#(appName) does not answer item/tool/requestUserInput."}}"#)]
+                codexValue(#"{"id":2,"error":{"code":-32601,"message":"\#(appName) does not answer mcpServer/elicitation/request."}}"#)]
               && script.mismatches.isEmpty && script.done,
               "Codex: Once is accept and Deny decline, under the server's ids, and a request the engine does not know is refused at once")
         let ran = codexTool(chat, "call_1"), turned = codexTool(chat, "call_2")
@@ -391,7 +391,7 @@ extension Tests {
         check(codexApproval(chat, "approval:call_1")?.resolution == .chosen(.once) && codexApproval(chat, "approval:call_2")?.resolution == .chosen(.deny)
               && chat.turns.first?.items.map(\.id) == ["message-1", "call_1", "approval:call_1", "call_2", "approval:call_2", "item-agent-2"]
               && chat.turns.first?.stop == .endTurn,
-              "Codex: each approval keeps its answer, and the refused question leaves nothing in the transcript")
+              "Codex: each approval keeps its answer, and the refused request leaves nothing in the transcript")
     }
 
     // MARK: A file change

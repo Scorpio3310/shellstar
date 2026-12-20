@@ -447,6 +447,17 @@ extension CodexAppServer {
         try line(Outgoing(id: id, result: Decision(decision: decision)))
     }
 
+    private struct UserInputAnswers: Encodable {
+        struct Answer: Encodable { let answers: [String] }
+        let answers: [String: Answer]
+    }
+
+    /// The line that answers request_user_input: what the person said to each question, by the question's id. A question
+    /// left out was skipped, and none at all is the whole skipped: the model reads the answer as it is, `{"answers":{}}`.
+    static func answer(_ id: RequestID, userInput answers: [String: [String]]) throws -> Data {
+        try line(Outgoing(id: id, result: UserInputAnswers(answers: answers.mapValues { .init(answers: $0) })))
+    }
+
     /// The line that turns down a request of the server's that the app cannot answer, so that the server does not wait
     /// for an answer that never comes.
     static func refuse(_ id: RequestID, message: String, code: Int = RPCError.methodNotFound) throws -> Data {

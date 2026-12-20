@@ -2,7 +2,8 @@
 # (codex-rs/app-server-protocol/schema/json and src/protocol), not recorded from a run: replace it with a recorded one.
 # A line that starts with "> " is what the app writes to the server's stdin, "< " what the server writes to its stdout.
 # A turn on the thread of session.jsonl: a command the person lets run, one they turn down, and a
-# question of a kind the app does not answer, which it refuses so that the server does not wait.
+# request of a kind the app does not answer, an MCP server's elicitation, which it refuses so that the server
+# does not wait.
 > {"id":5,"method":"turn/start","params":{"threadId":"019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10","input":[{"type":"text","text":"Run the contrast check"}]}}
 < {"id":5,"result":{"turn":{"id":"019b3c2e-9000-7000-8000-000000000002","items":[],"status":"inProgress","error":null,"startedAt":1797300040,"completedAt":null,"durationMs":null,"rootTurnId":null,"clientTurnId":null}}}
 < {"method":"turn/started","params":{"threadId":"019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10","turn":{"id":"019b3c2e-9000-7000-8000-000000000002","items":[],"status":"inProgress","error":null,"startedAt":1797300040,"completedAt":null,"durationMs":null,"rootTurnId":null,"clientTurnId":null}}}
@@ -19,7 +20,7 @@
 > {"id":1,"result":{"decision":"decline"}}
 < {"method":"serverRequest/resolved","params":{"threadId":"019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10","requestId":1}}
 < {"method":"item/completed","params":{"threadId":"019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10","turnId":"019b3c2e-9000-7000-8000-000000000002","item":{"type":"commandExecution","id":"call_2","command":"rm -rf node_modules/.cache","cwd":"/Users/person/project","processId":null,"source":"agent","status":"declined","commandActions":[{"type":"unknown","command":"rm -rf node_modules/.cache"}],"aggregatedOutput":null,"exitCode":null,"durationMs":null},"completedAtMs":1797300011000}}
-< {"id":2,"method":"item/tool/requestUserInput","params":{"threadId":"019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10","turnId":"019b3c2e-9000-7000-8000-000000000002","itemId":"call_3","isBlocking":true,"questions":[{"id":"q1","header":"Theme","question":"Which theme?","isOther":false,"isSecret":false,"options":null}]}}
-> {"id":2,"error":{"code":-32601,"message":"Shellstar does not answer item/tool/requestUserInput."}}
+< {"id":2,"method":"mcpServer/elicitation/request","params":{"threadId":"019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10","turnId":"019b3c2e-9000-7000-8000-000000000002","serverName":"docs","environmentId":null,"mode":"url","_meta":null,"message":"Sign in to the docs server.","url":"https://docs.example.com/sign-in","elicitationId":"e1"}}
+> {"id":2,"error":{"code":-32601,"message":"Shellstar does not answer mcpServer/elicitation/request."}}
 < {"method":"item/completed","params":{"threadId":"019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10","turnId":"019b3c2e-9000-7000-8000-000000000002","item":{"type":"agentMessage","id":"item-agent-2","text":"The check fails on button-secondary. I left the cache alone.","phase":"final_answer","memoryCitation":null},"completedAtMs":1797300011000}}
 < {"method":"turn/completed","params":{"threadId":"019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10","turn":{"id":"019b3c2e-9000-7000-8000-000000000002","items":[],"status":"completed","error":null,"startedAt":1797300040,"completedAt":1797300060,"durationMs":20100,"rootTurnId":null,"clientTurnId":null}}}

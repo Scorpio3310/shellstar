@@ -1,0 +1,121 @@
+import Foundation
+
+/// Where a chat's conversation is shown: in its terminal, as the harness draws it there, or in the Chat view, from the
+/// harness's own stream of events (see `ChatEngine`). A chat is in one or the other, never both, and in its terminal
+/// unless the person moved it. Each mode runs a program of its own on the same conversation, so moving a chat ends the
+/// program that runs and goes on with the conversation in the other mode by its id.
+enum ChatSurface: String, Codable, Sendable {
+    case terminal
+    case chat
+
+    /// The harnesses the app drives with structured events: Claude Code over stream-json, Codex over its app-server.
+    static let harnesses: Set<String> = ["claude", "codex"]
+    static func offered(_ harness: String) -> Bool { harnesses.contains(harness) }
+
+    /// A word that a later version may write reads as the terminal, so that the chats that were open still come back.
+    init(from decoder: Decoder) throws {
+        self = ChatSurface(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .terminal
+    }
+
+    /// Why a chat cannot move to `surface`, in words for the person. Nil when it can.
+    static func refusal(to surface: ChatSurface, from current: ChatSurface, harness: Harness, mode: ChatMode,
+                        session: String?) -> String? {
+        guard surface != current else {
+            return surface == .chat ? "This chat is in the Chat view already." : "This chat is in its terminal already."
+        }
+        if mode == .update { return "An update of \(harness.name) is no conversation, so it has no Chat view." }
+        guard offered(harness.id) else { return "\(harness.name) has no Chat view. Only Claude Code and Codex chats can move there." }
+        guard let session, KeptChat.named(session) else {
+            return "\(harness.name) has not said which conversation runs in this chat yet, so it could not go on in the "
+                + (surface == .chat ? "Chat view" : "terminal") + ". Try again once it has replied."
+        }
+        return nil
+    }
+
+    /// What to know once a chat has moved. A program that starts on a conversation has the model read all of it again
+    /// with the next message, and Claude Code's terminal and its stream begin their prompts differently, so the model
+    /// server's cache of the prompt does not help: on a local model the first reply after a move can take a while.
+    static func prefill(_ harness: Harness) -> String? {
+        guard harness.id == "claude" else { return nil }
+        return "Claude Code reads the whole conversation again with your next message. On a local model that reply can take a while to start."
+    }
+}
+
+/// What came of asking a chat to move to the other mode.
+enum ChatSwitch: Equatable, Sendable {
+    /// It moved. The note says what to know about it, when there is something.
+    case switched(note: String?)
+    /// Nothing changed, for this reason.
+    case refused(String)
+}
+
+/// What a chat in Chat mode needs of the rest of the app. `PickerState` fills it in for the chats in the window, and
+/// the checks stand in for each part.
+struct ChatModeHost {
+    /// A new engine for one run of the chat's conversation: an engine starts once, so each run has its own.
+    var engine: @MainActor (OpenChat, ChatStart) throws -> any ChatEngine = { chat, _ in
+        throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view here")
+    }
+    /// Starts the chat again in its terminal, going on with the conversation by this id.
+    var resume: @MainActor (OpenChat, String) -> Void = { _, _ in }
+    /// The conversation's turns from the harness's own records, read without starting the harness. It runs away from
+    /// the main actor. Nil when there are none to read.
+    var history: @Sendable (_ harness: String, _ folder: String, _ session: String) -> ChatHistory? = {
+        ChatHistory.read(harness: $0, folder: $1, session: $2)
+    }
+    /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
+    /// then ends it as it ends what a closed chat left.
+    var retire: (@MainActor (OpenChat.Retired) async -> Void)?
+}
+
+/// How a run in Chat mode is doing, in the terms a chat in its terminal uses (see `ChatActivity`), so that its row, the
+/// menu bar, the Dock's number, notifications and Notice Stuck Chats follow it as they follow a terminal. Waiting for an
+/// approval or an answer is waiting for the person. A turn that ends says how, once: done, stopped, or interrupted.
+struct ChatRunState: Equatable, Sendable {
+    /// What was said last.
+    private(set) var activity: ChatActivity?
+    /// The turn that was last seen at work and has not been said to end yet.
+    private var watched: String?
+
+    /// What the transcript says now, when that is new: the activity, and for a turn that stopped why it did.
+    mutating func next(_ transcript: ChatTranscript) -> (activity: ChatActivity, reason: String?)? {
+        var next: ChatActivity?, reason: String?
+        switch transcript.session.status {
+        case .starting, .ended:
+            return nil
+        case .working, .retrying:
+            watched = transcript.openTurn?.id
+            next = .working
+        case .waitingApproval:
+            watched = transcript.openTurn?.id
+            next = .waiting(ChatActivity.call(kind: "permission", message: transcript.pendingApproval?.approval.summary))
+        case .waitingQuestion:
+            watched = transcript.openTurn?.id
+            let part = transcript.pendingQuestion?.question.parts.first
+            next = .waiting(ChatActivity.call(kind: "question", message: part?.text ?? part?.header))
+        case .idle:
+            if let turn = transcript.turns.last, turn.id == watched, let stop = turn.stop {
+                watched = nil
+                (next, reason) = Self.ending(stop)
+            } else if activity == nil {
+                next = .idle
+            }
+        }
+        guard let next, next != activity else { return nil }
+        activity = next
+        return (next, reason)
+    }
+
+    /// How a turn's stop is said: a finished reply is done, the person's stop leaves the chat idle, and the rest stopped
+    /// it, with the reason the row and the notification give.
+    static func ending(_ stop: ChatTurn.Stop) -> (ChatActivity, String?) {
+        switch stop {
+        case .endTurn: (.done, nil)
+        case .cancelled: (.idle, nil)
+        case .maxTokens: (.failed, "The reply reached the most the model may write at once")
+        case .refusal: (.failed, "The model declined to answer")
+        case .error(let words):
+            (.failed, words.map { TurnError.describe($0) ?? TerminalText.plain($0, limit: TurnError.limit) })
+        }
+    }
+}

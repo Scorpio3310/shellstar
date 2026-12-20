@@ -1,0 +1,804 @@
+import Foundation
+import Synchronization
+
+/// The project the fixtures were written in.
+private let project = "/Users/person/project"
+private let small = "qwen3-q8:0.6b"
+
+/// The lines of a fixture as Claude Code writes them, the ones that are not JSON too.
+private func lines(_ name: String, in folder: String = "Tests/Fixtures/claude-stream") throws -> [String] {
+    try String(contentsOfFile: "\(folder)/\(name).jsonl", encoding: .utf8)
+        .split(separator: "\n", omittingEmptySubsequences: false).map(String.init).filter { !$0.isEmpty }
+}
+
+/// Claude Code as the checks play it: the lines they give it, when they give them, and all that the engine writes.
+private final class ClaudeScript: Sendable {
+    let output: AsyncStream<ChatPipe.Output>
+    private let continuation: AsyncStream<ChatPipe.Output>.Continuation
+    private let state = Mutex(State())
+    private struct State {
+        var written: [Data] = []
+        var words: [String] = []
+        var starts: [ChatStart] = []
+        var signals = 0
+        var ended = false
+    }
+
+    init() { (output, continuation) = AsyncStream.makeStream(of: ChatPipe.Output.self) }
+
+    /// What the engine starts: this script, as if it were the program.
+    func connect(_ start: ChatStart, _ words: [String]) -> ClaudeStreamLink {
+        state.withLock { $0.starts.append(start); $0.words = words }
+        return ClaudeStreamLink(
+            output: output,
+            send: { [self] message in
+                state.withLock { state in
+                    guard !state.ended else { return false }
+                    state.written.append(message)
+                    return true
+                }
+            },
+            interrupt: { [self] in
+                state.withLock { state in
+                    guard !state.ended else { return false }
+                    state.signals += 1
+                    return true
+                }
+            },
+            stop: { [self] in end(128 + SIGHUP) })
+    }
+
+    func play(_ lines: some Sequence<String>) {
+        for line in lines where !line.isEmpty { continuation.yield(.line(Data(line.utf8))) }
+    }
+    func complain(_ lines: [String]) { for line in lines { continuation.yield(.errorLine(line)) } }
+    func overlong(_ length: Int) { continuation.yield(.overlong(length)) }
+    func end(_ status: Int32) {
+        let first = state.withLock { state in
+            defer { state.ended = true }
+            return !state.ended
+        }
+        guard first else { return }
+        continuation.yield(.ended(status))
+        continuation.finish()
+    }
+
+    var raw: [Data] { state.withLock { $0.written } }
+    var written: [ClaudeStreamJSON] { raw.compactMap { ClaudeStreamJSON.parse(String(decoding: $0, as: UTF8.self)) } }
+    var words: [String] { state.withLock { $0.words } }
+    var starts: [ChatStart] { state.withLock { $0.starts } }
+    var signals: Int { state.withLock { $0.signals } }
+
+    /// The newest control request of the engine's with this subtype: its id and the request.
+    func request(_ subtype: String) -> (id: String, request: ClaudeStreamJSON)? {
+        written.last { $0["type"]?.string == "control_request" && $0["request"]?["subtype"]?.string == subtype }
+            .map { ($0["request_id"]?.string ?? "", $0["request"] ?? .null) }
+    }
+    /// The engine's answer to Claude Code's request of this id: its `response`.
+    func answer(to id: String) -> ClaudeStreamJSON? {
+        written.last { $0["type"]?.string == "control_response" && $0["response"]?["request_id"]?.string == id }?["response"]
+    }
+    /// Answers a request of the engine's as Claude Code does.
+    func respond(_ id: String, error: String? = nil) {
+        if let error {
+            play([#"{"type":"control_response","response":{"subtype":"error","request_id":"\#(id)","error":"\#(error)"}}"#])
+        } else {
+            play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{}}}"#])
+        }
+    }
+    /// Waits until the engine has written what `enough` asks for, or `limit` has passed.
+    @discardableResult func wait(_ limit: Duration = .seconds(5), until enough: @Sendable ([ClaudeStreamJSON]) -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while clock.now < end {
+            if enough(written) { return true }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return enough(written)
+    }
+}
+
+/// What an engine says, as it comes, and the transcript it adds up to, for the checks to wait on.
+private final class ClaudeEngineLog: Sendable {
+    private struct State {
+        var chat: ChatTranscript
+        var events: [ChatEvent] = []
+        var done = false
+    }
+    private let state: Mutex<State>
+
+    init(_ engine: some ChatEngine, folder: String = project) {
+        state = Mutex(State(chat: ChatTranscript(session: ChatSession(harness: engine.harness, folder: folder, model: "", permission: .ask))))
+        Task.detached { [self] in
+            for await event in engine.events {
+                state.withLock { state in
+                    state.chat.apply(event)
+                    state.events.append(event)
+                }
+            }
+            state.withLock { $0.done = true }
+        }
+    }
+
+    var chat: ChatTranscript { state.withLock { $0.chat } }
+    var events: [ChatEvent] { state.withLock { $0.events } }
+    var done: Bool { state.withLock { $0.done } }
+
+    /// Waits until `enough` holds of the transcript, the events have ended, or `limit` has passed. Whether it holds.
+    @discardableResult func wait(_ limit: Duration = .seconds(5), until enough: @Sendable (ChatTranscript) -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while clock.now < end {
+            if enough(chat) { return true }
+            if done { return enough(chat) }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return enough(chat)
+    }
+    /// The transcript once the engine's events have ended.
+    func finished(_ limit: Duration = .seconds(10)) async -> ChatTranscript {
+        _ = await wait(limit) { _ in false }
+        return chat
+    }
+
+    func deltas(_ id: String) -> [String] {
+        events.compactMap { if case .textDelta(id, let text) = $0 { text } else { nil } }
+    }
+    /// The titles a tool call had, in order.
+    func titles(_ id: String) -> [String] {
+        events.compactMap { event in
+            switch event {
+            case .toolStarted(id, _, _, let title): title
+            case .toolUpdated(id, let update): update.title
+            default: nil
+            }
+        }
+    }
+    func statuses(_ id: String) -> [ChatToolCall.Status] {
+        events.compactMap { if case .toolUpdated(id, let update) = $0 { update.status } else { nil } }
+    }
+}
+
+private extension ChatTranscript {
+    var items: [ChatItem] { turns.flatMap(\.items) }
+    func tool(_ id: String) -> ChatToolCall? { if case .tool(let call)? = item(id)?.content { call } else { nil } }
+    var texts: [String] { items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } } }
+    var thoughts: [ChatThinking] { items.compactMap { if case .thinking(let thought) = $0.content { thought } else { nil } } }
+    var notices: [ChatNote] { items.compactMap { if case .notice(let note) = $0.content { note } else { nil } } }
+    var users: [ChatUserMessage] { items.compactMap { if case .user(let message) = $0.content { message } else { nil } } }
+    var calls: [ChatToolCall] { items.compactMap { if case .tool(let call) = $0.content { call } else { nil } } }
+}
+
+/// An engine on a script of Claude Code, started for a chat in the fixtures' project, with the log of what it says.
+private func scripted(_ permission: ChatPermission = .ask, model: String = small, resume: String? = nil,
+                      patience: Duration = .seconds(5), grace: Duration = .seconds(5)) async throws -> (ClaudeStreamEngine, ClaudeScript, ClaudeEngineLog) {
+    let script = ClaudeScript()
+    let engine = ClaudeStreamEngine(patience: patience, grace: grace) { start, words in script.connect(start, words) }
+    let log = ClaudeEngineLog(engine)
+    try await engine.start(ChatStart(folder: project, model: model, permission: permission, resume: resume))
+    return (engine, script, log)
+}
+
+/// A can_use_tool request of Claude Code's.
+private func asking(_ id: String, tool: String, input: String, call: String, suggestions: String = "[]") -> String {
+    #"{"type":"control_request","request_id":"\#(id)","request":{"subtype":"can_use_tool","tool_name":"\#(tool)","input":\#(input),"permission_suggestions":\#(suggestions),"tool_use_id":"\#(call)"}}"#
+}
+
+extension Tests {
+    static func chatClaudeEngine() async throws {
+        chatClaudeTools()
+        try await chatClaudeStarts()
+        try await chatClaudeReplays()
+        try await chatClaudeRecordings()
+        try await chatClaudeApprovals()
+        try await chatClaudeQuestions()
+        try await chatClaudeSending()
+        try await chatClaudeInterrupts()
+        try await chatClaudeControls()
+        try await chatClaudeOdd()
+        try await chatClaudeLaunch()
+    }
+
+    // MARK: Tools in the app's words
+
+    static func chatClaudeTools() {
+        check(["Read", "Edit", "MultiEdit", "Write", "Bash", "Glob", "Grep", "WebFetch", "WebSearch", "Task", "Skill", "mcp__shellstar-browser__navigate"]
+                .map(ClaudeStreamTools.kind) == [.read, .edit, .edit, .edit, .execute, .search, .search, .fetch, .fetch, .other, .other, .other],
+              "Claude Code's tools are sorted into the Chat view's kinds")
+        let input = ClaudeStreamJSON.parse(#"{"file_path":"/Users/person/project/Sources/App.swift","pattern":"TODO","path":"/Users/person/project/Sources","command":"npm test\n  --watch","url":"https://example.com","skill":"dataviz"}"#)
+        check(["Read", "Grep", "Bash", "WebFetch", "Skill", "mcp__shellstar-browser__navigate", "Mystery"]
+                .map { ClaudeStreamTools.title($0, input: input, within: [project]) }
+                == ["Sources/App.swift", "TODO in Sources", "npm test --watch", "https://example.com", "dataviz", "navigate (shellstar-browser)", "Mystery"]
+              && ClaudeStreamTools.title("Read", input: .object(["file_path": .string("/etc/hosts")]), within: [project]) == "/etc/hosts"
+              && ClaudeStreamTools.title("Bash", input: nil, within: []) == "Bash",
+              "A call's title is its command, file or pattern on one line, a path said from the project, and else the tool's name")
+
+        let multi = ClaudeStreamTools.diffs("MultiEdit", input: .object([
+            "file_path": .string("/p/a.txt"),
+            "edits": .array([.object(["old_string": .string("one"), "new_string": .string("1")]),
+                             .object(["old_string": .string("two\nthree"), "new_string": .string("2\n3")])]),
+        ]))
+        let write = ClaudeStreamTools.diffs("Write", input: .object(["file_path": .string("/p/b.txt"), "content": .string("x\ny\n")]))
+        check(multi.count == 1 && multi.first?.hunks.count == 2 && multi.first?.added == 3 && multi.first?.removed == 3 && multi.first?.numbered == false
+              && write.first.map { $0.added == 2 && $0.removed == 0 && !$0.created && $0.path == "/p/b.txt" } == true
+              && ClaudeStreamTools.diffs("Bash", input: .object(["command": .string("ls")])).isEmpty,
+              "Before the result an edit's diff comes from its input, and a written file is not said to be new")
+        let created = ClaudeStreamFilePatch(.object(["type": .string("create"), "filePath": .string("/p/new.md"), "content": .string("# New\n"),
+                                                     "structuredPatch": .array([])]))!
+        let made = ClaudeStreamTools.diffs(created, result: .object(["content": .string("# New\n")]))
+        let changed = ClaudeStreamTools.diffs(ClaudeStreamFilePatch(.object(["filePath": .string("/p/c.txt"), "structuredPatch": .array([.object([
+            "oldStart": .number(4), "oldLines": .number(2), "newStart": .number(4), "newLines": .number(2),
+            "lines": .array([.string(" a"), .string("-b"), .string("+B"), .string("\\ No newline at end of file")]),
+        ])])]))!, result: nil)
+        check(made == [DiffModel.writing("# New\n", path: "/p/new.md")] && made.first?.created == true && made.first?.added == 1
+              && changed == [DiffModel(path: "/p/c.txt", hunks: [DiffModel.Hunk(oldStart: 4, newStart: 4, lines: [
+                  DiffModel.Line(kind: .context, text: "a"), DiffModel.Line(kind: .removed, text: "b"), DiffModel.Line(kind: .added, text: "B")])])],
+              "A structured patch becomes the diff, and a file Write made new is made from what it wrote")
+
+        let todos = ClaudeStreamTools.todos(.object(["todos": .array([
+            .object(["content": .string("One"), "status": .string("completed")]), .object(["content": .string("Two"), "status": .string("in_progress")]),
+            .object(["content": .string("Three"), "status": .string("pending")]), .object(["status": .string("pending")]),
+        ])]))
+        check(todos == [ChatTodo(text: "One", status: .done), ChatTodo(text: "Two", status: .active), ChatTodo(text: "Three", status: .pending)],
+              "TodoWrite's list is the plan, its steps done, active and pending")
+
+        let suggestion = ClaudeStreamJSON.object(["type": .string("addRules"), "behavior": .string("allow"), "destination": .string("session"),
+                                                  "rules": .array([.object(["toolName": .string("Bash")])])])
+        check(ClaudeStreamTools.remembered([suggestion], always: false).first?["destination"] == .string("session")
+              && ClaudeStreamTools.remembered([suggestion], always: true).first?["destination"] == .string("localSettings")
+              && ClaudeStreamTools.remembered([suggestion.object!.merging(["destination": .string("userSettings")]) { $1 }].map { .object($0) }, always: true)
+                .first?["destination"] == .string("userSettings"),
+              "Rules remembered for the session go to the session, and from now on to where Claude Code says or the project's own settings")
+
+        let plan = ClaudeStreamMessage.decode(line: asking("p1", tool: "ExitPlanMode", input: #"{"plan":"1. Test\n2. Ship"}"#, call: "t1"))
+        if case .controlRequest(let request)? = plan, case .canUseTool(let permission) = request.request {
+            let said = ClaudeStreamTools.describe(permission, within: [project])
+            check(said.summary == "Start on the plan" && said.detail == "1. Test\n2. Ship", "Leaving plan mode is asked with the plan")
+        } else {
+            check(false, "Leaving plan mode is asked with the plan")
+        }
+        check(ClaudeStreamTools.plain("\u{1B}[31mError:\u{1B}[0m \u{1B}]0;title\u{07}bad\u{0}thing  ") == "Error: badthing"
+              && ClaudeStreamTools.plain(String(repeating: "x", count: 900)).count == 500,
+              "A line of standard error loses a terminal's escapes and control characters, and is cut when it is long")
+        check(ClaudeStreamTools.ending(1) == "Claude Code quit with code 1." && ClaudeStreamTools.ending(128 + 9) == "Claude Code was ended by signal 9."
+              && ClaudeStreamTools.ending(78) == "Claude Code could not be started.",
+              "How the program ended is said in words")
+
+        let modes: [ChatPermission] = [.ask, .acceptEdits, .plan, .auto, .bypass, ChatPermission(rawValue: "dontAsk")]
+        check(modes.map { ClaudeStreamPermissionMode($0).rawValue } == ["default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk"]
+              && modes.map { ClaudeStreamPermissionMode($0).permission } == modes && ClaudeStreamPermissionMode(rawValue: "manual").permission == .ask,
+              "The chat's permission modes are Claude Code's, both ways, and one the app has no name for stays as it is")
+        check(ClaudeStreamEngine.prompt("Look", mentioning: ["/p/a.txt", "/p/My notes.md"]) == "Look\n\n@/p/a.txt @\"/p/My notes.md\""
+              && ClaudeStreamEngine.prompt("", mentioning: ["/p/a.txt"]) == "@/p/a.txt" && ClaudeStreamEngine.prompt("Hi", mentioning: []) == "Hi",
+              "Files sent with a message are mentioned after its text, a path with a space in quotes")
+    }
+
+    // MARK: Starting
+
+    static func chatClaudeStarts() async throws {
+        let (engine, script, log) = try await scripted(.acceptEdits, resume: "5d0c2b8e-3f4a-4c1e-9a7b-2e6f1d8c4a90")
+        check(script.words == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                               "--replay-user-messages", "--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits"]
+              && script.starts == [ChatStart(folder: project, model: small, permission: .acceptEdits, resume: "5d0c2b8e-3f4a-4c1e-9a7b-2e6f1d8c4a90")]
+              && ClaudeStreamEngine.words(ChatStart(folder: project, model: small, permission: .bypass)).suffix(3)
+                == ["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"],
+              "Claude Code is started with stream-json both ways, its partial messages, the app's permission prompts and the chat's mode")
+        let first = script.written.first
+        check(first?["type"]?.string == "control_request" && first?["request"]?["subtype"]?.string == "initialize" && script.raw.count == 1
+              && log.chat.session.status == .starting,
+              "The engine's first line is initialize, and the chat is starting until Claude Code answers")
+        script.respond(first?["request_id"]?.string ?? "")
+        check(await log.wait { $0.session.status == .idle && $0.session.id == "5d0c2b8e-3f4a-4c1e-9a7b-2e6f1d8c4a90" },
+              "Claude Code's answer to initialize makes the chat ready, with the id of the conversation it resumes")
+        do { try await engine.start(ChatStart(folder: project, model: small, permission: .ask)); check(false, "A chat that runs is not started again") }
+        catch { check(error as? ChatEngineError == .unsupported("start a chat that runs already"), "A chat that runs is not started again") }
+        await engine.stop()
+        let stopped = await log.finished()
+        check(log.done && stopped.session.status == .ended(error: nil) && log.events.last == .ended(error: nil),
+              "Stopping it ends the program and the engine's events, without an error")
+        do { try await engine.start(ChatStart(folder: project, model: small, permission: .ask)); check(false, "A chat that has ended is not started again") }
+        catch { check(error as? ChatEngineError == .notRunning, "A chat that has ended is not started again") }
+
+        let idle = ClaudeStreamEngine { _, _ in throw LauncherError.invalid }
+        do { try await idle.send(ChatUserMessage(text: "Hi")); check(false, "A message before the start is refused") }
+        catch { check(error as? ChatEngineError == .notRunning, "A message before the start is refused") }
+        do { try await idle.start(ChatStart(folder: project, model: small, permission: .ask)); check(false, "A launch that cannot be made is the start's error") }
+        catch { check(error as? LauncherError == .invalid, "A launch that cannot be made is the start's error") }
+        let idleLog = ClaudeEngineLog(idle)
+        await idle.stop()
+        check(await idleLog.finished().session.ended && idleLog.done, "A chat stopped before it ran ends too")
+    }
+
+    // MARK: The fixtures, through the engine and the reducer
+
+    static func chatClaudeReplays() async throws {
+        func replay(_ name: String, _ permission: ChatPermission = .ask) async throws -> (ClaudeEngineLog, ClaudeScript) {
+            let (_, script, log) = try await scripted(permission)
+            script.play(try lines(name))
+            script.end(0)
+            _ = await log.finished()
+            return (log, script)
+        }
+
+        let (plain, _) = try await replay("plain")
+        let said = plain.chat
+        check(said.session.id == "5d0c2b8e-3f4a-4c1e-9a7b-2e6f1d8c4a90" && said.session.model == small && said.session.permission == .ask
+              && said.session.status == .ended(error: nil) && said.turns.count == 1 && said.turns.first?.stop == .endTurn
+              && said.turns.first?.id == "5d0c2b8e-0001-4000-8000-000000000001"
+              && said.items.map(\.content) == [.user(ChatUserMessage(text: "Say hello.")), .assistant(ChatText(text: "Hello! How can I help today?", streaming: false))]
+              && said.item("msg_01plain#0") != nil,
+              "A plain answer: the session from init, the person's message from its echo, and the reply whole once it is done")
+        check(plain.deltas("msg_01plain#0") == ["Hello", "! How can I help", " today?"] && !said.notices.contains { $0.text.contains("Launching") },
+              "The reply streams piece by piece, and the launcher's line that is not JSON is passed over")
+        check(said.usage == ChatUsage(input: 5210, cachedInput: 11008, output: 9, context: 5210 + 11008 + 9, window: 49152, cost: 0.0412)
+              && said.turns.first?.usage == said.usage,
+              "The turn's usage has its tokens, what the context holds, the model's window and the cost")
+
+        let (thinking, _) = try await replay("thinking")
+        check(thinking.chat.thoughts == [ChatThinking(text: "7 × 153 = 1071, so it divides evenly.", streaming: false)]
+              && thinking.chat.texts == ["Yes: 1071 = 7 × 153."]
+              && thinking.events.contains(.thinkingDelta(id: "msg_01think#0", "7 × 153 = 1071, so")),
+              "Thinking streams and is whole before the answer, which is a block of its own")
+
+        let (bash, _) = try await replay("bash", .bypass)
+        let ran = bash.chat.tool("toolu_01bash")
+        let described = ran?.arguments?["description"] as? String
+        check(ran?.name == "Bash" && ran?.kind == .execute && ran?.title == "ls Sources/*.swift | wc -l" && ran?.inputState == .whole
+              && ran?.status == .done && ran?.output == "     124" && described == "Count Swift files"
+              && bash.chat.texts == ["I'll count them.", "There are 124 Swift files in Sources."] && bash.chat.session.permission == .bypass,
+              "A Bash call has its kind, its command as its title, its whole input and its output")
+        check(bash.titles("toolu_01bash") == ["Bash", "ls Sources/*.swift", "ls Sources/*.swift | wc -l"]
+              && bash.statuses("toolu_01bash") == [.running]
+              && bash.events.contains(.toolInputDelta(id: "toolu_01bash", #"{"command": "ls Sources/*.swift"#)),
+              "While the call is written its input streams and its title follows it, and it runs once the reply is done")
+        check(bash.chat.usage?.context == 5390 + 11008 + 11 && bash.chat.usage?.input == 10710 && bash.chat.usage?.cachedInput == 22016,
+              "The context is what the last request took, and the tokens are the whole turn's")
+
+        let (edit, _) = try await replay("edit", .acceptEdits)
+        let file = "/Users/person/project/Sources/Greeting.swift"
+        let edited = edit.chat.tool("toolu_01edit")
+        let changed: [DiffModel.Line] = [
+            DiffModel.Line(kind: .context, text: "import Foundation"), DiffModel.Line(kind: .context, text: ""),
+            DiffModel.Line(kind: .removed, text: #"let greeting = "Hello""#), DiffModel.Line(kind: .added, text: #"let greeting = "Hi""#),
+            DiffModel.Line(kind: .context, text: "print(greeting)"),
+        ]
+        let patched = [DiffModel(path: file, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: changed)])]
+        check(edited?.kind == .edit && edited?.title == "Sources/Greeting.swift" && edited?.status == .done
+              && edited?.output == "The file \(file) has been updated successfully."
+              && edited?.locations == [ChatLocation(path: file, line: 1)] && edited?.diffs == patched,
+              "An Edit's diff is the structured patch of its result, with the file's own line numbers")
+        check(edit.events.contains(.toolUpdated(id: "toolu_01edit", ChatToolUpdate(
+                  diffs: [DiffModel.replacing(#"let greeting = "Hello""#, with: #"let greeting = "Hi""#, path: file)],
+                  locations: [ChatLocation(path: file)])))
+              && edit.titles("toolu_01edit") == ["Edit", "Sources/Greeting.swift"],
+              "Before its result an Edit's diff comes from its input")
+
+        let (stopped, _) = try await replay("interrupt", .acceptEdits)
+        let write = stopped.chat.tool("toolu_01int")
+        check(stopped.chat.turns.first?.stop == .cancelled && write?.status == .cancelled && write?.inputState == .incomplete
+              && write?.title == "CHANGELOG.md" && write?.input.hasPrefix(#"{"file_path": "/Users/person/project/CHANGELOG.md""#) == true
+              && stopped.chat.texts == ["Writing it now."] && !stopped.chat.users.contains { $0.text.contains("interrupted") },
+              "An interrupted turn is cancelled, and the Write it cut off is an incomplete call with what came of it")
+
+        let (lost, _) = try await replay("api-error")
+        let retry = lost.chat.notices.first
+        check(lost.chat.notices.count == 1 && retry?.level == .warning && retry?.text == "The model's server can't be reached."
+              && retry?.retry == ChatNote.Retry(attempt: 2, attempts: 10, delay: 1.15)
+              && lost.chat.turns.first?.stop == .error("API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)")
+              && lost.chat.texts.isEmpty,
+              "Retries are one note that says the newest attempt, and Claude Code's own message for the failure is why the turn ended")
+        check(lost.events.contains { if case .notice(_, let note) = $0 { note.retry?.attempt == 1 } else { false } }
+              && lost.events.filter { if case .notice = $0 { true } else { false } }.count == 2,
+              "Each retry replaced the one before")
+
+        let (planned, plannedScript) = try await replay("plan")
+        let chat = planned.chat
+        check(chat.plan == [ChatTodo(text: "Check the changelog", status: .active), ChatTodo(text: "Ask which version", status: .pending)]
+              && chat.item("toolu_01todo").map { if case .plan = $0.content { true } else { false } } == true
+              && !chat.calls.contains { $0.name == "TodoWrite" || $0.name == "AskUserQuestion" },
+              "TodoWrite is the chat's plan, and neither it nor AskUserQuestion is shown as a tool call")
+        let agent = chat.tool("toolu_01task"), read = chat.item("toolu_sub1")
+        check(agent.map { $0.kind == .other && $0.title == "Check the changelog" && $0.status == .done && $0.output == "The newest version is 1.0." } == true
+              && read?.parent == "toolu_01task" && chat.tool("toolu_sub1").map { $0.kind == .read && $0.title == "CHANGELOG.md" && $0.status == .done } == true
+              && chat.items.contains { $0.parent == "toolu_01task" && $0.content == .assistant(ChatText(text: "The newest version is 1.0.", streaming: false)) },
+              "A subagent's calls and words belong to the agent's call")
+        check(chat.items.compactMap { if case .compaction(let made) = $0.content { made } else { nil } }
+                == [ChatCompaction(automatic: true, before: 46210, done: true)],
+              "A compaction is one item, begun when Claude Code compacts and done at its boundary")
+        let question = chat.items.first { if case .question = $0.content { true } else { false } }
+        check(question?.id == "5b8e2d71-0c4f-4a96-b3d2-8f1e6a7c9b40" && question?.content == .question(ChatQuestion(parts: [ChatQuestion.Part(
+                header: "Version", text: "Which version comes next?",
+                choices: [ChatQuestion.Choice(label: "1.1", detail: "New features"), ChatQuestion.Choice(label: "2.0", detail: "Breaking changes")])],
+                resolution: .cancelled))
+              && chat.texts.last == "Version 1.1 it is." && chat.turns.count == 1 && chat.turns.first?.stop == .endTurn
+              && plannedScript.answer(to: "5b8e2d71-0c4f-4a96-b3d2-8f1e6a7c9b40") == nil,
+              "AskUserQuestion is a question with its choices, which nobody answered in a replay, and the turn goes on to its end")
+    }
+
+    /// Claude Code 2.1.346's own lines, recorded for the benchmark without partial messages, with what it said on
+    /// standard error and how it ended.
+    static func chatClaudeRecordings() async throws {
+        func replay(_ name: String) async throws -> ClaudeEngineLog {
+            let meta = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/\(name).meta.json"))) as? [String: Any]
+            let (_, script, log) = try await scripted(.bypass, model: meta?["model"] as? String ?? small)
+            script.play(try lines(name, in: "Tests/BenchFixtures"))
+            script.complain((meta?["stderrTail"] as? String ?? "").split(separator: "\n").map(String.init))
+            script.end(Int32(meta?["exit"] as? Int ?? 0))
+            _ = await log.finished()
+            return log
+        }
+        let ok = try await replay("claude-ok").chat
+        check(ok.session.permission == .bypass && ok.turns.count == 1 && ok.turns.first?.stop == .endTurn && ok.texts == ["OK."]
+              && ok.thoughts.count == 1 && ok.thoughts.first?.text.hasPrefix("Okay, let's see.") == true && ok.notices.isEmpty
+              && ok.session.status == .ended(error: nil) && ok.usage?.window == 49152 && ok.usage?.input == 10917,
+              "A recorded answer: its thinking and its text as whole messages, and standard error not shown for a good end")
+
+        let task = try await replay("claude-task").chat
+        let skills = task.calls
+        check(skills.count == 2 && skills.allSatisfy { $0.name == "Skill" && $0.kind == .other && $0.title == "dataviz" && $0.status == .done
+                                                       && $0.output == "Launching skill: dataviz" && $0.inputState == .whole }
+              && task.texts.last?.hasPrefix("The dataviz skill has already been loaded.") == true && task.thoughts.count == 3
+              && task.users.isEmpty && task.turns.count == 1 && task.turns.first?.stop == .endTurn,
+              "A recorded task: its calls with their results, Claude Code's own added text left out, in one turn")
+
+        let fail = try await replay("claude-fail").chat
+        check(fail.turns.first?.stop == .error("There's an issue with the selected model (no-such-model:1b). It may not exist or you may not have access to it. Run --model to pick a different model.")
+              && fail.session.status == .ended(error: "Claude Code quit with code 1.")
+              && fail.notices == [ChatNote(level: .error, text: #"[claude-code:unrecognized_model] {"model":"no-such-model:1b","query_source":"sdk"}"#)]
+              && fail.texts.isEmpty,
+              "A model the engine does not have ends the turn with Claude Code's words, and the program's error end shows standard error")
+
+        let lost = try await replay("claude-engine-lost").chat
+        check(lost.notices.first?.retry?.attempt == 10 && lost.notices.first?.retry?.attempts == 10 && lost.notices.count == 2
+              && lost.turns.first?.stop == .error("API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)")
+              && lost.session.status == .ended(error: "Claude Code quit with code 1."),
+              "An engine that is gone: ten retries in one note, and the turn ends with why")
+    }
+
+    // MARK: Approvals
+
+    static func chatClaudeApprovals() async throws {
+        let fixture = try lines("permission")
+        let cut = fixture.firstIndex { $0.contains(#""type":"control_request""#) }! + 1
+        let id = "0f3c9a52-6e1d-4b7a-9c28-d4e5f6a7b8c9"
+        /// An engine at the request, and Claude Code's answer to the person's choice.
+        func asked(_ option: ChatApproval.Option) async throws -> (ClaudeEngineLog, ClaudeScript, ClaudeStreamEngine) {
+            let (engine, script, log) = try await scripted()
+            script.play(fixture[..<cut])
+            check(await log.wait { $0.pendingApproval != nil }, "Claude Code's request is an approval that waits")
+            try await engine.respond(to: id, with: option)
+            return (log, script, engine)
+        }
+
+        let (denied, deniedScript, deniedEngine) = try await asked(.deny)
+        let waiting = denied.events.compactMap { if case .approval(let found, let approval) = $0 { (found, approval) } else { nil } }.first
+        check(waiting?.0 == id && waiting?.1 == ChatApproval(tool: "toolu_01perm", kind: .execute, summary: "Run rm -rf build",
+                                                           detail: "Remove the build folder", options: [.once, .session, .always, .deny])
+              && denied.statuses("toolu_01perm") == [.running, .pending],
+              "An approval says what the call would do, and offers to remember it because Claude Code suggests a rule")
+        check(deniedScript.answer(to: id) == .object(["subtype": .string("success"), "request_id": .string(id), "response": .object([
+                  "behavior": .string("deny"), "message": .string("Permission to use Bash has been denied.")])]),
+              "Denying it answers Claude Code's request with deny")
+        deniedScript.play(fixture[cut...])
+        deniedScript.end(0)
+        let after = await denied.finished()
+        check(after.item(id)?.content == .approval(ChatApproval(tool: "toolu_01perm", kind: .execute, summary: "Run rm -rf build", detail: "Remove the build folder",
+                                                                options: [.once, .session, .always, .deny], resolution: .chosen(.deny)))
+              && after.tool("toolu_01perm").map { $0.status == .failed && $0.output == "Keep the build folder." } == true
+              && after.texts == ["Understood: the build folder stays."] && after.turns.first?.stop == .endTurn,
+              "The refused call fails with Claude Code's words, and the turn goes on to its end")
+        do { try await deniedEngine.respond(to: id, with: .once); check(false, "An approval is answered once") }
+        catch { check(error as? ChatEngineError == .notRunning, "An approval is answered once") }
+
+        let (once, onceScript, onceEngine) = try await asked(.once)
+        let ran = await once.wait { _ in once.statuses("toolu_01perm") == [.running, .pending, .running] }
+        check(ran && onceScript.answer(to: id)?["response"] == .object(["behavior": .string("allow"), "updatedInput": .object([
+                  "command": .string("rm -rf build"), "description": .string("Remove the build folder")])])
+              && once.chat.tool("toolu_01perm")?.status == .running,
+              "Allowing it once sends the call's own input back, and the call runs")
+        do { try await onceEngine.respond(to: id, with: .once); check(false, "An approval that was answered is not answered again") }
+        catch { check(error as? ChatEngineError == .unknown(id), "An approval that was answered is not answered again") }
+
+        let (_, sessionScript, _) = try await asked(.session)
+        let (_, alwaysScript, _) = try await asked(.always)
+        check(sessionScript.answer(to: id)?["response"]?["updatedPermissions"]?.array?.first?["destination"] == .string("session")
+              && alwaysScript.answer(to: id)?["response"]?["updatedPermissions"]?.array?.first?["destination"] == .string("localSettings")
+              && alwaysScript.answer(to: id)?["response"]?["updatedPermissions"]?.array?.first?["rules"]
+                == .array([.object(["toolName": .string("Bash"), "ruleContent": .string("rm -rf build")])]),
+              "Allowing it for the session or always sends Claude Code's own rule back, for the session or the project's settings")
+
+        // A request that suggests no rule offers nothing to remember.
+        let (bare, bareScript, bareLog) = try await scripted()
+        bareScript.play([asking("r2", tool: "WebFetch", input: #"{"url":"https://example.com","prompt":"Read it"}"#, call: "toolu_fetch")])
+        check(await bareLog.wait { $0.pendingApproval?.approval == ChatApproval(tool: "toolu_fetch", kind: .fetch, summary: "Fetch https://example.com", options: [.once, .deny]) },
+              "Without a suggested rule an approval is once or not at all")
+        do { try await bare.respond(to: "r2", with: .always); check(false, "A choice that was not offered is refused") }
+        catch { check(error as? ChatEngineError == .unsupported("remember this approval") && bareScript.answer(to: "r2") == nil, "A choice that was not offered is refused") }
+        do { try await bare.answer("r2", with: [["Yes"]]); check(false, "An approval is not answered as a question") }
+        catch { check(error as? ChatEngineError == .unknown("r2"), "An approval is not answered as a question") }
+        // Claude Code no longer waits.
+        bareScript.play([#"{"type":"control_cancel_request","request_id":"r2"}"#])
+        check(await bareLog.wait { $0.item("r2")?.content == .approval(ChatApproval(tool: "toolu_fetch", kind: .fetch, summary: "Fetch https://example.com",
+                                                                                  options: [.once, .deny], resolution: .cancelled)) },
+              "A request Claude Code takes back is cancelled")
+        await bare.stop()
+    }
+
+    // MARK: Questions
+
+    static func chatClaudeQuestions() async throws {
+        let fixture = try lines("plan")
+        let cut = fixture.firstIndex { $0.contains(#""type":"control_request""#) }! + 1
+        let id = "5b8e2d71-0c4f-4a96-b3d2-8f1e6a7c9b40"
+        let (engine, script, log) = try await scripted()
+        script.play(fixture[..<cut])
+        check(await log.wait { $0.pendingQuestion?.id == id && $0.session.status == .waitingQuestion }, "AskUserQuestion waits for the person's answer")
+        do { try await engine.respond(to: id, with: .once); check(false, "A question is not answered as an approval") }
+        catch { check(error as? ChatEngineError == .unknown(id), "A question is not answered as an approval") }
+        try await engine.answer(id, with: [["1.1"]])
+        let questions = ClaudeStreamJSON.parse(#"[{"question":"Which version comes next?","header":"Version","options":[{"label":"1.1","description":"New features"},{"label":"2.0","description":"Breaking changes"}],"multiSelect":false}]"#)!
+        check(script.answer(to: id)?["response"] == .object(["behavior": .string("allow"), "updatedInput": .object([
+                  "questions": questions, "answers": .object(["Which version comes next?": .string("1.1")])])]),
+              "The answer goes back as AskUserQuestion's input with the answers under each question")
+        script.play(fixture[cut...])
+        script.end(0)
+        let chat = await log.finished()
+        check(chat.item(id)?.content == .question(ChatQuestion(parts: [ChatQuestion.Part(header: "Version", text: "Which version comes next?", choices: [
+                  ChatQuestion.Choice(label: "1.1", detail: "New features"), ChatQuestion.Choice(label: "2.0", detail: "Breaking changes")])],
+                  resolution: .answered([["1.1"]])))
+              && chat.notices.isEmpty && chat.texts.last == "Version 1.1 it is.",
+              "The question is answered, and its tool's result is not shown")
+
+        // A question Claude Code could not ask.
+        let (_, lone, loneLog) = try await scripted()
+        lone.play([
+            #"{"type":"assistant","message":{"id":"m9","content":[{"type":"tool_use","id":"toolu_q9","name":"AskUserQuestion","input":{"questions":[]}}]}}"#,
+            #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_q9","content":"No one can answer here.","is_error":true}]}}"#,
+        ])
+        check(await loneLog.wait { $0.notices == [ChatNote(level: .warning, text: "No one can answer here.")] && $0.calls.isEmpty },
+              "AskUserQuestion that never reached the person says why")
+    }
+
+    // MARK: Messages
+
+    static func chatClaudeSending() async throws {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("shellstar-chatclaude-\(UUID().uuidString)")
+        scratch.append(folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let picture = folder.appendingPathComponent("shot.png"), notes = folder.appendingPathComponent("Read me.txt")
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13])
+        try bytes.write(to: picture)
+        try Data("notes".utf8).write(to: notes)
+
+        let (engine, script, log) = try await scripted()
+        let message = ChatUserMessage(text: "What is in this picture?", attachments: [
+            ChatAttachment(path: picture.path, kind: .image), ChatAttachment(path: notes.path, kind: .image)])
+        try await engine.send(message)
+        let line = script.written.last
+        let uuid = line?["uuid"]?.string ?? ""
+        check(line?["type"]?.string == "user" && line?["parent_tool_use_id"] == .null && !uuid.isEmpty
+              && line?["message"] == .object(["role": .string("user"), "content": .array([
+                  .object(["type": .string("text"), "text": .string("What is in this picture?\n\n@\"\(notes.path)\"")]),
+                  .object(["type": .string("image"), "source": .object(["type": .string("base64"), "media_type": .string("image/png"),
+                                                                        "data": .string(bytes.base64EncodedString())])]),
+              ])]),
+              "A message goes as a user line with its text, its picture in base64 and a file that is no picture as a mention")
+        check(await log.wait { $0.openTurn?.id == uuid && $0.items.map(\.id) == [uuid] && $0.users == [message] && $0.session.status == .working },
+              "The message is said back at once, with its attachments, and begins a turn of its own")
+        // Claude Code's echo of it, its answer and the end of the turn.
+        script.play([
+            #"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"What is in this picture?"}]},"parent_tool_use_id":null,"uuid":"\#(uuid)","isReplay":true}"#,
+            #"{"type":"assistant","message":{"id":"m1","model":"qwen3-q8:0.6b","content":[{"type":"text","text":"A diagram."}]}}"#,
+            #"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","num_turns":1}"#,
+        ])
+        check(await log.wait { $0.openTurn == nil && $0.turns.count == 1 } && log.chat.users == [message] && log.chat.texts == ["A diagram."],
+              "Claude Code's echo of the message is not shown twice")
+
+        try await engine.send(ChatUserMessage(text: "Next"))
+        try await engine.send(ChatUserMessage(text: "And one more"))
+        check(await log.wait { $0.turns.count == 2 && $0.turns.last?.items.count == 2 },
+              "A message sent while a turn runs goes into that turn")
+        check(script.written.filter { $0["type"]?.string == "user" }.compactMap { $0["message"]?["content"]?.string } == ["Next", "And one more"],
+              "A message without attachments is its text alone")
+        do { try await engine.send(ChatUserMessage(text: "  \n")); check(false, "A message with nothing in it is refused") }
+        catch { check(error as? ChatEngineError == .refused("A message needs words or something attached."), "A message with nothing in it is refused") }
+        do { try await engine.send(ChatUserMessage(text: "Look", attachments: [ChatAttachment(path: folder.appendingPathComponent("gone.png").path, kind: .image)])); check(false, "A picture that cannot be read is refused") }
+        catch { check(error as? ChatEngineError == .refused("Can't read gone.png."), "A picture that cannot be read is refused") }
+        await engine.stop()
+        do { try await engine.send(ChatUserMessage(text: "Late")); check(false, "A message after the stop is refused") }
+        catch { check(error as? ChatEngineError == .notRunning, "A message after the stop is refused") }
+        let ended = await log.finished()
+        check(ended.turns.last?.stop == .cancelled && ended.session.status == .ended(error: nil),
+              "Stopping a chat in the middle of a turn cancels the turn")
+    }
+
+    // MARK: Interrupts
+
+    static func chatClaudeInterrupts() async throws {
+        let fixture = try lines("interrupt")
+        let cut = fixture.firstIndex { $0.contains(#""type":"control_response""#) }!
+        let (engine, script, log) = try await scripted(.acceptEdits)
+        script.play(fixture[..<cut])
+        check(await log.wait { $0.tool("toolu_01int")?.input.contains("First rel") == true }, "The Write streams")
+        await engine.interrupt()
+        let request = script.request("interrupt")
+        check(request?.request == .object(["subtype": .string("interrupt")]) && script.signals == 0,
+              "An interrupt is Claude Code's control request")
+        script.respond(request?.id ?? "")
+        script.play(fixture[(cut + 1)...])
+        script.end(0)
+        let chat = await log.finished()
+        check(chat.turns.first?.stop == .cancelled && chat.tool("toolu_01int")?.status == .cancelled && script.signals == 0,
+              "The turn it stopped is cancelled, and no Ctrl+C was needed")
+
+        // Refused, or not answered in time: Ctrl+C.
+        let plain = try lines("plain")
+        let opened = plain.firstIndex { $0.contains("content_block_start") }!
+        let (refusing, refused, refusedLog) = try await scripted()
+        refused.play(plain[..<opened])
+        check(await refusedLog.wait { $0.openTurn != nil }, "A turn runs")
+        await refusing.interrupt()
+        refused.respond(refused.request("interrupt")?.id ?? "", error: "Not now")
+        check(await refused.wait { _ in refused.signals == 1 }, "An interrupt Claude Code refuses is Ctrl+C")
+        await refusing.stop()
+        let (slow, silent, silentLog) = try await scripted(grace: .milliseconds(30))
+        silent.play(plain[..<opened])
+        check(await silentLog.wait { $0.openTurn != nil }, "A turn runs")
+        await slow.interrupt()
+        check(await silent.wait { _ in silent.signals == 1 } && silent.request("interrupt") != nil,
+              "An interrupt without an answer is Ctrl+C once its grace has passed")
+        // Ctrl+C ends the program, which is no error then.
+        silent.end(128 + SIGINT)
+        check(await silentLog.finished().session.status == .ended(error: nil) && silentLog.chat.turns.first?.stop == .cancelled,
+              "A program that Ctrl+C ended has not failed, and its turn is cancelled")
+
+        let (idle, idleScript, _) = try await scripted()
+        await idle.interrupt()
+        check(idleScript.request("interrupt") == nil && idleScript.signals == 0, "With no turn running there is nothing to interrupt")
+        await idle.stop()
+
+        // An approval that waits is refused first, and so ends the turn.
+        let asked = try lines("permission")
+        let at = asked.firstIndex { $0.contains(#""type":"control_request""#) }! + 1
+        let (waiting, waitingScript, waitingLog) = try await scripted()
+        waitingScript.play(asked[..<at])
+        check(await waitingLog.wait { $0.pendingApproval != nil }, "An approval waits")
+        await waiting.interrupt()
+        let cancelled = await waitingLog.wait { chat in
+            guard case .approval(let approval)? = chat.item("0f3c9a52-6e1d-4b7a-9c28-d4e5f6a7b8c9")?.content else { return false }
+            return approval.resolution == .cancelled
+        }
+        check(waitingScript.answer(to: "0f3c9a52-6e1d-4b7a-9c28-d4e5f6a7b8c9")?["response"] == .object([
+                  "behavior": .string("deny"), "message": .string("The person stopped the turn."), "interrupt": .bool(true)])
+              && waitingScript.request("interrupt") != nil
+              && cancelled,
+              "Stopping a turn refuses what waits for the person, and the approval is cancelled")
+        await waiting.stop()
+    }
+
+    // MARK: Model and mode
+
+    static func chatClaudeControls() async throws {
+        let (engine, script, log) = try await scripted(patience: .milliseconds(300))
+        let switching = Task { try await engine.setModel("qwen3-q8:4b") }
+        check(await script.wait { _ in script.request("set_model") != nil }, "A model is set with a control request")
+        check(script.request("set_model")?.request == .object(["subtype": .string("set_model"), "model": .string("qwen3-q8:4b")]),
+              "set_model names the model")
+        script.respond(script.request("set_model")?.id ?? "")
+        try await switching.value
+        check(await log.wait { $0.session.model == "qwen3-q8:4b" }, "Once Claude Code has taken it, the chat's model is the new one")
+
+        let refusing = Task { try await engine.setModel("nothing:1b") }
+        check(await script.wait { _ in script.request("set_model")?.request["model"]?.string == "nothing:1b" }, "Another model is asked for")
+        script.respond(script.request("set_model")?.id ?? "", error: "No such model")
+        do { try await refusing.value; check(false, "A model Claude Code refuses is the command's error") }
+        catch { check(error as? ChatEngineError == .refused("No such model") && log.chat.session.model == "qwen3-q8:4b", "A model Claude Code refuses is the command's error") }
+
+        let moving = Task { try await engine.setPermission(.plan) }
+        check(await script.wait { _ in script.request("set_permission_mode") != nil }
+              && script.request("set_permission_mode")?.request == .object(["subtype": .string("set_permission_mode"), "mode": .string("plan")]),
+              "A permission mode is set with Claude Code's own word for it")
+        script.respond(script.request("set_permission_mode")?.id ?? "")
+        try await moving.value
+        check(await log.wait { $0.session.permission == .plan }, "Once Claude Code has taken it, the chat's mode is the new one")
+
+        do { try await engine.setPermission(.bypass); check(false, "A request Claude Code does not answer gives up") }
+        catch {
+            check(error as? ChatEngineError == .refused("Claude Code did not answer.") && script.request("set_permission_mode")?.request["mode"]?.string == "bypassPermissions",
+                  "A request Claude Code does not answer gives up")
+        }
+        // Claude Code says by itself that the mode changed, as when a plan is accepted.
+        script.play([#"{"type":"system","subtype":"status","status":null,"permissionMode":"acceptEdits"}"#])
+        check(await log.wait { $0.session.permission == .acceptEdits }, "A mode Claude Code says it is in is the chat's")
+
+        let waiting = Task { try await engine.setModel("qwen3-q8:8b") }
+        check(await script.wait { _ in script.request("set_model")?.request["model"]?.string == "qwen3-q8:8b" }, "A model is asked for")
+        await engine.stop()
+        do { try await waiting.value; check(false, "What waits when the chat stops is cancelled") }
+        catch { check(error as? ChatEngineError == .notRunning, "What waits when the chat stops is cancelled") }
+        do { try await engine.setModel("qwen3-q8:4b"); check(false, "A model is not set for a chat that has ended") }
+        catch { check(error as? ChatEngineError == .notRunning, "A model is not set for a chat that has ended") }
+    }
+
+    // MARK: What does not fit
+
+    static func chatClaudeOdd() async throws {
+        let (engine, script, log) = try await scripted()
+        script.play([
+            "Welcome back, person!",
+            #"{"prompt":"from a shell file"}"#,
+            #"{"type":"control_request","request_id":"h1","request":{"subtype":"hook_callback","callback_id":"c1"}}"#,
+            #"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_long","name":"Bash","input":{"command":"sleep 60"}}]}}"#,
+        ])
+        check(await script.wait { _ in script.answer(to: "h1") != nil }, "A request the app does not handle is answered")
+        check(script.answer(to: "h1") == .object(["subtype": .string("error"), "request_id": .string("h1"), "error": .string("Shellstar does not handle hook_callback.")]),
+              "A request the app does not handle gets an error, so that Claude Code does not wait for it")
+        script.play([#"{"type":"tool_progress","tool_use_id":"toolu_long","tool_name":"Bash","elapsed_time_seconds":3}"#])
+        check(await log.wait { _ in log.statuses("toolu_long") == [.running, .running] } && log.chat.tool("toolu_long")?.status == .running,
+              "A tool that says it is still at work runs")
+        script.complain(["\u{1B}[33mwarning:\u{1B}[0m something", ""])
+        script.play([String(repeating: " ", count: 3)])
+        script.end(1)
+        let chat = await log.finished()
+        check(chat.session.status == .ended(error: "Claude Code quit with code 1.") && chat.notices == [ChatNote(level: .error, text: "warning: something")]
+              && chat.turns.count == 1 && chat.turns.first?.stop == .error("Claude Code quit with code 1.")
+              && chat.tool("toolu_long")?.status == .cancelled && chat.users.isEmpty,
+              "Lines that are not Claude Code's are passed over, and a program that fails says what it wrote on standard error")
+        await engine.stop()
+
+        let (long, script2, longLog) = try await scripted()
+        script2.play([#"{"type":"system","subtype":"init","session_id":"s1","model":"m","cwd":"/p","tools":[]}"#])
+        check(await longLog.wait { $0.session.id == "s1" && $0.session.status == .idle }, "The init line makes the chat ready")
+        script2.overlong(12 << 20)
+        check(await longLog.wait { $0.notices == [ChatNote(level: .warning, text: "Claude Code sent a line of 12 MB, too long to read. It was passed over.")] },
+              "A line too long to read is passed over with a note")
+        await long.stop()
+    }
+
+    // MARK: Through the pipes
+
+    /// The engine on a real pipe, started as a terminal chat is, through a stand-in for the launcher script that says
+    /// what it was given and then plays a fixture. No harness runs.
+    static func chatClaudeLaunch() async throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("shellstar-chatclaude-\(UUID().uuidString)")
+        scratch.append(root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Črna mapa")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fixture = FileManager.default.currentDirectoryPath + "/Tests/Fixtures/claude-stream/plain.jsonl"
+        let told = root.appendingPathComponent("told.txt"), script = root.appendingPathComponent("Shellstar.command")
+        try """
+            #!/bin/sh
+            { printf '%s\\n' "$@"; printf -- '-- words\\n%s\\n-- embedded\\n%s\\n' "$SHELLSTAR_PIPE_WORDS" "$SHELLSTAR_EMBEDDED"; } > '\(told.path)'
+            echo 'the script says this' >&2
+            cat '\(fixture)'
+            exec cat > /dev/null
+            """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin"]
+        setup.browser = { nil }
+        setup.hooks = { nil }
+        setup.network = { nil }
+        let made = setup
+        let id = "5d0c2b8e-3f4a-4c1e-9a7b-2e6f1d8c4a90"
+        let fresh = try ClaudeStreamEngine.launch(ChatStart(folder: folder.path, model: small, permission: .ask), setup: made)
+        check(fresh.arguments.suffix(5) == ["--native", "new", folder.path, small, "claude"],
+              "A new chat of Claude Code's is launched as a terminal chat is")
+
+        let start = ChatStart(folder: folder.path, model: small, permission: .plan, resume: id)
+        let engine = ClaudeStreamEngine { start in try ClaudeStreamEngine.launch(start, setup: made) }
+        let log = ClaudeEngineLog(engine, folder: folder.path)
+        try await engine.start(start)
+        check(await log.wait(.seconds(10)) { $0.turns.first?.stop == .endTurn }, "The program's lines come through the pipe")
+        let said = (try? String(contentsOf: told, encoding: .utf8)) ?? ""
+        check(said == (["--native", "resume", folder.path, small, "claude", id, "-- words"] + ClaudeStreamEngine.words(start) + ["-- embedded", "pipes"])
+                .joined(separator: "\n") + "\n",
+              "A resumed chat goes through the launcher script with its id, the stream-json words and the pipes, as a terminal chat would")
+        check(log.chat.texts == ["Hello! How can I help today?"] && log.chat.session.id == id && log.chat.notices.isEmpty,
+              "What Claude Code says on the pipe becomes the chat, and standard error is not shown while all is well")
+        await engine.stop()
+        check(await log.finished().session.status == .ended(error: nil) && log.done, "Stopping the chat ends the program on the pipe")
+    }
+}

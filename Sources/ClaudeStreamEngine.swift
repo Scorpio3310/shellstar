@@ -1,0 +1,1049 @@
+import Foundation
+
+// Claude Code in the Chat view. The launcher script starts it as it starts a terminal chat, `omlx-cli launch claude
+// --model X -- …` with `--resume <id>` for a chat that goes on, only on pipes and with the stream-json options first
+// after "--" (see `ChatLaunch.piped(_:)`). Claude Code then says what it does in lines of JSON (ClaudeStreamMessage),
+// which the engine folds with ClaudeStreamAssembler and passes on as ChatEvents, and the person's messages, answers and
+// requests go back as lines of the app's (ClaudeStreamInput).
+//
+// How the app's commands go on the wire:
+// - send: a `user` line with the text, the pictures in base64 and other files as @-mentions, and an id of the app's,
+//   which Claude Code's echo (`--replay-user-messages`) carries back, so that the message is shown once.
+// - respond: the answer to Claude Code's `can_use_tool` request (`--permission-prompt-tool stdio`, as the Agent SDKs
+//   ask for it). Once allows the call with its input; for this session and always send the request's own suggestions
+//   back as `updatedPermissions`, with the session or the project's local settings as where they go; deny refuses it.
+// - answer: AskUserQuestion asks through the same request, and is answered by allowing it with `answers` in its input.
+// - interrupt: the `interrupt` control request. Ctrl+C to the program's group when that cannot be written, is refused,
+//   or has no answer within `grace`.
+// - setModel and setPermission: the `set_model` and `set_permission_mode` control requests, which wait for the answer.
+// - stop: the program ends as a closed chat's does, and whatever waited for it is cancelled.
+
+/// What `ClaudeStreamEngine` speaks with: Claude Code on its pipes (see `ChatPipe`), or in the checks a script that
+/// plays recorded lines and keeps what the engine writes.
+struct ClaudeStreamLink: Sendable {
+    /// What the program says, until `ChatPipe.Output.ended`, which comes last.
+    var output: AsyncStream<ChatPipe.Output>
+    /// Writes one message, which has no line break of its own, as a line. False once the program takes no more.
+    var send: @Sendable (Data) -> Bool
+    /// Ctrl+C to the program's process group. False once the program has ended.
+    var interrupt: @Sendable () -> Bool
+    /// Ends the program and what it started, as closing a chat does.
+    var stop: @Sendable () async -> Void
+}
+
+extension ClaudeStreamLink {
+    init(_ pipe: ChatPipe) {
+        self.init(output: pipe.output, send: { pipe.send($0) }, interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() })
+    }
+}
+
+/// Claude Code driven with stream-json for a chat in the Chat view.
+///
+/// Turns follow the person's messages: one begins when a message is sent while none runs, or when Claude Code starts
+/// on something by itself, and it ends with Claude Code's `result`. Items keep Claude Code's ids where it has them: a
+/// tool call's, a reply's with the block's index (`msg_…#1`), a request's for an approval or a question, and the app's
+/// own id for a message of the person's. TodoWrite is shown as the plan and AskUserQuestion as a question, not as tool
+/// calls. Lines that are not JSON, such as what the person's shell files print, are passed over, and standard error is
+/// shown only when the program ends in an error.
+actor ClaudeStreamEngine: ChatEngine {
+    nonisolated let harness = "claude"
+    nonisolated let events: AsyncStream<ChatEvent>
+    private let continuation: AsyncStream<ChatEvent>.Continuation
+    private let connect: @Sendable (ChatStart, [String]) throws -> ClaudeStreamLink
+    /// How long a request of the app's waits for Claude Code's answer.
+    private let patience: Duration
+    /// How long an interrupt waits for its answer before the turn is stopped with Ctrl+C.
+    private let grace: Duration
+    /// A word of this engine's own in the ids it makes, so that they do not meet another run's in one transcript.
+    private let tag = String(UUID().uuidString.prefix(8)).lowercased()
+
+    private var link: ClaudeStreamLink?
+    private var reader: Task<Void, Never>?
+    private var begun: ChatStart?
+    /// The program has gone, or the chat was stopped before it started.
+    private var over = false
+    private var stopping = false
+    private var session: String?
+    private var model: String?
+    /// The folder Claude Code says it works in, which titles are said within.
+    private var cwd: String?
+
+    private var assembler = ClaudeStreamAssembler()
+    private var requestIDs = ClaudeStreamRequestIDs()
+    /// The app's requests that wait for Claude Code's answer, by their ids.
+    private var controls: [String: Control] = [:]
+    private enum Control {
+        case initialize
+        case interrupt(turn: String?)
+        case reply(CheckedContinuation<ClaudeStreamJSON?, any Error>)
+    }
+    /// Claude Code's requests that wait for the person, by their ids.
+    private var asked: [String: Asked] = [:]
+    private struct Asked {
+        var permission: ClaudeStreamPermission
+        var parent: String?
+        var question: Bool
+        var options: [ChatApproval.Option]
+    }
+    /// Every tool call so far, by its id.
+    private var calls: [String: Call] = [:]
+    private struct Call {
+        var name: String
+        var parent: String?
+        /// Shown as the plan or as a question, and not as a tool call.
+        var hidden: Bool
+        var title: String
+        /// Its input has been passed on whole.
+        var whole = false
+        /// Claude Code has asked the person about it.
+        var asked = false
+        var finished = false
+    }
+    /// How much of each streaming text, thinking and tool input has been passed on, in bytes.
+    private var passed: [String: Int] = [:]
+    /// The person's messages that Claude Code has not echoed yet.
+    private var sent: [(uuid: String, text: String)] = []
+    /// Where the reply that streams puts its blocks' ids.
+    private var reply = ""
+    private var replies = 0
+    /// How many blocks of each complete message have come, by the message's id.
+    private var blocks: [String: Int] = [:]
+
+    /// The open turn's id.
+    private var turn: String?
+    private var turns = 0
+    /// The app asked to stop the turn, or Claude Code said it was stopped.
+    private var interrupted = false
+    /// Ctrl+C was sent.
+    private var signalled = false
+    /// Claude Code's own message for a request that failed, kept to say why the turn ended.
+    private var failure: String?
+    /// The note of the request that is tried again, while nothing else has come.
+    private var retrying: String?
+    private var compacting: String?
+    private var compactions = 0
+    /// The person asked for the compaction with /compact.
+    private var compactingByHand = false
+    /// What the conversation took of the context window at its last request, and the window.
+    private var context: Int?
+    private var window: Int?
+    /// The last lines of standard error.
+    private var complaints: [String] = []
+
+    /// `connect` starts the program with the words for Claude Code (see `words(_:)`). `patience` is how long a request
+    /// of the app's waits for its answer, and `grace` how long an interrupt waits before Ctrl+C.
+    init(patience: Duration = .seconds(15), grace: Duration = .seconds(5),
+         connect: @escaping @Sendable (_ start: ChatStart, _ words: [String]) throws -> ClaudeStreamLink) {
+        (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
+        self.connect = connect
+        self.patience = patience
+        self.grace = grace
+    }
+
+    /// Claude Code on pipes, started as a terminal chat is: `launch` makes the chat's launch, as `launch(_:engine:…)`
+    /// does with the app's engine, switches and setup.
+    init(launch: @escaping @Sendable (ChatStart) throws -> ChatLaunch) {
+        self.init { start, words in ClaudeStreamLink(try ChatPipe.start(try launch(start).piped(words))) }
+    }
+
+    /// The words that make Claude Code speak stream-json on its pipes and ask the app for permissions, with the
+    /// chat's permission mode, which `-p` does not keep for a chat it resumes.
+    static func words(_ start: ChatStart) -> [String] {
+        let mode = ClaudeStreamPermissionMode(start.permission)
+        var words = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                     "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio",
+                     "--permission-mode", mode.rawValue]
+        // Claude Code takes the mode that never asks only when it is allowed to.
+        if mode == .bypassPermissions { words.append("--allow-dangerously-skip-permissions") }
+        return words
+    }
+
+    /// The launch of a chat of Claude Code's, made as a terminal chat's is: a new conversation, or the one
+    /// `start.resume` names, which the launcher script opens with `--resume` and the id after the pipe words.
+    static func launch(_ start: ChatStart, engine: (any Engine)? = nil, switches: NetSwitches = NetSwitches(),
+                       setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+        try ChatLaunch.make(mode: start.resume == nil ? .new : .resume, path: start.folder, model: start.model, tool: "claude",
+                            session: start.resume, engine: engine, switches: switches, setup: setup)
+    }
+
+    // MARK: Commands
+
+    func start(_ start: ChatStart) async throws {
+        guard !over else { throw ChatEngineError.notRunning }
+        guard link == nil else { throw ChatEngineError.unsupported("start a chat that runs already") }
+        let made = try connect(start, Self.words(start))
+        begun = start
+        link = made
+        reader = Task {
+            for await output in made.output { take(output) }
+            if !over { end(stopping ? 0 : -1) }
+        }
+        // The SDKs' first request, before any message: Claude Code answers with its commands and models.
+        let id = requestIDs.next()
+        controls[id] = .initialize
+        if !write(.control(requestID: id, .initialize)) { controls[id] = nil }
+    }
+
+    func send(_ message: ChatUserMessage) async throws {
+        guard running else { throw ChatEngineError.notRunning }
+        var images: [ClaudeStreamImage] = [], files: [String] = []
+        for attachment in message.attachments {
+            if attachment.kind == .image, let image = try Self.picture(at: attachment.path) { images.append(image) } else { files.append(attachment.path) }
+        }
+        let text = Self.prompt(message.text, mentioning: files)
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else {
+            throw ChatEngineError.refused("A message needs words or something attached.")
+        }
+        let uuid = UUID().uuidString.lowercased()
+        guard write(.user(ClaudeStreamPrompt(text: text, images: images, sessionID: session, uuid: uuid))) else {
+            throw ChatEngineError.notRunning
+        }
+        sent.append((uuid, text))
+        if text.trimmingCharacters(in: .whitespaces).hasPrefix("/compact") { compactingByHand = true }
+        open(uuid)
+        item(.user(id: uuid, message))
+    }
+
+    func interrupt() async {
+        guard running, let turn else { return }
+        // What waits for the person now will not be answered: Claude Code is told so, and the turn ends.
+        for (id, ask) in asked {
+            _ = write(.permission(requestID: id, ask.permission.deny("The person stopped the turn.", interrupt: true)))
+            say(ask.question ? .questionResolved(id: id, .cancelled) : .approvalResolved(id: id, .cancelled))
+        }
+        asked = [:]
+        interrupted = true
+        let id = requestIDs.next()
+        controls[id] = .interrupt(turn: turn)
+        guard write(.control(requestID: id, .interrupt)) else {
+            controls[id] = nil
+            signal()
+            return
+        }
+        let grace = grace
+        Task {
+            try? await Task.sleep(for: grace)
+            overdue(id)
+        }
+    }
+
+    func respond(to approval: String, with option: ChatApproval.Option) async throws {
+        guard running else { throw ChatEngineError.notRunning }
+        guard let ask = asked[approval], !ask.question else { throw ChatEngineError.unknown(approval) }
+        guard ask.options.contains(option) else { throw ChatEngineError.unsupported("remember this approval") }
+        let answer: ClaudeStreamPermissionAnswer = switch option {
+        case .once: ask.permission.allow()
+        case .session: ask.permission.allow(remember: ClaudeStreamTools.remembered(ask.permission.suggestions, always: false))
+        case .always: ask.permission.allow(remember: ClaudeStreamTools.remembered(ask.permission.suggestions, always: true))
+        case .deny: ask.permission.deny()
+        }
+        guard write(.permission(requestID: approval, answer)) else { throw ChatEngineError.notRunning }
+        asked[approval] = nil
+        say(.approvalResolved(id: approval, .chosen(option)))
+        if option != .deny, let tool = ask.permission.toolUseID, let call = calls[tool], !call.hidden, !call.finished {
+            item(.toolUpdated(id: tool, ChatToolUpdate(status: .running)), parent: call.parent)
+        }
+    }
+
+    func answer(_ question: String, with answers: [[String]]) async throws {
+        guard running else { throw ChatEngineError.notRunning }
+        guard let ask = asked[question], ask.question else { throw ChatEngineError.unknown(question) }
+        var chosen: [String: [String]] = [:]
+        for (part, answer) in zip(ask.permission.questions, answers) { chosen[part.question] = answer }
+        guard write(.permission(requestID: question, ask.permission.answer(chosen))) else { throw ChatEngineError.notRunning }
+        asked[question] = nil
+        say(.questionResolved(id: question, .answered(answers)))
+    }
+
+    func setModel(_ model: String) async throws {
+        _ = try await request(.setModel(model))
+        self.model = model
+        say(.session(id: nil, model: model, permission: nil))
+    }
+
+    func setPermission(_ permission: ChatPermission) async throws {
+        let mode = ClaudeStreamPermissionMode(permission)
+        _ = try await request(.setPermissionMode(mode))
+        say(.session(id: nil, model: nil, permission: mode.permission))
+    }
+
+    func stop() async {
+        stopping = true
+        for case .reply(let waiter) in controls.values { waiter.resume(throwing: ChatEngineError.notRunning) }
+        controls = [:]
+        guard let link else {
+            if !over {
+                over = true
+                say(.ended(error: nil))
+                continuation.finish()
+            }
+            return
+        }
+        await link.stop()
+        await reader?.value
+    }
+
+    // MARK: Writing
+
+    private var running: Bool { link != nil && !over && !stopping }
+
+    private func write(_ input: ClaudeStreamInput) -> Bool {
+        guard let link, !over else { return false }
+        return link.send(Data(input.json.text.utf8))
+    }
+
+    /// Sends a request of the app's and waits for Claude Code's answer, which is what the request returns.
+    private func request(_ control: ClaudeStreamControl) async throws -> ClaudeStreamJSON? {
+        guard running else { throw ChatEngineError.notRunning }
+        let id = requestIDs.next(), patience = patience
+        return try await withCheckedThrowingContinuation { waiter in
+            controls[id] = .reply(waiter)
+            guard write(.control(requestID: id, control)) else {
+                controls[id] = nil
+                waiter.resume(throwing: ChatEngineError.notRunning)
+                return
+            }
+            Task {
+                try? await Task.sleep(for: patience)
+                expire(id)
+            }
+        }
+    }
+
+    private func expire(_ id: String) {
+        guard case .reply(let waiter)? = controls[id] else { return }
+        controls[id] = nil
+        waiter.resume(throwing: ChatEngineError.refused("Claude Code did not answer."))
+    }
+
+    /// An interrupt that has had no answer: Ctrl+C stops the turn, if it still runs.
+    private func overdue(_ id: String) {
+        guard case .interrupt(let stopped)? = controls[id] else { return }
+        controls[id] = nil
+        if turn != nil, turn == stopped { signal() }
+    }
+
+    private func signal() {
+        guard let link, !over else { return }
+        if link.interrupt() { signalled = true }
+    }
+
+    // MARK: Saying
+
+    private func say(_ event: ChatEvent, parent: String? = nil) {
+        continuation.yield(parent.map { .child(of: $0, event) } ?? event)
+    }
+
+    /// Something of the turn's: it begins one when none is open. A failure that was kept is a note of its own once the
+    /// turn goes on after it, and a note of a request that is tried again stays the newest only until something else comes.
+    private func item(_ event: ChatEvent, parent: String? = nil, retry: Bool = false) {
+        open()
+        if !retry { retrying = nil }
+        if let held = failure {
+            failure = nil
+            say(.notice(id: nil, ChatNote(level: .error, text: held)))
+        }
+        say(event, parent: parent)
+    }
+
+    /// Begins a turn, unless one is open.
+    private func open(_ id: String? = nil) {
+        guard turn == nil else { return }
+        turns += 1
+        let id = id ?? "\(tag)-turn-\(turns)"
+        turn = id
+        interrupted = false
+        signalled = false
+        say(.turnStarted(id: id))
+    }
+
+    // MARK: Reading
+
+    private func take(_ output: ChatPipe.Output) {
+        guard !over else { return }
+        switch output {
+        case .line(let data):
+            guard let message = ClaudeStreamMessage.decode(line: data) else { return }
+            take(message)
+        case .overlong(let length):
+            say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code sent a line of \(length / (1 << 20)) MB, too long to read. It was passed over.")))
+        case .errorLine(let text):
+            let line = ClaudeStreamTools.plain(text)
+            guard !line.isEmpty else { return }
+            complaints.append(line)
+            if complaints.count > 20 { complaints.removeFirst(complaints.count - 20) }
+        case .ended(let status):
+            end(status)
+        }
+    }
+
+    private func take(_ message: ClaudeStreamMessage) {
+        for change in assembler.take(message) { take(change) }
+        switch message {
+        case .initialized(let start):
+            session = start.sessionID.isEmpty ? session : start.sessionID
+            model = start.model.isEmpty ? model : start.model
+            cwd = start.cwd.isEmpty ? cwd : start.cwd
+            say(.session(id: session, model: model, permission: start.permissionMode?.permission))
+        case .retry(let retry):
+            open()
+            let id = retrying ?? "\(tag)-retry-\(turns)-\(retry.attempt)"
+            item(.notice(id: id, ClaudeStreamTools.note(retry)), retry: true)
+            retrying = id
+        case .compaction(let compaction):
+            let id = compacting ?? nextCompaction()
+            compacting = nil
+            item(.compaction(id: id, ChatCompaction(automatic: compaction.trigger.map { $0 != "manual" } ?? !compactingByHand,
+                                                    before: compaction.tokensBefore, done: true)))
+            compactingByHand = false
+        case .status(let status):
+            if status.status == "compacting", compacting == nil {
+                let id = nextCompaction()
+                compacting = id
+                item(.compaction(id: id, ChatCompaction(automatic: !compactingByHand, before: nil, done: false)))
+            }
+            if let mode = status.permissionMode { say(.session(id: nil, model: nil, permission: mode.permission)) }
+        case .user(let user):
+            take(user)
+        case .result(let result):
+            finish(result)
+        case .controlRequest(let request):
+            take(request)
+        case .controlResponse(let response):
+            take(response)
+        case .controlCancel(let id):
+            guard let ask = asked.removeValue(forKey: id) else { return }
+            say(ask.question ? .questionResolved(id: id, .cancelled) : .approvalResolved(id: id, .cancelled))
+        case .unknown("tool_progress", let raw):
+            // A tool that takes a while says that it still runs.
+            if let id = raw["tool_use_id"]?.string, let call = calls[id], !call.hidden, !call.finished {
+                item(.toolUpdated(id: id, ChatToolUpdate(status: .running)), parent: call.parent)
+            }
+        case .thinkingTokens, .system, .streamEvent, .assistant, .keepAlive, .unknown, .notJSON:
+            break
+        }
+    }
+
+    private func nextCompaction() -> String {
+        compactions += 1
+        return "\(tag)-compaction-\(compactions)"
+    }
+
+    // MARK: Replies
+
+    private func take(_ change: ClaudeStreamChange) {
+        switch change {
+        case .started(let id):
+            open()
+            if id.isEmpty {
+                replies += 1
+                reply = "\(tag)-reply-\(replies)"
+            } else {
+                reply = id
+            }
+        case .updated(let id, let index):
+            guard let current = assembler.reply, current.id == id, let part = current.parts.first(where: { $0.index == index }) else { return }
+            update(part, id: "\(reply)#\(index)")
+        case .finishedPart(let id, let index):
+            guard let current = assembler.reply, current.id == id, let part = current.parts.first(where: { $0.index == index }),
+                  case .toolUse(let call) = part.block, part.state == .complete else { return }
+            settle(call.id.isEmpty ? "\(reply)#\(index)" : call.id, input: call.input)
+        case .finished(let id):
+            guard let current = assembler.reply, current.id == id else { return }
+            say(.messageStopped)
+            // The calls the model has written are what Claude Code runs next, unless it asks first.
+            for part in current.parts where part.state == .complete {
+                guard case .toolUse(let call) = part.block, !call.server, let found = calls[call.id], !found.hidden, !found.asked,
+                      !found.finished else { continue }
+                item(.toolUpdated(id: call.id, ChatToolUpdate(status: .running)))
+            }
+            if let usage = current.usage { measured(usage) }
+        case .whole(let message):
+            whole(message)
+        }
+    }
+
+    /// A block of the reply that streams, as far as it has come: its pieces as they grow, and the whole block once its
+    /// complete message has come.
+    private func update(_ part: ClaudeStreamPart, id: String) {
+        switch part.block {
+        case .text(let text):
+            if part.confirmed {
+                passed[id] = text.utf8.count
+                item(.text(id: id, text))
+            } else if let more = more(id, text) {
+                item(.textDelta(id: id, more))
+            }
+        case .thinking(let text, _):
+            if part.confirmed {
+                passed[id] = text.utf8.count
+                item(.thinking(id: id, text: text, summary: nil))
+            } else if let more = more(id, text) {
+                item(.thinkingDelta(id: id, more))
+            }
+        case .redactedThinking:
+            guard passed[id] == nil else { return }
+            passed[id] = 0
+            item(.thinking(id: id, text: "", summary: nil))
+        case .toolUse(let call):
+            let callID = call.id.isEmpty ? id : call.id
+            begin(callID, name: call.name, parent: nil)
+            if part.confirmed || part.state == .complete {
+                settle(callID, input: call.input)
+            } else if let more = more(callID, part.json) {
+                stream(callID, more, json: part.json)
+            }
+        case .unknown(let type, let raw):
+            served(type, raw, parent: nil)
+        case .toolResult, .image:
+            break
+        }
+    }
+
+    /// What has come of a text since it was last passed on.
+    private func more(_ id: String, _ text: String) -> String? {
+        let bytes = text.utf8, done = passed[id] ?? 0
+        guard bytes.count > done else { return nil }
+        passed[id] = bytes.count
+        return String(decoding: bytes.dropFirst(done), as: UTF8.self)
+    }
+
+    /// A message that came complete: a subagent's, one without stream events, or Claude Code's own for an error.
+    private func whole(_ message: ClaudeStreamAssistant) {
+        let parent = message.parentToolUseID
+        if message.synthetic, parent == nil {
+            let text = message.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
+            if message.isAPIError || message.error != nil {
+                open()
+                if let held = failure { say(.notice(id: nil, ChatNote(level: .error, text: held))) }
+                failure = text
+            } else if !text.isEmpty {
+                item(.notice(id: message.uuid, ChatNote(level: .info, text: text)))
+            }
+            return
+        }
+        let key = message.messageID.isEmpty ? (message.uuid ?? "\(tag)-message-\(blocks.count)") : message.messageID
+        for block in message.content {
+            func next() -> String {
+                let count = blocks[key, default: 0]
+                blocks[key] = count + 1
+                return "\(key)#\(count)"
+            }
+            switch block {
+            case .text(let text): item(.text(id: next(), text), parent: parent)
+            case .thinking(let text, _): item(.thinking(id: next(), text: text, summary: nil), parent: parent)
+            case .redactedThinking: item(.thinking(id: next(), text: "", summary: nil), parent: parent)
+            case .toolUse(let call):
+                begin(call.id, name: call.name, parent: parent)
+                settle(call.id, input: call.input)
+                if !call.server, let found = calls[call.id], !found.hidden, !found.asked, !found.finished {
+                    item(.toolUpdated(id: call.id, ChatToolUpdate(status: .running)), parent: parent)
+                }
+            case .unknown(let type, let raw): served(type, raw, parent: parent)
+            case .toolResult, .image: break
+            }
+        }
+        if parent == nil, let usage = message.usage { measured(usage) }
+    }
+
+    /// The result of a tool the API runs itself, such as web search, which comes in the reply beside its call.
+    private func served(_ type: String, _ raw: ClaudeStreamJSON, parent: String?) {
+        guard type.hasSuffix("_tool_result"), let id = raw["tool_use_id"]?.string, var call = calls[id], !call.finished else { return }
+        call.finished = true
+        calls[id] = call
+        if !call.hidden { item(.toolFinished(id: id, output: nil, failed: false), parent: call.parent) }
+    }
+
+    /// What one request to the model took, for the status bar.
+    private func measured(_ usage: ClaudeStreamUsage) {
+        guard let prompt = usage.prompt else { return }
+        context = prompt + (usage.output ?? 0)
+        say(.usage(ChatUsage(input: Self.fresh(usage), cachedInput: usage.cacheRead, output: usage.output, context: context, window: window)))
+    }
+
+    /// The prompt's tokens that were read anew: those not in the cache, and those written to it.
+    private static func fresh(_ usage: ClaudeStreamUsage) -> Int? {
+        guard usage.input != nil || usage.cacheWrite != nil else { return nil }
+        return (usage.input ?? 0) + (usage.cacheWrite ?? 0)
+    }
+
+    // MARK: Tool calls
+
+    private func begin(_ id: String, name: String, parent: String?) {
+        guard calls[id] == nil else { return }
+        let hidden = ClaudeStreamTools.hidden.contains(name)
+        let title = ClaudeStreamTools.title(name, input: nil, within: folders)
+        calls[id] = Call(name: name, parent: parent, hidden: hidden, title: title)
+        if !hidden { item(.toolStarted(id: id, name: name, kind: ClaudeStreamTools.kind(name), title: title), parent: parent) }
+    }
+
+    /// More of a call's input. While the input is short its title follows what has come, so that the command or the
+    /// file shows while the call is still being written.
+    private func stream(_ id: String, _ more: String, json: String) {
+        guard let call = calls[id], !call.hidden, !call.whole else { return }
+        item(.toolInputDelta(id: id, more), parent: call.parent)
+        guard json.utf8.count <= 4096, let partial = ClaudeStreamPartialJSON.value(json) else { return }
+        let title = ClaudeStreamTools.title(call.name, input: partial, within: folders)
+        guard title != call.title else { return }
+        calls[id]?.title = title
+        item(.toolUpdated(id: id, ChatToolUpdate(title: title)), parent: call.parent)
+    }
+
+    /// A call's input is whole: it is passed on with what it says, the plan for TodoWrite, and for an edit its diff.
+    private func settle(_ id: String, input: ClaudeStreamJSON) {
+        guard var call = calls[id], !call.whole else { return }
+        call.whole = true
+        if call.hidden {
+            calls[id] = call
+            if call.name == "TodoWrite" { item(.plan(id: id, ClaudeStreamTools.todos(input)), parent: call.parent) }
+            return
+        }
+        let title = ClaudeStreamTools.title(call.name, input: input, within: folders), renamed = title != call.title
+        call.title = title
+        calls[id] = call
+        item(.toolInput(id: id, input.text), parent: call.parent)
+        let diffs = ClaudeStreamTools.diffs(call.name, input: input), places = ClaudeStreamTools.locations(call.name, input: input)
+        let update = ChatToolUpdate(title: renamed ? title : nil, diffs: diffs.isEmpty ? nil : diffs, locations: places.isEmpty ? nil : places)
+        if update != ChatToolUpdate() { item(.toolUpdated(id: id, update), parent: call.parent) }
+    }
+
+    private var folders: [String] { [begun?.folder, cwd].compactMap { $0 } }
+
+    // MARK: The person's side
+
+    private func take(_ user: ClaudeStreamUser) {
+        let results = user.toolResults
+        if !results.isEmpty {
+            for result in results { finish(result, of: user, alone: results.count == 1) }
+            return
+        }
+        let text = user.text
+        if user.isReplay {
+            guard !echoed(user.uuid, text), user.parentToolUseID == nil else { return }
+            let id = user.uuid ?? "\(tag)-user-\(turns + 1)"
+            open(id)
+            item(.user(id: id, ChatUserMessage(text: text)))
+            return
+        }
+        // Claude Code's own words in the conversation, a skill's instructions and a subagent's prompt are not shown.
+        if text.hasPrefix("[Request interrupted by user") { interrupted = true }
+    }
+
+    /// Whether Claude Code's echo is of a message the app sent, which is shown already.
+    private func echoed(_ uuid: String?, _ text: String) -> Bool {
+        if let uuid, let index = sent.firstIndex(where: { $0.uuid == uuid }) {
+            sent.remove(at: index)
+            return true
+        }
+        guard let index = sent.firstIndex(where: { $0.text == text }) else { return false }
+        sent.remove(at: index)
+        return true
+    }
+
+    private func finish(_ result: ClaudeStreamToolResult, of user: ClaudeStreamUser, alone: Bool) {
+        let id = result.toolUseID
+        guard var call = calls[id] else {
+            // A call from before this run, as when a chat is resumed in the middle of one.
+            item(.toolFinished(id: id, output: result.text, failed: result.isError), parent: user.parentToolUseID)
+            return
+        }
+        guard !call.finished else { return }
+        call.finished = true
+        calls[id] = call
+        if call.hidden {
+            // AskUserQuestion that never reached the person.
+            if call.name == "AskUserQuestion", result.isError, !call.asked, !result.text.isEmpty {
+                item(.notice(id: nil, ChatNote(level: .warning, text: result.text)), parent: call.parent)
+            }
+            return
+        }
+        // The change an edit made, as Claude Code reports it: it replaces the one read from the input.
+        if alone, let patch = user.filePatch {
+            let diffs = ClaudeStreamTools.diffs(patch, result: user.toolUseResult)
+            let line = patch.hunks.first.map { max($0.newStart, 1) }
+            item(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs, locations: [ChatLocation(path: patch.filePath, line: line)])), parent: call.parent)
+        }
+        item(.toolFinished(id: id, output: result.text, failed: result.isError), parent: call.parent)
+    }
+
+    // MARK: Claude Code's requests
+
+    private func take(_ request: ClaudeStreamControlRequest) {
+        switch request.request {
+        case .canUseTool(let permission):
+            ask(request.requestID, permission)
+        case .other(let subtype, _):
+            // Hook callbacks and MCP messages for servers in the app: there are none, and Claude Code is not left waiting.
+            _ = write(.refusal(requestID: request.requestID, error: "Shellstar does not handle \(subtype.isEmpty ? "this request" : subtype)."))
+        }
+    }
+
+    private func ask(_ id: String, _ permission: ClaudeStreamPermission) {
+        let tool = permission.toolUseID.flatMap { calls[$0] }
+        let parent = tool?.parent
+        if let toolID = permission.toolUseID { calls[toolID]?.asked = true }
+        let questions = permission.questions
+        if !questions.isEmpty {
+            asked[id] = Asked(permission: permission, parent: parent, question: true, options: [])
+            item(.question(id: id, ChatQuestion(parts: questions.map(ClaudeStreamTools.part))), parent: parent)
+            return
+        }
+        // Claude Code says which rules would allow calls like this one. Without them there is nothing to remember.
+        let options: [ChatApproval.Option] = permission.suggestions.isEmpty ? [.once, .deny] : [.once, .session, .always, .deny]
+        asked[id] = Asked(permission: permission, parent: parent, question: false, options: options)
+        if let toolID = permission.toolUseID, let tool, !tool.hidden, !tool.finished {
+            item(.toolUpdated(id: toolID, ChatToolUpdate(status: .pending)), parent: parent)
+        }
+        let (summary, detail) = ClaudeStreamTools.describe(permission, within: folders)
+        item(.approval(id: id, ChatApproval(tool: permission.toolUseID, kind: ClaudeStreamTools.kind(permission.toolName),
+                                            summary: summary, detail: detail, options: options)), parent: parent)
+    }
+
+    private func take(_ response: ClaudeStreamControlResponse) {
+        guard let control = controls.removeValue(forKey: response.requestID) else { return }
+        switch (control, response.outcome) {
+        case (.initialize, .success):
+            // The first thing the program says: it is there, and waits for a message.
+            say(.session(id: begun?.resume, model: nil, permission: nil))
+        case (.initialize, .error(let words)):
+            say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not take the chat's first request: \(words)")))
+            say(.session(id: begun?.resume, model: nil, permission: nil))
+        case (.interrupt, .success):
+            break
+        case (.interrupt, .error):
+            signal()
+        case (.reply(let waiter), .success(let value)):
+            waiter.resume(returning: value)
+        case (.reply(let waiter), .error(let words)):
+            waiter.resume(throwing: ChatEngineError.refused(words.isEmpty ? "Claude Code refused." : words))
+        }
+    }
+
+    // MARK: Ends
+
+    /// The end of a turn, with how it stopped and what it took.
+    private func finish(_ result: ClaudeStreamResult) {
+        let stop: ChatTurn.Stop
+        if (interrupted || signalled) && (result.subtype == "error_during_execution" || result.stopReason == nil) {
+            stop = .cancelled
+            failure = nil
+        } else if result.failed {
+            stop = .error(failure ?? ClaudeStreamTools.reason(result))
+            failure = nil
+        } else {
+            if let held = failure {
+                failure = nil
+                say(.notice(id: nil, ChatNote(level: .error, text: held)))
+            }
+            stop = switch result.stopReason {
+            case "max_tokens": .maxTokens
+            case "refusal": .refusal
+            default: .endTurn
+            }
+        }
+        let models = result.modelUsage
+        if let found = models[model ?? ""] ?? models.values.max(by: { ($0.contextWindow ?? 0) < ($1.contextWindow ?? 0) }),
+           let size = found.contextWindow {
+            window = size
+        }
+        let usage = result.usage
+        say(.turnEnded(stop, usage: ChatUsage(input: usage.flatMap(Self.fresh), cachedInput: usage?.cacheRead, output: usage?.output,
+                                               context: context, window: window, cost: result.costUSD)))
+        // Nothing of this turn waits any longer.
+        asked = [:]
+        passed = [:]
+        turn = nil
+        retrying = nil
+        interrupted = false
+        signalled = false
+    }
+
+    /// The program has gone. An end the app did not ask for says why, with what the program said on standard error.
+    private func end(_ status: Int32) {
+        guard !over else { return }
+        over = true
+        if let held = failure {
+            failure = nil
+            say(.notice(id: nil, ChatNote(level: .error, text: held)))
+        }
+        let failed = status != 0 && !stopping && !(signalled && status == 128 + SIGINT)
+        if failed, !complaints.isEmpty { say(.notice(id: nil, ChatNote(level: .error, text: complaints.joined(separator: "\n")))) }
+        say(.ended(error: failed ? ClaudeStreamTools.ending(status) : nil))
+        for case .reply(let waiter) in controls.values { waiter.resume(throwing: ChatEngineError.notRunning) }
+        controls = [:]
+        asked = [:]
+        turn = nil
+        continuation.finish()
+    }
+}
+
+// MARK: Claude Code's words in the app's
+
+extension ClaudeStreamPermissionMode {
+    init(_ permission: ChatPermission) {
+        switch permission {
+        case .ask: self = .ask
+        case .acceptEdits: self = .acceptEdits
+        case .plan: self = .plan
+        case .auto: self = .auto
+        case .bypass: self = .bypassPermissions
+        default: self.init(rawValue: permission.rawValue)
+        }
+    }
+
+    /// The app's word for the mode. "manual" is an older name of the mode that asks.
+    var permission: ChatPermission {
+        switch self {
+        case .ask, Self(rawValue: "manual"): .ask
+        case .acceptEdits: .acceptEdits
+        case .plan: .plan
+        case .auto: .auto
+        case .bypassPermissions: .bypass
+        default: ChatPermission(rawValue: rawValue)
+        }
+    }
+}
+
+/// What Claude Code's tools are in the Chat view: their kinds, a line about each call, the places and changes they are
+/// about, and the plan.
+enum ClaudeStreamTools {
+    /// Tools that are shown as something else than a tool call: the plan, and a question.
+    static let hidden: Set<String> = ["TodoWrite", "AskUserQuestion"]
+
+    static func kind(_ name: String) -> ChatToolCall.Kind {
+        switch name {
+        case "Read", "NotebookRead", "LS": .read
+        case "Edit", "MultiEdit", "Write", "NotebookEdit": .edit
+        case "Bash", "BashOutput", "KillShell", "KillBash", "PowerShell": .execute
+        case "Glob", "Grep": .search
+        case "WebFetch", "WebSearch", "web_search", "web_fetch": .fetch
+        default: .other
+        }
+    }
+
+    /// One line about a call: the command, the file, the pattern. Paths in one of `folders` are said from there.
+    static func title(_ name: String, input: ClaudeStreamJSON?, within folders: [String]) -> String {
+        func field(_ key: String) -> String? { input?[key]?.string.flatMap { $0.isEmpty ? nil : $0 } }
+        func place(_ key: String) -> String? { field(key).map { relative($0, within: folders) } }
+        func search(_ pattern: String?) -> String? {
+            guard let pattern else { return nil }
+            return place("path").map { "\(pattern) in \($0)" } ?? pattern
+        }
+        let words: String? = switch name {
+        case "Bash", "PowerShell": field("command")
+        case "Read", "Edit", "MultiEdit", "Write": place("file_path")
+        case "NotebookEdit", "NotebookRead": place("notebook_path")
+        case "Glob", "Grep": search(field("pattern"))
+        case "LS": place("path")
+        case "WebFetch": field("url")
+        case "WebSearch", "web_search": field("query")
+        case "Task", "Agent": field("description")
+        case "Skill": field("skill") ?? field("command")
+        case "ExitPlanMode": "Plan"
+        default: nil
+        }
+        let line = TerminalText.plain(words ?? "", limit: 200)
+        if !line.isEmpty { return line }
+        // An MCP server's tool, mcp__server__tool, by its own name and its server's.
+        let parts = name.components(separatedBy: "__")
+        if parts.count >= 3, parts[0] == "mcp" { return "\(parts[2...].joined(separator: "__")) (\(parts[1]))" }
+        return name
+    }
+
+    static func relative(_ path: String, within folders: [String]) -> String {
+        for folder in folders where !folder.isEmpty {
+            let base = folder.hasSuffix("/") ? folder : folder + "/"
+            if path.hasPrefix(base), path.count > base.count { return String(path.dropFirst(base.count)) }
+        }
+        return path
+    }
+
+    /// What an approval says: one line about what the call would do, and more of it.
+    static func describe(_ permission: ClaudeStreamPermission, within folders: [String]) -> (summary: String, detail: String?) {
+        let input = permission.input, name = permission.toolName
+        let title = self.title(name, input: input, within: folders)
+        let named = title != name
+        let summary: String = switch name {
+        case "Bash", "PowerShell": named ? "Run \(title)" : "Run a command"
+        case "Edit", "MultiEdit", "NotebookEdit": named ? "Edit \(title)" : "Edit a file"
+        case "Write": named ? "Write \(title)" : "Write a file"
+        case "Read", "NotebookRead": named ? "Read \(title)" : "Read a file"
+        case "WebFetch": named ? "Fetch \(title)" : "Fetch a page"
+        case "WebSearch": named ? "Search the web for \(title)" : "Search the web"
+        case "Glob", "Grep", "LS": named ? "Look for \(title)" : "Look through files"
+        case "ExitPlanMode": "Start on the plan"
+        case "Task", "Agent": named ? "Start an agent: \(title)" : "Start an agent"
+        default: permission.title.map { TerminalText.plain($0, limit: 200) }.flatMap { $0.isEmpty ? nil : $0 }
+            ?? "Use \(permission.displayName ?? (named ? title : name))"
+        }
+        var more: [String] = []
+        if name == "ExitPlanMode", let plan = input["plan"]?.string { more.append(plan) }
+        // A command that does not fit on one line is given whole.
+        if let command = input["command"]?.string, command.contains("\n") || command.count > 200 { more.append(command) }
+        if let text = permission.description ?? input["description"]?.string, !text.isEmpty { more.append(text) }
+        if let reason = permission.decisionReason, !reason.isEmpty { more.append(reason) }
+        if let path = permission.blockedPath, !path.isEmpty { more.append("It is outside the project: \(path)") }
+        return (summary, more.isEmpty ? nil : more.joined(separator: "\n\n"))
+    }
+
+    static func locations(_ name: String, input: ClaudeStreamJSON) -> [ChatLocation] {
+        switch name {
+        case "Read":
+            guard let path = input["file_path"]?.string else { return [] }
+            return [ChatLocation(path: path, line: input["offset"]?.int)]
+        case "Edit", "MultiEdit", "Write":
+            return input["file_path"]?.string.map { [ChatLocation(path: $0)] } ?? []
+        case "NotebookEdit", "NotebookRead":
+            return input["notebook_path"]?.string.map { [ChatLocation(path: $0)] } ?? []
+        case "Glob", "Grep", "LS":
+            return input["path"]?.string.map { [ChatLocation(path: $0)] } ?? []
+        default:
+            return []
+        }
+    }
+
+    /// An edit's change as its input says it, before Claude Code has made it. A file that is written may be there
+    /// already, so it is not said to be new.
+    static func diffs(_ name: String, input: ClaudeStreamJSON) -> [DiffModel] {
+        guard let path = input["file_path"]?.string else { return [] }
+        switch name {
+        case "Edit":
+            guard let old = input["old_string"]?.string, let new = input["new_string"]?.string else { return [] }
+            return [DiffModel.replacing(old, with: new, path: path)]
+        case "MultiEdit":
+            var model = DiffModel(path: path, numbered: false)
+            for edit in input["edits"]?.array ?? [] {
+                guard let old = edit["old_string"]?.string, let new = edit["new_string"]?.string else { continue }
+                model.hunks += DiffModel.replacing(old, with: new, path: path).hunks
+            }
+            return model.hunks.isEmpty ? [] : [model]
+        case "Write":
+            guard let content = input["content"]?.string else { return [] }
+            var model = DiffModel.writing(content, path: path)
+            model.created = false
+            return [model]
+        default:
+            return []
+        }
+    }
+
+    /// The change Claude Code made, from the structured patch in the tool's result. A file Write made new has no
+    /// hunks there, and is made from what was written.
+    static func diffs(_ patch: ClaudeStreamFilePatch, result: ClaudeStreamJSON?) -> [DiffModel] {
+        if patch.created, patch.hunks.isEmpty {
+            return [result?["content"]?.string.map { DiffModel.writing($0, path: patch.filePath) } ?? DiffModel(path: patch.filePath, created: true)]
+        }
+        let hunks = patch.hunks.map { hunk in
+            DiffModel.Hunk(oldStart: hunk.oldStart, newStart: hunk.newStart, lines: hunk.lines.compactMap { line -> DiffModel.Line? in
+                switch line.first {
+                case "+": DiffModel.Line(kind: .added, text: String(line.dropFirst()))
+                case "-": DiffModel.Line(kind: .removed, text: String(line.dropFirst()))
+                case " ": DiffModel.Line(kind: .context, text: String(line.dropFirst()))
+                // "\ No newline at end of file"
+                case "\\": nil
+                default: DiffModel.Line(kind: .context, text: line)
+                }
+            })
+        }
+        return [DiffModel(path: patch.filePath, hunks: hunks, created: patch.created)]
+    }
+
+    /// TodoWrite's list as the plan.
+    static func todos(_ input: ClaudeStreamJSON) -> [ChatTodo] {
+        (input["todos"]?.array ?? []).compactMap { todo in
+            guard let text = todo["content"]?.string else { return nil }
+            let status: ChatTodo.Status = switch todo["status"]?.string {
+            case "in_progress": .active
+            case "completed": .done
+            default: .pending
+            }
+            return ChatTodo(text: text, status: status)
+        }
+    }
+
+    static func part(_ question: ClaudeStreamQuestion) -> ChatQuestion.Part {
+        ChatQuestion.Part(header: question.header.isEmpty ? nil : question.header, text: question.question,
+                          choices: question.options.map { ChatQuestion.Choice(label: $0.label, detail: $0.description.isEmpty ? nil : $0.description) },
+                          multiple: question.multiSelect)
+    }
+
+    /// The rules a request suggests, to be remembered for this session or from now on. From now on they go where Claude
+    /// Code suggests, which is the project's local settings unless it says another file; a suggestion for the session
+    /// alone goes there too.
+    static func remembered(_ suggestions: [ClaudeStreamJSON], always: Bool) -> [ClaudeStreamJSON] {
+        suggestions.map { suggestion in
+            guard var fields = suggestion.object else { return suggestion }
+            if !always {
+                fields["destination"] = .string("session")
+            } else if fields["destination"]?.string == "session" || fields["destination"] == nil {
+                fields["destination"] = .string("localSettings")
+            }
+            return .object(fields)
+        }
+    }
+
+    /// A request that is tried again, said for the person.
+    static func note(_ retry: ClaudeStreamRetry) -> ChatNote {
+        let text = switch retry.error {
+        case "rate_limit": "The model's server takes no more requests for now."
+        case "overloaded": "The model's server is busy."
+        case "authentication_failed": "The model's server did not take the chat's key."
+        default: retry.errorStatus.map { "The model's server answered with an error (\($0))." } ?? "The model's server can't be reached."
+        }
+        return ChatNote(level: .warning, text: text, retry: ChatNote.Retry(
+            attempt: retry.attempt, attempts: retry.maxRetries, delay: retry.delayMilliseconds.map { Double($0) / 1000 },
+            resets: retry.resetsAt.map { Date(timeIntervalSince1970: $0) }))
+    }
+
+    /// Why a turn ended in an error: Claude Code's words when it gave any.
+    static func reason(_ result: ClaudeStreamResult) -> String? {
+        let errors = result.errors.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !errors.isEmpty { return errors.joined(separator: "\n") }
+        if result.isError, let text = result.result?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
+        return switch result.subtype {
+        case "error_max_turns": "The turn took as many steps as it may."
+        case "error_max_budget_usd": "The turn cost as much as it may."
+        case "error_max_structured_output_retries": "The answer did not take the form it was asked for."
+        default: nil
+        }
+    }
+
+    /// How the program ended, when it ended in an error.
+    static func ending(_ status: Int32) -> String {
+        if status == 78 { return "Claude Code could not be started." }
+        if status > 128 { return "Claude Code was ended by signal \(status - 128)." }
+        return "Claude Code quit with code \(status)."
+    }
+
+    /// A line of standard error as it can be shown: without a terminal's colours and other escapes, and not too long.
+    static func plain(_ line: String) -> String {
+        let bare = line.replacing(#/\x1B\[[0-9;?]*[ -\/]*[@-~]|\x1B\][^\x07\x1B]*(\x07|\x1B\\)?|\x1B[@-_]/#, with: "")
+        let kept = String(bare.unicodeScalars.filter { $0 == "\t" || !CharacterSet.controlCharacters.contains($0) })
+        let trimmed = kept.trimmingCharacters(in: .whitespaces)
+        return trimmed.count > 500 ? String(trimmed.prefix(499)) + "…" : trimmed
+    }
+}
+
+extension ClaudeStreamEngine {
+    /// A message's text with the files that go with it, as Claude Code's @-mentions after it.
+    static func prompt(_ text: String, mentioning files: [String]) -> String {
+        guard !files.isEmpty else { return text }
+        let mentions = files.map { $0.contains(where: \.isWhitespace) ? "@\"\($0)\"" : "@\($0)" }.joined(separator: " ")
+        return text.isEmpty ? mentions : text + "\n\n" + mentions
+    }
+
+    /// A picture to send, or nil for a file that is not one of the kinds the model reads. One that cannot be read is
+    /// refused.
+    static func picture(at path: String) throws -> ClaudeStreamImage? {
+        guard let data = FileManager.default.contents(atPath: path) else {
+            throw ChatEngineError.refused("Can't read \((path as NSString).lastPathComponent).")
+        }
+        let head = [UInt8](data.prefix(12))
+        let type: String? = if head.starts(with: [0x89, 0x50, 0x4E, 0x47]) { "image/png" }
+            else if head.starts(with: [0xFF, 0xD8, 0xFF]) { "image/jpeg" }
+            else if head.starts(with: Array("GIF8".utf8)) { "image/gif" }
+            else if head.count == 12, head.starts(with: Array("RIFF".utf8)), head[8...].elementsEqual("WEBP".utf8) { "image/webp" }
+            else { nil }
+        return type.map { ClaudeStreamImage(mediaType: $0, bytes: data) }
+    }
+}

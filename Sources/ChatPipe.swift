@@ -1,0 +1,357 @@
+import Foundation
+import Darwin
+import Synchronization
+
+/// Newline-delimited JSON as it comes in, cut into lines. A line stays bytes until its break has come, so a character
+/// that one read cut in two is whole again, and nothing is decoded here. Each read is searched once, however long the
+/// line it belongs to grows.
+struct ChatLines: Sendable {
+    enum Piece: Equatable, Sendable {
+        /// One line without its break, and without a carriage return before it. Empty lines are passed over.
+        case line(Data)
+        /// A line longer than `limit`, passed over: only its length is known.
+        case overlong(Int)
+    }
+    /// A harness may put a whole file, or a long command's output, into one message.
+    static let standardLimit = 64 << 20
+    let limit: Int
+    /// The start of a line whose break has not come yet.
+    private var buffer: [UInt8] = []
+    /// How long the overlong line that is being passed over is so far.
+    private var skipped: Int?
+
+    init(limit: Int = ChatLines.standardLimit) { self.limit = limit }
+
+    mutating func feed(_ data: Data) -> [Piece] { data.withUnsafeBytes { feed($0) } }
+    mutating func feed(_ chunk: UnsafeRawBufferPointer) -> [Piece] {
+        guard let base = chunk.baseAddress, !chunk.isEmpty else { return [] }
+        var pieces: [Piece] = [], offset = 0
+        while offset < chunk.count {
+            let rest = chunk.count - offset
+            guard let found = memchr(base + offset, 0x0A, rest) else {
+                if let length = skipped {
+                    skipped = length + rest
+                } else if buffer.count + rest > limit {
+                    skipped = buffer.count + rest
+                    buffer = []
+                } else {
+                    buffer.append(contentsOf: UnsafeRawBufferPointer(rebasing: chunk[offset...]))
+                }
+                break
+            }
+            let end = base.distance(to: UnsafeRawPointer(found)), length = end - offset
+            if let skipped {
+                pieces.append(.overlong(skipped + length))
+                self.skipped = nil
+            } else if buffer.count + length > limit {
+                pieces.append(.overlong(buffer.count + length))
+                buffer = []
+            } else {
+                buffer.append(contentsOf: UnsafeRawBufferPointer(rebasing: chunk[offset ..< end]))
+                if let line = take() { pieces.append(.line(line)) }
+            }
+            offset = end + 1
+        }
+        return pieces
+    }
+    /// The last line, which a program that ends may leave without its break.
+    mutating func finish() -> [Piece] {
+        defer { skipped = nil; buffer = [] }
+        if let skipped { return [.overlong(skipped)] }
+        return take().map { [.line($0)] } ?? []
+    }
+    private mutating func take() -> Data? {
+        if buffer.last == 0x0D { buffer.removeLast() }
+        // A buffer that held a long line is let go of, and a short one kept for the next.
+        defer { buffer.removeAll(keepingCapacity: buffer.capacity <= 1 << 16) }
+        return buffer.isEmpty ? nil : Data(buffer)
+    }
+
+    /// One message as a line. Nil for a message with a line break of its own, which would make it two.
+    static func frame(_ message: Data) -> Data? {
+        guard !message.isEmpty, !message.contains(0x0A) else { return nil }
+        return message + [0x0A]
+    }
+}
+
+/// A chat's program on pipes rather than a terminal, for the Chat view, which speaks with its harness in lines of JSON.
+///
+/// It starts as a chat in the window starts (see `ChatLaunch` and `ChatLaunch.piped(_:)`): the account's login shell
+/// runs the launcher script, which starts the harness under Block Internet's sandbox and with the chat's proxy, only
+/// with pipes for standard input, output and error. Like a terminal's shell it leads a session and a process group of
+/// its own, which hold what it starts. An interrupt is Ctrl+C, SIGINT to that group, and the end is that of a closed
+/// terminal (`ProcessTree.end`: SIGHUP, then SIGTERM, then SIGKILL). Nothing else the app has open is passed on.
+final class ChatPipe: Sendable {
+    enum Output: Equatable, Sendable {
+        /// One line of standard output, without its break.
+        case line(Data)
+        /// A line longer than `ChatLines.standardLimit`, passed over.
+        case overlong(Int)
+        /// A line of standard error, where the shell, the launcher script and the harness say what went wrong.
+        case errorLine(String)
+        /// The program has ended, with its exit status, or 128 and the number of the signal that ended it. The last.
+        case ended(Int32)
+    }
+    enum Fault: LocalizedError, Equatable {
+        case spawn(String, Int32)
+        var errorDescription: String? {
+            switch self {
+            case .spawn(let program, let code): "Can't start \((program as NSString).lastPathComponent): \(String(cString: strerror(code)))."
+            }
+        }
+    }
+    /// How long a line of standard error may be. Only people read those.
+    static let errorLimit = 64 << 10
+    /// How long the end of standard output is waited for once the program has ended: what it started may hold the pipe.
+    static let drain = 2.0
+
+    let pid: pid_t
+    /// The program as the kernel listed it when it started, which tells it from a later process with the same number.
+    let leader: ProcessEntry?
+    /// What the program says, until `Output.ended`.
+    let output: AsyncStream<Output>
+    private let continuation: AsyncStream<Output>.Continuation
+    /// Writes go out one after another, away from the caller: a program that does not read can hold one up.
+    private let writes = DispatchQueue(label: "Shellstar.ChatPipe.input")
+    private let state: Mutex<State>
+    private struct State {
+        /// The write end of standard input, until it is closed. Only the queue of writes closes it.
+        var input: Int32?
+        /// Whether messages are still taken: not once the input is to be closed.
+        var taking = true
+        /// How the program ended, once it has been collected.
+        var status: Int32?
+        var outputDone = false
+        var finished = false
+        /// What was still running in the program's group and session when it ended.
+        var leftovers: [ProcessEntry] = []
+    }
+
+    /// A chat's launch, as `ChatLaunch.make` and `piped(_:)` made it. It starts where its shell starts, the home folder.
+    static func start(_ launch: ChatLaunch) throws -> ChatPipe {
+        try start([launch.executable] + launch.arguments, environment: launch.environment, directory: launch.start)
+    }
+    /// Any program, with its words, an environment of `KEY=VALUE` entries and a folder to start in. The checks start
+    /// small scripts this way.
+    static func start(_ command: [String], environment: [String], directory: String) throws -> ChatPipe {
+        guard let program = command.first, program.hasPrefix("/") else { throw Fault.spawn(command.first ?? "", ENOENT) }
+        var input: [Int32] = [-1, -1], output: [Int32] = [-1, -1], errors: [Int32] = [-1, -1]
+        guard pipe(&input) == 0, pipe(&output) == 0, pipe(&errors) == 0 else {
+            let code = errno
+            for fd in input + output + errors where fd >= 0 { close(fd) }
+            throw Fault.spawn(program, code)
+        }
+        // No other program the app starts gets these, and a program that stops reading does not end the app.
+        for fd in input + output + errors { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        _ = fcntl(input[1], F_SETNOSIGPIPE, 1)
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                                     | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        var none = sigset_t(), all = sigset_t()
+        sigemptyset(&none)
+        sigfillset(&all)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        posix_spawnattr_setsigdefault(&attributes, &all)
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_adddup2(&actions, input[0], 0)
+        posix_spawn_file_actions_adddup2(&actions, output[1], 1)
+        posix_spawn_file_actions_adddup2(&actions, errors[1], 2)
+        posix_spawn_file_actions_addchdir(&actions, directory)
+        let arguments = command.map { strdup($0) } + [nil]
+        let values = environment.map { strdup($0) } + [nil]
+        defer { (arguments + values).forEach { free($0) } }
+        var pid: pid_t = 0
+        let code = posix_spawn(&pid, program, &actions, &attributes, arguments, values)
+        // The program's ends are its own now.
+        close(input[0]); close(output[1]); close(errors[1])
+        guard code == 0 else {
+            close(input[1]); close(output[0]); close(errors[0])
+            throw Fault.spawn(program, code)
+        }
+        let started = ChatPipe(pid: pid, input: input[1])
+        started.listen(output: output[0], errors: errors[0])
+        return started
+    }
+
+    private init(pid: pid_t, input: Int32) {
+        self.pid = pid
+        leader = ProcessTree.entry(pid)
+        (output, continuation) = AsyncStream.makeStream(of: Output.self)
+        state = Mutex(State(input: input))
+    }
+
+    /// How the program ended, once it has.
+    var status: Int32? { state.withLock { $0.status } }
+
+    /// Sends one message as a line of its own. False once the input is closed, and for a message with a line break.
+    @discardableResult func send(_ message: Data) -> Bool {
+        guard let line = ChatLines.frame(message) else { return false }
+        return state.withLock { state in
+            guard state.taking else { return false }
+            writes.async { [self] in write(line) }
+            return true
+        }
+    }
+    /// A JSON object or array, written on one line.
+    @discardableResult func send(json object: Any) -> Bool {
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return false }
+        return send(data)
+    }
+    /// Closes standard input once what was sent before has gone out. A program that reads its messages there takes
+    /// that as the end.
+    func closeInput() {
+        state.withLock { state in
+            state.taking = false
+            writes.async { [self] in shut() }
+        }
+    }
+    /// Ctrl+C: SIGINT to the program's process group, as a terminal sends it to the group in front. The launcher script
+    /// passes over it while its harness runs, and the harness stops its turn. False once the program has ended.
+    @discardableResult func interrupt() -> Bool {
+        state.withLock { state in
+            // Until the program has been collected, its number names its group and no other.
+            guard state.status == nil else { return false }
+            return kill(-pid, SIGINT) == 0
+        }
+    }
+    /// Ends the program and everything it started, as closing a chat's terminal does, once its input is closed.
+    /// Returns what is still running, which is nothing unless the kernel refuses.
+    @concurrent @discardableResult func stop(grace: Duration = .seconds(2)) async -> [ProcessEntry] {
+        closeInput()
+        guard let leader else {
+            state.withLock { state in if state.status == nil { kill(-pid, SIGKILL) } }
+            return []
+        }
+        var targets = ProcessTree.targets(for: leader)
+        targets.leftovers += state.withLock { $0.leftovers }
+        return await ProcessTree.end(targets, grace: grace)
+    }
+
+    // MARK: Underneath
+
+    private func listen(output: Int32, errors: Int32) {
+        let reader = Thread { [self] in
+            Self.read(output, limit: ChatLines.standardLimit) { pieces in
+                for piece in pieces {
+                    switch piece {
+                    case .line(let line): continuation.yield(.line(line))
+                    case .overlong(let length): continuation.yield(.overlong(length))
+                    }
+                }
+            }
+            let ended = state.withLock { state in
+                state.outputDone = true
+                return state.status != nil
+            }
+            if ended { finish() }
+        }
+        let complaints = Thread { [self] in
+            Self.read(errors, limit: Self.errorLimit) { pieces in
+                for case .line(let line) in pieces { continuation.yield(.errorLine(String(decoding: line, as: UTF8.self))) }
+            }
+        }
+        let waiter = Thread { [self] in collect() }
+        reader.name = "Shellstar.ChatPipe.output"
+        complaints.name = "Shellstar.ChatPipe.errors"
+        waiter.name = "Shellstar.ChatPipe.wait"
+        for thread in [reader, complaints, waiter] { thread.start() }
+    }
+
+    /// Reads a pipe to its end, in lines, and closes it.
+    private static func read(_ fd: Int32, limit: Int, _ take: ([ChatLines.Piece]) -> Void) {
+        var lines = ChatLines(limit: limit)
+        var buffer = [UInt8](repeating: 0, count: 1 << 16)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if count > 0 {
+                take(buffer.withUnsafeBytes { lines.feed(UnsafeRawBufferPointer(rebasing: $0[..<count])) })
+            } else if count < 0 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        take(lines.finish())
+        close(fd)
+    }
+
+    /// Waits for the program to end and collects it. While it waits to be collected, its number still names its
+    /// group and its session, so what it left there is found first, as for a terminal's shell.
+    private func collect() {
+        var info = siginfo_t()
+        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) != 0 && errno == EINTR {}
+        let drained = state.withLock { state in
+            if let leader { state.leftovers = ProcessTree.left(by: leader, in: ProcessTree.table()) }
+            var raw: Int32 = 0, got: pid_t
+            repeat { got = waitpid(pid, &raw, 0) } while got < 0 && errno == EINTR
+            state.status = got == pid ? BenchProcess.decode(raw) : -1
+            return state.outputDone
+        }
+        if drained { finish() } else {
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.drain) { [self] in finish() }
+        }
+    }
+    private func finish() {
+        let status: Int32? = state.withLock { state in
+            guard !state.finished, let status = state.status else { return nil }
+            state.finished = true
+            return status
+        }
+        guard let status else { return }
+        continuation.yield(.ended(status))
+        continuation.finish()
+    }
+
+    /// Writes one line whole. A program that no longer reads gets nothing more: its input is closed.
+    private func write(_ line: Data) {
+        guard let fd = state.withLock({ $0.input }) else { return }
+        let whole = line.withUnsafeBytes { bytes -> Bool in
+            guard let base = bytes.baseAddress else { return true }
+            var offset = 0
+            while offset < bytes.count {
+                let count = Darwin.write(fd, base + offset, bytes.count - offset)
+                if count > 0 { offset += count } else if count < 0 && errno == EINTR { continue } else { return false }
+            }
+            return true
+        }
+        if !whole { shut() }
+    }
+    /// Only on the queue of writes, so that no write is under way on a descriptor that is closed.
+    private func shut() {
+        state.withLock { state in
+            state.taking = false
+            if let fd = state.input { close(fd) }
+            state.input = nil
+        }
+    }
+}
+
+extension ChatLaunch {
+    /// What `SHELLSTAR_EMBEDDED` says to the launcher script for a chat on pipes.
+    static let pipes = "pipes"
+    /// The harness's own words for a chat on pipes, one a line, which the script puts first after "--".
+    static let pipeWordsVariable = "SHELLSTAR_PIPE_WORDS"
+
+    /// The same chat on pipes, for `ChatPipe`. The launcher script is told so: it reads nothing from them and writes
+    /// nothing to them itself, so that they are the harness's alone, and it starts the harness with `words`, such as
+    /// Claude Code's stream-json options or Codex's `app-server`. Everything else stays as `make` set it: the shell,
+    /// the environment, Block Internet's profile and the chat's proxy. Only a chat for the window can be one.
+    func piped(_ words: [String]) throws -> ChatLaunch {
+        guard !words.isEmpty, words.allSatisfy(printable) else { throw LauncherError.invalid }
+        var values: [String: String] = [:]
+        for entry in environment {
+            guard let cut = entry.firstIndex(of: "=") else { continue }
+            values[String(entry[..<cut])] = String(entry[entry.index(after: cut)...])
+        }
+        guard values["SHELLSTAR_EMBEDDED"] == "1" else { throw LauncherError.invalid }
+        values["SHELLSTAR_EMBEDDED"] = Self.pipes
+        values[Self.pipeWordsVariable] = words.joined(separator: "\n")
+        return ChatLaunch(executable: executable, arguments: arguments, environment: ChatEnvironment.list(values),
+                          directory: directory, start: start, browserPass: browserPass, network: network)
+    }
+}

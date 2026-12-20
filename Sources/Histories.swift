@@ -238,15 +238,6 @@ enum CodexStore {
     static func facts(of session: String, in root: URL = CodexStore.root) -> ChatFacts? {
         rollout(of: session, in: root).flatMap(facts(in:))
     }
-    /// One conversation's file, by its id, as the list names it. Nil when the list does not have it.
-    static func rollout(of session: String, in root: URL = CodexStore.root) -> URL? {
-        guard UUID(uuidString: session) != nil, let url = database(in: root) else { return nil }
-        let paths: [String]? = Usage.consult(url) { database in
-            guard Histories.columns(of: "threads", in: database).isSuperset(of: ["id", "rollout_path"]) else { return nil }
-            return Histories.rows(database, "SELECT rollout_path FROM threads WHERE id = ?1", [session]) { Histories.text($0, 0) }
-        }
-        return paths?.first.flatMap { rollout($0, in: root) }
-    }
 
     /// The newest reply in a conversation's file: the model and effort of its turn, and what the
     /// conversation took of the context window with it. Nil until there is a turn.

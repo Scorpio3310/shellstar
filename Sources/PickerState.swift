@@ -201,7 +201,7 @@ final class PickerState {
     /// The app's own updates. See `SoftwareUpdate`.
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
-    private let setup: ChatSetup
+    let setup: ChatSetup
     init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await TerminalApp.open($0) },
          chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
          fetch: @escaping @Sendable (any Engine, String) async -> Catalog = { await $0.catalog(for: $1) }, services: Services = Services(),
@@ -245,6 +245,7 @@ final class PickerState {
         }
         // Switching Block Internet or Quiet starts the chat again with them.
         network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
+        terminals.chatMode = chatModeHost()
     }
     var projects: [Project] = [] {
         // A first start asks GitHub nothing before the welcome screen, which shows that choice, has been left.
@@ -1035,7 +1036,7 @@ final class PickerState {
         guard statusBar, !chat.over, chat.mode != .update else { return [] }
         let kinds = statusItems
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
-            launched: chat.model, facts: chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds, usage: chat.usage)
+            launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds, usage: chat.usage)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }
@@ -1742,7 +1743,7 @@ final class PickerState {
     /// nobody has continued or closed yet. An update run is no conversation, and an ended chat was left.
     private func keepable() -> [KeptChat] {
         terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant) }.prefix(Store.mostChats).map {
-            KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session)
+            KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session, surface: $0.surface == .chat ? .chat : nil)
         }
     }
     /// Which conversation each running chat is. A harness can begin another one in the same process,

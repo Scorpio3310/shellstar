@@ -1,0 +1,505 @@
+import Foundation
+import SQLite3
+
+/// What the checks of Chat mode note down, in order, from the stand-ins they hand the app.
+@MainActor private final class ChatStateLog {
+    var lines: [String] = []
+    var starts: [ChatStart] = []
+}
+
+/// One record of a harness's file, as one line of JSON.
+private func record(_ object: [String: Any]) -> String {
+    String(decoding: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+}
+
+extension Tests {
+    /// A chat in Chat mode and how it meets the rest of the app: the controller over its engine, the states its row, the
+    /// menu bar and the notifications follow, the move between its terminal and the Chat view, and its history read
+    /// back without starting the harness. Part of SHELLSTAR_TEST_ONLY=chatmodel.
+    static func chatState(_ root: URL) async throws {
+        chatStateWords()
+        chatStatePatch()
+        try chatStateKept(root)
+        try await chatStateSwitch(root)
+        try await chatStateRefused()
+        try await chatStateCodex(root)
+        try chatStateClaudeHistory(root)
+        try chatStateCodexHistory(root)
+        try await chatStateRestored(root)
+    }
+
+    /// Waits until `done` holds, or `limit` has passed. Whether it held.
+    private static func until(_ limit: Duration = .seconds(5), _ done: () async -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while await !done() {
+            if clock.now >= end { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
+    /// Chats that tell the checks what they would show and say, with nobody looking at them.
+    private static func watched() -> (chats: OpenChats, notices: () -> [ChatNotice], badges: () -> [Int]) {
+        final class Seen { var notices: [ChatNotice] = []; var badges: [Int] = [] }
+        let seen = Seen(), chats = OpenChats()
+        chats.effects = ChatEffects(active: { false }, bounce: {}, badge: { seen.badges.append($0) }, bell: { _ in },
+                                    notify: { seen.notices.append($0) }, withdraw: { _ in })
+        return (chats, { seen.notices }, { seen.badges })
+    }
+
+    // MARK: The state of a run, in a terminal chat's words
+
+    static func chatStateWords() {
+        var state = ChatRunState()
+        var chat = ChatTranscript(session: ChatSession(harness: "claude", folder: "/p", model: "m", permission: .ask))
+        check(state.next(chat) == nil, "A program that has not said it runs says nothing of what it does")
+        chat.apply(.session(id: "s", model: nil, permission: nil))
+        let idle = state.next(chat)
+        check(idle?.activity == .idle && idle?.reason == nil && state.next(chat) == nil, "Once it runs it is idle, and says so once")
+        chat.apply(.turnStarted(id: "a"))
+        check(state.next(chat)?.activity == .working, "A turn at work is working")
+        chat.apply(.approval(id: "ask", ChatApproval(tool: nil, kind: .execute, summary: "Run npm test")))
+        check(state.next(chat)?.activity == .waiting(ChatActivity.call(kind: "permission", message: "Run npm test")),
+              "An approval is waiting for the person, in the words a terminal's request has")
+        chat.apply(.approvalResolved(id: "ask", .chosen(.once)))
+        check(state.next(chat)?.activity == .working, "Answered, it works again")
+        chat.apply(.turnEnded(.maxTokens, usage: nil))
+        let long = state.next(chat)
+        check(long?.activity == .failed && long?.reason == "The reply reached the most the model may write at once",
+              "A reply cut at the most the model may write stopped the turn")
+        chat.apply(.turnStarted(id: "b"))
+        _ = state.next(chat)
+        chat.apply(.question(id: "q", ChatQuestion(parts: [ChatQuestion.Part(header: "File", text: "Which file?")])))
+        check(state.next(chat)?.activity == .waiting(ChatActivity.call(kind: "question", message: "Which file?")),
+              "A question is waiting for the person")
+        chat.apply(.turnEnded(.cancelled, usage: nil))
+        check(state.next(chat)?.activity == .idle, "A turn the person stopped leaves the chat idle, which tells nobody")
+        chat.apply(.turnStarted(id: "c"))
+        _ = state.next(chat)
+        chat.apply(.turnEnded(.error(#"API Error: 500 {"error":{"message":"boom"}}"#), usage: nil))
+        let failed = state.next(chat)
+        check(failed?.activity == .failed && failed?.reason == "boom (500)", "A server's error is said in the app's words for it")
+        chat.apply(.turnStarted(id: "d"))
+        _ = state.next(chat)
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        check(state.next(chat)?.activity == .done && state.next(chat) == nil, "A turn that finished is done, once")
+    }
+
+    static func chatStatePatch() {
+        let patch = """
+            *** Begin Patch
+            *** Add File: Tests/b.swift
+            +let b = 1
+            *** Update File: old.swift
+            *** Move to: new.swift
+            @@ func a()
+            -let x = 1
+            +let x = 2
+             let y = 3
+            @@
+            -a
+            +b
+            *** Delete File: gone.swift
+            *** End Patch
+            """
+        let files = CodexHistory.patch(patch)
+        check(files.count == 3 && files[0].path == "Tests/b.swift" && files[0].created && files[0].hunks.first?.oldStart == 0
+              && files[0].hunks.first?.lines == [DiffModel.Line(kind: .added, text: "let b = 1")],
+              "A file a patch adds is new, its lines all added")
+        check(files[1].path == "new.swift" && files[1].oldPath == "old.swift" && !files[1].numbered && files[1].hunks.count == 2
+              && files[1].hunks[0].lines.map(\.kind) == [.removed, .added, .context] && files[1].added == 2 && files[1].removed == 2,
+              "A file a patch moves goes by its new name, hunk by hunk, without the file's line numbers")
+        check(files[2].path == "gone.swift" && files[2].deleted && files[2].hunks.isEmpty, "A file a patch deletes is deleted")
+        let merged = ChatChanges.merged([DiffModel.replacing("a", with: "b", path: "x.swift", line: 3),
+                                         DiffModel.writing("new\n", path: "y.swift"),
+                                         DiffModel.replacing("b", with: "c", path: "x.swift")])
+        check(merged.map(\.path) == ["x.swift", "y.swift"] && merged[0].hunks.count == 2 && !merged[0].numbered,
+              "The changes to one file go together, in the order they were made")
+    }
+
+    /// The mode is kept with the chat for the next start, in a way older versions read past.
+    static func chatStateKept(_ root: URL) throws {
+        let id = "1f0e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"
+        let chat = KeptChat(folder: "/p", harness: "claude", model: "m", session: id, surface: .chat)
+        let written = String(decoding: try JSONEncoder().encode(chat), as: UTF8.self)
+        check(written.contains(#""surface":"chat""#) && (try? JSONDecoder().decode(KeptChat.self, from: Data(written.utf8))) == chat,
+              "A chat in Chat mode is kept as one")
+        let old = try JSONDecoder().decode(KeptChat.self, from: Data(#"{"folder":"/p","harness":"claude","model":"m"}"#.utf8))
+        let later = try JSONDecoder().decode(KeptChat.self, from: Data(#"{"folder":"/p","harness":"claude","model":"m","surface":"split"}"#.utf8))
+        check(old.surface == nil && later.surface == .terminal, "A chat kept before there was a Chat view, or by a later version, is in its terminal")
+        check(chat.sound && !KeptChat(folder: "/p", harness: "pi", model: "m", session: "s", surface: .chat).sound
+              && !KeptChat(folder: "/p", harness: "claude", model: "m", surface: .chat).sound,
+              "Only a Claude Code or Codex chat with a known conversation is kept in Chat mode")
+        let store = Store(root.appendingPathComponent("chat-state-store"))
+        try store.keep(chats: [chat, KeptChat(folder: "/q", harness: "codex", model: "m", session: id)])
+        check(store.openChats() == [chat, KeptChat(folder: "/q", harness: "codex", model: "m", session: id)],
+              "The next start has each chat in the mode it was in")
+    }
+
+    // MARK: Moving a chat
+
+    /// A Claude Code chat moves from its terminal to the Chat view and back, and its row, the menu bar's counts, the
+    /// Dock's number and the notifications follow the engine as they follow a terminal.
+    static func chatStateSwitch(_ root: URL) async throws {
+        let (chats, notices, badges) = watched()
+        let log = ChatStateLog(), engine = FakeChatEngine()
+        let id = "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d"
+        chats.chatMode.engine = { _, start in
+            log.lines.append("engine")
+            log.starts.append(start)
+            return engine
+        }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { retired in
+            log.lines.append("retire" + (retired.view == nil ? "" : " with its terminal"))
+            try? await Task.sleep(for: .milliseconds(30))
+            log.lines.append("retired")
+        }
+        let chat = OpenChat.still(folder: root.appendingPathComponent("shop").path, model: "demo-model", tool: "claude", mode: .resume,
+                                  phase: .running, activity: .idle)
+        chat.note(session: id)
+        chats.add(chat)
+
+        let moved = await chat.switchToChat()
+        let note = ChatSurface.prefill(chat.harness)
+        guard let conversation = chat.conversation else { check(false, "The chat moved to the Chat view"); return }
+        check(moved == .switched(note: note) && note?.contains("reads the whole conversation again") == true && conversation.notice == note,
+              "The move says that Claude Code reads the conversation again with the next message")
+        check(await until { chat.running } && chat.surface == .chat && log.lines == ["retire with its terminal", "retired", "engine"]
+              && log.starts.first == ChatStart(folder: chat.folder, model: "demo-model", permission: .ask, resume: id)
+              && conversation.session == id && chat.session == id && SidebarMood.of(chat) == .running && SidebarWords.words(chat) == "Idle",
+              "The terminal ends first, then the harness starts in the Chat view on the same conversation, resumed by its id")
+        check(notices().isEmpty && !chat.attention, "Moving tells nobody")
+
+        try await conversation.send("Fix the build")
+        check(await until { chat.activity == .working } && SidebarMood.of(chat) == .working && ChatTally(chats.chats).working == 1
+              && conversation.status == .working,
+              "A turn at work shows as working in the row and in the menu bar")
+        await engine.say(.approval(id: "ask-1", ChatApproval(tool: nil, kind: .execute, summary: "Run swift build")))
+        check(await until { chat.attention } && SidebarMood.of(chat) == .waiting && badges().last == 1
+              && notices().last?.subtitle == "Claude Code asks for permission" && notices().last?.body == "Run swift build"
+              && conversation.pendingApproval?.id == "ask-1",
+              "Waiting for an approval is waiting for you: the row, the Dock's number and a notification say so")
+        try await conversation.approve("ask-1")
+        check(await until { !chat.attention } && chat.activity == .working && badges().last == 0 && conversation.pendingApproval == nil,
+              "Approved, the chat works again and its mark goes")
+
+        await engine.say(.usage(ChatUsage(input: 100, cachedInput: 900, output: 50, context: 1050, window: 32768)))
+        check(await until { chat.usage?.context == 1050 } && chat.usage == HookUsage(context: 1050, input: 1000, output: 50)
+              && chat.limit == 32768 && !chat.crowded && conversation.facts == ChatFacts(model: "demo-model", tokens: 1050),
+              "The engine's tokens feed the line under the chat: the context used, the window, and what the chat has read and written")
+        await engine.say(.usage(ChatUsage(input: 10, cachedInput: 0, output: 10, context: 31_000, window: 32768)))
+        check(await until { chat.usage?.context == 31_000 } && chat.crowded == StatusItem.crowded(tokens: 31_000, limit: 32768) && chat.crowded,
+              "A context that is almost full is said as for a terminal")
+
+        // The same failing command three times is going in circles, as the hooks would tell of a terminal.
+        for call in 1 ... 3 {
+            await engine.say(.toolStarted(id: "bash-\(call)", name: "Bash", kind: .execute, title: "swift build"),
+                             .toolInput(id: "bash-\(call)", #"{"command":"swift build"}"#),
+                             .toolFinished(id: "bash-\(call)", output: "error: no such module", failed: true))
+        }
+        check(await until { chat.stuck != nil } && chat.stuck?.count == 3 && SidebarMood.of(chat) == .stuck
+              && notices().last?.subtitle == "Claude Code may be stuck",
+              "Notice Stuck Chats sees the engine's tool calls")
+
+        await engine.say(.text(id: "reply", "Built."), .turnEnded(.endTurn, usage: ChatUsage(context: 2000)))
+        check(await until { chat.activity == .done } && SidebarMood.of(chat) == .done && notices().last?.body == "Claude Code is done"
+              && chat.usage?.context == 2000 && chat.usage?.input == 1010 && conversation.notice == nil,
+              "A finished turn is done, as for a terminal, and the note about the move has gone")
+
+        try await conversation.send("Again")
+        _ = await until { chat.activity == .working }
+        await engine.say(.turnEnded(.error(#"API Error: 500 {"error":{"message":"boom"}}"#), usage: nil))
+        check(await until { chat.activity == .failed } && chat.trouble?.text == "boom (500)" && SidebarMood.of(chat) == .stopped
+              && notices().last?.subtitle == "Claude Code stopped" && notices().last?.body == "boom (500)",
+              "A turn that ended in an error stopped the chat, with the reason")
+
+        try await conversation.send("Once more")
+        _ = await until { chat.activity == .working }
+        await conversation.stop()
+        check(await until { chat.activity == .idle } && chat.trouble == nil && notices().last?.body == "boom (500)",
+              "A turn the person stopped tells nobody")
+        try await conversation.send("Add a file")
+        _ = await until { chat.activity == .working }
+        await engine.say(.toolStarted(id: "edit", name: "Write", kind: .edit, title: "a.swift"),
+                         .toolUpdated(id: "edit", ChatToolUpdate(diffs: [DiffModel.writing("let a = 1\n", path: "/p/a.swift")])),
+                         .toolFinished(id: "edit", output: nil, failed: false))
+        check(await until { conversation.turnDiff.count == 1 } && conversation.turnDiff.first?.path == "/p/a.swift"
+              && conversation.changes.map(\.files.count) == [1] && conversation.chatDiff.map(\.path) == ["/p/a.swift"],
+              "The Changes pane has this turn's files and the whole chat's")
+        let draft = chat.insert("@a.swift")
+        check(draft && conversation.draft == "@a.swift", "What the browser points at goes into the message being written")
+
+        let before = notices().count
+        chat.chatMode.resume = { _, id in log.lines.append("resume \(id), \(conversation.running ? "still running" : "after it ended")") }
+        let back = await chat.switchToTerminal(), asked = await engine.asked
+        check(back == .switched(note: note) && asked.last == "stop" && chat.surface == .terminal && chat.conversation == nil
+              && chat.over && chat.stop == nil && SidebarMood.of(chat) == .ended && notices().count == before,
+              "Moving back ends the Chat view's program, quietly")
+        check(log.lines.dropFirst(3) == ["resume \(id), after it ended"],
+              "The terminal starts again on the same conversation once the Chat view's program has gone, and nothing else started meanwhile")
+        _ = chats
+    }
+
+    /// A chat that cannot move says why, and stays as it was.
+    static func chatStateRefused() async throws {
+        let (chats, _, _) = watched()
+        chats.chatMode.engine = { _, _ in FakeChatEngine() }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in }
+        let unknown = OpenChat.still(folder: "/p", model: "m", tool: "claude", phase: .running, activity: .working)
+        chats.add(unknown)
+        let refused = await unknown.switchToChat()
+        check(refused == .refused("Claude Code has not said which conversation runs in this chat yet, so it could not go on in the Chat view. Try again once it has replied.")
+              && unknown.running && unknown.surface == .terminal && unknown.activity == .working,
+              "A chat whose conversation is not known yet does not move, and its terminal runs on")
+        let pi = OpenChat.still(folder: "/p", model: "m", tool: "pi", phase: .running)
+        pi.note(session: "s1")
+        chats.add(pi)
+        check(await pi.switchToChat() == .refused("Pi has no Chat view. Only Claude Code and Codex chats can move there.") && pi.running,
+              "A harness without a Chat view does not move")
+        let update = OpenChat.still(folder: "/p", model: "", tool: "claude", mode: .update, phase: .running)
+        check(update.refusal(to: .chat)?.hasPrefix("An update of Claude Code") == true, "An update does not move")
+        check(await unknown.switchToTerminal() == .refused("This chat is in its terminal already."), "A chat in its terminal stays there")
+    }
+
+    /// Codex says a conversation's past turns again as it goes on with it: they take the place of the ones read from its
+    /// records, and tell nobody anything.
+    static func chatStateCodex(_ root: URL) async throws {
+        let (chats, notices, _) = watched()
+        let engine = FakeChatEngine(harness: "codex")
+        let id = "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d"
+        chats.chatMode.engine = { _, _ in engine }
+        chats.chatMode.history = { _, _, _ in
+            ChatHistory(turns: [ChatTurn(id: "from-the-file", items: [ChatItem(id: "p", content: .user(ChatUserMessage(text: "Earlier")))],
+                                         stop: .endTurn)])
+        }
+        chats.chatMode.retire = { _ in }
+        let chat = OpenChat.still(folder: root.appendingPathComponent("api").path, model: "codex-model", tool: "codex", mode: .resume,
+                                  phase: .running)
+        chat.note(session: id)
+        chats.add(chat)
+        check(await chat.switchToChat() == .switched(note: nil), "Codex says nothing about a move")
+        guard let conversation = chat.conversation else { check(false, "The Codex chat moved"); return }
+        check(await until { chat.running } && conversation.turns.map(\.id) == ["from-the-file"] && conversation.permission == .auto,
+              "Its history shows from the records, and it runs as Codex does in its terminal")
+        await engine.say(.turnStarted(id: "past-1"), .user(id: "past-1-user", ChatUserMessage(text: "Earlier")),
+                         .text(id: "past-1-reply", "Sure."), .turnEnded(.endTurn, usage: nil))
+        try await conversation.send("Next")
+        check(await until { chat.activity == .working } && conversation.turns.map(\.id) == ["past-1", "turn-1"] && notices().isEmpty,
+              "The turns Codex says again replace the records', and only the new turn counts as work")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until { chat.activity == .done } && notices().last?.body == "Codex is done", "A Codex turn that finished is done")
+        chats.close(chat)
+        check(await until { await engine.asked.last == "stop" }, "Closing a chat in Chat mode ends its program")
+    }
+
+    // MARK: History without a process
+
+    static func chatStateClaudeHistory(_ root: URL) throws {
+        let (project, home, id) = try claudeTranscript(root)
+        guard let history = ChatHistory.read(harness: "claude", folder: project, session: id, claude: home) else {
+            check(false, "A Claude Code transcript reads back")
+            return
+        }
+        let turns = history.turns
+        check(turns.map(\.id) == ["u-1", "u-2", "u-3"] && turns.map(\.stop) == [.endTurn, .cancelled, .error(TurnError.connection)],
+              "Each prompt begins a turn; an interrupted one was stopped, and one Claude Code answered with an error failed")
+        let first = turns[0].items
+        check(first.map(\.id) == ["u-1", "msg_1#0", "msg_1#1", "toolu_1", "toolu_2", "toolu_3", "msg_4#0", "c-1"],
+              "The person's words, the reply's blocks named as the stream names them, the tool calls, the plan and the compaction")
+        check(first[1].content == .thinking(ChatThinking(text: "It says hi.", streaming: false))
+              && first[2].content == .assistant(ChatText(text: "I'll read it.", streaming: false))
+              && first[5].content == .plan([ChatTodo(text: "Fix the greeting", status: .done)]),
+              "Thinking, words and the plan read back as they ran")
+        if case .tool(let read) = first[3].content, case .tool(let edit) = first[4].content {
+            check(read.name == "Read" && read.status == .done && read.title.contains("hello.swift") && read.output == #"print("hi")"#,
+                  "A tool call has its title, its result and how it went")
+            check(edit.status == .done && edit.diffs.count == 1 && edit.diffs[0].numbered
+                  && edit.diffs[0].hunks.first?.lines == [DiffModel.Line(kind: .removed, text: #"print("hi")"#), DiffModel.Line(kind: .added, text: #"print("hello")"#)],
+                  "An edit shows the change Claude Code made, with the file's line numbers")
+        } else {
+            check(false, "The tool calls read back as tool calls")
+        }
+        if case .compaction(let compaction) = first[7].content {
+            check(!compaction.automatic && compaction.before == 1060 && compaction.done, "A compaction reads back")
+        }
+        if case .tool(let bash) = turns[1].items.last?.content {
+            check(bash.name == "Bash" && bash.status == .failed, "A call the person stopped did not finish")
+        }
+        check(history.model == "demo-model" && history.usage?.context == 1060 && history.usage?.input == 30 && history.usage?.cachedInput == 1000,
+              "The newest reply's model and tokens come with it")
+        check(!turns.flatMap(\.items).contains { item in
+            if case .assistant(let text) = item.content { return text.text.contains("helper") }
+            if case .user(let message) = item.content { return message.text.contains("Caveat") || message.text.contains("<command") || message.text.contains("continued") }
+            return false
+        }, "A helper's turn, Claude Code's own notes and a slash command are left out")
+        check(ChatHistory.read(harness: "claude", folder: project, session: "6d5c4b3a-2f1e-4d0c-9b8a-7f6e5d4c3b2a", claude: home) == nil
+              && ChatHistory.read(harness: "pi", folder: project, session: id, claude: home) == nil,
+              "Another conversation, or another harness, has nothing to read")
+    }
+
+    /// A Claude Code transcript written by hand from the shapes Claude Code keeps: the folder it is of, the folder that
+    /// stands in for `~/.claude/projects`, and the conversation's id.
+    private static func claudeTranscript(_ root: URL) throws -> (String, URL, String) {
+        let project = root.appendingPathComponent("claude-project").path
+        let home = root.appendingPathComponent("claude-home/projects")
+        let folder = home.appendingPathComponent(Sessions.folderName(project))
+        try fm.createDirectory(atPath: project, withIntermediateDirectories: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let id = "4c1f7a52-3b8e-4d61-9a0e-2f6b8c9d1e07", file = project + "/Sources/hello.swift"
+        func result(_ call: String, _ text: String, error: Bool = false) -> [String: Any] {
+            ["role": "user", "content": [["type": "tool_result", "tool_use_id": call, "content": text, "is_error": error]]]
+        }
+        func reply(_ id: String, _ blocks: [[String: Any]], usage: [String: Any]? = nil) -> [String: Any] {
+            var message: [String: Any] = ["id": id, "role": "assistant", "model": "demo-model", "content": blocks]
+            if let usage { message["usage"] = usage }
+            return message
+        }
+        let records: [[String: Any]] = [
+            ["type": "summary", "summary": "Fix the greeting", "leafUuid": "a-6"],
+            ["type": "user", "uuid": "u-1", "sessionId": id, "isSidechain": false, "message": ["role": "user", "content": "Fix the greeting"]],
+            ["type": "assistant", "uuid": "a-1", "message": reply("msg_1", [["type": "thinking", "thinking": "It says hi.", "signature": "x"]])],
+            ["type": "assistant", "uuid": "a-2", "message": reply("msg_1", [["type": "text", "text": "I'll read it."]])],
+            ["type": "assistant", "uuid": "a-3", "message": reply("msg_1", [["type": "tool_use", "id": "toolu_1", "name": "Read", "input": ["file_path": file]]])],
+            ["type": "user", "uuid": "r-1", "message": result("toolu_1", #"print("hi")"#), "toolUseResult": ["type": "text", "file": ["filePath": file]]],
+            ["type": "assistant", "uuid": "a-4", "message": reply("msg_2", [["type": "tool_use", "id": "toolu_2", "name": "Edit",
+                                                                              "input": ["file_path": file, "old_string": "hi", "new_string": "hello"]]])],
+            ["type": "user", "uuid": "r-2", "message": result("toolu_2", "The file has been updated."),
+             "toolUseResult": ["filePath": file, "oldString": "hi", "newString": "hello", "userModified": false,
+                               "structuredPatch": [["oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": [#"-print("hi")"#, #"+print("hello")"#]]]]],
+            ["type": "assistant", "uuid": "a-5", "message": reply("msg_3", [["type": "tool_use", "id": "toolu_3", "name": "TodoWrite",
+                                                                              "input": ["todos": [["content": "Fix the greeting", "status": "completed"]]]]])],
+            ["type": "user", "uuid": "r-3", "message": result("toolu_3", "Todos have been modified."), "toolUseResult": ["newTodos": []]],
+            ["type": "assistant", "uuid": "a-6", "message": reply("msg_4", [["type": "text", "text": "It says hello now."]],
+                                                                  usage: ["input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 20, "output_tokens": 30])],
+            ["type": "assistant", "uuid": "side-1", "isSidechain": true, "message": reply("msg_side", [["type": "text", "text": "A helper's own words"]])],
+            ["type": "user", "uuid": "meta-1", "isMeta": true, "message": ["role": "user", "content": "Caveat: the messages below were made by local commands."]],
+            ["type": "user", "uuid": "cmd-1", "message": ["role": "user", "content": "<command-name>/compact</command-name>"]],
+            ["type": "system", "subtype": "compact_boundary", "uuid": "c-1", "compactMetadata": ["trigger": "manual", "preTokens": 1060]],
+            ["type": "user", "uuid": "sum-1", "isCompactSummary": true, "message": ["role": "user", "content": "This session is being continued."]],
+            ["type": "user", "uuid": "u-2", "message": ["role": "user", "content": [["type": "text", "text": "Run the tests"]]]],
+            ["type": "assistant", "uuid": "a-7", "message": reply("msg_5", [["type": "tool_use", "id": "toolu_4", "name": "Bash", "input": ["command": "swift test"]]])],
+            ["type": "user", "uuid": "r-4", "message": result("toolu_4", "[Request interrupted by user for tool use]", error: true)],
+            ["type": "user", "uuid": "i-1", "message": ["role": "user", "content": [["type": "text", "text": "[Request interrupted by user for tool use]"]]]],
+            ["type": "user", "uuid": "u-3", "message": ["role": "user", "content": "Try again"]],
+            ["type": "assistant", "uuid": "a-8", "isApiErrorMessage": true,
+             "message": ["id": "e-1", "role": "assistant", "model": "<synthetic>", "content": [["type": "text", "text": "API Error: Connection error."]]]],
+        ]
+        try (records.map(record).joined(separator: "\n") + "\n").write(to: folder.appendingPathComponent(id + ".jsonl"), atomically: true, encoding: .utf8)
+        return (project, home.deletingLastPathComponent().appendingPathComponent("projects"), id)
+    }
+
+    static func chatStateCodexHistory(_ root: URL) throws {
+        let (home, id, file) = try codexRollout(root)
+        check(CodexStore.rollout(of: id, in: home)?.lastPathComponent == file.lastPathComponent,
+              "A conversation's rollout is found by its id in Codex's sessions folder")
+        guard let history = ChatHistory.read(harness: "codex", folder: "/p", session: id, codex: home) else {
+            check(false, "A Codex rollout reads back")
+            return
+        }
+        let turns = history.turns
+        check(turns.map(\.id) == ["t-1", "turn-2"] && turns.map(\.stop) == [.endTurn, .cancelled],
+              "Each of the person's messages begins a turn, under Codex's id for it where it says one; an interrupted turn was stopped")
+        let first = turns[0].items
+        check(first.map(\.id) == ["t-1-prompt", "rs_1", "c-1", "c-2", "msg_1"]
+              && first[0].content == .user(ChatUserMessage(text: "Add a test"))
+              && first[1].content == .thinking(ChatThinking(text: "", summary: "Looking at the tests", streaming: false))
+              && first[4].content == .assistant(ChatText(text: "Added b.swift.", streaming: false)),
+              "The person's words as Codex showed them, the reasoning's summary, the tool calls and the reply, once each")
+        if case .tool(let command) = first[2].content, case .tool(let change) = first[3].content {
+            check(command.title == "ls Tests" && command.kind == .execute && command.status == .done && command.output == "a.swift\n",
+                  "A command shows without its shell, with its output")
+            check(change.kind == .edit && change.status == .done && change.diffs.map(\.path) == ["Tests/b.swift", "Sources/a.swift"]
+                  && change.diffs[0].created, "A patch shows what it changed, file by file")
+        } else {
+            check(false, "Codex's tool calls read back as tool calls")
+        }
+        if case .tool(let failed) = turns[1].items.dropFirst().first?.content {
+            check(failed.title == "swift test" && failed.status == .failed, "A command that exited with an error failed")
+        }
+        check(turns[1].items.last.map { if case .compaction = $0.content { true } else { false } } == true,
+              "A compaction goes with the turn before it")
+        check(history.model == "codex-model" && history.usage == ChatUsage(input: 500, cachedInput: 1500, output: 100, context: 2100, window: 128_000),
+              "The newest request's tokens and the model come with it")
+
+        // Codex's list of threads says where the file is, wherever that is under its sessions folder.
+        let elsewhere = home.appendingPathComponent("sessions/2026/12/01/rollout-2026-12-01T09-00-00-\(id).jsonl")
+        try fm.createDirectory(at: elsewhere.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: file, to: elsewhere)
+        let database = Tests.database(home.appendingPathComponent("state_5.sqlite"), [
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, updated_at INTEGER)",
+            "INSERT INTO threads VALUES ('\(id)', '\(elsewhere.path)', '/p', 1)",
+        ])
+        sqlite3_close(database)
+        check(CodexStore.rollout(of: id, in: home)?.path == elsewhere.path, "The list of threads is asked first")
+        check(CodexStore.rollout(of: "not-an-id", in: home) == nil, "A conversation is looked for only by an id Codex gives")
+    }
+
+    /// A Codex rollout written by hand from the record types Codex keeps: the folder that stands in for `~/.codex`, the
+    /// conversation's id, and the file.
+    private static func codexRollout(_ root: URL) throws -> (URL, String, URL) {
+        let home = root.appendingPathComponent("codex-home")
+        let id = "5e4d3c2b-1a09-4f8e-8d7c-6b5a4f3e2d1c"
+        let file = home.appendingPathComponent("sessions/2026/12/18/rollout-2026-12-18T10-00-00-\(id).jsonl")
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        func item(_ payload: [String: Any]) -> [String: Any] { ["type": "response_item", "payload": payload] }
+        func event(_ payload: [String: Any]) -> [String: Any] { ["type": "event_msg", "payload": payload] }
+        let patch = "*** Begin Patch\n*** Add File: Tests/b.swift\n+let b = 1\n*** Update File: Sources/a.swift\n@@\n-let a = 1\n+let a = 2\n*** End Patch"
+        let records: [[String: Any]] = [
+            ["type": "session_meta", "payload": ["id": id, "cwd": "/p", "source": "cli"]],
+            ["type": "turn_context", "payload": ["cwd": "/p", "model": "codex-model", "effort": "medium"]],
+            item(["type": "message", "role": "developer", "content": [["type": "input_text", "text": "<permissions instructions>"]]]),
+            event(["type": "task_started", "turn_id": "t-1", "model_context_window": 128_000]),
+            item(["type": "message", "role": "user", "content": [["type": "input_text", "text": "<environment_context>…</environment_context>\nAdd a test"]]]),
+            event(["type": "user_message", "message": "Add a test", "images": []]),
+            item(["type": "reasoning", "id": "rs_1", "summary": [["type": "summary_text", "text": "Looking at the tests"]], "encrypted_content": "x"]),
+            event(["type": "agent_reasoning", "text": "Looking at the tests"]),
+            item(["type": "function_call", "name": "shell", "call_id": "c-1", "arguments": #"{"command":["bash","-lc","ls Tests"],"workdir":"/p"}"#]),
+            item(["type": "function_call_output", "call_id": "c-1", "output": #"{"output":"a.swift\n","metadata":{"exit_code":0,"duration_seconds":0.1}}"#]),
+            item(["type": "custom_tool_call", "name": "apply_patch", "call_id": "c-2", "status": "completed", "input": patch]),
+            item(["type": "custom_tool_call_output", "call_id": "c-2", "output": #"{"output":"Success. Updated the following files:\nA Tests/b.swift\nM Sources/a.swift\n","metadata":{"exit_code":0}}"#]),
+            item(["type": "message", "role": "assistant", "id": "msg_1", "content": [["type": "output_text", "text": "Added b.swift."]]]),
+            event(["type": "agent_message", "message": "Added b.swift."]),
+            event(["type": "token_count", "info": ["last_token_usage": ["input_tokens": 2000, "cached_input_tokens": 1500, "output_tokens": 100, "total_tokens": 2100],
+                                                   "model_context_window": 128_000]]),
+            event(["type": "task_complete", "turn_id": "t-1", "last_agent_message": "Added b.swift."]),
+            event(["type": "user_message", "message": "Now run them"]),
+            item(["type": "function_call", "name": "shell", "call_id": "c-3", "arguments": #"{"command":["bash","-lc","swift test"]}"#]),
+            item(["type": "function_call_output", "call_id": "c-3", "output": "Exit code: 1\nWall time: 2.1 seconds\nOutput:\nerror: build failed"]),
+            event(["type": "turn_aborted", "reason": "interrupted"]),
+            ["type": "compacted", "payload": ["message": "A summary of the conversation."]],
+        ]
+        try (records.map(record).joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        return (home, id, file)
+    }
+
+    /// A chat that was in Chat mode when the app last quit shows its history again, and starts its harness only when a
+    /// message is sent.
+    static func chatStateRestored(_ root: URL) async throws {
+        let (chats, notices, _) = watched()
+        let (project, home, id) = try claudeTranscript(root.appendingPathComponent("restored"))
+        let log = ChatStateLog(), engine = FakeChatEngine()
+        chats.chatMode.engine = { _, start in
+            log.starts.append(start)
+            return engine
+        }
+        chats.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, claude: home) }
+        chats.restore([KeptChat(folder: project, harness: "claude", model: "demo-model", session: id, surface: .chat),
+                       KeptChat(folder: project, harness: "claude", model: "demo-model", session: id)])
+        guard let chat = chats.chats.first, let conversation = chat.conversation else { check(false, "A chat in Chat mode comes back in it"); return }
+        check(chats.chats.last?.surface == .terminal, "A chat that was in its terminal comes back in it")
+        check(await until { conversation.loaded } && conversation.turns.map(\.id) == ["u-1", "u-2", "u-3"] && conversation.phase == .resting
+              && conversation.status == .idle && log.starts.isEmpty && chat.dormant && SidebarMood.of(chat) == .dormant && notices().isEmpty,
+              "Its turns show from the transcript, and nothing runs")
+        check(conversation.usage?.context == 1060 && conversation.changes.map(\.turn) == ["u-1"] && conversation.turnDiff.isEmpty
+              && conversation.chatDiff.map(\.path) == [project + "/Sources/hello.swift"],
+              "The line under it and the Changes pane have what the transcript says")
+        try await conversation.send("Add a test")
+        check(await until { chat.activity == .working } && log.starts == [ChatStart(folder: project, model: "demo-model", permission: .ask, resume: id)]
+              && !chat.dormant && chat.running && conversation.turns.map(\.id) == ["u-1", "u-2", "u-3", "turn-1"],
+              "The harness starts when a message is sent, on the same conversation, after the turns from before")
+        chats.close(chat)
+        check(await until { await engine.asked.last == "stop" } && chats.chats.count == 1, "Closing it ends its program")
+    }
+}

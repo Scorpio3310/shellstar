@@ -1,0 +1,55 @@
+import Foundation
+
+/// How a chat in the Chat view begins.
+struct ChatStart: Equatable, Sendable {
+    /// The project folder.
+    var folder: String
+    var model: String
+    var permission: ChatPermission
+    /// The conversation to go on with, by the harness's id for it. Nil begins a new one.
+    var resume: String?
+}
+
+enum ChatEngineError: LocalizedError, Equatable {
+    /// The program is not running: it has not been started, or it has gone.
+    case notRunning
+    /// The harness has no way to do this.
+    case unsupported(String)
+    /// The program refused, in its own words.
+    case refused(String)
+    /// Nothing waits for an answer by this id.
+    case unknown(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notRunning: "The chat's program is not running."
+        case .unsupported(let what): "This harness cannot \(what)."
+        case .refused(let words): words
+        case .unknown(let id): "Nothing waits for an answer to \(id)."
+        }
+    }
+}
+
+/// A harness driven with structured messages instead of a terminal, one engine to a chat. What its program says
+/// comes out of `events` in the app's own words (`ChatEvent`), which `ChatTranscript` adds up to what the chat shows.
+/// Each engine speaks its program's own protocol over `ChatPipe`, which starts the program as a chat in the window
+/// starts its harness.
+protocol ChatEngine: AnyObject, Sendable {
+    /// The harness, by the app's id for it (see `Harness`).
+    var harness: String { get }
+    /// Everything the engine has to say, in order. The stream ends after `ChatEvent.ended`, once the program has gone.
+    var events: AsyncStream<ChatEvent> { get }
+
+    func start(_ start: ChatStart) async throws
+    /// Sends the person's message. The engine says it back as `ChatEvent.user`, so that it is in the transcript once.
+    func send(_ message: ChatUserMessage) async throws
+    /// Stops the turn that runs. The engine says how it ended, with `ChatTurn.Stop.cancelled`.
+    func interrupt() async
+    func respond(to approval: String, with option: ChatApproval.Option) async throws
+    /// `answers` follow the question's parts, one list for each.
+    func answer(_ question: String, with answers: [[String]]) async throws
+    func setModel(_ model: String) async throws
+    func setPermission(_ permission: ChatPermission) async throws
+    /// Ends the program and everything it started, as closing a chat in the window does.
+    func stop() async
+}

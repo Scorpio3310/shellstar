@@ -61,6 +61,8 @@ HOOK_WORDS=()
 NET_FENCE=(); NET_UNFENCED=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
+# The harness's own words for a chat on pipes, from the app: they come first after "--".
+PIPE_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
 # and from a helper that says nothing of it, Claude Code is the one that is known.
 TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-); TOOL_OPENS=(--resume)
@@ -94,6 +96,7 @@ SEL=0; TOP=0; IT_N=0; NPINS=0; TOAST=""; IN_ALT=0; UI_ON=0; STTY_SAVED=""
 SERVER_UP=0; HAS_GIT=""; MODELS_NOTE=""; MODELS_KEPT=""; MODELS_TRIED=0; MODEL_ISSUE=""; LAST_NOTICE=""
 RUN_DIR=""; RUN_STAMP=0; RUN_T0=0
 EMBEDDED=0; TOOL_RUNS=0   # a chat in the app's own window, and whether its tool is running
+PIPED=0                   # that chat speaks with the app over pipes, and not in a terminal (see main)
 LAST_RM_P=""; LAST_RM_T=0; LAST_RM_I=0
 FIRST_DRAW=1
 
@@ -695,6 +698,21 @@ quiet_words() {  # → QUIET_WORDS
   unset SHELLSTAR_QUIET_WORDS
 }
 
+# The words that make the harness speak with the app over pipes, one a line, on the same terms as the browser's:
+# Claude Code's stream-json options, Codex's app-server. Only a chat on pipes takes them.
+pipe_words() {  # → PIPE_WORDS
+  local line
+  PIPE_WORDS=()
+  if ((PIPED)) && [ -n "${SHELLSTAR_PIPE_WORDS:-}" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      if [[ $line == *[[:cntrl:]]* ]]; then PIPE_WORDS=(); break; fi
+      PIPE_WORDS+=("$line")
+    done <<< "$SHELLSTAR_PIPE_WORDS"
+  fi
+  unset SHELLSTAR_PIPE_WORDS
+}
+
 # The app's BROWSER for the chat, which opens pages on this Mac beside it. The person's shell files ran after the
 # app set it, and may have set a BROWSER of their own: theirs is then where every other page goes.
 browser_opener() {
@@ -1229,6 +1247,8 @@ any_key() {  # WHAT THE KEY DOES, e.g. "to close"
 
 ask_yn() {  # QUESTION DEFAULT(y|n) → 0 for yes
   local hint="y/N"
+  # On pipes nobody can answer, and what comes in there is the harness's: the answer is no.
+  if ((PIPED)); then printf '  %s no\n' "$1"; return 1; fi
   [ "$2" = y ] && hint="Y/n"
   printf '  %s %s[%s]%s ' "$1" "$FAINT" "$hint" "$RST"
   while :; do
@@ -1684,6 +1704,10 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")
     ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
+    # A chat on pipes: the harness's words for that go first, since Codex's app-server is a command of its own.
+    if ((${#PIPE_WORDS[@]})); then
+      if ((${#words[@]})); then words=("${PIPE_WORDS[@]}" "${words[@]}"); else words=("${PIPE_WORDS[@]}"); fi
+    fi
     ((${#words[@]})) && args+=(-- "${words[@]}")
     session=""  # Resuming again from the end-of-session menu opens the harness's own list.
     set_launcher "$TOOL"
@@ -1722,6 +1746,8 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
 #
 # With Block Internet the tool starts under its sandbox, zsh and all. A chat that is to be kept off the internet and
 # cannot be is not started without it: it says so and ends as one that could not start.
+#
+# A chat on pipes gets the pipes the app gave the script, which main put aside as 3 and 4, and nothing else of them.
 embedded_chat() {  # DIR ARGS… — does not return
   local rc
   if ((NET_UNFENCED)); then
@@ -1730,14 +1756,21 @@ embedded_chat() {  # DIR ARGS… — does not return
   fi
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
   TOOL_RUNS=1
-  ( [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
-    network_proxy
-    exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}" ) <&0 &
+  if ((PIPED)); then embedded_tool "$@" <&3 >&4 3<&- 4>&- &
+  else embedded_tool "$@" <&0 &
+  fi
   wait $! 2>/dev/null   # bash would report a tool that a signal ended as an error in this file
   rc=$?
   TOOL_RUNS=0
   record_run "$rc" || printf '  Could not save history.\n'
   exit "$rc"
+}
+
+# Runs beside the script, in a subshell of its own, and becomes the tool.
+embedded_tool() {  # DIR ARGS…
+  [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
+  network_proxy
+  exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}"
 }
 
 # The tool gets the signal the script got, and a second to finish. Then it is killed: the script
@@ -1923,6 +1956,9 @@ resize_window() {
 # mistaken for that), without waiting for a key. There SHELLSTAR_BROWSER_WORDS, one word a line, tells the
 # harness of the chat's browser (see browser_words), and SHELLSTAR_HOOK_WORDS of its hooks (see hook_words);
 # SHELLSTAR_BLOCK_PROFILE keeps it off the internet (see net_fence), and SHELLSTAR_QUIET_WORDS quiets it (see quiet_words).
+# With SHELLSTAR_EMBEDDED=pipes the chat is all that, and the app speaks with the harness over pipes rather than a
+# terminal: the script reads nothing from them and writes what it says itself to standard error, and the harness starts
+# with SHELLSTAR_PIPE_WORDS (see pipe_words) and gets the pipes.
 check_native() {
   (( $# == 5 || $# == 6 )) || return 1
   case $2 in new|resume|continue) ;; *) return 1 ;; esac
@@ -1952,16 +1988,22 @@ main() {
     --native)
       check_native "$@" || { echo "Shellstar.command: --native arguments refused" >&2; exit 2; }
       # The app's word to this script. The tool, and what the tool starts, has no use for it.
-      if [ "${SHELLSTAR_EMBEDDED:-}" = 1 ]; then EMBEDDED=1; unset SHELLSTAR_EMBEDDED; fi ;;
+      case ${SHELLSTAR_EMBEDDED:-} in
+        1) EMBEDDED=1; unset SHELLSTAR_EMBEDDED ;;
+        # The pipes are put aside for the tool: the script's own input is nothing, and its output goes with its errors.
+        # What the script runs before the tool inherits them, and is over before the tool starts.
+        pipes) EMBEDDED=1; PIPED=1; unset SHELLSTAR_EMBEDDED; exec 3<&0 4>&1 </dev/null >&2 ;;
+      esac ;;
   esac
   browser_words
   hook_words
   net_fence
   quiet_words
+  pipe_words
   browser_opener
   browser_path
   network_words
-  if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
+  if ((!PIPED)) && { [ ! -t 0 ] || [ ! -t 1 ]; }; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
 
   # From here on every way out, signals included, puts the terminal back as it was.
   STTY_SAVED=$(stty -g 2>/dev/null)

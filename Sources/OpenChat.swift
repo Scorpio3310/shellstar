@@ -344,6 +344,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         /// pseudo-terminal open with nobody reading, and macOS holds a process that exits with output
         /// unread there, where no signal reaches it.
         var view: LocalProcessTerminalView?
+        /// The chat in Chat mode: its program has to end with it as well.
+        var conversation: ChatSessionController?
     }
 
     /// Starts the chat again in the same place, with a new terminal. Returns what the run before
@@ -388,6 +390,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Takes the terminal down for good and returns what is left to do about it.
     /// The chat itself is done after this, unless `restart` gives it a new run.
     func discard() -> Retired {
+        let conversation = leaveChat()
         var targets = ProcessTree.Targets(leftovers: leftovers)
         // Running when last heard of. SwiftTerm may still be reading the terminal, or closing it.
         let live = phase == .running
@@ -408,7 +411,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         view.processDelegate = nil
         view.removeFromSuperview()
         _ = view.updateUiClosed()
-        return Retired(targets: targets, view: live ? view : nil)
+        return Retired(targets: targets, view: live ? view : nil, conversation: conversation)
     }
 
     /// The run's pass names no chat once the run has ended: its script and folder go.
@@ -423,12 +426,94 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         network = nil
     }
 
+    // MARK: Chat mode
+
+    /// The chat's conversation in Chat mode, without a terminal (see `ChatSurface`). Nil while it is in its terminal.
+    private(set) var conversation: ChatSessionController?
+    /// What Chat mode needs of the app. `OpenChats` sets it.
+    @ObservationIgnored var chatMode = ChatModeHost()
+    var surface: ChatSurface { conversation == nil ? .terminal : .chat }
+
+    /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
+    /// with nothing running, until a message is sent; another is about to start its run.
+    func enterChat(_ controller: ChatSessionController, resting: Bool) {
+        conversation = controller
+        if let id = controller.session, KeptChat.named(id) { session = id }
+        failure = ""
+        trouble = nil
+        crowded = false
+        limit = nil
+        activity = nil
+        usage = nil
+        stuck = nil
+        watch = StuckWatch()
+        turnReason = nil
+        hookStarted = 0
+        speaks = false
+        hookCall = nil
+        rung = nil
+        reports &+= 1
+        if !resting {
+            dormant = false
+            phase = .starting
+        }
+        controller.heard = { [weak self, weak controller] update in
+            guard let self, let controller, self.conversation === controller else { return }
+            self.heard(update)
+        }
+    }
+    /// Takes the chat out of Chat mode, and returns what ran it, for the caller to end. The chat has ended.
+    func leaveChat() -> ChatSessionController? {
+        guard let controller = conversation else { return nil }
+        conversation = nil
+        controller.heard = { _ in }
+        if let id = controller.session, KeptChat.named(id) { session = id }
+        activity = nil
+        trouble = nil
+        if !over { phase = .ended(0) }
+        refreshStuck()
+        return controller
+    }
+    /// How the run in Chat mode goes, said as the terminal and the hooks say it for a chat in its terminal.
+    private func heard(_ update: ChatSessionController.Update) {
+        switch update {
+        case .starting:
+            dormant = false
+            failure = ""
+            trouble = nil
+            turnReason = nil
+            activity = nil
+            reports &+= 1
+            phase = .starting
+        case .started:
+            if phase == .starting { phase = .running }
+        case .session(let id):
+            if KeptChat.named(id) { session = id }
+        case .activity(let next, let reason):
+            guard running else { return }
+            turnReason = reason
+            move(to: next)
+        case .report(let report, let window):
+            if let window { limit = window }
+            hookReported(report)
+        case .ended(let error):
+            guard !over else { return }
+            activity = nil
+            trouble = nil
+            failure = error.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 } ?? ""
+            phase = .ended(error == nil ? 0 : nil)
+            refreshStuck()
+            ended(self)
+        }
+    }
+
     func setFont(_ font: NSFont) { view.font = font }
     func setTheme(_ theme: TerminalTheme) { theme.apply(to: view) }
     /// Types dropped files and folders as paths, through the paste path and its safety rules.
     func drop(_ urls: [URL]) -> Bool {
         let text = DroppedPaths.text(urls)
         guard !text.isEmpty, running else { return false }
+        if let conversation { conversation.draft += text; return true }
         view.pasteText(text)
         return true
     }
@@ -437,12 +522,13 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func insert(_ text: String) -> Bool {
         guard !text.isEmpty, running else { return false }
         servers.typed(text)
+        if let conversation { conversation.draft += text; return true }
         view.pasteText(text)
         return true
     }
     /// Whether Compact can be offered: the program still runs after a turn that stopped, and the launcher knows
     /// its command for certain.
-    var compacts: Bool { running && trouble != nil && !harness.compact.isEmpty }
+    var compacts: Bool { running && conversation == nil && trouble != nil && !harness.compact.isEmpty }
     /// Types the harness's own command that shortens the conversation, as if from the keyboard, for the person to
     /// send with Return. The bar over the terminal goes: what it offered has been taken up.
     func compact() -> Bool {
@@ -515,12 +601,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let fresh = next.map { watch.tell($0) } ?? false
         stuckChanged(self, fresh)
     }
-    /// Whether Interrupt can be offered: the harness has a key that stops its turn and leaves it running.
-    var interrupts: Bool { running && StuckKeys.escapes(tool) != nil }
+    /// Whether Interrupt can be offered: the harness has a key that stops its turn and leaves it running, or it is in
+    /// Chat mode, where its engine can.
+    var interrupts: Bool { running && (conversation != nil || StuckKeys.escapes(tool) != nil) }
     /// Whether Interrupt and Ask Why can be offered: the harness says when its turn is over, and there is a step to ask about.
-    var asksWhy: Bool { interrupts && StuckKeys.answers(tool) && stuck.flatMap(StuckWords.question) != nil }
-    /// Presses the harness's own key that stops its turn, as the person would.
+    var asksWhy: Bool { interrupts && conversation == nil && StuckKeys.answers(tool) && stuck.flatMap(StuckWords.question) != nil }
+    /// Presses the harness's own key that stops its turn, as the person would. In Chat mode the engine stops it.
     func interrupt() {
+        if let conversation, running { Task { await conversation.stop() }; return }
         guard interrupts, let presses = StuckKeys.escapes(tool) else { return }
         let shown = view
         shown.send(escape)

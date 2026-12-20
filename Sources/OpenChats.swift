@@ -84,6 +84,8 @@ final class OpenChats {
     @ObservationIgnored var turned: (OpenChat) -> Void = { _ in }
     /// A chat's hooks counted another request (see `OpenChat.counted`).
     @ObservationIgnored var counted: (OpenChat) -> Void = { _ in }
+    /// What a chat in Chat mode needs of the app: each chat gets it as it is listed.
+    @ObservationIgnored var chatMode = ChatModeHost()
     /// Processes of closed chats that are still being ended. Quitting waits for them.
     @ObservationIgnored private var ending: [Task<Void, Never>] = []
     /// How Claude Code's newest turn in a chat ended, from its transcript: given the chat's shell, its folder and the
@@ -122,6 +124,9 @@ final class OpenChats {
     }
     /// Lists a chat without showing it.
     func add(_ chat: OpenChat) {
+        var host = chatMode
+        if host.retire == nil { host.retire = { [weak self] in await self?.end($0)?.value } }
+        chat.chatMode = host
         chat.signalled = { [weak self] in self?.signalled($0, $1) }
         chat.calmed = { [weak self] in self?.calmed($0) }
         chat.stuckChanged = { [weak self] in self?.stuckChanged($0, fresh: $1) }
@@ -166,7 +171,12 @@ final class OpenChats {
     /// Lists the chats of the last run again, under the ones that are open. None of them is shown
     /// and nothing is started: each waits until it is asked to go on.
     func restore(_ kept: [KeptChat]) {
-        for item in kept.prefix(Store.mostChats) { add(OpenChat.kept(item, font: font, theme: theme)) }
+        for item in kept.prefix(Store.mostChats) {
+            let chat = OpenChat.kept(item, font: font, theme: theme)
+            add(chat)
+            // One that was in the Chat view shows its conversation there again.
+            if item.surface == .chat { chat.restInChat() }
+        }
     }
     private func startSoon(_ chat: OpenChat) {
         Task { [weak chat] in
@@ -247,9 +257,9 @@ final class OpenChats {
     private func finished(_ chat: OpenChat, failed: Bool) {
         turned(chat)
         let count = chat.reports
-        guard chat.tool == Harness.standard else {
-            // A harness's hooks say why, where they do. They may say that a turn failed when the program says only
-            // that it is done.
+        guard chat.tool == Harness.standard, chat.conversation == nil else {
+            // A harness's hooks say why, where they do, and in Chat mode the harness's own events. They may say that a
+            // turn failed when the program says only that it is done.
             chat.conclude(ChatCall.turn(failed: failed || chat.turnReason != nil, reason: chat.turnReason), after: count)
             return
         }
@@ -296,10 +306,12 @@ final class OpenChats {
         end(chat.discard())
         report()
     }
-    private func end(_ retired: OpenChat.Retired) {
-        guard !retired.targets.isEmpty else { return }
+    @discardableResult
+    private func end(_ retired: OpenChat.Retired) -> Task<Void, Never>? {
+        guard !retired.targets.isEmpty || retired.conversation != nil else { return nil }
         let task = Task {
-            _ = await ProcessTree.end(retired.targets)
+            await retired.conversation?.end()
+            if !retired.targets.isEmpty { _ = await ProcessTree.end(retired.targets) }
             await OpenChats.collected(retired.view)
         }
         ending.append(task)
@@ -307,6 +319,7 @@ final class OpenChats {
             await task.value
             ending.removeAll { $0 == task }
         }
+        return task
     }
     /// Keeps a closed chat's terminal until SwiftTerm has collected its shell and closed the
     /// pseudo-terminal, which it does a moment after the shell has ended. See `OpenChat.Retired`.

@@ -32,6 +32,7 @@ extension Tests {
         try await chatStateMoving(root)
         try await chatStateLateStart(root)
         try await chatStateReplay(root)
+        try await chatStateJoined(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -721,6 +722,41 @@ extension Tests {
               && !heard.contains { if case .report = $0 { true } else { false } }
               && !heard.contains { if case .activity(let activity, _) = $0 { activity != .working } else { false } },
               "The past turns come before the new one and tell nothing: \(heard)")
+        await controller.end()
+    }
+
+    /// A program started again counts its own ids from the start. Each item of the chat still has an id of its own,
+    /// and the running program's keep the ones it is answered by.
+    static func chatStateJoined(_ root: URL) async throws {
+        let note = ChatNote(level: .info, text: "Noted")
+        let before = [ChatTurn(id: "turn-1", items: [ChatItem(id: "user-1", content: .user(ChatUserMessage(text: "a"))),
+                                                     ChatItem(id: "call-1", content: .notice(note)),
+                                                     ChatItem(id: "inner", content: .notice(note), parent: "call-1")])]
+        let next = [ChatTurn(id: "turn-1", items: [ChatItem(id: "user-1", content: .user(ChatUserMessage(text: "b"))),
+                                                   ChatItem(id: "call-1", content: .notice(note))])]
+        let all = ChatSessionController.joined(before, next), ids = all.flatMap(\.items).map(\.id)
+        check(Set(ids).count == ids.count && all.map(\.id) == ["turn-1", "turn-1-2"] && all[1].items.map(\.id) == ["user-1", "call-1"]
+              && all[0].items.map(\.id) == ["user-1-2", "call-1-2", "inner"] && all[0].items[2].parent == "call-1-2",
+              "An earlier item whose id comes again is renamed, with what it is the parent of: \(ids)")
+
+        let first = FakeChatEngine(), second = FakeChatEngine()
+        var engines = [first, second]
+        let controller = ChatSessionController(harness: "claude", folder: root.path, model: "m", session: "2a1b0c9d-8e7f-4a6b-9c5d-4e3f2a1b0c9d") { _ in
+            engines.removeFirst()
+        }
+        try await controller.send("One")
+        await first.say(.notice(id: nil, note), .approval(id: "ask-1", ChatApproval(tool: nil, kind: .execute, summary: "Run it")))
+        check(await until { controller.pendingApproval?.id == "ask-1" }, "The first run asks")
+        await first.say(.approvalResolved(id: "ask-1", .chosen(.once)), .turnEnded(.endTurn, usage: nil))
+        await controller.end()
+        try await controller.send("Two")
+        await second.say(.notice(id: nil, note), .approval(id: "ask-1", ChatApproval(tool: nil, kind: .execute, summary: "Run it again")))
+        check(await until { controller.pendingApproval?.id == "ask-1" }, "The second run asks, by the same id")
+        let shown = controller.items.map(\.id)
+        check(Set(shown).count == shown.count && controller.transcript.turns.last?.items.map(\.id) == ["user-1", "note-1", "ask-1"],
+              "Every item of the chat has an id of its own, and the running program's keep theirs: \(shown)")
+        try await controller.approve("ask-1")
+        check(await until { await second.asked.last == "respond ask-1 once" }, "Its approval goes to the program by its own id")
         await controller.end()
     }
 }

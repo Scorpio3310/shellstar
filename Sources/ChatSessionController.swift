@@ -416,9 +416,12 @@ final class ChatSessionController {
     }
 
     /// `next` after `before`, a turn whose id is taken renamed, so that each turn of the chat has an id of its own.
+    /// Items too: the Chat view tells them apart by their ids, and a program started again counts its own from the
+    /// start, as `note-1`. One of `before` whose id comes again in `next` is renamed, as are the items it is the parent
+    /// of: `next`'s keep the program's ids, by which it is answered.
     static func joined(_ before: [ChatTurn], _ next: [ChatTurn]) -> [ChatTurn] {
         guard !before.isEmpty else { return next }
-        var taken = Set(before.map(\.id)), all = before
+        var taken = Set(before.map(\.id)), all = distinct(before, from: next)
         for turn in next {
             var id = turn.id, number = 2
             while taken.contains(id) {
@@ -429,6 +432,28 @@ final class ChatSessionController {
             all.append(id == turn.id ? turn : ChatTurn(id: id, items: turn.items, stop: turn.stop, usage: turn.usage, diffs: turn.diffs))
         }
         return all
+    }
+    /// `before` with each item whose id is one of `next`'s renamed.
+    private static func distinct(_ before: [ChatTurn], from next: [ChatTurn]) -> [ChatTurn] {
+        let coming = Set(next.lazy.flatMap(\.items).map(\.id))
+        guard !coming.isEmpty, before.contains(where: { $0.items.contains { coming.contains($0.id) } }) else { return before }
+        var used = coming.union(before.lazy.flatMap(\.items).map(\.id)), renamed: [String: String] = [:]
+        for turn in before {
+            for item in turn.items where coming.contains(item.id) && renamed[item.id] == nil {
+                var number = 2
+                while used.contains("\(item.id)-\(number)") { number += 1 }
+                renamed[item.id] = "\(item.id)-\(number)"
+                used.insert("\(item.id)-\(number)")
+            }
+        }
+        return before.map { turn in
+            guard turn.items.contains(where: { renamed[$0.id] != nil || $0.parent.flatMap { renamed[$0] } != nil }) else { return turn }
+            var changed = turn
+            changed.items = turn.items.map { item in
+                ChatItem(id: renamed[item.id] ?? item.id, content: item.content, parent: item.parent.map { renamed[$0] ?? $0 })
+            }
+            return changed
+        }
     }
 }
 

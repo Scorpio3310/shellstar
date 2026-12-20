@@ -9,8 +9,10 @@ enum Screen { case projects, models, chats, options, worktree }
 enum KeyFocus {
     /// The window or a list.
     case window
-    /// A text field.
+    /// A search field: the sidebar's or a sheet's. Return and the arrow keys act on the list it searches.
     case text
+    /// Any other text field, such as the message under a chat in the Chat view or a card's own words. Its keys are its own.
+    case field
     /// A text field whose input method is still composing.
     case composing
     /// A button, pop-up or other control that acts on Return and the arrow keys itself.
@@ -23,9 +25,14 @@ enum KeyFocus {
         if BrowserPane.keepsKeys(responder) { self = .terminal }
         else if let view = responder as? NSView, sequence(first: view, next: \.superview).contains(where: { $0 is TerminalView }) {
             self = .terminal
-        } else if let text = responder as? NSTextView { self = text.hasMarkedText() ? .composing : .text }
+        } else if let text = responder as? NSTextView { self = text.hasMarkedText() ? .composing : Self.searches(text) ? .text : .field }
         else if responder is NSControl && !(responder is NSTableView) { self = .control }
         else { self = .window }
+    }
+
+    /// Whether the text is a search field's: the field's editor, or a view inside it.
+    @MainActor private static func searches(_ text: NSTextView) -> Bool {
+        text.delegate is NSSearchField || sequence(first: text as NSView, next: \.superview).contains { $0 is NSSearchField }
     }
 }
 
@@ -2894,8 +2901,12 @@ final class PickerState {
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
         guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil else { return false }
+        // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
+        // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
+        // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.
+        if focus == .field, screen == .projects, !searching { return false }
         let key = event.charactersIgnoringModifiers?.lowercased()
-        let inSearch = (screen == .models ? modelSearching : screen == .chats ? chatSearching : searching) || focus == .text
+        let inSearch = (screen == .models ? modelSearching : screen == .chats ? chatSearching : searching) || focus == .text || focus == .field
         // A held key repeats. Where its first press was a command here, the repeats are taken and do nothing:
         // no second chat, no second step of Escape. Any other key repeats as usual, so a held Page Down still scrolls.
         let held = event.isARepeat

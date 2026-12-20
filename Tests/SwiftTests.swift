@@ -1235,9 +1235,11 @@ struct Tests {
 
         // Keys that belong to something else: an input method, a focused control, VoiceOver.
         picker.search = ""
-        let field = NSTextView()
-        check(KeyFocus(field) == .text && KeyFocus(NSPopUpButton()) == .control && KeyFocus(NSOutlineView()) == .window
-              && KeyFocus(nil) == .window, "Text fields, controls and lists are told apart")
+        // A search field's text: its editor is inside it while it is being typed in.
+        let field = NSTextView(), searchBox = NSSearchField()
+        searchBox.addSubview(field)
+        check(KeyFocus(field) == .text && KeyFocus(NSTextView()) == .field && KeyFocus(NSPopUpButton()) == .control
+              && KeyFocus(NSOutlineView()) == .window && KeyFocus(nil) == .window, "Search fields, other text fields, controls and lists are told apart")
         field.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         check(KeyFocus(field) == .composing, "Marked text means an input method is composing")
         picker.search = "De"
@@ -5888,7 +5890,7 @@ extension Tests {
 
         picker.show(other)
         _ = terminals.takeFocusRequest()
-        check(KeyFocus(other.view) == .terminal && KeyFocus(NSOutlineView()) == .window && KeyFocus(NSTextView()) == .text, "The terminal is a keyboard focus of its own")
+        check(KeyFocus(other.view) == .terminal && KeyFocus(NSOutlineView()) == .window && KeyFocus(NSTextView()) == .field, "The terminal is a keyboard focus of its own")
         let inner = NSTextView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
         other.view.addSubview(inner)
         check(KeyFocus(inner) == .terminal, "A field inside the terminal, such as its find bar, belongs to the terminal")

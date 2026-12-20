@@ -120,6 +120,7 @@ extension Tests {
         chatViewReports()
         try await chatViewController()
         try await chatViewMenu(root)
+        try await chatViewKeys(root)
     }
 
     private static func cartTranscript(_ events: [ChatEvent], harness: String = "claude") -> ChatTranscript {
@@ -510,6 +511,81 @@ extension Tests {
         check(await soon { chat.surface == .terminal && moves.resumed == [id] } && state.title(.chatView) == "Show in Chat View",
               "Show in Terminal moves it back, and the same conversation goes on in a terminal")
         for open in [pi, fresh, chat, other] { terminals.close(open) }
+    }
+
+    // MARK: Keys
+
+    /// The window's own keys leave the composer alone: Return sends from it, and the arrows, Escape, Tab and letters are
+    /// its own, where they used to start a new chat in a terminal, move through the sidebar or clear its search.
+    static func chatViewKeys(_ root: URL) async throws {
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("chat-view-keys")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let folder = CartScript().folder
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        var quits = 0
+        state.quit = { quits += 1 }
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
+        terminals.add(chat)
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in FakeChatEngine() }
+        chat.enterChat(conversation, resting: true)
+        conversation.load(nil)
+        state.show(chat)
+        _ = terminals.takeFocusRequest()
+
+        // The real composer and a search field in a window that is never shown, each given the keyboard in turn.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 240), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 720, height: 240))
+        let composer = NSHostingView(rootView: ChatComposer(state: state, chat: chat, conversation: conversation))
+        composer.frame = NSRect(x: 0, y: 40, width: 720, height: 200)
+        let search = NSSearchField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        content.addSubview(composer)
+        content.addSubview(search)
+        window.contentView = content
+        let end = Date().addingTimeInterval(2)
+        func editable(_ view: NSView) -> [NSView] {
+            let mine: [NSView] = (view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? (view as? NSTextView).map { $0.isEditable ? [$0] : [] } ?? []
+            return mine + view.subviews.flatMap(editable)
+        }
+        while editable(composer).isEmpty, Date() < end {
+            composer.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        guard let field = editable(composer).first else { check(false, "The composer has a text field"); return }
+        window.makeFirstResponder(field)
+        let typing = KeyFocus(window.firstResponder)
+        window.makeFirstResponder(search)
+        let searching = KeyFocus(window.firstResponder)
+        check(typing == .field && searching == .text, "The composer is a field of its own, and a search field is a search")
+
+        func key(_ characters: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        }
+        let keys = [key("\r", 36), key("\r", 76), key("\r", 36, .shift), key("\r", 36, .command), key("\r", 36, .option),
+                    key("\u{F700}", 126), key("\u{F701}", 125), key("\u{F702}", 123), key("\u{F703}", 124), key("\u{1B}", 53),
+                    key("\t", 48), key(".", 47, .command), key("j", 38, .command), key(" ", 49), key("/", 44)]
+            + "mlecrnfuo123,".map { key(String($0), 0) }
+        state.search = ""
+        let chats = terminals.chats.count
+        let taken = keys.filter { state.key($0, focus: typing) }
+        await state.settled()
+        check(taken.isEmpty, "Typing in the composer, the window takes no key: \(taken.map(\.keyCode))")
+        check(terminals.chats.count == chats && terminals.shown === chat && !terminals.takeFocusRequest() && state.screen == .projects
+              && state.search.isEmpty && !state.searching && quits == 0 && state.notice.isEmpty,
+              "Return, Shift-Return, the arrows, Escape, Tab and the letters start, move, close and search nothing")
+        // While the sidebar's search has the keyboard, it is a search whatever field the system made for it.
+        state.search = "cof"
+        state.searching = true
+        check(state.key(key("\u{1B}", 53), focus: typing) && state.search.isEmpty, "Escape in the sidebar's search clears it")
+        state.searching = false
+        window.contentView = nil
+        terminals.close(chat)
     }
 
     // MARK: Pictures

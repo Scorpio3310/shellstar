@@ -544,6 +544,18 @@ extension Tests {
         catch { check(error as? ChatPipe.Fault == .spawn("/nowhere/harness", ENOENT), "A program that is not there does not start, and says so") }
         do { _ = try ChatPipe.start(["cat"], environment: base, directory: folder.path); check(false, "Only a program by its full path starts") }
         catch { check(error is ChatPipe.Fault, "Only a program by its full path starts") }
+
+        // A terminal's program is being forked, which passes on every descriptor that is not close-on-exec: the pipes
+        // are made once it has been, and none of their ends goes to the terminal's program.
+        final class Forking: Sendable { let state = Mutex(false) }
+        let forking = Forking()
+        Thread { ChatPipe.forking { forking.state.withLock { $0 = true }; Thread.sleep(forTimeInterval: 0.3) } }.start()
+        while !forking.state.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(2)) }
+        let asked = clock.now
+        let after = try ChatPipe.start(["/usr/bin/true"], environment: base, directory: folder.path)
+        check(clock.now - asked >= .milliseconds(200), "A chat's pipes are not made while a terminal's program is being forked")
+        _ = await ChatPipeLog(after).wait()
+        _ = await after.stop()
     }
 
     // MARK: The launch, as a chat in the window starts

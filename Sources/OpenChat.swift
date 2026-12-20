@@ -318,8 +318,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func begin() {
         guard phase == .starting, let launch else { return }
         self.launch = nil
-        view.startProcess(executable: launch.executable, args: launch.arguments,
-                          environment: launch.environment, currentDirectory: launch.start)
+        // The fork passes on every descriptor that is not close-on-exec: none of a Chat view's pipes, which would stay open.
+        ChatPipe.forking {
+            view.startProcess(executable: launch.executable, args: launch.arguments,
+                              environment: launch.environment, currentDirectory: launch.start)
+        }
         let pid = view.process.shellPid
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)

@@ -215,6 +215,87 @@ extension Tests {
         try await chatCodexEngineResume()
         try await chatCodexEngineCancel()
         try await chatCodexEngineEnds()
+        try await chatCodexEngineHung()
+    }
+
+    // MARK: A server that does not answer
+
+    /// A request with no response in time, a turn that does not end when it is stopped, and a turn Codex begins by
+    /// itself.
+    static func chatCodexEngineHung() async throws {
+        let hello = try CodexScript.handshake()
+        guard let opening = hello.firstIndex(where: { if case .app(let line) = $0 { return line.contains(#""method":"thread/start""#) }; return false }) else {
+            return check(false, "Codex: the handshake has a thread/start")
+        }
+        // thread/start has no response: the start fails in time, and the program is ended.
+        let silent = CodexScript(Array(hello[...opening]))
+        let waiting = CodexAppServerEngine(messages: "message", patience: .milliseconds(300)) { _, _ in silent.connection }
+        let waitingWatch = CodexWatch(waiting, model: codexModel)
+        do {
+            try await waiting.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto))
+            check(false, "Codex: a start Codex does not answer fails in time")
+        } catch {
+            check(error as? ChatEngineError == .refused("Codex did not answer in time."), "Codex: a start Codex does not answer fails in time: \(error)")
+        }
+        var chat = await waitingWatch.wait()
+        check(chat.session.status == .ended(error: "Codex did not answer in time.") && silent.log.last == "<stop>" && waitingWatch.done,
+              "Codex: a start that fails in time ends the program, and says why: \(chat.session.status)")
+
+        // turn/start has no response: the message is not sent, and the chat goes on.
+        let mute = CodexScript(hello + [.app(#"{"id":3,"method":"turn/start","params":{}}"#)])
+        let unanswered = CodexAppServerEngine(messages: "message", patience: .milliseconds(300)) { _, _ in mute.connection }
+        let muteWatch = CodexWatch(unanswered, model: codexModel)
+        try await unanswered.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto))
+        do {
+            try await unanswered.send(ChatUserMessage(text: "Hello?"))
+            check(false, "Codex: a message whose turn/start has no answer is refused in time")
+        } catch {
+            check(error as? ChatEngineError == .refused("Codex did not answer in time."), "Codex: a message whose turn/start has no answer is refused in time")
+        }
+        chat = await muteWatch.wait(.milliseconds(200))
+        let users = chat.turns.flatMap(\.items).filter { if case .user = $0.content { true } else { false } }
+        check(users.isEmpty && !muteWatch.done, "Codex: the message is not shown, and the program runs on: \(users.map(\.id))")
+        await unanswered.stop()
+
+        // turn/interrupt that ends nothing: after the grace the program is ended, as Ctrl+C ends Claude Code's.
+        let turn = "019b3c2e-9000-7000-8000-0000000000aa"
+        let stuck = CodexScript(hello + [
+            .app(#"{"id":3,"method":"turn/start","params":{}}"#),
+            .server(#"{"id":3,"result":{"turn":{"id":"\#(turn)","items":[],"status":"inProgress"}}}"#),
+            .server(#"{"method":"turn/started","params":{"threadId":"\#(codexThread)","turn":{"id":"\#(turn)","items":[],"status":"inProgress"}}}"#),
+            .app(#"{"id":4,"method":"turn/interrupt","params":{}}"#),
+            .server(#"{"id":4,"result":{}}"#),
+        ])
+        let stubborn = CodexAppServerEngine(messages: "message", grace: .milliseconds(300)) { _, _ in stuck.connection }
+        let stuckWatch = CodexWatch(stubborn, model: codexModel)
+        try await stubborn.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto))
+        try await stubborn.send(ChatUserMessage(text: "Run forever"))
+        _ = await stuckWatch.wait { $0.session.status == .working }
+        await stubborn.interrupt()
+        chat = await stuckWatch.wait()
+        check(stuckWatch.done && chat.turns.first?.stop == .cancelled && chat.session.status == .ended(error: nil) && stuck.log.last == "<stop>"
+              && chat.turns.flatMap(\.items).contains { if case .notice(let note) = $0.content { note.level == .warning && note.text.hasPrefix("Codex did not stop the turn") } else { false } },
+              "Codex: a turn that does not stop when asked ends with the program, and the chat says so: \(chat.session.status)")
+
+        // A turn Codex begins by itself, whose first word is a command's output: it is the open turn, which Stop stops.
+        let own = "019b3c2e-9000-7000-8000-0000000000bb"
+        let begun = CodexScript(hello + [
+            .server(#"{"method":"item/commandExecution/outputDelta","params":{"threadId":"\#(codexThread)","turnId":"\#(own)","itemId":"call_x","delta":"building\n"}}"#),
+            .app(#"{"id":3,"method":"turn/interrupt","params":{}}"#),
+            .server(#"{"id":3,"result":{}}"#),
+            .server(#"{"method":"turn/completed","params":{"threadId":"\#(codexThread)","turn":{"id":"\#(own)","items":[],"status":"interrupted"}}}"#),
+            .server(#"{"method":"thread/tokenUsage/updated","params":{"threadId":"\#(codexThread)","turnId":"\#(own)","tokenUsage":{"total":{"totalTokens":1,"inputTokens":1,"cachedInputTokens":0,"outputTokens":0,"reasoningOutputTokens":0},"last":{"totalTokens":1,"inputTokens":1,"cachedInputTokens":0,"outputTokens":0,"reasoningOutputTokens":0},"modelContextWindow":1000}}}"#),
+        ])
+        let itself = CodexAppServerEngine(messages: "message") { _, _ in begun.connection }
+        let itselfWatch = CodexWatch(itself, model: codexModel)
+        try await itself.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto))
+        _ = await itselfWatch.wait { !$0.turns.isEmpty }
+        await itself.interrupt()
+        chat = await itselfWatch.wait(.seconds(1)) { $0.turns.first?.stop != nil }
+        check(begun.written.last == codexValue(#"{"id":3,"method":"turn/interrupt","params":{"threadId":"\#(codexThread)","turnId":"\#(own)"}}"#)
+              && chat.turns.map(\.id) == [own] && chat.turns.first?.stop == .cancelled,
+              "Codex: what comes of a turn Codex began by itself opens it, Stop interrupts it, and what comes after its end opens none: \(chat.turns.map(\.id))")
+        await itself.stop()
     }
 
     /// An engine that plays `script`, and what it was started with.

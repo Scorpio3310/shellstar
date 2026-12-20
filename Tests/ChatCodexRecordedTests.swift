@@ -134,6 +134,33 @@ extension Tests {
         try await chatCodexRecordedAuto()
         try await chatCodexRecordedQuestions()
         try await chatCodexRecordedEffort()
+        try await chatCodexRecordedBusy()
+    }
+
+    /// Messages close together: two sent before either's turn/start is answered, and one while a turn runs. Codex puts
+    /// them all in the turn that runs or is about to, and so does the chat, in the order they were sent.
+    static func chatCodexRecordedBusy() async throws {
+        let script = CodexScript(try CodexScript.steps("recorded/busy.jsonl"))
+        let engine = CodexAppServerEngine(messages: "message") { _, _ in script.connection }
+        let watch = CodexWatch(engine, model: "demo-model", permission: .auto)
+        try await engine.start(ChatStart(folder: recordedCodexProject, model: "demo-model", permission: .auto))
+        let first = Task { try await engine.send(ChatUserMessage(text: "First of two at once")) }
+        while !script.log.contains(where: { $0.contains("First of two") }) { try await Task.sleep(for: .milliseconds(2)) }
+        let second = Task { try await engine.send(ChatUserMessage(text: "Second of two at once")) }
+        try await first.value
+        try await second.value
+        var chat = await watch.wait { $0.turns.first?.stop != nil }
+        check(chat.turns.count == 1 && chat.codexUsers == ["First of two at once", "Second of two at once"] && chat.turns.first?.stop == .endTurn,
+              "Codex: two messages sent at once are both in the one turn Codex runs them in, in their order: \(chat.codexUsers)")
+        try await engine.send(ChatUserMessage(text: "[slow]"))
+        _ = await watch.wait { $0.turns.count == 2 }
+        try await engine.send(ChatUserMessage(text: "While the slow one runs"))
+        chat = await watch.wait { $0.turns.count == 2 && $0.turns[1].stop != nil }
+        check(chat.turns.count == 2 && chat.turns[1].items.compactMap { if case .user(let message) = $0.content { message.text } else { nil } }
+                == ["[slow]", "While the slow one runs"] && chat.turns[1].stop == .endTurn,
+              "Codex: a message sent while a turn runs goes into that turn, as Codex puts it there: \(chat.codexUsers)")
+        check(script.mismatches.isEmpty && script.done, "Codex: the engine writes what the app wrote: \(script.mismatches.prefix(2))")
+        await engine.stop()
     }
 
     /// request_user_input, which Codex sends in the default mode with the feature under development that allows it:

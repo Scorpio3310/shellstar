@@ -16,6 +16,7 @@ Home folders and the host's name are scrubbed to /Users/someone and Someones-Mac
 - ask: item/tool/requestUserInput answered as the engine answers it (a choice, the person's words, a skip, one of two
   skipped, a stop at the question), with `--enable default_mode_request_user_input`. ask-default: without it.
 - effort: turn/start with effort low, none, and high.
+- busy: two turn/start requests at once, before either is answered, and one while a slow turn runs.
 
 What the recordings settled, for the engine:
 - initialize's result echoes clientInfo in `userAgent` ("shellstar/0.179.0 (…) unknown (shellstar; 1.0)").
@@ -38,3 +39,5 @@ What the recordings settled, for the engine:
   `waitingOnUserInput`; there is no item for the call. The answer `{answers:{id:{answers:[…]}}}` is what the model
   reads, as it is: a question left out (`{answers:{}}` for all) is a skip. An error answer reads as `{"answers":{}}` too.
   turn/interrupt resolves the request (`serverRequest/resolved`) without an answer.
+- A turn/start while a turn runs, or before the one before it is answered, goes into that turn: the response names the
+  same turn, and the userMessage item comes in it, with the app's id. No second turn is begun.

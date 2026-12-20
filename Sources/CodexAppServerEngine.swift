@@ -61,6 +61,7 @@ actor CodexAppServerEngine: ChatEngine {
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation
     private let connect: @Sendable (ChatStart, [String]) throws -> Connection
+    private let patience: Duration, grace: Duration
     /// What the ids of the person's messages begin with. Each engine has its own, so that a chat that goes on in a new
     /// program does not give a message the id of an earlier one.
     private let tag: String
@@ -79,8 +80,13 @@ actor CodexAppServerEngine: ChatEngine {
     private var nextEffort: String?
     /// The turn that runs, once the server has named it.
     private var turn: String?
-    /// The person's message whose turn the server has not named yet.
-    private var sending: (id: String, message: ChatUserMessage)?
+    /// Turns that have ended, which what comes late of them does not open again.
+    private var closed: Set<String> = []
+    /// The person's messages whose turn the server has not named yet, oldest first. A message sent while a turn runs,
+    /// or before the turn of the one before it is named, goes into that turn, as Codex 0.179.0 puts it there.
+    private var sending: [(id: String, message: ChatUserMessage)] = []
+    /// The message of each `turn/start` that waits for its response.
+    private var starting: [CodexAppServer.RequestID: String] = [:]
     private var messages = 0
     /// The app's ids of its messages, and the server's items of them: both are in the transcript already.
     private var sent: Set<String> = [], own: Set<String> = []
@@ -143,8 +149,13 @@ actor CodexAppServerEngine: ChatEngine {
 
     /// `connect` starts the program with the harness's words, `words`, for the chat that `start` describes.
     /// `messages` is what the ids of the person's messages begin with: one of the engine's own unless it is given.
-    init(messages: String? = nil, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
+    /// `patience` is how long a request waits for its response, and `grace` how long a stopped turn waits for Codex to
+    /// say it has ended, before the program is ended.
+    init(messages: String? = nil, patience: Duration = .seconds(60), grace: Duration = .seconds(5),
+         connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.connect = connect
+        self.patience = patience
+        self.grace = grace
         tag = messages ?? "message-" + UUID().uuidString.prefix(8).lowercased()
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
     }
@@ -214,12 +225,16 @@ actor CodexAppServerEngine: ChatEngine {
         nextPolicy = nil
         nextEffort = nil
         sent.insert(id)
-        sending = (id, message)
+        sending.append((id, message))
         func undo() {
-            if sending?.id == id {
-                sending = nil
-                interruptOnStart = false
-                say(held)
+            if let waiting = sending.firstIndex(where: { $0.id == id }) {
+                sending.remove(at: waiting)
+                // Should the turn come after all, its message is the server's to say.
+                sent.remove(id)
+                if sending.isEmpty {
+                    interruptOnStart = false
+                    say(held)
+                }
             }
             if nextModel == nil { nextModel = model }
             if nextPolicy == nil { nextPolicy = policy }
@@ -229,7 +244,7 @@ actor CodexAppServerEngine: ChatEngine {
         do {
             reply = try await request(.turnStart(.init(threadId: thread, input: Self.input(message), model: model, effort: effort,
                                                        approvalPolicy: policy?.approval, sandboxPolicy: policy.map { .init($0.sandbox) },
-                                                       clientUserMessageId: id)))
+                                                       clientUserMessageId: id)), carrying: id)
         } catch {
             undo()
             throw error
@@ -245,7 +260,7 @@ actor CodexAppServerEngine: ChatEngine {
         guard connection != nil, !ended else { return }
         cancelApprovals()
         cancelQuestions()
-        if turn != nil { sendInterrupt() } else if sending != nil { interruptOnStart = true }
+        if turn != nil { sendInterrupt() } else if !sending.isEmpty { interruptOnStart = true }
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {
@@ -330,17 +345,33 @@ actor CodexAppServerEngine: ChatEngine {
 
     // MARK: Requests
 
-    /// Sends a request and waits for its response, which comes in its place among the server's lines.
-    private func request(_ request: CodexAppServer.ClientRequest) async throws -> CodexAppServer.Reply {
+    /// Sends a request and waits for its response, which comes in its place among the server's lines, for `patience`
+    /// at most. `carrying` is the id of the person's message a `turn/start` carries.
+    private func request(_ request: CodexAppServer.ClientRequest, carrying message: String? = nil) async throws -> CodexAppServer.Reply {
         guard let connection, !ended else { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
         let (id, line) = try correlator.send(request)
+        if let message { starting[id] = message }
+        let patience = patience
         return try await withCheckedThrowingContinuation { waiter in
             waiters[id] = waiter
             if !connection.send(Self.message(line)) {
                 waiters[id] = nil
+                starting[id] = nil
                 waiter.resume(throwing: ChatEngineError.notRunning)
+                return
+            }
+            Task {
+                try? await Task.sleep(for: patience)
+                expire(id)
             }
         }
+    }
+
+    /// A request that has had no response in time. A response that comes after it opens its turn, but places no message.
+    private func expire(_ id: CodexAppServer.RequestID) {
+        guard let waiter = waiters.removeValue(forKey: id) else { return }
+        starting[id] = nil
+        waiter.resume(throwing: ChatEngineError.refused("Codex did not answer in time."))
     }
 
     /// Writes a line that waits for nothing: a notification, an answer, an interrupt.
@@ -352,6 +383,19 @@ actor CodexAppServerEngine: ChatEngine {
     private func sendInterrupt() {
         guard let thread, let turn, let (_, line) = try? correlator.send(.turnInterrupt(.init(threadId: thread, turnId: turn))) else { return }
         write(line)
+        let grace = grace
+        Task {
+            try? await Task.sleep(for: grace)
+            await overdue(turn)
+        }
+    }
+
+    /// A stopped turn that Codex has not ended in time: the program is ended, as Ctrl+C ends Claude Code's, and the
+    /// next message goes on with the thread in a new one.
+    private func overdue(_ stopped: String) async {
+        guard turn == stopped, !ended, !stopping else { return }
+        emit(.notice(id: nil, ChatNote(level: .warning, text: "Codex did not stop the turn, so its program was ended. The next message goes on with the conversation.")))
+        await stop()
     }
 
     /// Answers every approval that waits with `cancel`, which stops its turn, in the order they were asked.
@@ -394,7 +438,7 @@ actor CodexAppServerEngine: ChatEngine {
             // A thread or a turn opens here, before the lines that come after its response, whatever waits for it.
             switch settled.reply {
             case .threadStart(let opened), .threadResume(let opened): open(opened)
-            case .turnStart(let started): open(turn: started.turn.id)
+            case .turnStart(let started): placed(started.turn.id, by: settled.id)
             default: break
             }
             waiters.removeValue(forKey: settled.id)?.resume(returning: settled.reply)
@@ -407,7 +451,7 @@ actor CodexAppServerEngine: ChatEngine {
         switch notification {
         case .turnStarted(let event):
             guard ours(event.threadId) else { return }
-            open(turn: event.turn.id)
+            join(event.turn.id)
         case .turnCompleted(let event):
             guard ours(event.threadId) else { return }
             close(event.turn)
@@ -433,14 +477,17 @@ actor CodexAppServerEngine: ChatEngine {
             think(delta, summary: false)
         case .commandOutputDelta(let delta):
             guard ours(delta.threadId) else { return }
+            join(delta.turnId)
             emit(.toolOutputDelta(id: delta.itemId, delta.delta))
         case .fileChangePatchUpdated(let event):
             guard ours(event.threadId) else { return }
+            join(event.turnId)
             files[event.itemId] = event.changes.map(\.path)
             emit(.toolUpdated(id: event.itemId, ChatToolUpdate(title: title(event.changes.map(\.path)), diffs: Self.diffs(event.changes),
                                                               locations: event.changes.map { ChatLocation(path: $0.path) })))
         case .mcpToolCallProgress(let event):
             guard ours(event.threadId) else { return }
+            join(event.turnId)
             emit(.toolOutputDelta(id: event.itemId, event.message + "\n"))
         case .turnPlanUpdated(let event):
             guard ours(event.threadId) else { return }
@@ -448,9 +495,11 @@ actor CodexAppServerEngine: ChatEngine {
             emit(.plan(id: "plan:" + event.turnId, Self.todos(event.plan)))
         case .turnDiffUpdated(let event):
             guard ours(event.threadId) else { return }
+            join(event.turnId)
             emit(.turnDiff(DiffModel.parse(event.diff)))
         case .tokenUsageUpdated(let event):
             guard ours(event.threadId) else { return }
+            join(event.turnId)
             emit(.usage(Self.usage(event.tokenUsage)))
         case .serverRequestResolved(let event):
             // Answered elsewhere, or no longer asked, as when its turn was stopped.
@@ -468,7 +517,7 @@ actor CodexAppServerEngine: ChatEngine {
             guard warning.threadId.map(ours) ?? true, warned.insert(warning.message).inserted else { return }
             // Codex says it before its answer to turn/start: it goes in the turn, after the person's message.
             let note = ChatNote(level: .warning, text: warning.message)
-            if sending != nil { held.append(note) } else { emit(.notice(id: nil, note)) }
+            if !sending.isEmpty { held.append(note) } else { emit(.notice(id: nil, note)) }
         // The thread's own state follows from its turns and approvals, and the reasoning's parts from their deltas.
         case .threadStarted, .threadStatusChanged, .reasoningSummaryPartAdded, .unknown: break
         }
@@ -478,22 +527,51 @@ actor CodexAppServerEngine: ChatEngine {
     /// show yet.
     private func ours(_ id: String) -> Bool { thread == nil || thread == id }
 
-    /// The engine's own message waits for its turn, and something of that turn came before the turn was named.
+    /// Something of a turn came: the turn opens, if it is not the one that runs, and has not ended. So a turn Codex
+    /// begins by itself is the open one too, which Stop interrupts.
     private func join(_ id: String) {
-        if turn != id, sending != nil { open(turn: id) }
+        if turn != id, !closed.contains(id) { open(turn: id) }
     }
 
-    private func open(turn id: String) {
+    /// Codex named the turn a `turn/start` of the app's went into: a new one, which opens with the message, or the one
+    /// that runs, which the message joins.
+    private func placed(_ id: String, by request: CodexAppServer.RequestID) {
+        let message = starting.removeValue(forKey: request)
+        if turn != id, !closed.contains(id) { return open(turn: id, taking: message.map(Take.message) ?? .nothing) }
+        guard let message, let waiting = sending.firstIndex(where: { $0.id == message }) else { return }
+        let joined = sending.remove(at: waiting)
+        emit(.user(id: joined.id, joined.message))
+        if sending.isEmpty { say(held) }
+    }
+
+    /// The message a turn opens with.
+    private enum Take {
+        /// The one whose `turn/start` named the turn.
+        case message(String)
+        /// The oldest that waits, for a turn named by something of it before its response.
+        case oldest
+        /// None: the response came after its request had given up.
+        case nothing
+    }
+
+    private func open(turn id: String, taking take: Take = .oldest) {
         guard turn != id else { return }
         turn = id
         retries = 0
         emit(.turnStarted(id: id))
-        if let waiting = sending {
-            sending = nil
+        let index: Int? = switch take {
+        case .message(let message): sending.firstIndex { $0.id == message }
+        case .oldest: sending.indices.first
+        case .nothing: nil
+        }
+        if let index {
+            let waiting = sending.remove(at: index)
+            // Its response, when it comes, names this turn: nothing is left to place.
+            starting = starting.filter { $0.value != waiting.id }
             unsaid.insert(id)
             emit(.user(id: waiting.id, waiting.message))
         }
-        say(held)
+        if sending.isEmpty { say(held) }
         if interruptOnStart {
             interruptOnStart = false
             sendInterrupt()
@@ -501,7 +579,8 @@ actor CodexAppServerEngine: ChatEngine {
     }
 
     private func close(_ ended: CodexAppServer.Turn) {
-        guard turn == nil || turn == ended.id else { return }
+        guard !closed.contains(ended.id), turn == nil || turn == ended.id else { return }
+        closed.insert(ended.id)
         // Codex no longer waits for what it asked in the turn.
         for (id, asked) in approvals where asked.turn == ended.id { approvals[id] = nil }
         for (id, asked) in questions where asked.turn == ended.id { questions[id] = nil }
@@ -517,6 +596,7 @@ actor CodexAppServerEngine: ChatEngine {
         if let now { permission = now }
         emit(.session(id: opened.thread.id, model: opened.model ?? opened.thread.model, permission: now))
         for earlier in opened.thread.turns ?? [] {
+            closed.insert(earlier.id)
             emit(.turnStarted(id: earlier.id))
             for item in earlier.items ?? [] { finished(item, turn: earlier.id) }
             emit(.turnEnded(Self.stop(earlier), usage: nil))
@@ -654,6 +734,7 @@ actor CodexAppServerEngine: ChatEngine {
     private func asked(_ id: CodexAppServer.RequestID, _ request: CodexAppServer.ServerRequest) {
         switch request {
         case .commandApproval(let asked):
+            if ours(asked.threadId) { join(asked.turnId) }
             // A command the person typed takes only accept, decline and cancel.
             let human = asked.kind == "humanCommand"
             let amendment = human ? nil : asked.proposedExecpolicyAmendment.flatMap { $0.isEmpty ? nil : $0 }
@@ -665,13 +746,14 @@ actor CodexAppServerEngine: ChatEngine {
             wait(id, .command(amendment: amendment), tool: asked.itemId, turn: asked.turnId, approval: asked.approvalId,
                  ChatApproval(tool: asked.itemId, kind: .execute, summary: summary, detail: detail.isEmpty ? nil : detail, options: options))
         case .fileChangeApproval(let asked):
+            if ours(asked.threadId) { join(asked.turnId) }
             let paths = files[asked.itemId] ?? []
             let detail = asked.reason ?? asked.grantRoot.map { "It asks to write in \(name($0)) for the rest of the chat." }
             wait(id, .fileChange, tool: asked.itemId, turn: asked.turnId, approval: nil,
                  ChatApproval(tool: asked.itemId, kind: .edit, summary: paths.isEmpty ? "Change files" : "Edit \(title(paths))",
                               detail: detail, options: [.once, .session, .deny]))
         case .userInput(let asked):
-            join(asked.turnId)
+            if ours(asked.threadId) { join(asked.turnId) }
             let key = "question:" + asked.itemId + (questions.keys.contains("question:" + asked.itemId) ? ":" + id.description : "")
             questions[key] = Question(request: id, turn: asked.turnId, ids: asked.questions.map(\.id))
             emit(.question(id: key, ChatQuestion(parts: asked.questions.map { question in
@@ -712,7 +794,8 @@ actor CodexAppServerEngine: ChatEngine {
         waiters = [:]
         approvals = [:]
         questions = [:]
-        sending = nil
+        sending = []
+        starting = [:]
         interruptOnStart = false
         turn = nil
         emit(.ended(error: error))

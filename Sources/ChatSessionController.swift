@@ -168,7 +168,7 @@ final class ChatSessionController {
     func begin() {
         guard engine == nil else { return }
         runs += 1
-        let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: session)
+        let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: session, effort: effort)
         // An ended run's turns stay, before the next run's.
         if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
         if let usage = transcript.usage { before = usage }
@@ -281,6 +281,11 @@ final class ChatSessionController {
             }
             if let named, !named.isEmpty { model = named }
             if let mode { permission = mode }
+            // The engine knows the model's efforts once the program has said what it has.
+            if let engine {
+                efforts = engine.efforts
+                if let effort, !efforts.contains(effort) { self.effort = nil }
+            }
             if phase == .starting {
                 phase = .running
                 heard(.started)

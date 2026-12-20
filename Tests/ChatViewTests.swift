@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Synchronization
 
 /// A Claude Code conversation in the coffee shop's project, as the pictures and the checks of the Chat view have it.
 private struct CartScript {
@@ -406,6 +407,28 @@ extension Tests {
         check(deep.efforts == ["low", "medium", "high"] && deep.effort == "high" && chosen == "effort high",
               "An engine that offers efforts has the menu's Effort, and the choice goes to it")
         await deep.end()
+
+        // Efforts the engine knows once its program has said what it has, and the effort a chat starts again with.
+        let made = Mutex<[FakeChatEngine]>([])
+        let later = ChatSessionController(harness: "claude", folder: CartScript().folder, model: large) { _ in
+            let engine = FakeChatEngine(efforts: ["low", "high"], offeredAtStart: true)
+            made.withLock { $0.append(engine) }
+            return engine
+        }
+        check(later.efforts.isEmpty, "Before the program has started, no effort is offered")
+        later.draft = "Plan it"
+        try await later.submit()
+        check(await soon { later.running } && later.efforts == ["low", "high"],
+              "The efforts come once the program has said its session: \(later.efforts)")
+        try await later.setEffort("high")
+        await later.end()
+        later.draft = "Again"
+        try await later.submit()
+        let again = made.withLock { $0.count == 2 ? $0[1] : nil }
+        let restarted = await again?.starts.first?.effort
+        check(await soon { later.running } && restarted == "high" && later.effort == "high",
+              "A chat that starts again begins with the effort chosen: \(restarted ?? "none")")
+        await later.end()
     }
 
     // MARK: Pictures

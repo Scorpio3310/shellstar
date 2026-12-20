@@ -10,16 +10,25 @@ actor FakeChatEngine: ChatEngine {
     private(set) var asked: [String] = []
     private var running = false, turns = 0
 
-    nonisolated let efforts: [String]
+    /// How it was started, each time.
+    private(set) var starts: [ChatStart] = []
+    private let levels: [String], atStart: Bool
+    private let offered: Mutex<[String]>
+    nonisolated var efforts: [String] { offered.withLock { $0 } }
 
-    init(harness: String = "claude", efforts: [String] = []) {
+    /// `offeredAtStart`: the efforts are there only once it has started, as Claude Code's are once it answers.
+    init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false) {
         self.harness = harness
-        self.efforts = efforts
+        levels = efforts
+        atStart = offeredAtStart
+        offered = Mutex(offeredAtStart ? [] : efforts)
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
     }
 
     func start(_ start: ChatStart) async throws {
         asked.append("start \(start.model)")
+        starts.append(start)
+        if atStart { offered.withLock { $0 = levels } }
         running = true
         continuation.yield(.session(id: start.resume ?? "11111111-1111-4111-8111-111111111111", model: start.model, permission: start.permission))
     }
@@ -47,7 +56,7 @@ actor FakeChatEngine: ChatEngine {
         continuation.yield(.session(id: nil, model: model, permission: nil))
     }
     func setEffort(_ effort: String) async throws {
-        guard efforts.contains(effort) else { throw ChatEngineError.unsupported("change the reasoning effort") }
+        guard levels.contains(effort) else { throw ChatEngineError.unsupported("change the reasoning effort") }
         asked.append("effort \(effort)")
     }
     func setPermission(_ permission: ChatPermission) async throws {

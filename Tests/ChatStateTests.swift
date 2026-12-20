@@ -493,6 +493,27 @@ extension Tests {
         return (home, id, file)
     }
 
+    /// The lines Codex puts over a command's output for the model, in the shapes its records keep them.
+    static func chatStateCodexFraming() {
+        func unframed(_ text: String) -> [String?] {
+            guard let framed = CodexHistory.unframed(text) else { return ["unchanged"] }
+            return [framed.output, framed.exit.map(String.init)]
+        }
+        check(unframed("Chunk ID: 50b938\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 0\nOutput:\n") == [nil, "0"]
+              && unframed("Chunk ID: 1a2b3c\nWall time: 2.5011 seconds\nProcess exited with code 2\nOriginal token count: 9\nOutput:\nls: nope: No such file\n")
+                == ["ls: nope: No such file\n", "2"],
+              "Codex 0.179's lines go, and the exit code they say stays the call's result")
+        check(unframed("Wall time: 0.0000 seconds\nOutput:\nExit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nA a.txt\n")
+                == ["Success. Updated the following files:\nA a.txt\n", "0"]
+              && unframed("Exit code: 1\nWall time: 2.1 seconds\nTotal output lines: 1\nOutput:\nerror: build failed") == ["error: build failed", "1"]
+              && unframed("Chunk ID: 9f\nWall time: 1.0 seconds\nProcess running with session ID 7\nOriginal token count: 3\nOutput:\nready\n") == ["ready\n", nil],
+              "A patch run as a command loses both blocks, the older shell tool's lines go too, and a command still running has no exit code")
+        check(unframed("Output:\nhello") == ["unchanged"] && unframed("Wall time: soon\nOutput:\nhello") == ["unchanged"]
+              && unframed("hello\nChunk ID: 1\nOutput:\n") == ["unchanged"] && unframed("Chunk ID: 1\nWall time: 0 seconds") == ["unchanged"]
+              && unframed("Chunk ID: 1\nOutput:\nChunk ID: 2 is not a header here\nOutput:\n") == ["Chunk ID: 2 is not a header here\nOutput:\n", nil],
+              "Output that does not begin with Codex's lines, and what a command printed under them, is left as it is")
+    }
+
     /// A Codex chat that was in Chat mode when the app last quit, read from what Codex 0.179.0 wrote (recorded in a VM,
     /// scrubbed to /Users/someone, Codex's own instructions left out): the person's words are in its finished items only.
     static func chatStateCodexRestored(_ root: URL) async throws {
@@ -520,9 +541,15 @@ extension Tests {
            case .tool(let denied) = turns[2].items.first(where: { if case .tool = $0.content { true } else { false } })?.content {
             check(made.title == "touch made.txt" && made.status == .done && denied.title == "touch denied.txt" && denied.status == .failed,
                   "A command that ran is done, and one the person refused failed")
+            check(made.output.isEmpty, "A command that printed nothing shows no output: not the lines Codex put over it for the model")
         } else {
             check(false, "Codex 0.179.0's commands read back as commands")
         }
+        let outputs = turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call.output } else { nil } }
+        check(!outputs.isEmpty && !outputs.contains { $0.contains("Chunk ID") || $0.contains("Wall time") || $0.contains("Original token count") || $0.contains("Output:") }
+              && outputs.contains("Success. Updated the following files:\nA added.txt\nM notes.txt\n"),
+              "No call shows Codex's lines over its output; the patch run as a command shows what it said: \(outputs)")
+        chatStateCodexFraming()
         check(history.model == "demo-model" && history.usage?.window == 124_518, "The model and the window come with it")
         check(history.permission == .ask && history.effort == nil,
               "The newest turn's approval policy and sandbox are the mode the chat goes on in: Ask First, as the person chose in the Chat view")

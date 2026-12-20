@@ -216,6 +216,91 @@ struct BrowserRoom: NSViewRepresentable {
     }
 }
 
+/// Keeps the chat beside an open pane, the browser or the Network tab, from being squeezed under the sidebar. The
+/// detail area asks for the room of both (`detail`), so that the sidebar cannot be dragged into it; a window made
+/// narrower than the sidebar and both have room for hides the sidebar, as Mail's and Notes' sidebars give way, and
+/// brings it back once the window is wide enough again. A sidebar the person shows in a window too narrow for it
+/// beside the pane has the window grow for it, as AppKit grows a window for a sidebar shown in it, and so does a pane
+/// opened in such a window (`BrowserRoom`); where the screen has no room for that, the sidebar gives way.
+struct SidebarRoom: NSViewRepresentable {
+    /// Whether a pane is open beside the chat.
+    let open: Bool
+    /// Whether the sidebar is shown.
+    let shown: Bool
+    /// Whether the sidebar was hidden to make room, and so comes back by itself.
+    let gaveWay: Bool
+    /// Hides the sidebar, or brings it back.
+    let act: (Step) -> Void
+
+    enum Step: Equatable { case collapse, restore }
+    /// The sidebar's widths, as `PickerView` gives them.
+    static let sidebar = (least: CGFloat(190), ideal: CGFloat(242), most: CGFloat(310))
+
+    /// The least width of the detail area: the chat and the pane side by side while the pane is open, else the chat.
+    static func detail(_ open: Bool) -> CGFloat { open ? BrowserSplit.least : BrowserSplit.terminal }
+
+    /// What a window `width` points wide, its content, does with its sidebar. One that gave way comes back once the window
+    /// has room for it at its widest beside the chat and a pane, so that it does not give way again at once; not when the
+    /// pane closes in a narrow window, where AppKit would widen the window to bring it back.
+    static func step(width: CGFloat, open: Bool, shown: Bool, gaveWay: Bool) -> Step? {
+        if open && shown && width < sidebar.least + detail(true) { return .collapse }
+        if gaveWay && !shown && width >= sidebar.most + detail(true) { return .restore }
+        return nil
+    }
+
+    final class Probe: NSView {
+        var room: SidebarRoom?
+        private var shown: Bool?
+        private var watch: NSObjectProtocol?
+        /// Until when a sidebar just shown is left for the window to grow for it.
+        private var growing: ContinuousClock.Instant?
+        static let grace = Duration.milliseconds(500)
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let watch { NotificationCenter.default.removeObserver(watch) }
+            watch = nil
+            guard let window else { return }
+            watch = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.check() }
+            }
+            check()
+        }
+
+        func update(_ room: SidebarRoom) {
+            // The sidebar shown by the person, or the pane opened: the window grows for it, as AppKit grows it for a sidebar
+            // and `BrowserRoom` for the pane, and is looked at again once it has had the time to.
+            let showing = shown == false && room.shown, opening = self.room?.open == false && room.open
+            shown = room.shown
+            self.room = room
+            if showing || opening {
+                growing = .now + Self.grace
+                Task { [weak self] in
+                    try? await Task.sleep(for: Self.grace + .milliseconds(50))
+                    self?.check()
+                }
+            }
+            check()
+        }
+
+        private func check() {
+            guard let room, let window else { return }
+            let width = window.contentRect(forFrameRect: window.frame).width
+            guard let step = SidebarRoom.step(width: width, open: room.open, shown: room.shown, gaveWay: room.gaveWay) else { return }
+            if step == .collapse, let growing, growing > .now { return }
+            // Not in the middle of SwiftUI's update of the view that asked.
+            DispatchQueue.main.async { room.act(step) }
+        }
+
+        isolated deinit {
+            if let watch { NotificationCenter.default.removeObserver(watch) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ probe: Probe, context: Context) { probe.update(self) }
+}
+
 // MARK: The pane
 
 /// The browser beside a chat's terminal: the toolbar with the address and whoever has the browser, the tabs, the page

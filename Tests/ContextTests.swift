@@ -22,6 +22,7 @@ extension Tests {
         contextCompaction(root)
         try contextFiles(root)
         try contextStatusItem()
+        try await contextStatusNarrow()
         try await contextChatMode(root)
         try contextUsageReports()
         try await contextChatModeExact(root)
@@ -642,6 +643,43 @@ extension Tests {
                 .first { $0.kind == .context }?.text == "8K of 122K",
               "A window the harness says is in K as well: the engines' sizes, the round thousands of a model's maker, and the nearest K "
               + "for the rest, as the part of a window Codex fills")
+        check(known?.short == "256K" && unknown?.short == "48K" && full?.short == "900K",
+              "The context's short form is its tokens alone, for a bar too narrow for the window they count against")
+        typealias Layout = ChatStatusBar.Layout
+        check(ChatStatusBar.layouts(3, lead: true) == [Layout(count: 3), Layout(count: 2), Layout(count: 1), Layout(count: 1, tight: true),
+                                                         Layout(count: 1, tight: true, short: true), Layout(count: 0, tight: true, short: true)]
+              && ChatStatusBar.layouts(2, lead: false).last == Layout(count: 1, tight: true, short: true)
+              && ChatStatusBar.layouts(0, lead: true).last == Layout(count: 0, tight: true, short: true),
+              "A narrow bar leaves out facts first, then shortens the model's name, then says the context short, and at the last keeps what leads it")
+    }
+
+    /// The bar under a chat beside an open pane, as narrow as it gets there: facts go, the least telling first, and the context's
+    /// figure is never cut in its middle, as "8…8K" was. Its short form, "8K", comes before it goes.
+    static func contextStatusNarrow() async throws {
+        let context = StatusItem(kind: .context, text: "8K of 128K", short: "8K", help: "Tokens the conversation takes", fraction: 0.06)
+        let items = [context, StatusItem(kind: .speed, text: "47 tok/s", help: "Speed"), StatusItem(kind: .cpu, text: "CPU 9%", help: "CPU"),
+                     StatusItem(kind: .memory, text: "MEM 24 of 48 GB", help: "Memory")]
+        let lead = Text("Custom Endpoint · demo-model").font(.callout).fixedSize()
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let window = LauncherWindow.make(root: VStack(spacing: 0) { Spacer(); ChatStatusBar(items: items, lead: { _ in AnyView(lead) }) },
+                                         size: CGSize(width: 700, height: 60), minimum: CGSize(width: 100, height: 40))
+        defer { window.contentViewController = nil; window.close() }
+        /// What the bar shows at a width: the facts' texts, and the context's width.
+        func bar(_ width: CGFloat) async throws -> (shown: [String], context: CGFloat?) {
+            window.setContentSize(CGSize(width: width, height: 60))
+            try await settle(window)
+            let found = elements(window)
+            let shown = items.filter { item in found.contains { $0.text == item.help + ": " + item.text && $0.frame.width > 0 } }.map(\.text)
+            return (shown, found.first { $0.text == context.help + ": " + context.text }?.frame.width)
+        }
+        let wide = try await bar(700), middle = try await bar(390), narrow = try await bar(330), narrowest = try await bar(250)
+        check(wide.shown == items.map(\.text), "Wide, every fact: \(wide.shown)")
+        check(middle.shown == ["8K of 128K"] || middle.shown == ["8K of 128K", "47 tok/s"],
+              "Narrower, the least telling go first, memory and the processors, and the context stays whole: \(middle.shown)")
+        check(narrow.shown == ["8K of 128K"] && (narrow.context ?? 0) < (middle.context ?? 0),
+              "Narrower still, the context alone, in its short form, \(narrow.context ?? 0) points against \(middle.context ?? 0)")
+        check(narrowest.shown.isEmpty, "Too narrow even for that: what leads the bar alone, no figure cut in its middle")
     }
 
     // MARK: Chat mode
@@ -1020,6 +1058,8 @@ extension Tests {
             ("85% or more", items(StatusItem(kind: .context, text: "109K of 128K", help: "Tokens the conversation takes", pressure: .warning,
                                              fraction: 0.85)), nil),
             ("Window unknown", items(StatusItem(kind: .context, text: "52K tokens", help: "Tokens the conversation takes")), nil),
+            ("Beside an open pane: the facts go, the context says its tokens alone", items(StatusItem(kind: .context, text: "8K of 128K", short: "8K",
+                                                                                          help: "Tokens the conversation takes", fraction: 0.06)), nil),
         ]
         check(rows[2].1[2].symbol == "exclamationmark.triangle.fill" && rows[3].1[2].fraction == nil,
               "The pictures of the context item: normal, open, almost full with its warning, and without a window or a bar")
@@ -1029,9 +1069,14 @@ extension Tests {
                     Text(rows[index].0).font(.caption).foregroundStyle(.secondary)
                     VStack(spacing: 0) {
                         Divider()
-                        ChatStatusBar(items: rows[index].1, context: { panel }).environment(\.contextStandIn, rows[index].2)
+                        // The last, beside a pane, under the engine and the model as the bar under a chat has them: the model
+                        // is not said again after them.
+                        let last = index == rows.count - 1
+                        ChatStatusBar(items: rows[index].1.filter { !last || $0.kind != .model }, lead: last ? { _ in
+                            AnyView(Label("Custom Endpoint · demo-model", systemImage: "circle.fill").labelStyle(.titleAndIcon))
+                        } : nil, context: { panel }).environment(\.contextStandIn, rows[index].2)
                     }
-                    .frame(width: 560).background(.background)
+                    .frame(width: index == rows.count - 1 ? 330 : 560).background(.background)
                     .overlay(Rectangle().strokeBorder(.quaternary))
                 }
             }
@@ -1042,7 +1087,7 @@ extension Tests {
     /// The popover open over a chat, for Claude Code's own count, for its transcript's estimate, for Codex, and almost full.
     /// Off screen a popover is not drawn: the status bar draws its content where it would be (`ContextStandIn`).
     static func renderContext(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
-        try render(contextStatusBars(), "ContextStatus-" + suffix, CGSize(width: 600, height: 290))
+        try render(contextStatusBars(), "ContextStatus-" + suffix, CGSize(width: 600, height: 350))
         let kept = (state.catalog, state.recent)
         state.catalog = try Catalog.parse(contextList, tool: "claude", settings: LocalSettings(), defaultID: "Qwen4-35B-A3B")
         state.recent = ["Qwen4-35B-A3B": Speed(generation: 47, prompt: 1040)]

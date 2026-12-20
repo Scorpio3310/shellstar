@@ -179,9 +179,24 @@ extension Tests {
         check(button("Reload")?.help == "Reload (⌘R)" && button("Start oMLX") == nil && !labels().contains("Reload")
               && part("oMLX status")?.value == "Check the oMLX API key",
               "With a key to check, Reload is in the capsule, with its key in its tooltip, and not among the toolbar's buttons")
-        answers.set([Catalog(state: .ready)])
+        // Pressed while the engine stays as it is: "Checking…" with a spinner while it is asked again, and a moment after.
+        answers.set([Catalog(state: .auth)])
         check(button("Reload")?.press() == true, "Reload can be pressed")
+        try await settled()
+        found = elements(window)
+        let checking = button("Checking…")
+        check(checking?.enabled == false && button("Reload") == nil && checking?.help == "Asking oMLX again…",
+              "Pressed, Reload says that the engine is being asked again, and cannot be pressed meanwhile")
         for _ in 0 ..< 200 where asked.get() == before { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: EngineCapsule.linger + .milliseconds(400))
+        try await settled()
+        found = elements(window)
+        check(state.catalog.state == .auth && button("Reload")?.enabled == true && button("Checking…") == nil,
+              "Once the answer is in, and a moment after, Reload is back, with the engine as it was")
+        let again = asked.get()
+        answers.set([Catalog(state: .ready)])
+        check(button("Reload")?.press() == true, "Reload can be pressed again")
+        for _ in 0 ..< 200 where asked.get() == again { try await Task.sleep(for: .milliseconds(10)) }
         for _ in 0 ..< 200 where state.catalog.state != .ready { try await Task.sleep(for: .milliseconds(10)) }
         check(asked.get() > before && state.catalog.state == .ready, "Reload asks the engine again")
         try await settled()

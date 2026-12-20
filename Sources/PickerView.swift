@@ -5,6 +5,10 @@ struct PickerView: View {
     @Bindable var state: PickerState
     /// The room between the window's title and the chat's tools, for Chat | Terminal. See `ToolbarRoom`.
     @State private var headerRoom: CGFloat?
+    /// The sidebar was hidden to make room for the chat beside its pane, and comes back by itself. See `SidebarRoom`.
+    @State private var sidebarGaveWay = false
+    @Environment(\.browserHub) private var browserHub
+    @Environment(\.networkHub) private var networkHub
 
     private var selection: Binding<String?> {
         Binding(get: { state.sidebarSelection }, set: { tag in
@@ -29,13 +33,19 @@ struct PickerView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $state.columns) {
             sidebar
-                .navigationSplitViewColumnWidth(min: 190, ideal: 242, max: 310)
+                .navigationSplitViewColumnWidth(min: SidebarRoom.sidebar.least, ideal: SidebarRoom.sidebar.ideal, max: SidebarRoom.sidebar.most)
         } detail: {
             // An open chat brings its own terminal. Nothing here makes one or keeps one.
             Group {
                 if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
                 else { ProjectDetail(state: state) }
             }
+                // Room for the chat beside its pane: the sidebar cannot be dragged into it, and gives way in a narrow window.
+                .navigationSplitViewColumnWidth(min: SidebarRoom.detail(paneOpen), ideal: SidebarRoom.detail(paneOpen))
+                .background(SidebarRoom(open: paneOpen, shown: state.columns != .detailOnly, gaveWay: sidebarGaveWay) { step in
+                    state.columns = step == .collapse ? .detailOnly : .all
+                    sidebarGaveWay = step == .collapse
+                })
                 // The room left of the chat's tools in the toolbar, which the title, the tools and the engine's capsule change.
                 .background(ToolbarRoom(room: $headerRoom, key: "\(state.terminals.shownID?.uuidString ?? state.path) \(state.browserShown) \(engineCapsule)"))
                 // The window is named after what it shows. The app's name is already in the menu bar.
@@ -76,6 +86,14 @@ struct PickerView: View {
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
+        // Shown again, by the person or by `SidebarRoom`, the sidebar is the person's to hide.
+        .onChange(of: state.columns) { _, columns in if columns != .detailOnly { sidebarGaveWay = false } }
+    }
+
+    /// Whether the shown chat has the browser or the Network tab open beside it.
+    private var paneOpen: Bool {
+        guard let chat = state.terminals.shown else { return false }
+        return NetworkTab.open(chat.id, network: networkHub ?? state.network, browsers: browserHub ?? state.browsers)
     }
 
     /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.

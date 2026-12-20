@@ -75,6 +75,15 @@ struct Services: Sendable {
         default: nil
         }
     }
+    /// What fills the context of the conversation under a chat's shell, for Claude Code and Codex (see `ContextReport`).
+    /// `session` is the conversation Codex writes; `window` is the context window the chat keeps for its model.
+    var context: @Sendable (_ tool: String, _ leader: ProcessEntry, _ session: String?, _ window: Int?) -> ContextReport? = { tool, leader, session, window in
+        switch tool {
+        case "claude": LiveSession.context(of: leader, window: window)
+        case "codex": session.flatMap { CodexStore.context(of: $0, window: window) }
+        default: nil
+        }
+    }
     /// Whether the engine's own program is where it is looked for.
     var present: @Sendable (any Engine) -> Bool = { $0.present() }
     /// Which version a harness's own program says it is. The command line is whole, shell included.
@@ -220,8 +229,16 @@ final class PickerState {
         // Writing to the agent in the chat gives it back the browser it waits for.
         terminals.submitted = { [browsers] chat in browsers.wrote(in: chat.id) }
         terminals.turnEnd = services.turnEnd
-        // A turn that ended in the project on show may have changed its files and saved its conversation.
+        // A request's count from a chat's hooks says that what fills its context changed.
+        terminals.counted = { [weak self] in self?.measureContext($0) }
+        // A turn that ended in the project on show may have changed its files and saved its conversation. Any chat's
+        // context is read again then, and once more a moment later: a harness may write the turn down after it says so.
         terminals.turned = { [weak self] chat in
+            self?.measureContext(chat)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                self?.measureContext(chat)
+            }
             guard let self, chat.folder == self.path else { return }
             self.loadChats()
             self.inspect()
@@ -492,6 +509,11 @@ final class PickerState {
     var recent: [String: Speed] = [:]
     /// What Claude Code's records say about each open chat that was looked at.
     var chatFacts: [OpenChat.ID: ChatFacts] = [:]
+    /// What fills the context of each running Claude Code and Codex chat, since its last request or turn's end.
+    var chatContext: [OpenChat.ID: ContextReport] = [:]
+    /// The chats whose context is being read, and those of them that had news while it was.
+    @ObservationIgnored private var measuringContext: Set<OpenChat.ID> = []
+    @ObservationIgnored private var contextAgain: Set<OpenChat.ID> = []
     /// How fast each model works at this moment. Empty while none does, and while nobody looks.
     private(set) var pace: [String: Pace] = [:]
     private var following = false
@@ -945,6 +967,8 @@ final class PickerState {
         // kept with the chat, for its hooks' counts while it is not shown; the window's list is of the chat's engine.
         if (chat.engine ?? engine).identity == engine.identity,
            let window = StatusItem.model(launched: chat.model, facts: found, catalog: catalog)?.limit { chat.limit = window }
+        // A new reply, which a harness whose hooks are not trusted says nothing of.
+        if changed { measureContext(chat) }
         let crowded = StatusItem.crowded(tokens: StatusItem.tokens(facts: found, usage: chat.usage), limit: chat.limit)
         if chat.crowded != crowded { chat.crowded = crowded }
         // A reply just ended, so oMLX has new numbers. Otherwise they are read now and then.
@@ -952,6 +976,27 @@ final class PickerState {
         guard changed || observed % 5 == 1 else { return }
         let speeds = await Task.detached { services.recent(engine) }.value
         if recent != speeds { recent = speeds }
+    }
+    /// Reads again what fills a chat's context, after news that may have changed it: a request's count from its hooks
+    /// or Claude Code's status line, a turn's end, a new reply. Only what the harness wrote since the last read is read,
+    /// away from the main thread, and news that comes while it is read has it read once more after.
+    func measureContext(_ chat: OpenChat) {
+        guard ["claude", "codex"].contains(chat.tool), !chat.over, chat.mode != .update, let leader = chat.process else { return }
+        let id = chat.id
+        guard measuringContext.insert(id).inserted else { contextAgain.insert(id); return }
+        let services = services, tool = chat.tool, place = sole(chat), opened = chat.session, window = chat.limit
+        Task {
+            // Codex's conversation is the one it writes now, and until it has written, the one the chat was opened with.
+            let found = await Histories.reading {
+                services.context(tool, leader, tool == Harness.standard ? nil : services.identify(leader, tool, place) ?? opened, window)
+            }
+            measuringContext.remove(id)
+            let again = contextAgain.remove(id) != nil
+            // The chat may have been closed or started again while the files were read.
+            guard terminals.chats.contains(where: { $0.id == id }), chat.process == leader else { return }
+            if let found, chatContext[id] != found { chatContext[id] = found }
+            if again { measureContext(chat) }
+        }
     }
     /// Asks oMLX how fast its models are right now, for the line under the shown chat. Nothing is
     /// asked while no running chat shows the line with a speed on it where it can be seen, and what was
@@ -2395,6 +2440,7 @@ final class PickerState {
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
            terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
+            chatContext[replacing.id] = nil
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)
@@ -2544,6 +2590,7 @@ final class PickerState {
         // Its project's details show what it left: the changed files and the conversation to resume.
         if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil
+        chatContext[chat.id] = nil
         startWarnings[chat.id] = nil
         if closeRequest == chat.id { closeRequest = nil }
     }

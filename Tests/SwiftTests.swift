@@ -207,7 +207,8 @@ struct Tests {
         worktree: { _ in fatalError("Unexpected git worktree") }, plan: { try Git.plan(for: $0, branch: $1) },
         history: { _, _ in [] }, changes: { _ in nil },
         editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { _ in [:] }, recent: { _ in [:] },
-        pace: { _ in nil }, session: { _ in nil }, identify: { _, _, _ in nil }, figures: { _, _ in nil }, present: { _ in true }, version: { _, _ in nil },
+        pace: { _ in nil }, session: { _ in nil }, identify: { _, _, _ in nil }, figures: { _, _ in nil }, context: { _, _, _, _ in nil },
+        present: { _ in true }, version: { _, _ in nil },
         newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil },
         // A Mac that says nothing of its load. The checks that need some hand it in.
         sample: { LoadSample() },
@@ -738,6 +739,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "checksetup" { try await checkSetup(temp); return }
+        // SHELLSTAR_TEST_ONLY=context runs the checks of what fills a chat's context alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
@@ -1512,6 +1515,7 @@ struct Tests {
         try await hooks(temp)
         try await network(temp)
         try await checkSetup(temp)
+        try await contextReports(temp)
     }
 
     // MARK: Which version a harness is, and its update

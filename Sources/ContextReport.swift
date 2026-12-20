@@ -1,0 +1,592 @@
+import Foundation
+import Synchronization
+
+/// How full a chat's context is and what fills it, for Claude Code's and Codex's conversations. The total is always the
+/// harness's own count of its newest request to the model. What fills it is Claude Code's own count where it can be had
+/// (`claudeCode`), and otherwise an estimate from the conversation's file (`ContextTally`): what the file holds is
+/// counted in characters, the part that does not grow with the conversation, the system prompt and the tools, is what
+/// the conversation's first request took beyond its first prompt, and the rest of the total is shared between the
+/// messages and the tool results in proportion to their characters. Every estimated part says so.
+struct ContextReport: Equatable, Sendable {
+    /// What a part of the context holds, in the order a harness fills the context.
+    enum Kind: CaseIterable, Sendable {
+        case systemPrompt, systemTools, mcpTools, memoryFiles, skills, messages, toolResults
+        /// What is not counted apart. In an estimate, the rest that the system prompt and the tools take, together.
+        case other
+        /// What is left of the window.
+        case freeSpace
+        /// The room that Claude Code keeps for compacting the conversation: it compacts before the window is full.
+        case autoCompactBuffer
+
+        var title: String {
+            switch self {
+            case .systemPrompt: "System prompt"
+            case .systemTools: "System tools"
+            case .mcpTools: "MCP tools"
+            case .memoryFiles: "Memory files"
+            case .skills: "Skills"
+            case .messages: "Messages"
+            case .toolResults: "Tool results"
+            case .other: "Other"
+            case .freeSpace: "Free space"
+            case .autoCompactBuffer: "Auto-compact buffer"
+            }
+        }
+        /// Taken by the conversation, rather than left free or kept back.
+        var used: Bool { self != .freeSpace && self != .autoCompactBuffer }
+    }
+
+    /// One part of the context.
+    struct Part: Equatable, Sendable {
+        var kind: Kind
+        var tokens: Int
+        /// Counted by the harness or worked out from its counts alone. False for an estimate.
+        var exact: Bool
+        /// The other kinds this part holds, where they could not be told apart: an estimate's rest holds the system
+        /// prompt, the tools and the skills together.
+        var includes: [Kind] = []
+        /// What it is made of, where that is known, largest first: the memory files by their paths.
+        var items: [Item] = []
+    }
+    struct Item: Equatable, Sendable {
+        var name: String
+        var tokens: Int
+    }
+    /// Where the figures come from.
+    enum Source: Sendable {
+        /// Claude Code's own count, as `/context` gives it. Every part is exact.
+        case claudeCode
+        /// Claude Code's transcript. The total is Claude Code's own count; the parts are estimates.
+        case claudeTranscript
+        /// Codex's rollout file. The total and the window are Codex's own counts; the parts are estimates.
+        case codexRollout
+    }
+
+    /// Tokens the conversation takes: what its newest request to the model took.
+    var total: Int
+    /// The model's context window, where it is known: Codex's own, else the one the app knows for the chat's model.
+    var window: Int?
+    /// What fills the context and what is left of the window, in the order the harness fills it. A part of no tokens
+    /// is left out.
+    var categories: [Part]
+    var source: Source
+    /// When the harness counted the total.
+    var measuredAt: Date
+
+    /// Every part is counted, none estimated.
+    var exact: Bool { categories.allSatisfy(\.exact) }
+    /// How much of the window the conversation takes, from 0 to 1 and over. Nil while the window is not known.
+    var fraction: Double? {
+        guard let window, window > 0 else { return nil }
+        return Double(total) / Double(window)
+    }
+    /// The context is almost full, as the status bar says it (see `StatusItem.almostFull`).
+    var crowded: Bool { StatusItem.crowded(tokens: total, limit: window) }
+    /// The tokens of one kind, whichever parts hold it as their own.
+    func tokens(_ kind: Kind) -> Int { categories.reduce(0) { $0 + ($1.kind == kind ? $1.tokens : 0) } }
+}
+
+extension ContextReport {
+    /// Characters a token, roughly, for prose and code alike. Only the estimates use it: the totals are counted by the model.
+    static let charactersPerToken = 4
+    static func tokens(characters: Int) -> Int { (max(0, characters) + charactersPerToken - 1) / charactersPerToken }
+
+    /// An estimate around an exact total. `fixed` is the part of the total that does not grow with the conversation: the
+    /// system prompt, the tools and the memory files. `memory` is what the memory files are thought to take of it, and
+    /// `rest` the kinds that the remainder of it holds. The remainder of the total is the conversation, shared between
+    /// its messages and its tool results in proportion to their characters, so that the parts add up to the total.
+    static func estimate(total: Int, window: Int?, fixed: Int, memory: [Item], messages: Int, results: Int,
+                         rest: [Kind], source: Source, at: Date) -> ContextReport {
+        let total = max(0, total), fixed = min(max(0, fixed), total)
+        let remembered = min(memory.reduce(0) { $0 + $1.tokens }, fixed)
+        let conversation = total - fixed, shared = max(0, messages) + max(0, results)
+        let answered = shared == 0 ? 0 : Int((Double(conversation) * Double(max(0, results)) / Double(shared)).rounded())
+        var parts = [
+            Part(kind: .other, tokens: fixed - remembered, exact: false, includes: rest),
+            Part(kind: .memoryFiles, tokens: remembered, exact: false, items: memory.sorted { $0.tokens > $1.tokens }),
+            Part(kind: .messages, tokens: conversation - answered, exact: false),
+            Part(kind: .toolResults, tokens: answered, exact: false),
+        ]
+        // What is left of the window is the model's own count taken from the window: no estimate.
+        if let window, window > 0 { parts.append(Part(kind: .freeSpace, tokens: max(0, window - total), exact: true)) }
+        return ContextReport(total: total, window: window, categories: arranged(parts), source: source, measuredAt: at)
+    }
+
+    /// Claude Code's own count, one category at a time, by the name `/context` shows (`System prompt`) or by its id in
+    /// the Agent SDK's `getContextUsage()` (`system_prompt`). Every part is exact. `toolResults` is what of the messages
+    /// were tool results, where the count says it. `window` is Claude Code's, else the free space and the buffer added
+    /// to what is used. Nil when nothing is used.
+    ///
+    /// This is the way in for an exact breakdown. Whether a running chat's `/context` can be read without its terminal
+    /// is being tried in the VM; until something reads it, a chat's report is its transcript's estimate.
+    static func claudeCode(_ counted: [(name: String, tokens: Int)], window: Int? = nil, toolResults: Int? = nil,
+                           at: Date) -> ContextReport? {
+        var tokens: [Kind: Int] = [:]
+        for (name, count) in counted where count > 0 {
+            guard let kind = kind(claude: name) else { continue }
+            tokens[kind, default: 0] += count
+        }
+        if let results = toolResults, results > 0, let messages = tokens[.messages] {
+            tokens[.toolResults, default: 0] += min(results, messages)
+            tokens[.messages] = messages - min(results, messages)
+        }
+        let total = tokens.reduce(0) { $0 + ($1.key.used ? $1.value : 0) }
+        guard total > 0 else { return nil }
+        let kept = tokens[.freeSpace] != nil || tokens[.autoCompactBuffer] != nil
+        let parts = tokens.map { Part(kind: $0.key, tokens: $0.value, exact: true) }
+        return ContextReport(total: total, window: window ?? (kept ? tokens.values.reduce(0, +) : nil), categories: arranged(parts),
+                             source: .claudeCode, measuredAt: at)
+    }
+    /// A category of Claude Code's count, by its name or its id. Nil for one that is not in the context: the tools whose
+    /// definitions Claude Code holds back until they are looked for. One that is not known here is `other`.
+    static func kind(claude name: String) -> Kind? {
+        let words = name.lowercased().replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+            .split(separator: " ").joined(separator: " ")
+        if words.contains("deferred") { return nil }
+        switch words {
+        case "system prompt": return .systemPrompt
+        case "system tools": return .systemTools
+        case "mcp tools", "mcp instructions": return .mcpTools
+        case "memory files", "memory": return .memoryFiles
+        case "skills": return .skills
+        case "messages": return .messages
+        case "tool results": return .toolResults
+        case "free space": return .freeSpace
+        case "autocompact buffer", "auto compact buffer", "compact buffer": return .autoCompactBuffer
+        default: return .other
+        }
+    }
+
+    /// The parts in the order the harness fills the context, a part that holds several kinds where the first of them
+    /// goes, without the parts of no tokens.
+    static func arranged(_ parts: [Part]) -> [Part] {
+        func place(_ part: Part) -> Int {
+            (part.includes + [part.kind]).compactMap { Kind.allCases.firstIndex(of: $0) }.min() ?? Kind.allCases.count
+        }
+        return parts.filter { $0.tokens > 0 }.sorted { place($0) < place($1) }
+    }
+}
+
+/// What a conversation's file has said so far, kept between reads so that each read goes on where the last one stopped:
+/// a file is read from its start once, and again only when it was replaced or cut short. Claude Code writes its
+/// transcript and Codex its rollout one record a line, and only adds to them. Of each record only its kind, the length
+/// of its text and its token counts are kept, and the path of the AGENTS.md that Codex names: no text.
+struct ContextTally: Sendable {
+    enum Harness: Sendable { case claude, codex }
+    let harness: Harness
+    /// The file that was read, by its number on its volume, and how far: to the end of its last whole line.
+    private(set) var file: UInt64 = 0
+    private(set) var offset: UInt64 = 0
+    /// How large the file was, and when it changed, at the last read.
+    private var seen: UInt64 = 0
+    private var stamp: Date?
+    /// Characters since the conversation began or was last compacted: of the messages and the tool calls, of the tool
+    /// results, and of the memory files where the file holds them (Codex's AGENTS.md).
+    private var messages = 0, results = 0, memory = 0
+    /// Codex's AGENTS.md as it keeps it with the conversation, for a rollout without the message that carries it.
+    private var instructions = 0
+    private var memoryName = "AGENTS.md"
+    /// The newest request to the model, and what the file held before its reply.
+    private var newest: Request?
+    /// What the first request since the conversation began or was last compacted took beyond what the file held:
+    /// the system prompt and the tools, and for Claude Code the memory files.
+    private var fixed: Int?
+    /// The reply that Claude Code's newest records are of. It writes a record for each part of a reply.
+    private var reply: String?
+    private var replying = false
+
+    struct Request: Sendable {
+        var total: Int
+        /// Codex: what the reply's reasoning took. It is in the total, and in no record that can be counted.
+        var reasoning = 0
+        /// Codex: the window it holds the conversation against.
+        var window: Int?
+        var at: Date?
+        var messages: Int, results: Int, memory: Int
+    }
+
+    init(_ harness: Harness) { self.harness = harness }
+
+    /// The longest record that is read. A longer one is passed over: its characters are not counted.
+    static let longest = 32 << 20
+
+    /// Reads what the file gained since the last read. True when it ended at least one more line.
+    mutating func read(_ url: URL) -> Bool {
+        guard let values = try? fm.attributesOfItem(atPath: url.path), let size = (values[.size] as? NSNumber)?.uint64Value,
+              let number = (values[.systemFileNumber] as? NSNumber)?.uint64Value else { return false }
+        let time = values[.modificationDate] as? Date
+        // Another file under the name, or one that was cut short, is read from its start.
+        if number != file || size < offset {
+            self = ContextTally(harness)
+            file = number
+        }
+        guard size > offset, size != seen || time != stamp else { return false }
+        seen = size
+        stamp = time
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard (try? handle.seek(toOffset: offset)) != nil else { return false }
+        var line = Data(), start = offset, base = offset, overlong = false
+        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            var from = chunk.startIndex
+            while let end = chunk[from...].firstIndex(of: 0x0A) {
+                if !overlong {
+                    line.append(chunk[from ..< end])
+                    take(line)
+                }
+                line.removeAll(keepingCapacity: true)
+                overlong = false
+                start = base + UInt64(end - chunk.startIndex) + 1
+                from = end + 1
+            }
+            if !overlong {
+                line.append(chunk[from...])
+                if line.count > Self.longest { overlong = true; line = Data() }
+            }
+            base += UInt64(chunk.count)
+        }
+        // A line that is still being written is read again once it ends.
+        let advanced = start > offset
+        offset = start
+        return advanced
+    }
+
+    // MARK: The records
+
+    private static let claudeKinds = [#""type":"user""#, #""type":"assistant""#, "compact_boundary"].map { Data($0.utf8) }
+    private static let codexKinds = [#""type":"response_item""#, #""type":"token_count""#, #""type":"compacted""#,
+                                     #""type":"session_meta""#].map { Data($0.utf8) }
+
+    private mutating func take(_ line: Data) {
+        // Most records are of no interest, and some are large: only those that may be are decoded.
+        let kinds = harness == .claude ? Self.claudeKinds : Self.codexKinds
+        guard kinds.contains(where: { line.range(of: $0) != nil }),
+              let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
+        switch harness {
+        case .claude: claude(record)
+        case .codex: codex(record)
+        }
+    }
+    private mutating func compacted() {
+        messages = 0
+        results = 0
+        memory = 0
+        newest = nil
+        fixed = nil
+        reply = nil
+        replying = false
+    }
+
+    /// One record of Claude Code's transcript. A helper's records (`isSidechain`) are not the conversation's, nor are
+    /// Claude Code's own notes in place of a reply (a model such as `<synthetic>`). Thinking is left out: what a model
+    /// thought in earlier turns is not sent to it again.
+    private mutating func claude(_ record: [String: Any]) {
+        guard record["isSidechain"] as? Bool != true else { return }
+        switch record["type"] as? String {
+        case "system":
+            if record["subtype"] as? String == "compact_boundary" { compacted() }
+        case "user":
+            replying = false
+            let content = (record["message"] as? [String: Any])?["content"]
+            if let text = content as? String { messages += text.utf16.count }
+            for block in content as? [[String: Any]] ?? [] {
+                switch block["type"] as? String {
+                case "text": messages += Self.characters(block["text"])
+                case "tool_result": results += Self.characters(block["content"])
+                default: break
+                }
+            }
+        case "assistant":
+            guard let message = record["message"] as? [String: Any], let model = message["model"] as? String,
+                  !model.hasPrefix("<") else { return }
+            let id = message["id"] as? String
+            let fresh = id.map { $0 != reply } ?? !replying
+            if fresh, let usage = message["usage"] as? [String: Any] {
+                // What the request took is what the model read: the input, and what the cache held or was given.
+                let total = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+                    .reduce(0) { $0 + (HookEvents.count(usage[$1]) ?? 0) }
+                if total > 0 {
+                    newest = Request(total: total, at: Self.moment(record["timestamp"]), messages: messages, results: results, memory: 0)
+                    if fixed == nil { fixed = max(0, total - ContextReport.tokens(characters: messages + results)) }
+                    reply = id
+                }
+            }
+            replying = true
+            for block in message["content"] as? [[String: Any]] ?? [] {
+                switch block["type"] as? String {
+                case "text": messages += Self.characters(block["text"])
+                case "tool_use": messages += Self.characters(block["name"]) + Self.encoded(block["input"])
+                default: break
+                }
+            }
+        default: break
+        }
+    }
+
+    /// One line of Codex's rollout. Of the messages only the person's and the model's count: the developer messages are
+    /// Codex's own instructions, with the system prompt, and so is its note of the folder and the sandbox. Reasoning is
+    /// encrypted and cannot be counted.
+    private mutating func codex(_ record: [String: Any]) {
+        let payload = record["payload"] as? [String: Any] ?? [:]
+        switch record["type"] as? String {
+        case "session_meta": instructions = Self.characters(payload["instructions"])
+        case "response_item": item(payload)
+        case "compacted":
+            compacted()
+            // The history the summary replaced the conversation with, where Codex keeps it, else the summary.
+            if let history = payload["replacement_history"] as? [[String: Any]] {
+                for entry in history { item(entry) }
+            } else {
+                messages += Self.characters(payload["message"])
+            }
+        case "event_msg":
+            guard payload["type"] as? String == "token_count", let info = payload["info"] as? [String: Any],
+                  let last = info["last_token_usage"] as? [String: Any] else { return }
+            // The newest request's own count, not the conversation's sum over all its requests.
+            let total = HookEvents.count(last["total_tokens"])
+                ?? (HookEvents.count(last["input_tokens"]) ?? 0) + (HookEvents.count(last["output_tokens"]) ?? 0)
+            guard total > 0 else { return }
+            let reasoning = min(HookEvents.count(last["reasoning_output_tokens"]) ?? 0, total), known = memoryCharacters
+            newest = Request(total: total, reasoning: reasoning, window: HookEvents.count(info["model_context_window"]).flatMap { $0 > 0 ? $0 : nil },
+                             at: Self.moment(record["timestamp"]), messages: messages, results: results, memory: known)
+            if fixed == nil { fixed = max(0, total - reasoning - ContextReport.tokens(characters: messages + results + known)) }
+        default: break
+        }
+    }
+    private mutating func item(_ item: [String: Any]) {
+        switch item["type"] as? String {
+        case "message":
+            let role = item["role"] as? String
+            guard role == "user" || role == "assistant" else { return }
+            let parts = (item["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }
+            let text = parts?.joined() ?? (item["content"] as? String) ?? ""
+            if role == "user", text.hasPrefix("# AGENTS.md instructions") || text.hasPrefix("<user_instructions>") {
+                memory += text.utf16.count
+                // "# AGENTS.md instructions for /path/to/project", where Codex says whose.
+                let head = text.prefix { $0 != "\n" }
+                if let range = head.range(of: " for /") {
+                    memoryName = head[head.index(after: range.lowerBound)...].dropFirst(4).trimmingCharacters(in: .whitespaces) + "/AGENTS.md"
+                }
+                return
+            }
+            if role == "user", text.hasPrefix("<environment_context>") { return }
+            messages += text.utf16.count
+        case "function_call": messages += Self.characters(item["name"]) + Self.characters(item["arguments"])
+        case "custom_tool_call": messages += Self.characters(item["name"]) + Self.characters(item["input"])
+        case "local_shell_call": messages += Self.encoded(item["action"])
+        case "function_call_output", "custom_tool_call_output": results += Self.characters(item["output"])
+        default: break
+        }
+    }
+    /// Codex's AGENTS.md: the message that carries it, else what the rollout keeps of it.
+    private var memoryCharacters: Int { memory > 0 ? memory : instructions }
+
+    /// The characters of the text in a value as a harness stores it: a string, or the text of its parts. An image or an
+    /// id is not text the model reads.
+    static func characters(_ value: Any?) -> Int {
+        switch value {
+        case let text as String: text.utf16.count
+        case let list as [Any]: list.reduce(0) { $0 + characters($1) }
+        case let object as [String: Any]: ["text", "content", "output"].reduce(0) { $0 + characters(object[$1]) }
+        default: 0
+        }
+    }
+    /// The characters of a tool call's input, as the model wrote it.
+    private static func encoded(_ value: Any?) -> Int {
+        guard let value, JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes) else {
+            return characters(value)
+        }
+        return data.count
+    }
+    private static func moment(_ value: Any?) -> Date? {
+        guard let text = value as? String else { return nil }
+        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text)) ?? (try? Date.ISO8601FormatStyle().parse(text))
+    }
+
+    // MARK: The report
+
+    /// Claude Code's report: `memory` is what its memory files take, as `ClaudeMemory` finds them. Nil until the
+    /// conversation has a reply, and again after it was compacted until the next one.
+    func claudeReport(window: Int?, memory: [ContextReport.Item]) -> ContextReport? {
+        guard let newest else { return nil }
+        return ContextReport.estimate(total: newest.total, window: window, fixed: fixed ?? 0, memory: memory, messages: newest.messages,
+                                      results: newest.results, rest: [.systemPrompt, .systemTools, .mcpTools, .skills],
+                                      source: .claudeTranscript, at: newest.at ?? stamp ?? .distantPast)
+    }
+    /// Codex's report. Its window is Codex's own, else `window`. Nil until the conversation has a count.
+    func codexReport(window: Int?) -> ContextReport? {
+        guard let newest else { return nil }
+        let memory = ContextReport.tokens(characters: newest.memory)
+        // The reply's reasoning is with the rest: the system prompt and the tools.
+        return ContextReport.estimate(total: newest.total, window: newest.window ?? window, fixed: (fixed ?? 0) + newest.reasoning + memory,
+                                      memory: memory > 0 ? [ContextReport.Item(name: memoryName, tokens: memory)] : [],
+                                      messages: newest.messages, results: newest.results, rest: [.systemPrompt, .systemTools, .mcpTools],
+                                      source: .codexRollout, at: newest.at ?? stamp ?? .distantPast)
+    }
+}
+
+/// The reports of the conversations that were looked at, each kept with its file's tally so that a report asked for
+/// again reads only what was written since. They are asked for on what the app already hears of a chat: a request's
+/// count from its hooks or Claude Code's status line, and a turn's end. A file that has not changed costs one look at
+/// its size.
+enum ContextReading {
+    private struct Entry: Sendable {
+        var tally: ContextTally
+        var memory: [ContextReport.Item] = []
+        var measured = false
+    }
+    private static let entries = Mutex<[String: Entry]>([:])
+
+    /// What fills a Claude Code conversation's context, from its transcript. `folder` is where the conversation runs,
+    /// whose memory files it loaded; `window` is the context window the app knows for its model. The memory files
+    /// are looked at again only when the transcript changed.
+    static func claude(transcript url: URL, folder: String, window: Int?,
+                       memory: (String) -> [ClaudeMemory.File] = { ClaudeMemory.files(for: $0) }) -> ContextReport? {
+        entries.withLock { all in
+            var entry = all[url.path] ?? Entry(tally: ContextTally(.claude))
+            if entry.tally.read(url) || !entry.measured {
+                entry.memory = memory(folder).map { ContextReport.Item(name: $0.path, tokens: ContextReport.tokens(characters: $0.characters)) }
+                entry.measured = true
+            }
+            keep(entry, url, in: &all)
+            return entry.tally.claudeReport(window: window, memory: entry.memory)
+        }
+    }
+    /// What fills a Codex conversation's context, from its rollout. Codex says its window itself; `window` stands in
+    /// while it has not.
+    static func codex(rollout url: URL, window: Int?) -> ContextReport? {
+        entries.withLock { all in
+            var entry = all[url.path] ?? Entry(tally: ContextTally(.codex))
+            _ = entry.tally.read(url)
+            keep(entry, url, in: &all)
+            return entry.tally.codexReport(window: window)
+        }
+    }
+    private static func keep(_ entry: Entry, _ url: URL, in entries: inout [String: Entry]) {
+        // One entry for each conversation that was looked at is plenty. Past that, start over.
+        if entries[url.path] == nil, entries.count >= 64 { entries.removeAll() }
+        entries[url.path] = entry
+    }
+    /// Forgets every tally, so that the next report reads its file from the start.
+    static func forget() { entries.withLock { $0.removeAll() } }
+}
+
+/// The instructions that Claude Code loads into every conversation in a folder, as files: an administrator's
+/// CLAUDE.md, the person's own and their rules, the CLAUDE.md, `.claude/CLAUDE.md` and CLAUDE.local.md of the folder
+/// and of each folder above it, the folder's rules, the files these import with `@path`, and the first 200 lines of
+/// the project's auto memory. Rules for some paths only, which load when Claude Code works on those, are left out, and
+/// so are the CLAUDE.md files of the folders below, which load when it reads their files. Only their sizes are kept.
+enum ClaudeMemory {
+    struct File: Equatable, Sendable {
+        let path: String
+        let characters: Int
+    }
+    /// Imports go this many files deep, as in Claude Code.
+    static let depth = 5
+    /// A larger file is counted by its size and not read.
+    static let largest = 1 << 20
+    /// Of the auto memory's index Claude Code loads this many lines.
+    static let autoMemoryLines = 200
+
+    /// `config` is Claude Code's own folder, `managed` the administrator's, and `projects` where Claude Code keeps its
+    /// conversations and the projects' auto memory. The folders above `folder` are looked at up to `top`, which is not.
+    static func files(for folder: String, config: URL = Sessions.root.deletingLastPathComponent(),
+                      managed: URL = ClaudeSettings.managed.deletingLastPathComponent(), projects: URL = Sessions.root,
+                      top: String = "/") -> [File] {
+        var found: [File] = [], seen = Set<String>()
+        func add(_ url: URL, depth: Int = 0, lines: Int? = nil) {
+            let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+            guard depth <= Self.depth, seen.insert(path).inserted, let values = try? fm.attributesOfItem(atPath: path),
+                  values[.type] as? FileAttributeType == .typeRegular, let size = (values[.size] as? NSNumber)?.intValue, size > 0 else { return }
+            // Only markdown is read, for its imports: another file is counted by its size.
+            guard size <= Self.largest, url.pathExtension.lowercased() == "md",
+                  var text = try? String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8) else {
+                found.append(File(path: path, characters: size))
+                return
+            }
+            if let lines { text = text.split(separator: "\n", maxSplits: lines, omittingEmptySubsequences: false).prefix(lines).joined(separator: "\n") }
+            found.append(File(path: path, characters: text.utf16.count))
+            for file in imports(in: text, from: URL(fileURLWithPath: path).deletingLastPathComponent()) { add(file, depth: depth + 1) }
+        }
+        func rules(in folder: URL) {
+            let all = (fm.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+                .filter { $0.pathExtension.lowercased() == "md" }.sorted { $0.path < $1.path }
+            for rule in all.prefix(200) where !scoped(rule) { add(rule) }
+        }
+        add(managed.appendingPathComponent("CLAUDE.md"))
+        add(config.appendingPathComponent("CLAUDE.md"))
+        rules(in: config.appendingPathComponent("rules", isDirectory: true))
+        // From the top down to the folder, as Claude Code finds them on its way up.
+        var chain: [URL] = [], place = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL
+        let stop = URL(fileURLWithPath: top, isDirectory: true).standardizedFileURL.path
+        while folder.hasPrefix("/"), place.path != stop, place.path != "/" {
+            chain.insert(place, at: 0)
+            place = place.deletingLastPathComponent()
+        }
+        for place in chain {
+            add(place.appendingPathComponent("CLAUDE.md"))
+            add(place.appendingPathComponent(".claude/CLAUDE.md"))
+            add(place.appendingPathComponent("CLAUDE.local.md"))
+        }
+        if folder.hasPrefix("/") { rules(in: URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(".claude/rules", isDirectory: true)) }
+        if let project = Sessions.folders(for: folder, in: projects).first {
+            add(project.appendingPathComponent("memory/MEMORY.md"), lines: autoMemoryLines)
+        }
+        return found
+    }
+
+    /// The files a memory file imports: `@path` with a space or the line's start before it, relative to the file's
+    /// folder unless it starts with `/` or `~/`. Not in code: a fenced block or a span in backticks.
+    static func imports(in text: String, from folder: URL) -> [URL] {
+        var found: [URL] = [], fenced = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { fenced.toggle(); continue }
+            guard !fenced, line.contains("@") else { continue }
+            // What is between backticks is code.
+            let prose = line.split(separator: "`", omittingEmptySubsequences: false).enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
+            for part in prose {
+                for word in part.split(whereSeparator: \.isWhitespace) where word.hasPrefix("@") && word.count > 1 {
+                    var path = String(word.dropFirst())
+                    while let last = path.last, ".,;:!?)]}\"'".contains(last) { path.removeLast() }
+                    guard !path.isEmpty else { continue }
+                    let url = path.hasPrefix("~/") ? homeURL.appendingPathComponent(String(path.dropFirst(2)))
+                        : path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.appendingPathComponent(path)
+                    found.append(url)
+                }
+            }
+        }
+        return found
+    }
+
+    /// A rule that names the paths it is for in its front matter, which Claude Code loads only for those.
+    static func scoped(_ rule: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: rule) else { return false }
+        defer { try? handle.close() }
+        let head = String(decoding: (try? handle.read(upToCount: 4096)) ?? Data(), as: UTF8.self)
+        guard head.hasPrefix("---") else { return false }
+        let matter = head.dropFirst(3).components(separatedBy: "\n---").first ?? ""
+        return matter.split(separator: "\n").contains { $0.hasPrefix("paths:") }
+    }
+}
+
+extension LiveSession {
+    /// What fills the context of the Claude Code conversation under a chat's shell, from its transcript. Nil when
+    /// Claude Code does not run there or its conversation has no reply yet. `window` is the context window the app
+    /// knows for the chat's model.
+    static func context(of leader: ProcessEntry, window: Int?, registry: URL = LiveSession.registry,
+                        root: URL = Sessions.root) -> ContextReport? {
+        let table = ProcessTree.table()
+        guard table.contains(leader), let entry = entry(for: ProcessTree.members(of: leader.pid, in: table), in: registry),
+              let url = transcript(entry, in: root) else { return nil }
+        return ContextReading.claude(transcript: url, folder: entry.folder, window: window)
+    }
+}
+
+extension CodexStore {
+    /// What fills the context of one Codex conversation, by its id, from its rollout. Nil when the list does not have
+    /// it or it has no count yet.
+    static func context(of session: String, window: Int?, in root: URL = CodexStore.root) -> ContextReport? {
+        rollout(of: session, in: root).flatMap { ContextReading.codex(rollout: $0, window: window) }
+    }
+}

@@ -1236,6 +1236,9 @@ extension Tests {
                        BenchStep(kind: .edited, text: "Edited money.ts"), BenchStep(kind: .ran, text: "Ran `npm test`", result: "exit 0", test: true)]
         check(green.testUse(finished: true) == BenchTestUse(runs: 2, endedGreen: true, doneWhileRed: false),
               "A run whose last test run passed ended green")
+        check(pi.testUse(finished: true, aimsRed: true) == BenchTestUse(runs: 2, endedGreen: false, doneWhileRed: false, aimsRed: true)
+              && pi.testUse(finished: true).aimsRed == nil,
+              "A run of a task that asks for a failing test is never done while red: red is what it should leave")
 
         // The same call three times in a row is a loop, however long the row; the order of its arguments does not matter.
         var looping = BenchParser(harness: "pi")

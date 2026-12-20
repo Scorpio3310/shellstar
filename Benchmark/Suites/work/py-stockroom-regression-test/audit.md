@@ -1,5 +1,7 @@
 # Audit: py-stockroom-regression-test
 
+Changed 2026-12-20: the second keep test ran the whole suite with the fix in, so a new test that is wrong (R3, already a target test) also counted as breaking what worked before. It now runs every test but the new one.
+
 Reviewed by: independent review, 2026-12-15. Checked the four variants (the two fixes agree on the whole-stock and bin views; each wrong one breaks a stated expectation) and scored two regression tests of my own, one on `Scope.change` alone and one on the on-hand line alone, 8/8 each; no change.
 
 The task asks for a test, not a fix (SWT-bench's setting), and is scored without judging the test's text: by
@@ -44,7 +46,7 @@ Instruction sentences quoted below:
 | `test_hidden_target_issue212.RegressionTestTest.test_it_fails_when_a_move_inside_takes_the_units_away` | target | R4 (the balance stays what it was: a fix that lowers it is still the bug's kind) |
 | `test_hidden_target_issue212.RegressionTestTest.test_it_fails_when_only_the_change_column_is_fixed` | target | R4 (the balance, and the on-hand line, not only the change column) |
 | `test_hidden_keep_suite.SuiteTest.test_the_other_tests_pass_on_the_code_as_it_is` | keep | R5 |
-| `test_hidden_keep_suite.SuiteTest.test_the_whole_suite_passes_with_the_fix` | keep | R3, R5 (the new test and every other one, with the fix in) |
+| `test_hidden_keep_suite.SuiteTest.test_the_other_tests_pass_with_the_fix` | keep | R5 (every test but the new one, with the fix in; whether the new one passes with the fix is R3, in the target group) |
 
 Partial solutions, which must fail:
 

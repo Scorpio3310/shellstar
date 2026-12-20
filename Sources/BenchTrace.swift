@@ -88,11 +88,13 @@ struct BenchTrace: Equatable, Sendable, Codable {
     static let kept = 400
 
     /// How the run used the visible tests. `finished` says whether it ended of itself, neither stopped nor out of
-    /// time or turns.
-    func testUse(finished: Bool) -> BenchTestUse {
+    /// time or turns. `aimsRed` says the task asks for a test that fails on the code as it is, where tests that end
+    /// red are what it should leave, so it is never done while red.
+    func testUse(finished: Bool, aimsRed: Bool = false) -> BenchTestUse {
         var use = BenchTestUse(runs: testRuns)
         if let last = steps.last(where: { $0.test == true }), !last.result.isEmpty { use.endedGreen = !last.failed }
-        use.doneWhileRed = use.endedGreen == false && finished && self.finished && !failed
+        use.doneWhileRed = !aimsRed && use.endedGreen == false && finished && self.finished && !failed
+        if aimsRed { use.aimsRed = true }
         return use
     }
 

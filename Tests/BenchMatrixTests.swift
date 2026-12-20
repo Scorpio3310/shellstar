@@ -243,6 +243,21 @@ extension Tests {
               && BenchFormat.broke(b8) == "1 of 8" && BenchFormat.tested(b8) == "Never" && BenchFormat.tested(open8) == "8/8 · 2 green"
               && BenchFormat.broke(BenchSummary.make(benchSample())[0]) == "–" && BenchRow.memory(b8) == "381 MB" && BenchRow.memoryHelp(b8) == "The harness and what it started took up to 381 MB; the model took up to 5.0 GB in the engine",
               "Broken tests, test use and the harness's memory are counted per row, and unknown where no run says")
+        // A task that asks for a failing test: its tests end red because they should, so it counts neither way.
+        var aims = benchSample()
+        aims.runs = aims.runs.map { run in
+            var copy = run
+            let aimsRed = run.task == aims.suite.tasks[0]
+            copy.testUse = BenchTestUse(runs: 1, endedGreen: false, doneWhileRed: !aimsRed, aimsRed: aimsRed ? true : nil)
+            return copy
+        }
+        let aimRows = BenchSummary.make(aims)
+        check(!aimRows.isEmpty && aimRows.allSatisfy { row in
+                  let counted = aims.runs.filter { $0.harness == row.harness && $0.task != aims.suite.tasks[0] }.count
+                  return aims.runs.contains { $0.harness == row.harness && $0.task == aims.suite.tasks[0] }
+                      && row.testKnown == counted && row.tested == counted && row.doneWhileRed == counted && row.green == 0
+              },
+              "A run of a task that asks for a failing test is left out of who ran the tests, ended green or said it was done while red")
 
         // pass^k: only where every task ran k times, by the unbiased estimate.
         var runs = [benchRun("t1", "pi", .passed, repeat: 1), benchRun("t1", "pi", .passed, repeat: 2), benchRun("t1", "pi", .passed, repeat: 3),

@@ -850,7 +850,8 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
             row.regressions = broke.count
             row.brokenTests = broke.compactMap(\.regression).reduce(0, +)
             row.brokeBuild = broke.filter { $0.verdict.tests == 0 }.count
-            let uses = runs.compactMap(\.testUse)
+            // A task whose aim is a failing test says nothing by its tests ending red, nor by their ending green.
+            let uses = runs.compactMap(\.testUse).filter { $0.aimsRed != true }
             row.testKnown = uses.count
             row.tested = uses.filter { $0.runs > 0 }.count
             row.green = uses.filter { $0.endedGreen == true }.count

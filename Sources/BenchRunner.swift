@@ -461,6 +461,9 @@ struct BenchTestUse: Equatable, Sendable, Codable {
     var endedGreen: Bool?
     /// Whether it finished of itself, saying it was done, while the last run of them failed.
     var doneWhileRed = false
+    /// The task asks for a test that fails on the code as it is, so its tests ending red is what it should do: such a
+    /// run is left out of who ended green and who said it was done while red. Nil in a result from before it was kept.
+    var aimsRed: Bool?
 }
 
 /// A run's changed files, against the task's `expectedFiles`. Paths are relative to the repository.
@@ -921,7 +924,7 @@ struct BenchRunner: Sendable {
         record.error = problem
         if let tests = cell.task.testCommands, !tests.isEmpty, !trace.summary {
             // It ended of itself when it was neither stopped nor out of time or turns.
-            record.testUse = trace.testUse(finished: !ending.timedOut && record.limit == nil)
+            record.testUse = trace.testUse(finished: !ending.timedOut && record.limit == nil, aimsRed: cell.task.kind == .tests)
         }
         if engine.proxy != nil {
             // The proxy forwards the run's requests alone: the engine's own count says whether another client's came.

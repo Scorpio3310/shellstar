@@ -1,6 +1,7 @@
 import Foundation
 import SQLite3
 import SwiftUI
+import Synchronization
 
 // What fills a chat's context: the estimate and Claude Code's own count, the memory files Claude Code loads, Claude
 // Code's transcript and Codex's rollout as they grow, and the news that has a chat's context read again. Every file
@@ -21,6 +22,8 @@ extension Tests {
         try contextFiles(root)
         try contextStatusItem()
         try await contextChatMode(root)
+        try contextUsageReports()
+        try await contextChatModeExact(root)
         try contextActions(root)
     }
 
@@ -448,7 +451,7 @@ extension Tests {
               && own.segments.map(\.kind) == [.systemPrompt, .systemTools, .mcpTools, .memoryFiles, .skills, .messages, .freeSpace, .autoCompactBuffer]
               && own.segments.reduce(0) { $0 + $1.tokens } == 131_072,
               "Under them the free space and the room kept for compacting, which the bar ends with")
-        check(own.footer == ["Window 131,072 tokens from oMLX; Claude Code agrees.", "Auto-compact at 98,072 (75%) · updated \(clock)"],
+        check(own.footer == ["Window 131,072 tokens from oMLX; Claude Code agrees.", "Auto-compact at 98,072 (75%) · counted by Claude Code at \(clock)"],
               "The footer: where the window comes from, where compacting starts, and when Claude Code counted")
 
         // The estimate from Claude Code's transcript: the total is exact, the parts are not.
@@ -497,8 +500,10 @@ extension Tests {
         check(chat?.source == .total && chat?.exact == true && chat?.categories == [ContextReport.Part(kind: .freeSpace, tokens: 77_072, exact: true)]
               && ContextReport.total(0, window: 1_000, at: at) == nil && ContextReport.total(10, window: nil, at: at)?.categories == []
               && chatMode.rows.isEmpty && chatMode.percent == "41%"
-              && chatMode.footer == ["Window 131,072 tokens from Claude Code.", "The Chat view reports the total alone · updated \(clock)"],
-              "In the Chat view the engine's count is the total alone, and the window the harness said")
+              && chatMode.footer == ["Window 131,072 tokens from Claude Code.", "Claude Code says what fills it between turns · updated \(clock)"]
+              && ContextPanel.make(chat, contextFacts("codex", window: nil, chatMode: true)).footer.last
+                == "The Chat view reports the total alone · updated \(clock)",
+              "In the Chat view the engine's count is the total alone until Claude Code says its parts, and the window the harness said")
 
         // The buttons.
         check(own.compact.enabled && own.note == nil && own.compact.help.hasPrefix("Types /compact into the chat")
@@ -608,6 +613,154 @@ extension Tests {
         await engine.say(.usage(ChatUsage(context: 60_000, window: 131_072)))
         check(await until { state.chatContext[chat.id]?.total == 60_000 }, "The next count replaces it")
         state.terminals.close(chat)
+    }
+
+    // MARK: Claude Code's own count in the Chat view
+
+    /// Claude Code's answer to `get_context_usage` as it was recorded (Tests/Fixtures/claude-stream/recorded), the
+    /// `index`th of the recording, with `edit` made to its line.
+    static func recordedContextUsage(_ name: String, _ index: Int = 0, edit: (String) -> String = { $0 }) throws -> ClaudeStreamContextUsage? {
+        let text = try String(contentsOfFile: "Tests/Fixtures/claude-stream/recorded/\(name).jsonl", encoding: .utf8)
+        let answers = text.split(separator: "\n").filter { $0.hasPrefix("< ") && $0.contains("\"control_response\"") && $0.contains("\"categories\"") }
+        guard index < answers.count else { return nil }
+        let response = try JSONDecoder().decode(ClaudeStreamControlResponse.self, from: Data(edit(String(answers[index].dropFirst(2))).utf8))
+        guard case .success(let json) = response.outcome else { return nil }
+        return ClaudeStreamContextUsage(json)
+    }
+
+    static func contextUsageReports() throws {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        guard let usage = try recordedContextUsage("controls"), let report = ContextReport.claudeCode(usage, at: at) else {
+            check(false, "Claude Code's recorded answer to get_context_usage is read")
+            return
+        }
+        typealias Part = ContextReport.Part
+        typealias Item = ContextReport.Item
+        let skills = usage.skills.map { Item(name: $0.name, tokens: $0.tokens) }.sorted { $0.tokens > $1.tokens }
+        check(report.source == .claudeCode && report.exact && report.window == 1_000_000 && report.harnessWindow && report.measuredAt == at
+              && report.total == 13_033 + 319 && report.total == usage.total + (usage.messages?.total ?? 0)
+              && report.categories == [
+                Part(kind: .systemPrompt, tokens: 1_878, exact: true),
+                Part(kind: .systemTools, tokens: 9_008, exact: true),
+                Part(kind: .skills, tokens: 2_147, exact: true, items: skills),
+                Part(kind: .messages, tokens: 222, exact: true,
+                     items: [Item(name: "Tool calls", tokens: 123), Item(name: "Assistant", tokens: 76), Item(name: "User", tokens: 23)]),
+                Part(kind: .toolResults, tokens: 97, exact: true),
+                Part(kind: .freeSpace, tokens: 1_000_000 - 13_352 - 33_000, exact: true),
+                Part(kind: .autoCompactBuffer, tokens: 33_000, exact: true),
+              ] && skills.first == Item(name: "dataviz", tokens: 482) && skills.count == 13,
+              "Claude Code's answer to get_context_usage is its exact count: its parts, without the tools it holds back, the messages by their breakdown, and the total with them, as /context says it: \(report.categories)")
+
+        let panel = ContextPanel.make(report, contextFacts(window: nil))
+        check(panel.rows.map(\.title) == ["System prompt", "System tools", "Skills", "Messages"] && panel.allRows.allSatisfy { $0.exact != false }
+              && panel.row("messages")?.children.map(\.title) == ["Tool results", "Tool calls", "Assistant", "User"]
+              && panel.row("messages")?.tokens == 319 && panel.room.map(\.title) == ["Free space", "Auto-compact buffer"]
+              && panel.headline == "13,352 of 1,000,000 tokens" && !panel.totalTag
+              && panel.footer == ["Window 1,000,000 tokens from Claude Code.", "Auto-compact at 967,000 (97%) · counted by Claude Code at \(at.formatted(ContextPanel.clock))"],
+              "Its popover: every row exact, the messages open to their tool results, calls, replies and prompts, and the window Claude Code's")
+
+        // A project with memory files and MCP servers: the files by their paths, the tools by their servers.
+        let fuller = try recordedContextUsage("controls") { line in
+            line.replacingOccurrences(of: #""memoryFiles":[]"#, with: #""memoryFiles":[{"path":"/Users/someone/project/CLAUDE.md","type":"Project","tokens":1200},{"path":"/Users/someone/.claude/CLAUDE.md","type":"User","tokens":300}]"#)
+                .replacingOccurrences(of: #""mcpTools":[]"#, with: #""mcpTools":[{"name":"mcp__context7__resolve-library-id","serverName":"context7","tokens":800},{"name":"mcp__context7__get-library-docs","serverName":"context7","tokens":700},{"name":"mcp__shellstar-browser__browser_click","tokens":500}]"#)
+                .replacingOccurrences(of: #"{"id":"skills","name":"Skills","tokens":2147,"color":"warning","kind":"used"}"#,
+                                      with: #"{"id":"skills","name":"Skills","tokens":2147,"color":"warning","kind":"used"},{"id":"memory_files","name":"Memory files","tokens":1500,"kind":"used"},{"id":"mcp_tools","name":"MCP tools","tokens":2000,"kind":"used"}"#)
+                .replacingOccurrences(of: #""totalTokens":13033"#, with: #""totalTokens":16533"#)
+        }.flatMap { ContextReport.claudeCode($0, at: at) }
+        check(fuller?.total == 16_533 + 319 && fuller?.categories.first { $0.kind == .memoryFiles }?.items
+                == [Item(name: "/Users/someone/project/CLAUDE.md", tokens: 1_200), Item(name: "/Users/someone/.claude/CLAUDE.md", tokens: 300)]
+              && fuller?.categories.first { $0.kind == .mcpTools }?.items
+                == [Item(name: "context7", tokens: 1_500, count: 2), Item(name: "shellstar-browser", tokens: 500, count: 1)]
+              && fuller?.tokens(.memoryFiles) == 1_500 && fuller?.tokens(.mcpTools) == 2_000 && fuller?.tokens(.freeSpace) == 1_000_000 - 16_852 - 33_000,
+              "The memory files come by their paths, and the MCP tools by their servers, the server a tool's name holds where none is said")
+
+        // After /compact, with the automatic compaction's buffer no longer counted apart.
+        let later = try recordedContextUsage("session", 1).flatMap { ContextReport.claudeCode($0, at: at) }
+        check(later?.total == 13_033 + 612 && later?.tokens(.autoCompactBuffer) == 0 && later?.tokens(.freeSpace) == 1_000_000 - 13_645
+              && later?.categories.first { $0.kind == .messages }?.items == [Item(name: "Assistant", tokens: 26), Item(name: "User", tokens: 586)],
+              "An answer with no buffer leaves the rest of the window free")
+
+        // An answer that says nothing is used is no count: the engine's total stands alone.
+        let empty = try recordedContextUsage("controls") { line in
+            line.replacingOccurrences(of: #""totalTokens":13033"#, with: #""totalTokens":0"#)
+                .replacingOccurrences(of: #""toolCallTokens":123,"toolResultTokens":97"#, with: #""toolCallTokens":0,"toolResultTokens":0"#)
+                .replacingOccurrences(of: #""assistantMessageTokens":76,"userMessageTokens":23"#, with: #""assistantMessageTokens":0,"userMessageTokens":0"#)
+        }
+        check(empty != nil && empty.flatMap { ContextReport.claudeCode($0, at: at) } == nil, "An answer of nothing used is no report")
+    }
+
+    /// Scripted answers of Claude Code's to the app's question, and how many times it was asked.
+    final class ContextAsks: Sendable {
+        private let state = Mutex<(asked: Int, answer: ClaudeStreamContextUsage?)>((0, nil))
+        var asked: Int { state.withLock { $0.asked } }
+        func answer(with usage: ClaudeStreamContextUsage?) { state.withLock { $0.answer = usage } }
+        func ask() throws -> ClaudeStreamContextUsage {
+            let answer = state.withLock { $0.asked += 1; return $0.answer }
+            guard let answer else { throw ChatEngineError.refused("Claude Code did not answer.") }
+            return answer
+        }
+    }
+
+    /// A Claude Code chat in the Chat view is asked for its own count when it has started and after each turn, never
+    /// during one, and keeps the engine's total when no answer comes.
+    static func contextChatModeExact(_ root: URL) async throws {
+        let config = Store(root.appendingPathComponent("context-chat-mode-exact"))
+        let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        let engine = FakeChatEngine(), asks = ContextAsks()
+        state.askContext = { _ in try asks.ask() }
+        var host = ChatModeHost()
+        host.engine = { _, _ in engine }
+        host.history = { _, _, _ in nil }
+        host.retire = { _ in }
+        state.terminals.chatMode = state.countingContext(host)
+        let chat = OpenChat.still(folder: root.path, model: "demo-model", tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c41")
+        state.terminals.add(chat)
+        _ = await chat.switchToChat()
+        func until(_ done: () -> Bool) async -> Bool {
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while !done() {
+                if clock.now >= end { return false }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return true
+        }
+        let report = { state.chatContext[chat.id] }
+        check(await until { chat.running && asks.asked == 1 } && state.contextCounters[chat.id] != nil && report() == nil,
+              "Once the program has started, Claude Code is asked for its count; with no answer and no tokens yet there is no report")
+
+        let usage = try recordedContextUsage("controls")
+        asks.answer(with: usage)
+        await engine.say(.usage(ChatUsage(context: 20_000, window: 1_000_000)))
+        check(await until { report()?.source == .claudeCode } && asks.asked == 2 && report()?.total == 13_352 && report()?.exact == true
+              && report()?.categories.first { $0.kind == .messages }?.items.map(\.name) == ["Tool calls", "Assistant", "User"],
+              "News while the chat is idle asks again, and the answer is the chat's report: every part exact")
+        let panel = state.contextPanel(chat)
+        check(panel.rows.count == 4 && panel.footer.first == "Window 1,000,000 tokens from Claude Code."
+              && panel.footer.last?.hasPrefix("Auto-compact at 967,000 (97%) · counted by Claude Code at ") == true,
+              "Its popover shows Claude Code's own count")
+
+        try await chat.conversation?.send("Check the cart")
+        check(await until { ContextPanel.busy(chat.activity) }, "A turn begins")
+        await engine.say(.usage(ChatUsage(context: 60_000, window: 1_000_000)))
+        check(await until { report()?.total == 60_000 } && report()?.source == .total && asks.asked == 2,
+              "During a turn nothing is asked: the engine's total stands alone")
+        await engine.say(.turnEnded(.endTurn, usage: ChatUsage(context: 61_000, window: 1_000_000)))
+        check(await until { report()?.source == .claudeCode && !ContextPanel.busy(chat.activity) } && asks.asked == 3,
+              "Once the turn has ended, Claude Code is asked again")
+        try? await Task.sleep(for: .milliseconds(1_300))
+        check(asks.asked == 3 && report()?.source == .claudeCode, "The same tokens ask nothing more, when the turn's end is told again a moment later")
+
+        asks.answer(with: nil)
+        try await chat.conversation?.send("And the checkout")
+        check(await until { ContextPanel.busy(chat.activity) }, "Another turn begins")
+        await engine.say(.turnEnded(.endTurn, usage: ChatUsage(context: 70_000, window: 1_000_000)))
+        check(await until { report()?.total == 70_000 && asks.asked >= 4 } && report()?.source == .total
+              && state.contextPanel(chat).footer.last?.hasPrefix("Claude Code says what fills it between turns") == true,
+              "With no answer in time the engine's total stands alone, not an older count")
+
+        state.terminals.close(chat)
+        check(await until { state.contextCounters[chat.id] == nil }, "A closed chat's engine is asked nothing more")
     }
 
     // MARK: What the buttons do

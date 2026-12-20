@@ -82,6 +82,8 @@ final class OpenChats {
     @ObservationIgnored var submitted: (OpenChat) -> Void = { _ in }
     /// A chat's turn ended, well or not. The files in its folder may have changed, and its conversation is saved.
     @ObservationIgnored var turned: (OpenChat) -> Void = { _ in }
+    /// A chat's hooks counted another request (see `OpenChat.counted`).
+    @ObservationIgnored var counted: (OpenChat) -> Void = { _ in }
     /// Processes of closed chats that are still being ended. Quitting waits for them.
     @ObservationIgnored private var ending: [Task<Void, Never>] = []
     /// How Claude Code's newest turn in a chat ended, from its transcript: given the chat's shell, its folder and the
@@ -129,6 +131,7 @@ final class OpenChats {
         chat.bell = effects.bell
         chat.devServer = { [weak self] in self?.devServer($0, $1, $2) ?? false }
         chat.submitted = { [weak self] in self?.submitted($0) }
+        chat.counted = { [weak self] in self?.counted($0) }
         if chats.isEmpty { makeRoom() }
         chats.append(chat)
         // A row from the last run has nothing to wait for yet.

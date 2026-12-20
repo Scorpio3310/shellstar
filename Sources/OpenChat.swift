@@ -118,6 +118,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// counts: SwiftTerm hands what is typed and pasted to the program directly, past `TerminalGate`, which sees only
     /// the terminal's own replies and mouse reports.
     @ObservationIgnored var submitted: (OpenChat) -> Void = { _ in }
+    /// The harness's hooks or Claude Code's status line counted another request: what fills the context changed.
+    @ObservationIgnored var counted: (OpenChat) -> Void = { _ in }
     /// The addresses this chat's terminal has shown already, so that each is offered once.
     @ObservationIgnored let servers = DevServerWatch()
 
@@ -631,6 +633,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
         let counted = (usage ?? HookUsage()).adding(report)
         if counted.known && counted != usage { usage = counted }
+        if report.context != nil { self.counted(self) }
         // A chat that is not shown says that its context is almost full as well, and stops saying it after a compact.
         if report.context != nil, limit != nil {
             let full = StatusItem.crowded(tokens: counted.context, limit: limit)

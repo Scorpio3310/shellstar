@@ -81,6 +81,8 @@ final class ChatSessionController {
     /// What has to be over before a program may start: the chat's terminal and what it ran, which wrote to the same
     /// conversation. Two programs on one conversation lose each other's messages.
     @ObservationIgnored private var hold: Task<Void, Never>?
+    /// The program is being ended to start again (see `restart`). A message waits for the next one.
+    @ObservationIgnored private var restarting: Task<Void, Never>?
     @ObservationIgnored private var runs = 0
     @ObservationIgnored private var state = ChatRunState()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
@@ -121,6 +123,8 @@ final class ChatSessionController {
         }
     }
     var running: Bool { phase == .running }
+    /// A program runs, or is on its way.
+    var active: Bool { engine != nil }
     var pendingApproval: (id: String, approval: ChatApproval)? { transcript.pendingApproval }
     var pendingQuestion: (id: String, question: ChatQuestion)? { transcript.pendingQuestion }
     /// The newest request's tokens.
@@ -205,6 +209,7 @@ final class ChatSessionController {
 
     /// Sends the person's message. A chat with nothing running starts its harness first.
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        if let restarting { await restarting.value }
         if engine == nil { begin() }
         guard let engine, let starting else { throw ChatEngineError.notRunning }
         guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
@@ -241,6 +246,7 @@ final class ChatSessionController {
     /// Ends the program and everything it started, and returns once it has gone. The turns stay.
     func end() async {
         guard let engine else { return }
+        let run = runs
         stopping = true
         let listening = listening
         await engine.stop()
@@ -251,6 +257,23 @@ final class ChatSessionController {
             await group.next()
             group.cancelAll()
         }
+        // The run is over then, whatever its stream did, and the next one may begin.
+        over(run)
+    }
+    /// Ends the program that runs and starts the next one on the same conversation once it has gone, for what a
+    /// program takes only as it starts: Block Internet and Quiet, which the next engine is made with, or another model.
+    /// With nothing running nothing starts, and the next message starts the program with them. Nothing starts either
+    /// when `gone` says the chat has left Chat mode meanwhile.
+    func restart(model next: String? = nil, unless gone: @MainActor () -> Bool = { false }) async {
+        if let next { model = next }
+        guard engine != nil else { return }
+        let ending = Task { await end() }
+        restarting = ending
+        await ending.value
+        if restarting == ending { restarting = nil }
+        // A message sent meanwhile has started the next program already.
+        guard engine == nil, !gone() else { return }
+        begin()
     }
 
     /// Returns once the engine has said nothing for a moment, or after a second.

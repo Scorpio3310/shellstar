@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // Block Internet and Quiet, and the tool calls the hooks tell of, which say what a chat's connections were for. No
 // harness runs: the sandbox is tried with curl and nc on servers of the checks' own, on this Mac, and on an address set
@@ -13,6 +14,7 @@ extension Tests {
         toolReports()
         toolLabels()
         try await networkRestart(root)
+        try await networkChatMode(root)
     }
 
     // MARK: The sandbox
@@ -331,6 +333,87 @@ extension Tests {
         picker.resume(in: third)
         await picker.settled()
         check(await until { screen(third).contains("RAN:continue:claude:-:open:loud") }, "and takes the switches when it goes on")
+        picker.terminals.endAll()
+        _ = await until { !picker.terminals.busy }
+    }
+
+    /// A chat in the Chat view stays there when Block Internet or Quiet is switched, or another model is chosen for it:
+    /// its program starts again on the same conversation, made with them, once the one before has gone.
+    static func networkChatMode(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("switched-in-chat")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try #"""
+        echo "RAN:$2:$5:${6:--}"
+        IFS= read -r line
+        exit 0
+        """#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+        let script = root.appendingPathComponent("stub.command")
+        try stub.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        // Which conversation runs in a terminal, as the harness says it.
+        final class Running: Sendable { let id = Mutex<String?>(nil) }
+        let running = Running()
+        var services = inert
+        services.identify = { _, _, _ in running.id.withLock { $0 } }
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let picker = PickerState(store: Store(root.appendingPathComponent("settings-in-chat")), handoff: { _ in fatalError("Unexpected hand-off") },
+                                 chats: { _ in [] }, fetch: { _, _ in result }, services: services, setup: setup)
+        picker.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        picker.catalog = result
+        picker.choose(folder.path)
+        picker.pickModel(large)
+        await picker.settled()
+        @MainActor final class Made {
+            var starts: [ChatStart] = [], switches: [NetSwitches] = [], engines: [FakeChatEngine] = []
+        }
+        let made = Made(), hub = picker.network
+        var host = picker.terminals.chatMode
+        host.engine = { chat, start in
+            made.starts.append(start)
+            made.switches.append(hub.switches(of: chat.id))
+            let engine = FakeChatEngine()
+            made.engines.append(engine)
+            return engine
+        }
+        host.history = { _, _, _ in nil }
+        picker.terminals.chatMode = host
+
+        picker.launch("new")
+        await picker.settled()
+        guard let chat = picker.terminals.chats.first else { fatalError("FAILED: no chat opened") }
+        check(await until { screen(chat).contains("RAN:new:claude:-") }, "A chat runs in its terminal")
+        let now = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
+        chat.note(session: now)
+        running.id.withLock { $0 = now }
+        await picker.move(chat, to: .chat)
+        guard let conversation = chat.conversation else { check(false, "The chat moved to the Chat view"); return }
+        check(await until { chat.running && made.starts.count == 1 } && made.starts.first?.resume == now && chat.session == now,
+              "Moved to the Chat view, the chat goes on with its conversation there")
+
+        hub.change(chat.id, blocked: true, quiet: true)
+        check(await until { made.starts.count == 2 && chat.running } && made.switches == [NetSwitches(), NetSwitches(blocked: true, quiet: true)]
+              && chat.conversation === conversation && made.starts.last?.resume == now && hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id)
+              && picker.terminals.chats.count == 1 && picker.notice.isEmpty && chat.process == nil,
+              "Switching Block Internet and Quiet in the Chat view starts its program again there, on the same conversation, with both: \(made.switches)")
+        check(await made.engines[0].asked.last == "stop", "The program that ran without them was ended first")
+
+        try await conversation.send("Go on")
+        await made.engines[1].say(.turnEnded(.error("The model ran out of memory."), usage: nil))
+        check(await until { chat.trouble != nil } && picker.resumesElsewhere(chat), "A turn that failed offers another model")
+        picker.resumeElsewhere(chat)
+        check(picker.screen == .models, "Resume with Another Model opens the model sheet")
+        picker.pickModel(medium)
+        await picker.settled()
+        check(await until { made.starts.count == 3 && chat.running } && made.starts.last?.model == medium && made.starts.last?.resume == now
+              && made.switches.last == NetSwitches(blocked: true, quiet: true) && chat.model == medium && chat.surface == .chat
+              && chat.conversation === conversation && chat.trouble == nil && picker.saved[folder.path] == medium && chat.process == nil,
+              "Another model chosen for it starts its program again in the Chat view on that model, with the same conversation and switches")
+        check(await made.engines[1].asked.last == "stop", "The program on the model before was ended first")
         picker.terminals.endAll()
         _ = await until { !picker.terminals.busy }
     }

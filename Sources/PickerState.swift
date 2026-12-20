@@ -2076,7 +2076,14 @@ final class PickerState {
                 // only if that sheet is still the one on screen, not another opened since.
                 guard touched == asked else { return }
                 show(.projects)
-                if let mode, path == target { launch(mode, chat: chat, tool: tool, replacing: terminals.chats.first { $0.id == replacing }) }
+                guard let mode, path == target else { return }
+                let replaced = terminals.chats.first { $0.id == replacing }
+                // Resume with Another Model in the Chat view goes on there, with the same conversation.
+                if let replaced, replaced.conversation != nil, mode == "resume", let chat, chat == replaced.conversationID {
+                    resumeInChat(replaced, on: model)
+                    return
+                }
+                launch(mode, chat: chat, tool: tool, replacing: replaced)
             } catch {
                 if touched == asked && screen == .models {
                     requestedMode = mode; requestedChat = chat; requestedTool = tool; requestedReplacing = replacing
@@ -2548,6 +2555,23 @@ final class PickerState {
         requestedChat = own
         requestedTool = chat.tool
         requestedReplacing = chat.id
+    }
+    /// Resume with Another Model for a chat in Chat mode: its program starts again in the Chat view on the same
+    /// conversation, on the model chosen, once the one that runs has gone. One whose program does not run starts on it
+    /// with the next message.
+    private func resumeInChat(_ chat: OpenChat, on model: Model) {
+        let harness = harness(chat.tool)
+        // The models were checked against the project's harness. Another one may need a larger context window.
+        if harness.id != tool, let floor = harness.minimum, let limit = model.limit, limit < floor {
+            notice = "\(harness.name) needs a model with a context window of at least \(Catalog.size(floor)), and \(model.id) has \(Catalog.size(limit))."
+            return
+        }
+        notice = ""
+        chatFacts[chat.id] = nil
+        chatContext[chat.id] = nil
+        chat.limit = model.limit
+        let runs = engine
+        Task { await chat.restartChat(model: model.id, engine: runs) }
     }
     /// The models a chat runs on, by oMLX's names: the one it was started with, the one that gave its newest
     /// reply, and for Claude Code the tier models oMLX sets for it.

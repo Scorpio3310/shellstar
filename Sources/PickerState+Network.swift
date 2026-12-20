@@ -24,6 +24,11 @@ extension PickerState {
             networkRestarts[id] = NetworkRestart(switches: switches)
             return
         }
+        // In Chat mode the program starts again in the Chat view, on the same conversation, made with the new switches.
+        if chat.conversation != nil {
+            Task { await switchInChat(chat, switches) }
+            return
+        }
         guard chatPlace == .window else {
             notice = "New chats open in Terminal, so this chat can't start again here with the new setting. Choose This Window for chats first."
             return
@@ -40,6 +45,17 @@ extension PickerState {
         }
         // Nothing is to start, and the window says why: the chat goes on as it ran.
         if !launchPending { unswitch(id) }
+    }
+    /// Block Internet or Quiet for a chat whose program runs in Chat mode: its engines start the harness through the
+    /// launcher with the chat's switches, so the program is ended and started again with the new ones, and the chat
+    /// stays in the Chat view. A chat that is to be kept off the internet starts again only once the sandbox is known
+    /// to hold here.
+    private func switchInChat(_ chat: OpenChat, _ switches: NetSwitches) async {
+        if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
+        guard chat.conversation != nil, terminals.chats.contains(where: { $0 === chat }) else { return }
+        network.set(chat.id, switches)
+        networkRestarts[chat.id] = nil
+        await chat.restartChat()
     }
     /// The switches asked for a running chat no longer wait for its next start.
     func unswitch(_ id: UUID?) {

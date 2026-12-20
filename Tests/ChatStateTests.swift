@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import Synchronization
 
 /// What the checks of Chat mode note down, in order, from the stand-ins they hand the app.
 @MainActor private final class ChatStateLog {
@@ -27,6 +28,7 @@ extension Tests {
         try chatStateCodexHistory(root)
         try await chatStateRestored(root)
         try await chatStateKeptEnded(root)
+        try await chatStateRestartWaits(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -545,5 +547,57 @@ extension Tests {
               "The next start has it in the Chat view, on the same conversation")
         second.terminals.endAll()
         _ = await until { !second.terminals.busy }
+    }
+
+    // MARK: One program at a time
+
+    /// A chat started again in its row starts its program only once the one that ran there has gone: both would write
+    /// to the same conversation. And a terminal's program is forked while no pipe of the Chat view's is open to it.
+    static func chatStateRestartWaits(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("restart-waits")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = folder.appendingPathComponent("stub.command")
+        try stub.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        // The first program takes its time to go once it is told to; the next says whether it is still there.
+        try #"""
+        if [ "$2" = new ]; then
+          echo $$ > "$3/old"
+          trap 'sleep 1; exit 0' HUP
+          while :; do sleep 0.05; done
+        fi
+        s=$(ps -o stat= -p "$(cat "$3/old")" 2>/dev/null)
+        case $s in ""|Z*) echo alone > "$3/marker.tmp" ;; *) echo "overlap $s" > "$3/marker.tmp" ;; esac
+        mv "$3/marker.tmp" "$3/marker"
+        while :; do sleep 0.05; done
+        """#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.environment = ["HOME": folder.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        setup.browser = { nil }
+        setup.hooks = { nil }
+        setup.network = { nil }
+        let (chats, _, _) = watched()
+        let chat = chats.open(try ChatLaunch.make(mode: .new, path: folder.path, model: "m", setup: setup), mode: .new, model: "m")
+        // A Chat view's pipes are being made: the terminal's fork waits until they are close-on-exec.
+        final class Held: Sendable { let state = Mutex(false) }
+        let held = Held()
+        Thread { ChatPipe.forking { held.state.withLock { $0 = true }; Thread.sleep(forTimeInterval: 0.3) } }.start()
+        _ = await until { held.state.withLock { $0 } }
+        let clock = ContinuousClock(), asked = clock.now
+        chat.begin()
+        check(clock.now - asked >= .milliseconds(200), "A terminal's program is forked only while no pipe of a chat's is open without close-on-exec")
+        check(await until { number(folder, "old") != nil && chat.running }, "A chat runs")
+        let old = number(folder, "old")
+        chats.restart(chat, try ChatLaunch.make(mode: .continue, path: folder.path, model: "m", setup: setup), mode: .continue, model: "m")
+        // The window places the new terminal at once, and asks it to start.
+        chat.begin()
+        let marker = folder.appendingPathComponent("marker")
+        check(await until(.seconds(8)) { FileManager.default.fileExists(atPath: marker.path) }
+              && (try? String(contentsOf: marker, encoding: .utf8)) == "alone\n" && gone(old) && chat.running,
+              "Started again in its row, the chat's next program begins only once the one before it has gone: \((try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "none")")
+        chats.close(chat)
+        _ = await until { !chats.busy }
     }
 }

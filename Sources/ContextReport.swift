@@ -45,13 +45,18 @@ struct ContextReport: Equatable, Sendable {
         /// The other kinds this part holds, where they could not be told apart: an estimate's rest holds the system
         /// prompt, the tools and the skills together.
         var includes: [Kind] = []
-        /// What it is made of, where that is known, largest first: the memory files by their paths.
+        /// What it is made of, where that is known: the memory files by their paths and the MCP tools by their servers,
+        /// largest first, and the messages as the tool calls, the model's replies and the person's prompts, in that order.
         var items: [Item] = []
     }
     struct Item: Equatable, Sendable {
         var name: String
         var tokens: Int
+        /// How many there are of it, where it says: an MCP server's tools, or the tool calls.
+        var count: Int? = nil
     }
+    /// The names of the messages' items, in their order.
+    static let toolCalls = "Tool calls", assistant = "Assistant", user = "User"
     /// Where the figures come from.
     enum Source: Sendable {
         /// Claude Code's own count, as `/context` gives it. Every part is exact.
@@ -60,12 +65,17 @@ struct ContextReport: Equatable, Sendable {
         case claudeTranscript
         /// Codex's rollout file. The total and the window are Codex's own counts; the parts are estimates.
         case codexRollout
+        /// The harness's own count of its newest request, with nothing on what fills it: a chat in Chat mode, whose
+        /// engine reports its tokens, or a chat whose file has not been read yet.
+        case total
     }
 
     /// Tokens the conversation takes: what its newest request to the model took.
     var total: Int
     /// The model's context window, where it is known: Codex's own, else the one the app knows for the chat's model.
     var window: Int?
+    /// The harness itself said the window, rather than the app's list of the engine's models.
+    var harnessWindow = false
     /// What fills the context and what is left of the window, in the order the harness fills it. A part of no tokens
     /// is left out.
     var categories: [Part]
@@ -95,8 +105,9 @@ extension ContextReport {
     /// system prompt, the tools and the memory files. `memory` is what the memory files are thought to take of it, and
     /// `rest` the kinds that the remainder of it holds. The remainder of the total is the conversation, shared between
     /// its messages and its tool results in proportion to their characters, so that the parts add up to the total.
+    /// `talk` says what the messages are made of, for their items.
     static func estimate(total: Int, window: Int?, fixed: Int, memory: [Item], messages: Int, results: Int,
-                         rest: [Kind], source: Source, at: Date) -> ContextReport {
+                         rest: [Kind], source: Source, at: Date, talk: Talk? = nil, harnessWindow: Bool = false) -> ContextReport {
         let total = max(0, total), fixed = min(max(0, fixed), total)
         let remembered = min(memory.reduce(0) { $0 + $1.tokens }, fixed)
         let conversation = total - fixed, shared = max(0, messages) + max(0, results)
@@ -104,23 +115,47 @@ extension ContextReport {
         var parts = [
             Part(kind: .other, tokens: fixed - remembered, exact: false, includes: rest),
             Part(kind: .memoryFiles, tokens: remembered, exact: false, items: memory.sorted { $0.tokens > $1.tokens }),
-            Part(kind: .messages, tokens: conversation - answered, exact: false),
+            Part(kind: .messages, tokens: conversation - answered, exact: false, items: talk.map { items(conversation - answered, $0) } ?? []),
             Part(kind: .toolResults, tokens: answered, exact: false),
         ]
         // What is left of the window is the model's own count taken from the window: no estimate.
         if let window, window > 0 { parts.append(Part(kind: .freeSpace, tokens: max(0, window - total), exact: true)) }
-        return ContextReport(total: total, window: window, categories: arranged(parts), source: source, measuredAt: at)
+        return ContextReport(total: total, window: window, harnessWindow: harnessWindow && window != nil, categories: arranged(parts),
+                             source: source, measuredAt: at)
+    }
+    /// What the messages' characters are, as the conversation's file holds them: the person's prompts, the model's
+    /// replies and its tool calls, and how many calls.
+    struct Talk: Equatable, Sendable {
+        var user = 0, assistant = 0, calls = 0, count = 0
+        var characters: Int { user + assistant + calls }
+    }
+    /// The messages' tokens shared between their tool calls, the model's replies and the person's prompts by their
+    /// characters, so that the items add up to the part. None when there is nothing to share.
+    static func items(_ tokens: Int, _ talk: Talk) -> [Item] {
+        guard tokens > 0, talk.characters > 0 else { return [] }
+        func share(_ characters: Int) -> Int { Int((Double(tokens) * Double(characters) / Double(talk.characters)).rounded()) }
+        let calls = share(talk.calls), assistant = min(share(talk.assistant), tokens - calls)
+        return [Item(name: toolCalls, tokens: calls, count: talk.count), Item(name: Self.assistant, tokens: assistant),
+                Item(name: user, tokens: tokens - calls - assistant)].filter { $0.tokens > 0 || ($0.name == toolCalls && talk.count > 0) }
+    }
+    /// The harness's own count alone: Chat mode's engine says the total and the window, and nothing of what fills it.
+    static func total(_ total: Int, window: Int?, harnessWindow: Bool = false, at: Date) -> ContextReport? {
+        guard total > 0 else { return nil }
+        let free = window.flatMap { $0 > 0 ? [Part(kind: .freeSpace, tokens: max(0, $0 - total), exact: true)] : nil } ?? []
+        return ContextReport(total: total, window: window.flatMap { $0 > 0 ? $0 : nil }, harnessWindow: harnessWindow && window != nil,
+                             categories: arranged(free), source: .total, measuredAt: at)
     }
 
     /// Claude Code's own count, one category at a time, by the name `/context` shows (`System prompt`) or by its id in
     /// the Agent SDK's `getContextUsage()` (`system_prompt`). Every part is exact. `toolResults` is what of the messages
     /// were tool results, where the count says it. `window` is Claude Code's, else the free space and the buffer added
-    /// to what is used. Nil when nothing is used.
+    /// to what is used. `servers` are the MCP tools by their servers and `memory` the memory files by their paths, where
+    /// the count lists them. Nil when nothing is used.
     ///
     /// This is the way in for an exact breakdown. Whether a running chat's `/context` can be read without its terminal
     /// is being tried in the VM; until something reads it, a chat's report is its transcript's estimate.
     static func claudeCode(_ counted: [(name: String, tokens: Int)], window: Int? = nil, toolResults: Int? = nil,
-                           at: Date) -> ContextReport? {
+                           servers: [Item] = [], memory: [Item] = [], at: Date) -> ContextReport? {
         var tokens: [Kind: Int] = [:]
         for (name, count) in counted where count > 0 {
             guard let kind = kind(claude: name) else { continue }
@@ -133,8 +168,11 @@ extension ContextReport {
         let total = tokens.reduce(0) { $0 + ($1.key.used ? $1.value : 0) }
         guard total > 0 else { return nil }
         let kept = tokens[.freeSpace] != nil || tokens[.autoCompactBuffer] != nil
-        let parts = tokens.map { Part(kind: $0.key, tokens: $0.value, exact: true) }
-        return ContextReport(total: total, window: window ?? (kept ? tokens.values.reduce(0, +) : nil), categories: arranged(parts),
+        let listed: [Kind: [Item]] = [.mcpTools: servers, .memoryFiles: memory]
+        let parts = tokens.map { Part(kind: $0.key, tokens: $0.value, exact: true,
+                                      items: (listed[$0.key] ?? []).filter { $0.tokens > 0 }.sorted { $0.tokens > $1.tokens }) }
+        let whole = window ?? (kept ? tokens.values.reduce(0, +) : nil)
+        return ContextReport(total: total, window: whole, harnessWindow: whole != nil, categories: arranged(parts),
                              source: .claudeCode, measuredAt: at)
     }
     /// A category of Claude Code's count, by its name or its id. Nil for one that is not in the context: the tools whose
@@ -180,9 +218,10 @@ struct ContextTally: Sendable {
     /// How large the file was, and when it changed, at the last read.
     private var seen: UInt64 = 0
     private var stamp: Date?
-    /// Characters since the conversation began or was last compacted: of the messages and the tool calls, of the tool
-    /// results, and of the memory files where the file holds them (Codex's AGENTS.md).
+    /// Characters since the conversation began or was last compacted: of the messages and the tool calls, what of them
+    /// is whose, of the tool results, and of the memory files where the file holds them (Codex's AGENTS.md).
     private var messages = 0, results = 0, memory = 0
+    private var talk = ContextReport.Talk()
     /// Codex's AGENTS.md as it keeps it with the conversation, for a rollout without the message that carries it.
     private var instructions = 0
     private var memoryName = "AGENTS.md"
@@ -203,6 +242,7 @@ struct ContextTally: Sendable {
         var window: Int?
         var at: Date?
         var messages: Int, results: Int, memory: Int
+        var talk = ContextReport.Talk()
     }
 
     init(_ harness: Harness) { self.harness = harness }
@@ -269,6 +309,7 @@ struct ContextTally: Sendable {
     }
     private mutating func compacted() {
         messages = 0
+        talk = ContextReport.Talk()
         results = 0
         memory = 0
         newest = nil
@@ -288,10 +329,10 @@ struct ContextTally: Sendable {
         case "user":
             replying = false
             let content = (record["message"] as? [String: Any])?["content"]
-            if let text = content as? String { messages += text.utf16.count }
+            if let text = content as? String { said(user: text.utf16.count) }
             for block in content as? [[String: Any]] ?? [] {
                 switch block["type"] as? String {
-                case "text": messages += Self.characters(block["text"])
+                case "text": said(user: Self.characters(block["text"]))
                 case "tool_result": results += Self.characters(block["content"])
                 default: break
                 }
@@ -306,7 +347,7 @@ struct ContextTally: Sendable {
                 let total = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
                     .reduce(0) { $0 + (HookEvents.count(usage[$1]) ?? 0) }
                 if total > 0 {
-                    newest = Request(total: total, at: Self.moment(record["timestamp"]), messages: messages, results: results, memory: 0)
+                    newest = Request(total: total, at: Self.moment(record["timestamp"]), messages: messages, results: results, memory: 0, talk: talk)
                     if fixed == nil { fixed = max(0, total - ContextReport.tokens(characters: messages + results)) }
                     reply = id
                 }
@@ -314,8 +355,8 @@ struct ContextTally: Sendable {
             replying = true
             for block in message["content"] as? [[String: Any]] ?? [] {
                 switch block["type"] as? String {
-                case "text": messages += Self.characters(block["text"])
-                case "tool_use": messages += Self.characters(block["name"]) + Self.encoded(block["input"])
+                case "text": said(assistant: Self.characters(block["text"]))
+                case "tool_use": called(Self.characters(block["name"]) + Self.encoded(block["input"]))
                 default: break
                 }
             }
@@ -337,7 +378,7 @@ struct ContextTally: Sendable {
             if let history = payload["replacement_history"] as? [[String: Any]] {
                 for entry in history { item(entry) }
             } else {
-                messages += Self.characters(payload["message"])
+                said(user: Self.characters(payload["message"]))
             }
         case "event_msg":
             guard payload["type"] as? String == "token_count", let info = payload["info"] as? [String: Any],
@@ -348,7 +389,7 @@ struct ContextTally: Sendable {
             guard total > 0 else { return }
             let reasoning = min(HookEvents.count(last["reasoning_output_tokens"]) ?? 0, total), known = memoryCharacters
             newest = Request(total: total, reasoning: reasoning, window: HookEvents.count(info["model_context_window"]).flatMap { $0 > 0 ? $0 : nil },
-                             at: Self.moment(record["timestamp"]), messages: messages, results: results, memory: known)
+                             at: Self.moment(record["timestamp"]), messages: messages, results: results, memory: known, talk: talk)
             if fixed == nil { fixed = max(0, total - reasoning - ContextReport.tokens(characters: messages + results + known)) }
         default: break
         }
@@ -370,13 +411,25 @@ struct ContextTally: Sendable {
                 return
             }
             if role == "user", text.hasPrefix("<environment_context>") { return }
-            messages += text.utf16.count
-        case "function_call": messages += Self.characters(item["name"]) + Self.characters(item["arguments"])
-        case "custom_tool_call": messages += Self.characters(item["name"]) + Self.characters(item["input"])
-        case "local_shell_call": messages += Self.encoded(item["action"])
+            if role == "user" { said(user: text.utf16.count) } else { said(assistant: text.utf16.count) }
+        case "function_call": called(Self.characters(item["name"]) + Self.characters(item["arguments"]))
+        case "custom_tool_call": called(Self.characters(item["name"]) + Self.characters(item["input"]))
+        case "local_shell_call": called(Self.encoded(item["action"]))
         case "function_call_output", "custom_tool_call_output": results += Self.characters(item["output"])
         default: break
         }
+    }
+    /// A message's characters, the person's or the model's.
+    private mutating func said(user: Int = 0, assistant: Int = 0) {
+        messages += user + assistant
+        talk.user += user
+        talk.assistant += assistant
+    }
+    /// A tool call's characters.
+    private mutating func called(_ characters: Int) {
+        messages += characters
+        talk.calls += characters
+        talk.count += 1
     }
     /// Codex's AGENTS.md: the message that carries it, else what the rollout keeps of it.
     private var memoryCharacters: Int { memory > 0 ? memory : instructions }
@@ -412,7 +465,7 @@ struct ContextTally: Sendable {
         guard let newest else { return nil }
         return ContextReport.estimate(total: newest.total, window: window, fixed: fixed ?? 0, memory: memory, messages: newest.messages,
                                       results: newest.results, rest: [.systemPrompt, .systemTools, .mcpTools, .skills],
-                                      source: .claudeTranscript, at: newest.at ?? stamp ?? .distantPast)
+                                      source: .claudeTranscript, at: newest.at ?? stamp ?? .distantPast, talk: newest.talk)
     }
     /// Codex's report. Its window is Codex's own, else `window`. Nil until the conversation has a count.
     func codexReport(window: Int?) -> ContextReport? {
@@ -422,7 +475,8 @@ struct ContextTally: Sendable {
         return ContextReport.estimate(total: newest.total, window: newest.window ?? window, fixed: (fixed ?? 0) + newest.reasoning + memory,
                                       memory: memory > 0 ? [ContextReport.Item(name: memoryName, tokens: memory)] : [],
                                       messages: newest.messages, results: newest.results, rest: [.systemPrompt, .systemTools, .mcpTools],
-                                      source: .codexRollout, at: newest.at ?? stamp ?? .distantPast)
+                                      source: .codexRollout, at: newest.at ?? stamp ?? .distantPast, talk: newest.talk,
+                                      harnessWindow: newest.window != nil)
     }
 }
 

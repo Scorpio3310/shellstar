@@ -448,3 +448,84 @@ struct ToolbarRoom: NSViewRepresentable {
         }
     }
 }
+
+/// Chat | Terminal, left of the capsule: where the shown chat's conversation is (see `ChatSurface`). Choosing the other
+/// ends the program that runs and goes on with the same conversation there. A chat that cannot move says why in the
+/// line under it. Only the harnesses that have a Chat view offer it. Drawn as the capsule beside it is, on the toolbar's
+/// glass, and read by VoiceOver as a segmented control.
+struct ChatSurfacePicker: View {
+    let state: PickerState
+    let chat: OpenChat
+    var compact = false
+
+    /// How it is drawn in a toolbar with this much room for it and the capsule: in words, in symbols, or not at all, so
+    /// that the capsule keeps about what it needs for the harness, the model and the engine. Not before the room is known.
+    enum Fit { case words, symbols }
+    /// What it takes of the toolbar beside the capsule, with the gap between them, drawn in words and in symbols.
+    static let width: CGFloat = 140, compactWidth: CGFloat = 90
+    /// What the capsule keeps at least before the picker goes to symbols, and then away.
+    static let capsule: CGFloat = 200
+
+    static func offered(_ chat: OpenChat) -> Bool { ChatSurface.offered(chat.tool) && chat.mode != .update }
+
+    static func fit(_ chat: OpenChat?, room: CGFloat?) -> Fit? {
+        guard let chat, offered(chat), let room else { return nil }
+        if room >= width + capsule { return .words }
+        return room >= compactWidth + capsule ? .symbols : nil
+    }
+
+    /// The room left for the capsule beside it.
+    static func rest(_ room: CGFloat, _ fit: Fit?) -> CGFloat {
+        switch fit {
+        case .words: max(0, room - width)
+        case .symbols: max(0, room - compactWidth)
+        case nil: room
+        }
+    }
+
+    private var choice: Binding<ChatSurface> {
+        Binding(get: { chat.surface }, set: { next in
+            guard next != chat.surface else { return }
+            Task { await state.move(chat, to: next) }
+        })
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            segment("Chat", .chat)
+            segment("Terminal", .terminal)
+        }
+        .padding(.horizontal, 4)
+        .fixedSize()
+        .accessibilityRepresentation {
+            Picker("Show the conversation as", selection: choice) {
+                Text("Chat").tag(ChatSurface.chat)
+                Text("Terminal").tag(ChatSurface.terminal)
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    private func segment(_ title: String, _ surface: ChatSurface) -> some View {
+        let chosen = chat.surface == surface
+        return Button { choice.wrappedValue = surface } label: {
+            Group {
+                if compact {
+                    Image(systemName: surface == .chat ? "bubble.left.and.text.bubble.right" : "apple.terminal")
+                        .accessibilityLabel(title)
+                } else {
+                    Text(title)
+                }
+            }
+                .font(.callout.weight(chosen ? .semibold : .regular))
+                .foregroundStyle(chosen ? .primary : .secondary)
+                .lineLimit(1).fixedSize()
+                .padding(.horizontal, compact ? 8 : 10).frame(height: 24)
+                .background { if chosen { Capsule().fill(.quaternary) } }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(surface == .chat ? "Chat: go on with this conversation in the Chat view"
+              : "Terminal: go on with this conversation in \(chat.harness.name)'s terminal")
+    }
+}

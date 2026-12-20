@@ -173,9 +173,10 @@ extension Tests {
         func inView(_ other: NSWindow? = nil) -> Bool {
             guard let toolbar = (other ?? window).toolbar, let visible = toolbar.visibleItems else { return false }
             let tools = toolbar.items.filter { ["Keep Mac Awake", "Open Terminal Menu", "Browser"].contains($0.label) }
-            // The capsule's item has no label of its own, and comes after the sidebar's button.
+            // The capsule's item has no label of its own, and comes after the sidebar's button. So has Chat | Terminal's,
+            // before it, for a chat that has a Chat view where the toolbar has room for it.
             let capsule = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
-            return tools.count == 3 && capsule.count == 1 && (tools + capsule).allSatisfy(visible.contains)
+            return tools.count == 3 && (1 ... 2).contains(capsule.count) && (tools + capsule).allSatisfy(visible.contains)
         }
         check(inView() && wide.model > 140, "In a wide window everything is in view, and the model's name is whole")
         window.setContentSize(CGSize(width: 800, height: LauncherLayout.chat.height))
@@ -209,8 +210,17 @@ extension Tests {
         window.setContentSize(LauncherLayout.chat)
         try await settled()
         found = elements(window)
-        check(inView() && part("Harness")?.value == "Codex" && (part("Model")?.frame.width ?? 0) > 140 && button("Start oMLX") != nil,
-              "Wide again, the capsule has the harness, the model's whole name and Start")
+        let surface = { found.filter { $0.role == "AXRadioButton" && ["Chat", "Terminal"].contains($0.text) }.count == 2 }
+        check(inView() && surface() && part("Harness")?.value == "Codex" && (part("Model")?.frame.width ?? 0) >= ChatHeader.modelMinimum - 1
+              && button("Start oMLX") != nil,
+              "Wide again, Chat | Terminal is beside the capsule, which has the harness, the model's name and Start")
+        window.setContentSize(CGSize(width: 1240, height: LauncherLayout.chat.height))
+        try await settled()
+        found = elements(window)
+        check(inView() && surface() && (part("Model")?.frame.width ?? 0) > 140 && button("Start oMLX") != nil,
+              "Wider still, the model's whole name too")
+        window.setContentSize(LauncherLayout.chat)
+        try await settled()
         // A window that opens as narrow as it gets: the capsule starts small, and grows into the room it has.
         let narrowest = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())),
                                             size: LauncherLayout.minimum)

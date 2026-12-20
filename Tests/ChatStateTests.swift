@@ -179,7 +179,7 @@ extension Tests {
         await engine.say(.approval(id: "ask-1", ChatApproval(tool: nil, kind: .execute, summary: "Run swift build")))
         check(await until { chat.attention } && SidebarMood.of(chat) == .waiting && badges().last == 1
               && notices().last?.subtitle == "Claude Code asks for permission" && notices().last?.body == "Run swift build"
-              && conversation.pendingApproval?.id == "ask-1",
+              && conversation.pendingApproval?.id == "ask-1" && conversation.notice == note,
               "Waiting for an approval is waiting for you: the row, the Dock's number and a notification say so")
         try await conversation.approve("ask-1")
         check(await until { !chat.attention } && chat.activity == .working && badges().last == 0 && conversation.pendingApproval == nil,
@@ -202,6 +202,7 @@ extension Tests {
         check(await until { chat.stuck != nil } && chat.stuck?.count == 3 && SidebarMood.of(chat) == .stuck
               && notices().last?.subtitle == "Claude Code may be stuck",
               "Notice Stuck Chats sees the engine's tool calls")
+        check(conversation.notice == nil, "The note about the move goes once the reply has begun, before the turn ends")
 
         await engine.say(.text(id: "reply", "Built."), .turnEnded(.endTurn, usage: ChatUsage(context: 2000)))
         check(await until { chat.activity == .done } && SidebarMood.of(chat) == .done && notices().last?.body == "Claude Code is done"

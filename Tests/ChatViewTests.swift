@@ -121,6 +121,7 @@ extension Tests {
         try await chatViewController()
         try await chatViewMenu(root)
         try await chatViewKeys(root)
+        chatViewScroll()
     }
 
     private static func cartTranscript(_ events: [ChatEvent], harness: String = "claude") -> ChatTranscript {
@@ -520,6 +521,34 @@ extension Tests {
         check(await soon { chat.surface == .terminal && moves.resumed == [id] } && state.title(.chatView) == "Show in Chat View",
               "Show in Terminal moves it back, and the same conversation goes on in a terminal")
         for open in [pi, fresh, chat, other] { terminals.close(open) }
+    }
+
+    // MARK: Scrolling
+
+    /// The column keeps to its end through everything but the person's own scroll.
+    private static func chatViewScroll() {
+        let end = ChatScrollEnd(length: 1000, room: 400, reached: true)
+        func follow(_ new: ChatScrollEnd, pinned: Bool = true, scrolling: Bool = false, from old: ChatScrollEnd = end) -> (Bool, Bool) {
+            let next = ChatScrollEnd.follow(old, new, pinned: pinned, scrolling: scrolling)
+            return (next.pinned, next.scroll)
+        }
+        check(follow(ChatScrollEnd(length: 1100, room: 400, reached: false)) == (true, true)
+              && follow(ChatScrollEnd(length: 1000, room: 300, reached: false)) == (true, true),
+              "Words that come in, a card and a narrower window or a taller composer bring the column back to its end")
+        // Two changes, the second before the column was back at its end: the old rule followed only from the end.
+        let behind = ChatScrollEnd(length: 1100, room: 400, reached: false)
+        check(follow(ChatScrollEnd(length: 1250, room: 400, reached: false), from: behind) == (true, true),
+              "A change that comes while the column is still on its way back to its end is followed too")
+        check(follow(ChatScrollEnd(length: 600, room: 400, reached: true), from: ChatScrollEnd(length: 2400, room: 400, reached: true)) == (true, true),
+              "A column that turns out shorter than it guessed, which would leave it past its end with nothing in view, goes back to its end")
+        check(follow(ChatScrollEnd(length: 1000, room: 400, reached: false), scrolling: true) == (false, false)
+              && follow(ChatScrollEnd(length: 1000, room: 400, reached: false)) == (false, false),
+              "The person's own scroll away from the end, with a trackpad or a mouse wheel, lets the column be")
+        check(follow(ChatScrollEnd(length: 1300, room: 400, reached: false), pinned: false, from: behind) == (false, false),
+              "Scrolled up to read, the column stays where it is as more comes in")
+        check(follow(ChatScrollEnd(length: 1300, room: 400, reached: true), pinned: false, scrolling: true, from: behind) == (true, false)
+              && follow(ChatScrollEnd(length: 1100, room: 400, reached: true), pinned: false, from: behind) == (true, false),
+              "Scrolled back to the end, the column keeps to it again")
     }
 
     // MARK: Keys

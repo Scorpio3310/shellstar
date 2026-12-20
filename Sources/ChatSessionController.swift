@@ -54,8 +54,8 @@ final class ChatSessionController {
     private(set) var transcript: ChatTranscript
     /// The harness's records have been read, or there was nothing to read.
     private(set) var loaded = false
-    /// A line for the person over the conversation, such as what a move from the terminal costs. It goes once the
-    /// turn after it has ended.
+    /// A line for the person over the conversation, such as what a move from the terminal costs. It goes once the next
+    /// reply begins, or the turn after it has ended.
     private(set) var notice: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
     var draft = ""
@@ -273,6 +273,8 @@ final class ChatSessionController {
         if replaying, case .turnStarted = event, !earlier.isEmpty { earlier = [] }
         transcript.apply(event)
         time(event)
+        // The line over the conversation is about the wait for the next reply: it goes once the reply begins.
+        if notice != nil, !replaying, transcript.openTurn != nil, Self.replies(event) { notice = nil }
         switch event {
         case .session(let id, let named, let mode):
             if let id, KeptChat.named(id), id != session {
@@ -304,6 +306,15 @@ final class ChatSessionController {
         step(event)
         guard !replaying, let said = state.next(transcript) else { return }
         heard(.activity(said.activity, reason: said.reason))
+    }
+
+    /// Whether the event is the model's reply under way: its words, its thinking or a tool call.
+    static func replies(_ event: ChatEvent) -> Bool {
+        switch event {
+        case .textDelta, .text, .thinkingDelta, .thinkingSummaryDelta, .thinking, .toolStarted: true
+        case .child(_, let inner): replies(inner)
+        default: false
+        }
     }
 
     /// Notes when a turn began and how long the model thought, as the events come.

@@ -1769,13 +1769,14 @@ final class PickerState {
     /// Which conversation each running chat is. A harness can begin another one in the same process,
     /// so this is asked again now and then.
     private func identify() async {
-        let services = services
-        for chat in terminals.chats where !chat.over && chat.mode != .update && chat.harness.reportsSession {
-            guard let leader = chat.process else { continue }
-            let tool = chat.tool, place = sole(chat)
-            let found = await Task.detached { services.identify(leader, tool, place) }.value
-            if let found, chat.process == leader { chat.note(session: found) }
-        }
+        for chat in terminals.chats { await identify(chat) }
+    }
+    /// Which conversation runs in the chat's terminal now, as its harness says it, noted with the chat.
+    func identify(_ chat: OpenChat) async {
+        guard !chat.over, chat.mode != .update, chat.harness.reportsSession, let leader = chat.process else { return }
+        let services = services, tool = chat.tool, place = sole(chat)
+        let found = await Task.detached { services.identify(leader, tool, place) }.value
+        if let found, chat.process == leader { chat.note(session: found) }
     }
     /// The chat's folder, when it is the only running chat of its harness there. Nil when another one is.
     private func sole(_ chat: OpenChat) -> String? {

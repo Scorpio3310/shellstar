@@ -338,7 +338,8 @@ extension Tests {
     }
 
     /// A chat in the Chat view stays there when Block Internet or Quiet is switched, or another model is chosen for it:
-    /// its program starts again on the same conversation, made with them, once the one before has gone.
+    /// its program starts again on the same conversation, made with them, once the one before has gone. Moving it there
+    /// takes the conversation that runs in its terminal at that moment.
     static func networkChatMode(_ root: URL) async throws {
         let folder = root.appendingPathComponent("switched-in-chat")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -387,13 +388,14 @@ extension Tests {
         await picker.settled()
         guard let chat = picker.terminals.chats.first else { fatalError("FAILED: no chat opened") }
         check(await until { screen(chat).contains("RAN:new:claude:-") }, "A chat runs in its terminal")
-        let now = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
-        chat.note(session: now)
+        // The conversation it was last seen to run, and the one it runs now, after /clear.
+        let earlier = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", now = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
+        chat.note(session: earlier)
         running.id.withLock { $0 = now }
         await picker.move(chat, to: .chat)
         guard let conversation = chat.conversation else { check(false, "The chat moved to the Chat view"); return }
         check(await until { chat.running && made.starts.count == 1 } && made.starts.first?.resume == now && chat.session == now,
-              "Moved to the Chat view, the chat goes on with its conversation there")
+              "Moved to the Chat view, the chat goes on with the conversation that runs in its terminal now, not the one last seen: \(made.starts.map(\.resume))")
 
         hub.change(chat.id, blocked: true, quiet: true)
         check(await until { made.starts.count == 2 && chat.running } && made.switches == [NetSwitches(), NetSwitches(blocked: true, quiet: true)]

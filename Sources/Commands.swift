@@ -10,6 +10,7 @@ enum Command: Int, CaseIterable {
     case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
     case updateHarness, launchOptions, worktreeChat
     case newTab, reopenTab, previousTab, nextTab
+    case chatView
 
     var title: String {
         switch self {
@@ -43,6 +44,8 @@ enum Command: Int, CaseIterable {
         case .reopenTab: "Reopen Closed Tab"
         case .previousTab: "Show Previous Tab"
         case .nextTab: "Show Next Tab"
+        // Named after the other mode: the one the chat shown would move to. See `PickerState.title`.
+        case .chatView: "Show in Chat View"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -75,6 +78,9 @@ enum Command: Int, CaseIterable {
         case .reopenTab: ("t", [.command, .shift])
         case .previousTab: (String(UnicodeScalar(NSLeftArrowFunctionKey)!), [.command, .option])
         case .nextTab: (String(UnicodeScalar(NSRightArrowFunctionKey)!), [.command, .option])
+        // As VS Code and Cursor show and hide their terminal. Free in the menus, in the terminal, which leaves every key
+        // with Command to the menu, and in macOS's own shortcuts.
+        case .chatView: ("j", .command)
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions: nil
         }
     }
@@ -267,6 +273,10 @@ enum MainMenu {
         add(.find, to: edit)
 
         let view = menu("View")
+        // The chat shown in its terminal or in the Chat view, as Chat | Terminal in the toolbar moves it, which a narrow
+        // toolbar has no room for.
+        add(.chatView, to: view)
+        view.addItem(.separator())
         // The line of facts under a chat's terminal, and the browser beside it.
         add(.sidebar, .statusBar, to: view)
         let browsing = BrowserMenu(state: browser)

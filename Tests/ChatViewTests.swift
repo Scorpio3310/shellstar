@@ -2,6 +2,11 @@ import SwiftUI
 import AppKit
 import Synchronization
 
+/// The conversations that went on in a terminal after the menu moved them there.
+@MainActor private final class MenuMoves {
+    var resumed: [String] = []
+}
+
 /// A Claude Code conversation in the coffee shop's project, as the pictures and the checks of the Chat view have it.
 private struct CartScript {
     var folder = "/Users/someone/Sites/coffee-store"
@@ -107,13 +112,14 @@ extension Tests {
 
     /// The Chat view's logic: the blocks of the column, what is open, what a tool call's line says, the cards' answers
     /// and the composer. Part of SHELLSTAR_TEST_ONLY=chatmodel.
-    static func chatView() async throws {
+    static func chatView(_ root: URL) async throws {
         chatViewBlocks()
         chatViewWords()
         chatViewAnswers()
         chatViewMarkdown()
         chatViewReports()
         try await chatViewController()
+        try await chatViewMenu(root)
     }
 
     private static func cartTranscript(_ events: [ChatEvent], harness: String = "claude") -> ChatTranscript {
@@ -431,6 +437,81 @@ extension Tests {
         await later.end()
     }
 
+    // MARK: The menu and the status bar
+
+    /// View › Show in Chat View, or Show in Terminal: Chat | Terminal from the menu bar and with ⌘J, which a toolbar
+    /// without room for the switch still has. And the status bar of a chat in the Chat view, whose context counts against
+    /// the window the harness said, as the context's popover does.
+    static func chatViewMenu(_ root: URL) async throws {
+        final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
+        let target = Target()
+        let bar = MainMenu.make(target: target, action: #selector(Target.run(_:))).bar
+        func leaves(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { $0.submenu.map(leaves) ?? ($0.isSeparatorItem ? [] : [$0]) } }
+        let items = leaves(bar), view = bar.items.first { $0.title == "View" }?.submenu
+        let item = items.first { $0.action == #selector(Target.run(_:)) && $0.tag == Command.chatView.rawValue }
+        let keyed = items.filter { !$0.keyEquivalent.isEmpty }.map { "\($0.keyEquivalentModifierMask.rawValue) \($0.keyEquivalent)" }
+        check(item != nil && view?.items.first === item && view?.items.dropFirst().first?.isSeparatorItem == true
+              && item?.title == "Show in Chat View" && item?.keyEquivalent == "j" && item?.keyEquivalentModifierMask == .command,
+              "The View menu starts with Show in Chat View, with Command-J")
+        check(Set(keyed).count == keyed.count && keyed.filter { $0.hasSuffix(" j") }.count == 1
+              && !BrowserMenus.keys.contains { $0.key == "j" } && BenchWindow.shortcut.key != "j" && CheckSetupWindow.shortcut.key != "j",
+              "No other item of the menu bar, window or browser has Command-J")
+
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("chat-view-menu")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let folder = CartScript().folder, million = 1024 * 1024
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        // The engine lists the model with a window of a million tokens; the harness works with 128K of it.
+        state.catalog = Catalog(state: .ready, models: [Model(id: large, alias: "", loaded: true, loading: false, favorite: false,
+                                                              limit: million, reason: "", blocked: false, estimated: false)])
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        check(!state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "Without a chat shown there is nothing to move")
+        let pi = OpenChat.still(folder: folder, model: large, tool: "pi", phase: .running)
+        pi.note(session: "5c4b3a29-1807-4f6e-9d5c-4b3a29180f7e")
+        terminals.add(pi)
+        state.show(pi)
+        check(!state.enabled(.chatView), "A chat of a harness without a Chat view has nowhere to move")
+        let fresh = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running)
+        terminals.add(fresh)
+        state.show(fresh)
+        check(!state.enabled(.chatView), "Nor has one whose conversation the harness has not named yet, as the switch says")
+
+        let id = "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d", chatEngine = FakeChatEngine()
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: id)
+        terminals.add(chat)
+        let moves = MenuMoves()
+        chat.chatMode.engine = { _, _ in chatEngine }
+        chat.chatMode.history = { _, _, _ in nil }
+        chat.chatMode.retire = { _ in }
+        chat.chatMode.resume = { _, id in moves.resumed.append(id) }
+        state.show(chat)
+        check(state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "A Claude Code chat in its terminal can move to the Chat view")
+        state.perform(.chatView)
+        check(await soon { chat.surface == .chat && chat.running } && state.title(.chatView) == "Show in Terminal" && state.enabled(.chatView),
+              "Show in Chat View moves it there, and the item becomes Show in Terminal")
+
+        await chatEngine.say(.usage(ChatUsage(input: 1200, cachedInput: 52_000, output: 310, context: 54 * 1024, window: 128 * 1024)))
+        let context = { state.status(of: chat).first { $0.kind == .context } }
+        check(await soon { context()?.text == "54K of 128K" } && state.chatContext[chat.id]?.window == 128 * 1024
+              && abs((context()?.fraction ?? 0) - 54.0 / 128) < 0.001,
+              "In the Chat view the status bar counts the context against the window the harness said, not the engine's million")
+        let other = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running)
+        terminals.add(other)
+        state.chatFacts[other.id] = ChatFacts(model: large, tokens: 54 * 1024)
+        state.chatContext[other.id] = ContextReport.total(54 * 1024, window: 128 * 1024, harnessWindow: true, at: Date())
+        check(state.status(of: other).first { $0.kind == .context }?.text == "54K of " + Catalog.size(million),
+              "In its terminal a chat counts it against the engine's window for the model, as before")
+
+        state.perform(.chatView)
+        check(await soon { chat.surface == .terminal && moves.resumed == [id] } && state.title(.chatView) == "Show in Chat View",
+              "Show in Terminal moves it back, and the same conversation goes on in a terminal")
+        for open in [pi, fresh, chat, other] { terminals.close(open) }
+    }
+
     // MARK: Pictures
 
     /// A little taller than a chat's usual picture, so that a whole turn shows.
@@ -477,7 +558,7 @@ extension Tests {
         state.show(claude)
         let line = state.status(of: claude).map(\.text)
         check(claude.surface == .chat && claude.running && cart.pendingApproval?.id == "ask-1"
-              && line.contains { $0.hasPrefix("54K of") } && line.contains("47 tok/s") && line.first == large,
+              && line.contains("54K of 128K") && line.contains("47 tok/s") && line.first == large,
               "A Claude Code chat in the Chat view waits for an approval, and the line under it has the engine's tokens · " + suffix)
         try render(window, "ChatView-Claude-" + suffix, Self.chatViewSize)
 
@@ -499,10 +580,13 @@ extension Tests {
             .toolStarted(id: "grep-1", name: "Grep", kind: .search, title: "WELCOME20"),
             .toolInput(id: "grep-1", #"{"pattern":"WELCOME20"}"#),
             .toolFinished(id: "grep-1", output: "src/lib/codes.ts\nsrc/lib/cart.ts\nsrc/lib/cart.test.ts", failed: false),
+            .usage(ChatUsage(input: 700, cachedInput: 22_000, output: 160, context: 23 * 1024, window: 128 * 1024)),
             .question(id: "q-1", CartScript.question)])
-        spin { ask.pendingQuestion != nil }
+        spin { ask.pendingQuestion != nil && ask.usage != nil }
         ask.turnBegan = Date().addingTimeInterval(-12)
         state.show(asking)
+        check(state.status(of: asking).contains { $0.text == "23K of 128K" },
+              "While Claude Code asks, the line under the chat counts the context it said · " + suffix)
         try render(window, "ChatView-Question-" + suffix, Self.chatViewSize)
         terminals.close(asking)
 
@@ -527,11 +611,14 @@ extension Tests {
             .notice(id: nil, ChatNote(level: .warning, text: "Model metadata for `Qwen4-35B-A3B-oQ6e-mtp` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.")),
             .toolStarted(id: "cmd-2", name: "commandExecution", kind: .execute, title: "rm -rf node_modules/.vite && npm test"),
             .toolInput(id: "cmd-2", #"{"command":"/bin/zsh -lc 'rm -rf node_modules/.vite && npm test'"}"#),
-            .approval(id: "ask-2", ChatApproval(tool: "cmd-2", kind: .execute, summary: "rm -rf node_modules/.vite && npm test",
+            .usage(ChatUsage(input: 600, cachedInput: 18_000, output: 90, context: 19 * 1024, window: 128 * 1024)),
+            .approval(id: "ask-2", ChatApproval(tool: "cmd-2", kind: .execute, summary: "Run rm -rf node_modules/.vite && npm test",
                                                 detail: "Clear Vite's cache, which keeps the old cart module", options: [.once, .session, .always, .deny]))])
-        spin { asks.pendingApproval != nil }
+        spin { asks.pendingApproval != nil && asks.usage != nil }
         asks.turnBegan = Date().addingTimeInterval(-8)
         state.show(codexAsks)
+        check(state.status(of: codexAsks).contains { $0.text == "19K of 128K" },
+              "While Codex asks, the line under the chat counts the context it said · " + suffix)
         check(ChatApprovalWords.allowing(asks.pendingApproval!.approval, harness: "codex") == [.session, .once],
               "Codex's card offers Allow for This Chat and Allow Once, and Allow in All Projects in its menu · " + suffix)
         try render(window, "ChatView-CodexAsks-" + suffix, Self.chatViewSize)

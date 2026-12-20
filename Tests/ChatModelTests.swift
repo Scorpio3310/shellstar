@@ -119,7 +119,7 @@ extension Tests {
         try await chatPipes(root)
         try await chatLaunch(root)
         try await chatState(root)
-        try await chatView()
+        try await chatView(root)
     }
 
     private static func transcript() -> ChatTranscript {

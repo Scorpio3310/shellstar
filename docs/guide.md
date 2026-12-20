@@ -168,6 +168,7 @@ Only fingerprints of the tool calls are compared, never what they say ([The harn
 | Fold or open the selected project's chats in the sidebar, or every project's with ⌥ | ← or → | |
 | Bigger, smaller or default text in chats | ⌘+, ⌘− or ⌘0 | |
 | Show or hide the status bar under a chat | ⌘/ | |
+| Show a Claude Code or Codex chat in the Chat view, or in its terminal again | ⌘J | |
 | Show or hide the browser beside a chat | ⌥⌘B | |
 | Point at an element in the browser, for the agent | ⇧⌘C | |
 | New tab in the chat's browser | ⌘T | |

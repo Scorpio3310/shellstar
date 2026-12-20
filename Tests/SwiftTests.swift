@@ -471,7 +471,7 @@ struct Tests {
                     check(list.selectedRow == 0 && list.numberOfRows == 4, "One list of the projects, the pinned one first, without headings · " + name)
                 }
                 // The title is the selected project, not the app's name.
-                check(toolbar.count >= 5 && window.title == "shellstar", "Window titled with its project, and a native toolbar · " + name)
+                check(!toolbar.isEmpty && window.title == "shellstar", "Window titled with its project, and a native toolbar · " + name)
                 check(controls.contains { $0 is NSSplitView } && controls.contains { $0 is NSOutlineView },
                       "Split view and sidebar list · " + name)
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 100 },
@@ -489,8 +489,8 @@ struct Tests {
             if name.hasPrefix("Open"), let list = controls.compactMap({ $0 as? NSOutlineView }).first {
                 // A row for each project and one for each open chat, under its project.
                 check(list.numberOfRows == state.projects.count + state.terminals.chats.count && window.title == state.terminals.shown?.name
-                      && window.subtitle == state.terminals.shown.map { shortened($0.folder) },
-                      "Open chats are listed under their projects, and the window is titled with the shown chat's folder and its path · " + name)
+                      && window.subtitle == state.terminals.shown.map { $0.harness.name + " · " + shortened($0.folder) },
+                      "Open chats are listed under their projects, and the window is titled with the shown chat's folder, its harness and its path · " + name)
             }
             if name.hasPrefix("Chats") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
@@ -499,14 +499,16 @@ struct Tests {
             }
             if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
                let span = reading.span {
-                // Chat | Terminal and the capsule have the room the toolbar has, as in a window in use, not what the capsule
-                // takes before the room is known: the switch in words, and a capsule wider than that, with the model's name.
-                let room = ToolbarRoom.room(width: window.frame.width, title: reading.title, span: span)
+                // Chat | Terminal has the room the toolbar has, as in a window in use: in words, before the chat's tools, and no
+                // capsule in the middle while the engine runs.
+                let room = ToolbarRoom.room(width: window.frame.width, title: reading.title, span: span, engine: reading.engine)
                 let unlabeled = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
-                check(ChatSurfacePicker.fit(chat, room: room) == .words && unlabeled.count == 2
+                let tools = toolbar.items.firstIndex { $0.label == "Keep Mac Awake" }
+                check(ChatSurfacePicker.fit(chat, room: room) == .words && unlabeled.count == 1 && reading.engine == 0
                       && unlabeled.allSatisfy { toolbar.visibleItems?.contains($0) == true }
-                      && (unlabeled.last?.view?.frame.width ?? 0) > ChatHeader.provisional,
-                      "Chat | Terminal and the capsule with the model's name are in the toolbar · " + name)
+                      && (unlabeled.first?.view?.frame.width ?? 0) > ChatSurfacePicker.compactWidth
+                      && tools.map { toolbar.items.firstIndex(of: unlabeled[0])! < $0 } == true,
+                      "Chat | Terminal is in the toolbar in words, before the chat's tools · " + name)
             } else if name.hasPrefix("ChatView") {
                 check(false, "The toolbar of the Chat view's picture can be measured · " + name)
             }

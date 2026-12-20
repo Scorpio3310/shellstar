@@ -279,20 +279,21 @@ extension Tests {
         check(labels().contains("Network") && button()?.role == "AXCheckBox" && button()?.value == "0"
               && button()?.help == "Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
               "While a chat is shown the toolbar has Network, a switch for the pane, which says how the chat is doing in its tooltip")
-        let order = ["Keep Mac Awake", "Open Terminal Menu", "Network", "Browser"].compactMap(labels().firstIndex(of:))
-        check(order.count == 4 && order == order.sorted(), "Network is beside the cup and the terminal, before the browser")
+        let order = ["Keep Mac Awake", "Network", "Browser"].compactMap(labels().firstIndex(of:))
+        check(order.count == 3 && order == order.sorted() && !labels().contains("Open Terminal Menu"),
+              "Network is between the cup and the globe, in one group, and Open Terminal Menu is not in the toolbar")
         func inView() -> Bool {
             guard let toolbar = window.toolbar, let visible = toolbar.visibleItems else { return false }
-            let tools = toolbar.items.filter { ["Keep Mac Awake", "Open Terminal Menu", "Network", "Browser"].contains($0.label) }
-            // The capsule, and Chat | Terminal before it where a Claude Code chat has room for it.
-            let capsule = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
-            return tools.count == 4 && (1 ... 2).contains(capsule.count) && (tools + capsule).allSatisfy(visible.contains)
+            let tools = toolbar.items.filter { ["Keep Mac Awake", "Network", "Browser"].contains($0.label) }
+            // Chat | Terminal before them, where a Claude Code chat has room for it.
+            let picker = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
+            return tools.count == 3 && picker.count == 1 && (tools + picker).allSatisfy(visible.contains)
         }
-        check(inView(), "The capsule and every tool are in view")
-        // At once, as a zoom or a tiled window does: the capsule can go into the toolbar's menu with the buttons, and comes back.
+        check(inView(), "Chat | Terminal and every tool are in view")
+        // At once, as a zoom or a tiled window does: an item can go into the toolbar's menu with the buttons, and comes back.
         window.setContentSize(LauncherLayout.minimum)
         try await settled()
-        check(inView(), "In the narrowest window too: the capsule makes room")
+        check(inView(), "In the narrowest window too")
         window.setContentSize(LauncherLayout.chat)
         hub.blocked.insert(chat.id)
         try await settled()

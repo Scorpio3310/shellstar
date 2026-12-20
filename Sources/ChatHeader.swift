@@ -1,15 +1,12 @@
 import SwiftUI
 import AppKit
 
-/// The capsule in the middle of the window's toolbar, as Xcode's activity view is: what the shown chat runs on. Its
-/// harness, its model and the engine, each apart from the next by a thin line. With no chat shown it is the engine
-/// alone. When the engine is not ready the capsule says so, and offers Start or Reload at its end.
-struct ChatHeader: View {
-    let state: PickerState
-    /// The most the capsule may take, as `ToolbarRoom` finds it. Nil until it is known.
-    var room: CGFloat?
-
-    /// What the capsule says, worked out apart from the view so that the checks can read it.
+/// What the window says about the engine and the model of the shown chat, worked out in one place for the places that
+/// say it: the status bar's first item (`EngineStatusMenu`), which says it always, and the capsule in the toolbar
+/// (`EngineCapsule`), which shows only while the engine is not ready and offers Start or Reload. The chat's harness is in
+/// the window's subtitle (`subtitle`).
+enum ChatHeader {
+    /// What the engine's item and the capsule say, worked out apart from the views so that the checks can read it.
     struct Facts: Equatable {
         enum Engine: Equatable {
             /// It answers: a green dot and its name.
@@ -26,9 +23,9 @@ struct ChatHeader: View {
         /// The shown chat's model. Nil with no chat shown, and for a chat without one.
         var model: String?
         var engine: Engine
-        /// What the engine's part says beside its dot or spinner.
+        /// What is said beside the engine's dot or spinner.
         var words: String
-        /// The button at the end of the capsule: Start where the app can start the engine, else Reload.
+        /// The capsule's button: Start where the app can start the engine, else Reload.
         var action: Action?
         /// The engine's name.
         var name: String
@@ -73,90 +70,47 @@ struct ChatHeader: View {
         }
     }
 
-    /// The model's name keeps this much of the capsule in a narrow window before the harness's symbol goes.
-    static let modelMinimum: CGFloat = 64
-    /// The most the capsule takes until its room is known, which fits the narrowest window. Wider, the toolbar would move
-    /// it into its menu, and the buttons with it, and an item in the menu does not come back by getting narrower.
-    static let provisional: CGFloat = 150
+    /// The window's subtitle under the chat's name: its harness and its folder's path, "Claude Code · ~/Sites/shop". The
+    /// status bar says the model and the engine. While the bar is hidden the model joins the subtitle, between them.
+    @MainActor static func subtitle(_ state: PickerState) -> String {
+        guard let chat = state.terminals.shown else { return "" }
+        let model = state.statusBar || chat.mode == .update ? "" : state.model(of: chat)
+        return [chat.harness.name, model, shortened(chat.folder)].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     #if TESTING
     /// The pictures are drawn in a window that is never key, where a prominent button is grey. With this they show the
     /// button as a window in use has it.
-    static var drawnActive = false
+    nonisolated(unsafe) static var drawnActive = false
     #endif
+}
+
+extension PickerState {
+    /// The model a chat runs on as the status bar names it: the one that gave the newest reply, else the one it started with.
+    func model(of chat: OpenChat) -> String {
+        let facts = chat.conversation?.facts ?? chatFacts[chat.id], said = facts?.model ?? ""
+        return StatusItem.model(launched: chat.model, facts: facts, catalog: catalog)?.id ?? (said.isEmpty ? chat.model : said)
+    }
+}
+
+/// In the middle of the toolbar while the engine is not ready, as Xcode's activity view says a build failed: an orange dot,
+/// what is wrong, and Start or Reload at its end. A spinner while the engine starts after Start. While the engine runs the
+/// toolbar has no capsule: the status bar's first item says what the chat runs on.
+struct EngineCapsule: View {
+    let state: PickerState
+
+    /// Whether the toolbar has the capsule: while the engine is in trouble, and while it starts once asked to.
+    static func shown(_ facts: ChatHeader.Facts, starting: Bool) -> Bool {
+        facts.engine == .trouble || (facts.engine == .waiting && starting)
+    }
 
     var body: some View {
-        let facts = Facts(state)
-        // The first that fits: the model's name gives way first, down to its least, then the harness's symbol, then
-        // the model, and last the harness. The engine's part and its button stay.
-        Capped(width: room ?? Self.provisional) {
-            ViewThatFits(in: .horizontal) {
-                row(facts, symbol: true, model: true)
-                row(facts, symbol: false, model: true)
-                row(facts, symbol: false, model: false)
-                row(facts, symbol: false, model: false, harness: false)
-            }
-        }
-        .background(HeaderMarker())
-    }
-
-    private func row(_ facts: Facts, symbol: Bool, model: Bool, harness: Bool = true) -> some View {
-        HStack(spacing: 9) {
-            if harness, let name = facts.harness {
-                harnessPart(name, symbol: symbol)
-                separator
-            }
-            if model, let name = facts.model {
-                Shrinkable(minimum: Self.modelMinimum) {
-                    Text(name).lineLimit(1).truncationMode(.middle)
-                }
-                .layoutPriority(-1)
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isStaticText)
-                .accessibilityLabel("Model")
-                .accessibilityValue(name)
-                .help("Model: \(name)")
-                separator
-            }
-            enginePart(facts)
-        }
-        .font(.callout)
-        // A button at the end sits as far in from the capsule's edge as from its top and bottom.
-        .padding(.leading, 12).padding(.trailing, facts.action == nil ? 12 : 8)
-    }
-
-    private var separator: some View {
-        Divider().frame(height: 14).accessibilityHidden(true)
-    }
-
-    private func harnessPart(_ name: String, symbol: Bool) -> some View {
-        HStack(spacing: 5) {
-            if symbol {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            }
-            Text(name).fontWeight(.semibold).lineLimit(1)
-        }
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isStaticText)
-        .accessibilityLabel("Harness")
-        .accessibilityValue(name)
-        .help("Harness: \(name)")
-    }
-
-    private func enginePart(_ facts: Facts) -> some View {
+        let facts = ChatHeader.Facts(state)
         HStack(spacing: 8) {
             HStack(spacing: 5) {
-                if facts.engine == .waiting {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "circle.fill")
-                        .font(.caption2).imageScale(.small)
-                        .foregroundStyle(facts.engine == .running ? .green : .orange)
-                }
+                EngineDot(engine: facts.engine)
                 // In label colours, legible on the glass in either appearance: the dot says that something is wrong,
-                // and the words, stronger than while it runs, say what.
+                // and the words say what.
                 Text(facts.words).lineLimit(1)
                     .foregroundStyle(facts.engine == .trouble ? .primary : .secondary)
             }
@@ -179,6 +133,126 @@ struct ChatHeader: View {
                 EmptyView()
             }
         }
+        .font(.callout)
+        // A button at the end sits as far in from the capsule's edge as from its top and bottom.
+        .padding(.leading, 12).padding(.trailing, facts.action == nil ? 12 : 8)
+        .fixedSize()
+        .background(ToolbarMarker(kind: .engine))
+    }
+}
+
+/// The engine's dot: green while it runs, orange while something is wrong, and a spinner while it starts or is asked.
+struct EngineDot: View {
+    let engine: ChatHeader.Facts.Engine
+    var small = false
+
+    var body: some View {
+        if engine == .waiting {
+            ProgressView().controlSize(small ? .mini : .small)
+        } else {
+            Image(systemName: "circle.fill")
+                .font(.caption2).imageScale(.small)
+                .foregroundStyle(engine == .running ? .green : .orange)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// The status bar's first item: the engine with its dot, and the chat's model, as one pop-up. Its menu says how the
+/// engine is and offers what can be done about it here: Start, Reload, going on with another model where the chat
+/// offers that, Check Setup and the engine's settings. The model for the next message is the composer's, and a
+/// project's own model is changed on its page (Project › Change Model…).
+struct EngineStatusMenu: View {
+    let state: PickerState
+    let chat: OpenChat
+    /// The status bar's model, said after the engine. Nil: the bar is set not to show the model.
+    let model: StatusItem?
+    /// The last width the bar tries: the model's name is shortened in its middle.
+    var shortens = false
+
+    var body: some View {
+        let facts = ChatHeader.Facts(state)
+        let model = facts.engine == .trouble ? nil : self.model
+        Menu {
+            Section(facts.name) {
+                Text(Self.state(facts))
+                if facts.action == .start { Button("Start \(facts.name)") { state.startServer() } }
+                Button("Reload") { state.perform(.reload) }
+            }
+            if let model {
+                Section("Model") {
+                    Text(model.text)
+                    if state.resumesElsewhere(chat) {
+                        Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
+                    }
+                }
+            }
+            Divider()
+            Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
+            Button("Engine Settings…") { state.openSettings(pane: .engine) }
+        } label: {
+            HStack(spacing: 5) {
+                EngineDot(engine: facts.engine, small: true)
+                Text(facts.words).fontWeight(.medium)
+                    .foregroundStyle(facts.engine == .trouble ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+                    .fixedSize()
+                if let model {
+                    Text("·").foregroundStyle(.tertiary)
+                    // At the bar's narrowest the model's name keeps 120 points at most, shortened in its middle.
+                    if shortens {
+                        Text(model.text).truncationMode(.middle).frame(maxWidth: 120, alignment: .leading)
+                    } else {
+                        Text(model.text)
+                    }
+                }
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small).font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+            // One element for VoiceOver, not one for each word.
+            .accessibilityElement(children: .ignore)
+            .accessibilityValue([facts.words, model?.text].compactMap { $0 }.joined(separator: ", "))
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .fixedSize()
+        .help(facts.engine == .trouble ? facts.help : model.map { "\(facts.name) runs \($0.text). \($0.help)" } ?? "\(facts.name) is running")
+    }
+
+    /// The first line of the menu: how the engine is.
+    static func state(_ facts: ChatHeader.Facts) -> String {
+        switch facts.engine {
+        case .running: "Running"
+        case .waiting: facts.status.isEmpty ? "Starting…" : facts.status
+        case .trouble: facts.words
+        }
+    }
+}
+
+/// Keep Mac Awake in the toolbar, first of the chat's tools: the cup, filled and in the accent colour while the chat holds
+/// the Mac awake. Not the blue circle of Network and the globe, which says that a pane beside the chat is open: this opens
+/// nothing. Read by VoiceOver as a switch. File › Keep Mac Awake and the chat's menu in the list do the same.
+struct KeepAwakeButton: View {
+    let state: PickerState
+    let chat: OpenChat
+
+    var body: some View {
+        let on = chat.wakeful
+        Button { state.terminals.keepAwake(chat, !on) } label: {
+            Label {
+                Text(Command.keepAwake.title)
+            } icon: {
+                if on {
+                    Image(systemName: KeepAwakeToggle.symbol(on: true)).foregroundStyle(Color.accentColor)
+                } else {
+                    Image(systemName: KeepAwakeToggle.symbol(on: false))
+                }
+            }
+        }
+        .disabled(chat.over)
+        .help(on ? "The Mac stays awake while this chat runs. Click to let it sleep again." : KeepAwakeToggle.help)
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(on ? "1" : "0")
+        .background(ToolbarMarker(kind: .tools))
     }
 }
 
@@ -214,62 +288,40 @@ private struct CapsuleButtonStyle: ButtonStyle {
     }
 }
 
-/// Lets the model's name give way. Measured for what fits, it asks for no more than its least; given room, it takes up
-/// to its whole name, shortened in its middle when there is less.
-private struct Shrinkable: Layout {
-    var minimum: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let text = subviews.first else { return .zero }
-        let whole = text.sizeThatFits(.unspecified), least = min(minimum, whole.width)
-        guard let width = proposal.width else { return CGSize(width: least, height: whole.height) }
-        return text.sizeThatFits(ProposedViewSize(width: max(min(width, whole.width), least), height: proposal.height))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
-    }
-}
-
-/// Holds the capsule to the room it has, and asks the toolbar for no more. The toolbar gives an item the width it asks
-/// for and does not shorten it: an item that does not fit goes, with the ones after it, into the menu at the end.
-private struct Capped: Layout {
-    var width: CGFloat?
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let content = subviews.first else { return .zero }
-        let limit = min(proposal.width ?? .infinity, width ?? .infinity)
-        let size = content.sizeThatFits(ProposedViewSize(width: limit, height: proposal.height))
-        return CGSize(width: min(size.width, limit), height: size.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: ProposedViewSize(bounds.size))
-    }
-}
-
 // MARK: The room in the toolbar
 
-/// Marks the capsule's item among the toolbar's, so that `ToolbarRoom` can tell the buttons after it.
-private struct HeaderMarker: NSViewRepresentable {
+/// Marks a toolbar item among the toolbar's, so that `ToolbarRoom` can tell which is which: the first of the chat's tools
+/// (Keep Mac Awake), after which come the others, and the engine's capsule.
+struct ToolbarMarker: NSViewRepresentable {
+    enum Kind { case tools, engine }
+    let kind: Kind
+
     final class Mark: NSView {
+        var kind = Kind.tools
         override func isAccessibilityElement() -> Bool { false }
     }
-    func makeNSView(context: Context) -> Mark { Mark() }
-    func updateNSView(_ view: Mark, context: Context) {}
+    func makeNSView(context: Context) -> Mark {
+        let mark = Mark()
+        mark.kind = kind
+        return mark
+    }
+    func updateNSView(_ view: Mark, context: Context) { view.kind = kind }
 
-    static func marks(_ view: NSView) -> Bool { view is Mark || view.subviews.contains(where: marks) }
+    static func marks(_ view: NSView, _ kind: Kind) -> Bool {
+        (view as? Mark)?.kind == kind || view.subviews.contains { marks($0, kind) }
+    }
 }
 
-/// Works out how wide the capsule may be: the room between the window's title and the toolbar's buttons. It sits in the
-/// window's content, which is always on screen, as the capsule's own item is not once it has gone into the menu.
+/// Works out the room left between the window's title and the chat's tools at the end of the toolbar, for Chat | Terminal
+/// and, while it shows, the engine's capsule. It sits in the window's content, which is always on screen, as a toolbar's
+/// item is not once it has gone into the toolbar's menu.
 struct ToolbarRoom: NSViewRepresentable {
     @Binding var room: CGFloat?
-    /// What changes the toolbar besides the window's size and the sidebar's: its title, and which buttons it has.
+    /// What changes the toolbar besides the window's size and the sidebar's: its title, and which items it has.
     var key: String
 
     /// What the toolbar keeps for the title from where the title starts, before it moves items into the menu, and the
-    /// gap it keeps before the buttons, with a few points to spare. Measured on macOS 27.
+    /// gap it keeps between items, with a few points to spare. Measured on macOS 27.
     static let titleReserve: CGFloat = 156, gap: CGFloat = 14, margin: CGFloat = 8
 
     func makeNSView(context: Context) -> Probe { Probe() }
@@ -283,33 +335,37 @@ struct ToolbarRoom: NSViewRepresentable {
         }
     }
 
-    /// What a window's toolbar has around the capsule.
+    /// What a window's toolbar has around the room.
     struct Reading {
         /// Where the window's title starts.
         var title: CGFloat
-        /// The buttons after the capsule, by their identifiers.
+        /// The chat's tools, by their identifiers.
         var tools: String
-        /// How far they reach in from the window's right edge, when they and the capsule are all in view.
+        /// How far they reach in from the window's right edge, when they are all in view.
         var span: CGFloat?
         /// The same, guessed from their sizes while some are in the menu: each as though it had a capsule of its own.
         var guess: CGFloat
+        /// How wide the engine's capsule is, with its gap. 0 while the toolbar has none.
+        var engine: CGFloat
     }
 
-    /// Nil while the toolbar has no capsule or no title.
+    /// Nil while the toolbar has no tools for a chat, or no title.
     @MainActor static func read(_ window: NSWindow) -> Reading? {
-        guard let items = window.toolbar?.items, let own = items.firstIndex(where: { $0.view.map(HeaderMarker.marks) ?? false }),
+        guard let items = window.toolbar?.items, let own = items.firstIndex(where: { $0.view.map { ToolbarMarker.marks($0, .tools) } ?? false }),
               let title = titleStart(in: window) else { return nil }
-        let tools = items[(own + 1)...].filter { $0.view != nil }, views = tools.compactMap(\.view)
-        let shown = (views + [items[own].view!]).allSatisfy { $0.window === window }
+        let tools = items[own...].filter { $0.view != nil }, views = tools.compactMap(\.view)
+        let shown = views.allSatisfy { $0.window === window }
         let left = views.map { $0.convert($0.bounds, to: nil).minX }.min()
+        let engine = items.compactMap(\.view).first { ToolbarMarker.marks($0, .engine) }
+            .map { max($0.window === window ? $0.frame.width : 0, $0.fittingSize.width) + gap } ?? 0
         return Reading(title: title, tools: tools.map(\.itemIdentifier.rawValue).joined(separator: " "),
                        span: shown ? window.frame.width - (left ?? window.frame.width - margin) : nil,
-                       guess: margin + views.reduce(0) { $0 + $1.fittingSize.width + gap })
+                       guess: margin + views.reduce(0) { $0 + $1.fittingSize.width + gap }, engine: engine)
     }
 
-    /// The room in a window this wide, for buttons that reach this far in.
-    static func room(width: CGFloat, title: CGFloat, span: CGFloat) -> CGFloat {
-        max(0, (width - span - gap - title - titleReserve).rounded(.down))
+    /// The room in a window this wide, for tools that reach this far in and an engine's capsule this wide.
+    static func room(width: CGFloat, title: CGFloat, span: CGFloat, engine: CGFloat = 0) -> CGFloat {
+        max(0, (width - span - gap - title - titleReserve - engine).rounded(.down))
     }
 
     /// Where the window's title starts: after the sidebar, or after the window's buttons when the sidebar is hidden.
@@ -331,11 +387,11 @@ struct ToolbarRoom: NSViewRepresentable {
         private var watching: [NSObjectProtocol] = []
         /// The toolbar whose items are watched. A window gets its toolbar after its content.
         private weak var watched: NSToolbar?
-        /// How far the buttons reach in from the window's right edge, by which buttons they are, as last seen in view.
+        /// How far the tools reach in from the window's right edge, by which tools they are, as last seen in view.
         private var spans: [String: CGFloat] = [:]
-        /// The window's width, where its title starts and which buttons follow the capsule.
+        /// The window's width, where its title starts, which tools it has and how wide the engine's capsule is.
         private struct Place: Equatable {
-            var width: CGFloat, title: CGFloat, tools: String
+            var width: CGFloat, title: CGFloat, tools: String, engine: CGFloat
         }
         /// The room last given, and where.
         private var given: (place: Place, room: CGFloat)?
@@ -411,31 +467,24 @@ struct ToolbarRoom: NSViewRepresentable {
             // The toolbar is laid out with the window's frame, outside the content, and may not have been yet.
             window.contentView?.superview?.layoutSubtreeIfNeeded()
             let later = { if tries > 0 { self.soon(after: 0.1) { $0.measure(tries: tries - 1) } } }
-            // The toolbar or its title is not there yet.
+            // The toolbar, its tools or its title are not there yet.
             guard var reading = ToolbarRoom.read(window) else { return later() }
-            // The capsule in the menu keeps the width it had in view, and the toolbar goes by that width: after a window
-            // made much narrower at once, it would stay there with the buttons. It is given the width it asks for now.
-            if reading.span == nil, let capsule = window.toolbar?.items.compactMap(\.view).first(where: HeaderMarker.marks),
-               capsule.window !== window, capsule.fittingSize.width < capsule.frame.width {
-                capsule.setFrameSize(capsule.fittingSize)
-                window.contentView?.superview?.layoutSubtreeIfNeeded()
-                reading = ToolbarRoom.read(window) ?? reading
-            }
-            // A button that went into the menu is not always brought back once the capsule is narrower, until the toolbar
-            // lays its items out again.
+            // A tool that went into the menu is not always brought back once there is room, until the toolbar lays its
+            // items out again.
             if reading.span == nil, let shown = window.toolbar?.items.compactMap(\.view).first(where: { $0.window === window }) {
                 for view in sequence(first: shown, next: \.superview) { view.needsLayout = true }
                 window.contentView?.superview?.layoutSubtreeIfNeeded()
                 reading = ToolbarRoom.read(window) ?? reading
             }
-            let place = Place(width: window.frame.width, title: reading.title, tools: reading.tools)
+            let place = Place(width: window.frame.width, title: reading.title, tools: reading.tools, engine: reading.engine)
             if let span = reading.span { spans[reading.tools] = span }
-            var room = ToolbarRoom.room(width: place.width, title: place.title, span: reading.span ?? spans[reading.tools] ?? reading.guess)
-            // Given here already, and something stays in the menu: the capsule asked for too much.
+            var room = ToolbarRoom.room(width: place.width, title: place.title, span: reading.span ?? spans[reading.tools] ?? reading.guess,
+                                        engine: place.engine)
+            // Given here already, and something stays in the menu: Chat | Terminal asked for too much.
             crowded = reading.span == nil && given?.place == place ? crowded + 1 : 0
             if crowded >= 3, let given {
-                let less = min(given.room, ceiling.map { $0.place == place ? $0.room : .infinity } ?? .infinity) - 16
-                ceiling = (place, max(less, ChatHeader.provisional))
+                let less = min(given.room, ceiling.map { $0.place == place ? $0.room : .infinity } ?? .infinity) - 40
+                ceiling = (place, max(less, 0))
                 crowded = 0
             }
             if let ceiling, ceiling.place == place { room = min(room, ceiling.room) }
@@ -449,38 +498,27 @@ struct ToolbarRoom: NSViewRepresentable {
     }
 }
 
-/// Chat | Terminal, left of the capsule: where the shown chat's conversation is (see `ChatSurface`). Choosing the other
-/// ends the program that runs and goes on with the same conversation there. A chat that cannot move says why in the
-/// line under it. Only the harnesses that have a Chat view offer it. Drawn as the capsule beside it is, on the toolbar's
-/// glass, and read by VoiceOver as a segmented control.
+/// Chat | Terminal, at the end of the toolbar before the chat's tools: where the shown chat's conversation is (see
+/// `ChatSurface`). Choosing the other ends the program that runs and goes on with the same conversation there. A chat that
+/// cannot move says why in the line under it. Only the harnesses that have a Chat view offer it. Drawn on the toolbar's
+/// glass in a capsule of its own, and read by VoiceOver as a segmented control.
 struct ChatSurfacePicker: View {
     let state: PickerState
     let chat: OpenChat
     var compact = false
 
-    /// How it is drawn in a toolbar with this much room for it and the capsule: in words, in symbols, or not at all, so
-    /// that the capsule keeps about what it needs for the harness, the model and the engine. Not before the room is known.
+    /// How it is drawn in a toolbar with this much room left of the tools: in words, in symbols, or not at all, where View ›
+    /// Show in Chat View and Show in Terminal (⌘J) still move the chat. Not before the room is known.
     enum Fit { case words, symbols }
-    /// What it takes of the toolbar beside the capsule, with the gap between them, drawn in words and in symbols.
-    static let width: CGFloat = 140, compactWidth: CGFloat = 90
-    /// What the capsule keeps at least before the picker goes to symbols, and then away.
-    static let capsule: CGFloat = 200
+    /// What it takes of the toolbar, with the gap after it, drawn in words and in symbols.
+    static let width: CGFloat = 150, compactWidth: CGFloat = 96
 
     static func offered(_ chat: OpenChat) -> Bool { ChatSurface.offered(chat.tool) && chat.mode != .update }
 
     static func fit(_ chat: OpenChat?, room: CGFloat?) -> Fit? {
         guard let chat, offered(chat), let room else { return nil }
-        if room >= width + capsule { return .words }
-        return room >= compactWidth + capsule ? .symbols : nil
-    }
-
-    /// The room left for the capsule beside it.
-    static func rest(_ room: CGFloat, _ fit: Fit?) -> CGFloat {
-        switch fit {
-        case .words: max(0, room - width)
-        case .symbols: max(0, room - compactWidth)
-        case nil: room
-        }
+        if room >= width { return .words }
+        return room >= compactWidth ? .symbols : nil
     }
 
     private var choice: Binding<ChatSurface> {

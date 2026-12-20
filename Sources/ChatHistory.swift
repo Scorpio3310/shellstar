@@ -323,6 +323,40 @@ enum CodexHistory {
     /// Tools that run a command, by Codex's names for them.
     static let commands: Set<String> = ["shell", "local_shell", "container.exec", "exec_command", "shell_command", "unified_exec"]
 
+    /// A command's output without the lines Codex puts over it for the model, and the exit code they say. Codex 0.179's
+    /// commands begin "Chunk ID", "Wall time", "Process exited with code N" and "Original token count"; its older shell
+    /// tool "Exit code" and "Wall time"; each block ends with a line "Output:", and a patch run as a command has two. Nil
+    /// for text that does not begin so, and an output that was empty is nil. The records keep what the model was given,
+    /// and the app-server gives the output alone: the Chat view shows the call's result as the app-server's does.
+    static func unframed(_ text: String) -> (output: String?, exit: Int?)? {
+        var rest = Substring(text), codes: [Int] = [], blocks = 0
+        while let block = framing(rest) {
+            rest = block.rest
+            codes += block.code.map { [$0] } ?? []
+            blocks += 1
+        }
+        guard blocks > 0 else { return nil }
+        return (rest.isEmpty ? nil : String(rest), codes.first { $0 != 0 } ?? codes.last)
+    }
+
+    /// One block of Codex's lines over an output, up to its "Output:" line, and the exit code it says.
+    private static func framing(_ text: Substring) -> (rest: Substring, code: Int?)? {
+        var rest = text, code: Int?, lines = 0
+        while !rest.isEmpty {
+            let end = rest.firstIndex(of: "\n") ?? rest.endIndex
+            let line = rest[..<end]
+            rest = end < rest.endIndex ? rest[rest.index(after: end)...] : rest[end...]
+            if line == "Output:" { return lines > 0 ? (rest, code) : nil }
+            if let match = line.wholeMatch(of: /(?:Process exited with code|Exit code:) (-?\d+)/) {
+                code = Int(match.1)
+            } else if line.wholeMatch(of: /Chunk ID: \S+|Wall time: [0-9.]+ seconds|Original token count: \d+|Total output lines: \d+|Process running with session ID \d+/) == nil {
+                return nil
+            }
+            lines += 1
+        }
+        return nil
+    }
+
     private struct Reader {
         var waiting: Bool
         var events: [ChatEvent] = []
@@ -490,15 +524,16 @@ enum CodexHistory {
             return words.joined(separator: " ")
         }
 
-        /// What a tool gave back, and whether it failed. Codex keeps a command's result as JSON with its exit code, as
-        /// text that begins with it, or (0.179) as text that says it after the time the command took. A command that
-        /// could not start, as one the person refused, failed.
+        /// What a tool gave back, and whether it failed. Codex keeps a command's result as JSON with its exit code, or as
+        /// text under lines that say it, which are left out (see `CodexHistory.unframed`). A command that could not
+        /// start, as one the person refused, failed.
         static func output(_ value: CodexAppServer.JSON?) -> (String?, Bool) {
             guard let text = value?.string else { return (value.map(CodexAppServerEngine.text), false) }
             if text.hasPrefix("{"), let object = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(text.utf8)),
                let output = object["output"]?.string {
                 return (output, (object["metadata"]?["exit_code"]?.int ?? 0) != 0)
             }
+            if let framed = CodexHistory.unframed(text) { return (framed.output, (framed.exit ?? 0) != 0) }
             if let match = text.prefixMatch(of: /Exit code: (-?\d+)/), let code = Int(match.1) { return (text, code != 0) }
             if let match = text.firstMatch(of: /^Process exited with code (-?\d+)$/.anchorsMatchLineEndings()), let code = Int(match.1) {
                 return (text, code != 0)

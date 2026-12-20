@@ -409,6 +409,10 @@ actor ClaudeStreamEngine: ChatEngine {
             item(.compaction(id: id, ChatCompaction(automatic: compaction.trigger.map { $0 != "manual" } ?? !compactingByHand,
                                                     before: compaction.tokensBefore, done: true)))
             compactingByHand = false
+            // The context is what the compact left. The compact's own result counts no tokens, so the figure from
+            // before would otherwise stand until the next reply. Unknown when Claude Code does not say it.
+            context = compaction.tokensAfter
+            if let context { say(.usage(ChatUsage(context: context, window: window))) }
         case .status(let status):
             if status.status == "compacting", compacting == nil {
                 let id = nextCompaction()

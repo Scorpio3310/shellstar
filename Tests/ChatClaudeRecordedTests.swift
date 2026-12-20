@@ -336,6 +336,11 @@ extension Tests {
               "A turn says its tokens and the window Claude Code assumes for the model: \(String(describing: chat.turns[1].usage))")
         check(chat.recordedItems.contains { if case .compaction(let compaction) = $0.content { !compaction.automatic && compaction.done && compaction.before == 4879 } else { false } },
               "/compact is shown as a compaction the person asked for, with what the conversation took before")
+        // The compact's result counts no tokens: the context is what Claude Code says the compact left, not the figure
+        // from before it, which kept "Context almost full" up until the next reply.
+        let compacted = replay.log.events.contains { if case .usage(let usage) = $0 { usage.context == 2875 } else { false } }
+        check(compacted && chat.turns[5].usage?.context == 2875,
+              "After /compact the context is what the compact left: \(String(describing: chat.turns[5].usage))")
         let before = replay.usages.first, after = replay.usages.last
         check(replay.usages.count == 2 && before?.window == 1_000_000 && before?.total == 13033 && before?.compactsAt == 967_000
               && before?.parts.map(\.id) == ["system_prompt", "system_tools", "system_tools_deferred", "skills", "autocompact_buffer", "free_space"]

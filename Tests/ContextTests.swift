@@ -19,6 +19,7 @@ extension Tests {
         try contextSessions(root)
         contextNews(root)
         contextPanels()
+        contextCompaction(root)
         try contextFiles(root)
         try contextStatusItem()
         try await contextChatMode(root)
@@ -327,6 +328,63 @@ extension Tests {
         check(ContextReading.codex(rollout: bare, window: 131_072)?.window == 131_072
               && ContextReading.codex(rollout: bare, window: nil)?.tokens(.freeSpace) == 0,
               "A count without Codex's window takes the one the app knows, and without either there is no free space")
+        // Codex fills 95% of the model's window, and says that part: the model's window stands, with Codex's part apart.
+        let usable = root.appendingPathComponent("rollout-usable.jsonl")
+        try contextLines([message("user", "Hi"), count(8_192, window: 124_518)]).write(to: usable, atomically: true, encoding: .utf8)
+        let part = ContextReading.codex(rollout: usable, window: 131_072)
+        check(part?.window == 131_072 && part?.usable == 124_518 && part?.harnessWindow == false && part?.tokens(.freeSpace) == 131_072 - 8_192
+              && ContextReading.codex(rollout: usable, window: nil)?.window == 124_518
+              && part.flatMap { ContextPanel.make($0, contextFacts("codex")).footer.first } == "Window 131,072 tokens from oMLX; Codex uses 124,518.",
+              "Codex's 124,518 of a model's 131,072 is its part of the window: the window is the model's, as the status bar's, and the "
+              + "popover says Codex's part")
+        let windows = [ContextReport.codexWindow(own: 124_518, listed: 131_072), ContextReport.codexWindow(own: 131_072, listed: 131_072),
+                       ContextReport.codexWindow(own: 258_400, listed: 131_072), ContextReport.codexWindow(own: 131_072, listed: 1_048_576),
+                       ContextReport.codexWindow(own: nil, listed: 131_072), ContextReport.codexWindow(own: 124_518, listed: nil)]
+        check(windows.map(\.window) == [131_072, 131_072, 258_400, 131_072, 131_072, 124_518]
+              && windows.map(\.usable) == [124_518, nil, nil, nil, nil, nil] && windows.map(\.harness) == [false, true, true, true, false, true],
+              "Any other window of Codex's is the one it was given, and stands over the engine's")
+    }
+
+    /// Claude Code's room for compacting in its terminal, which its transcript does not say: as its own count in the
+    /// Chat view said it for the window, else by its rule.
+    static func contextCompaction(_ root: URL) {
+        let at = Date(timeIntervalSince1970: 1_800_000_000), clock = at.formatted(ContextPanel.clock)
+        check(ContextReport.claudeCompaction(window: 131_072) == 98_072 && ContextReport.claudeCompaction(window: 1_000_000) == 967_000
+              && ContextReport.claudeCompaction(window: 262_144) == 229_144 && ContextReport.claudeCompaction(window: 32_768) == 11_576
+              && ContextReport.claudeCompaction(window: 16_384) == nil,
+              "Claude Code's rule keeps 13,000 tokens and the replies' longest, up to 20,000, at the window's end")
+        // At 94% of 131,072 the conversation has gone past the point: what is left of the buffer, and nothing free.
+        let full = contextEstimateReport(at, total: 123_676), past = full.compacting(at: 98_072, exact: false)
+        check(past.compactsAt == 98_072 && past.total == 123_676 && past.tokens(.freeSpace) == 0 && past.tokens(.autoCompactBuffer) == 7_396
+              && past.categories.filter { !$0.kind.used }.map(\.exact) == [false, false] && past.categories.reduce(0) { $0 + $1.tokens } == 131_072
+              && past.categories.filter(\.kind.used) == full.categories.filter(\.kind.used),
+              "The buffer comes out of the free space: past the point what is left of it, so that the parts add up to the window")
+        let panel = ContextPanel.make(past, contextFacts())
+        check(panel.room.map(\.title) == ["Free space", "Auto-compact buffer"] && panel.room.map(\.tokens) == [0, 7_396]
+              && panel.room.allSatisfy { $0.exact == false } && panel.crowded
+              && panel.footer == ["Window 131,072 tokens from oMLX.", "Auto-compact at about 98,072 (75%) · updated \(clock)",
+                                  "Only the total is exact; parts are estimated"],
+              "Its popover: Free space 0, the buffer estimated, and where compacting begins, about, by Claude Code's rule")
+        let roomy = contextEstimateReport(at).compacting(at: 98_072, exact: true)
+        check(roomy.tokens(.freeSpace) == 131_072 - 54_000 - 33_000 && roomy.tokens(.autoCompactBuffer) == 33_000
+              && ContextPanel.make(roomy, contextFacts()).footer.dropFirst() == ["Auto-compact at 98,072 (75%) · updated \(clock)",
+                                                                                 "Only the total is exact; parts are estimated"],
+              "Where Claude Code said the point, it is no estimate")
+        check(contextOwnReport(at).compacting(at: 90_000, exact: false) == contextOwnReport(at)
+              && contextEstimateReport(at, window: nil).compacting(at: 98_072, exact: false) == contextEstimateReport(at, window: nil)
+              && full.compacting(at: 131_072, exact: false) == full,
+              "Claude Code's own count says its buffer itself, and without a window, or a point in it, there is none")
+
+        let state = PickerState(store: Store(root.appendingPathComponent("context-compaction")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        let ruled = state.compacted(full)
+        state.compactPoints[131_072] = 110_072
+        let said = state.compacted(full)
+        state.compactPoints[131_072] = 0
+        check(ruled == past && said.compactsAt == 110_072 && said.tokens(.autoCompactBuffer) == 131_072 - 123_676
+              && said.categories.first { $0.kind == .autoCompactBuffer }?.exact == true && state.compacted(full) == full,
+              "A terminal's estimate takes the point Claude Code said in the Chat view for the window, none where it said it does not "
+              + "compact, and its rule otherwise")
     }
 
     // MARK: The conversation under a chat
@@ -578,6 +636,12 @@ extension Tests {
               && unknown?.text == "48K tokens" && unknown?.fraction == nil,
               "The context's figure has its share of the window for the small bar, turns orange with a warning from 85%, and without a window "
               + "says its tokens alone, with no bar")
+        check(StatusItem.window(131_072) == "128K" && StatusItem.window(1_048_576) == "1M" && StatusItem.window(124_518) == "122K"
+              && StatusItem.window(1_000_000) == "1M" && StatusItem.window(200_000) == "200K" && StatusItem.window(2_500_000) == "2.4M"
+              && StatusItem.line(launched: large, facts: ChatFacts(model: large, tokens: 8 * 1024), catalog: catalog, window: 124_518)
+                .first { $0.kind == .context }?.text == "8K of 122K",
+              "A window the harness says is in K as well: the engines' sizes, the round thousands of a model's maker, and the nearest K "
+              + "for the rest, as the part of a window Codex fills")
     }
 
     // MARK: Chat mode
@@ -614,6 +678,27 @@ extension Tests {
         await engine.say(.usage(ChatUsage(context: 60_000, window: 131_072)))
         check(await until { state.chatContext[chat.id]?.total == 60_000 }, "The next count replaces it")
         state.terminals.close(chat)
+
+        // Codex says the part of the model's window it fills: the window is the model's, as the engine lists it and as in its
+        // terminal. The engine's count sets the chat's window to Codex's, which is not the model's.
+        let codexEngine = FakeChatEngine()
+        state.terminals.chatMode.engine = { _, _ in codexEngine }
+        state.catalog = try Catalog.parse(contextList, tool: "codex", settings: LocalSettings(), defaultID: "Qwen4-35B-A3B")
+        let codex = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: "codex", mode: .resume, phase: .running, activity: .idle)
+        codex.note(session: "01a27400-0000-7000-8000-0000000000c1")
+        state.terminals.add(codex)
+        _ = await codex.switchToChat()
+        check(await until { codex.running } && codex.conversation != nil, "A Codex chat in the Chat view")
+        // What a resumed Codex says before the person writes is the conversation's history: the count of this run's request.
+        try await codex.conversation?.send("Add input validation")
+        await codexEngine.say(.usage(ChatUsage(context: 8 * 1024, window: 124_518)))
+        check(await until { state.chatContext[codex.id] != nil } && state.chatContext[codex.id]?.window == 131_072
+              && state.chatContext[codex.id]?.usable == 124_518 && state.chatContext[codex.id]?.harnessWindow == false
+              && state.status(of: codex).first { $0.kind == .context }?.text == "8K of 128K"
+              && state.contextPanel(codex).footer.first?.hasSuffix("; Codex uses 124,518.") == true,
+              "Codex's 124,518 is its part of the model's 131,072: the status bar says 128K, as in its terminal, and the popover Codex's part")
+        state.terminals.close(codex)
+        state.catalog = Catalog(state: .offline)
     }
 
     // MARK: Claude Code's own count in the Chat view
@@ -681,6 +766,34 @@ extension Tests {
               && later?.categories.first { $0.kind == .messages }?.items == [Item(name: "Assistant", tokens: 26), Item(name: "User", tokens: 586)],
               "An answer with no buffer leaves the rest of the window free")
 
+        // Past the auto-compact point Claude Code's parts stop at it, with Free space 0 (Claude Code 2.1.353, asked at 111,553 of
+        // 131,072, said parts of 98,072, its point, with the messages among them), while its total is the model's count.
+        guard let past = try pastContextUsage().flatMap({ ContextReport.claudeCode($0, at: at) }) else {
+            check(false, "Claude Code's answer past its auto-compact point is read")
+            return
+        }
+        check(past.total == 123_676 && past.window == 131_072 && past.compactsAt == 98_072 && past.exact
+              && past.categories == [
+                Part(kind: .systemPrompt, tokens: 1_878, exact: true),
+                Part(kind: .systemTools, tokens: 9_008, exact: true),
+                Part(kind: .skills, tokens: 2_147, exact: true, items: skills),
+                Part(kind: .messages, tokens: 85_039 + 25_604 - 97, exact: true,
+                     items: [Item(name: "Tool calls", tokens: 123), Item(name: "Assistant", tokens: 76), Item(name: "User", tokens: 110_347)]),
+                Part(kind: .toolResults, tokens: 97, exact: true),
+                Part(kind: .freeSpace, tokens: 0, exact: true),
+                Part(kind: .autoCompactBuffer, tokens: 131_072 - 123_676, exact: true),
+              ] && past.categories.reduce(0) { $0 + $1.tokens } == 131_072,
+              "Past the point the messages take what the total holds beyond the parts, nothing is free, and the buffer is what is left, "
+              + "so that the parts, the free space and the buffer add up to the window: \(past.categories)")
+        let full = ContextPanel.make(past, contextFacts())
+        check(full.percent == "94%" && full.crowded && full.row("messages")?.tokens == 110_643
+              && full.room.map(\.title) == ["Free space", "Auto-compact buffer"] && full.room.map(\.tokens) == [0, 7_396]
+              && full.room.compactMap { $0.share.map(ContextPanel.share) } == ["0.0%", "5.6%"]
+              && full.segments.reduce(0) { $0 + $1.tokens } == 131_072
+              && full.footer == ["Window 131,072 tokens from oMLX; Claude Code agrees.",
+                                 "Auto-compact at 98,072 (75%) · counted by Claude Code at \(at.formatted(ContextPanel.clock))"],
+              "Its popover says Free space 0 rather than leaving the row out, and its bar ends at the window")
+
         // An answer that says nothing is used is no count: the engine's total stands alone.
         let empty = try recordedContextUsage("controls") { line in
             line.replacingOccurrences(of: #""totalTokens":13033"#, with: #""totalTokens":0"#)
@@ -688,6 +801,19 @@ extension Tests {
                 .replacingOccurrences(of: #""assistantMessageTokens":76,"userMessageTokens":23"#, with: #""assistantMessageTokens":0,"userMessageTokens":0"#)
         }
         check(empty != nil && empty.flatMap { ContextReport.claudeCode($0, at: at) } == nil, "An answer of nothing used is no report")
+    }
+
+    /// The recorded answer, made the one Claude Code gives past its auto-compact point in a window of 131,072: its parts,
+    /// the messages among them, stop at the point, 98,072, nothing is free, and its total is the model's count, 123,676.
+    static func pastContextUsage() throws -> ClaudeStreamContextUsage? {
+        try recordedContextUsage("controls") { line in
+            line.replacingOccurrences(of: #""maxTokens":1000000"#, with: #""maxTokens":131072"#)
+                .replacingOccurrences(of: #""autoCompactThreshold":967000"#, with: #""autoCompactThreshold":98072"#)
+                .replacingOccurrences(of: #"{"id":"autocompact_buffer""#,
+                                      with: #"{"id":"messages","name":"Messages","tokens":85039,"kind":"used"},{"id":"autocompact_buffer""#)
+                .replacingOccurrences(of: #""tokens":953967"#, with: #""tokens":0"#)
+                .replacingOccurrences(of: #""totalTokens":13033"#, with: #""totalTokens":123676"#)
+        }
     }
 
     /// Scripted answers of Claude Code's to the app's question, and how many times it was asked.
@@ -740,12 +866,15 @@ extension Tests {
         check(panel.rows.count == 4 && panel.footer.first == "Window 1,000,000 tokens from Claude Code."
               && panel.footer.last?.hasPrefix("Auto-compact at 967,000 (97%) · counted by Claude Code at ") == true,
               "Its popover shows Claude Code's own count")
+        let line = { state.status(of: chat).first { $0.kind == .context } }
+        check(line()?.text == "13K of 1M" && state.compactPoints[1_000_000] == 967_000,
+              "The status bar says Claude Code's count too, had after the engine's, and the point it compacts at is kept for the window")
 
         try await chat.conversation?.send("Check the cart")
         check(await until { ContextPanel.busy(chat.activity) }, "A turn begins")
         await engine.say(.usage(ChatUsage(context: 60_000, window: 1_000_000)))
-        check(await until { report()?.total == 60_000 } && report()?.source == .total && asks.asked == 2,
-              "During a turn nothing is asked: the engine's total stands alone")
+        check(await until { report()?.total == 60_000 } && report()?.source == .total && asks.asked == 2 && line()?.text == "58K of 1M",
+              "During a turn nothing is asked: the engine's total stands alone, in the status bar too")
         await engine.say(.turnEnded(.endTurn, usage: ChatUsage(context: 61_000, window: 1_000_000)))
         check(await until { report()?.source == .claudeCode && !ContextPanel.busy(chat.activity) } && asks.asked == 3,
               "Once the turn has ended, Claude Code is asked again")
@@ -759,6 +888,20 @@ extension Tests {
         check(await until { report()?.total == 70_000 && asks.asked >= 4 } && report()?.source == .total
               && state.contextPanel(chat).footer.last?.hasPrefix("Claude Code says what fills it between turns") == true,
               "With no answer in time the engine's total stands alone, not an older count")
+
+
+        // After a compact and a resume the engine's last count is of a conversation that is no more: Claude Code's own,
+        // had after it, is what the status bar says, and the chat's row with it, almost full or not.
+        asks.answer(with: try pastContextUsage())
+        await engine.say(.usage(ChatUsage(context: 5_000, window: 131_072)))
+        check(await until { report()?.total == 123_676 } && line()?.text == "120K of 128K" && line()?.pressure == .warning && chat.crowded
+              && state.contextPanel(chat).percent == "94%",
+              "The status bar follows Claude Code's count when it is newer than the engine's, with its warning, as the popover does")
+        try await chat.conversation?.send("Compact it")
+        check(await until { ContextPanel.busy(chat.activity) }, "A turn begins")
+        await engine.say(.usage(ChatUsage(context: 6_000, window: 131_072)))
+        check(await until { report()?.total == 6_000 } && line()?.text == "5K of 128K" && line()?.pressure == .normal && !chat.crowded,
+              "Then the engine counts a request: the newest count is the engine's again")
 
         state.terminals.close(chat)
         check(await until { state.contextCounters[chat.id] == nil }, "A closed chat's engine is asked nothing more")
@@ -948,18 +1091,28 @@ extension Tests {
               && own.note == "Compact works when the chat is idle." && (!madeUp || own.memory.enabled && own.mcp.enabled)
               && own.footer.first == "Window 131,072 tokens from oMLX; Claude Code agrees.",
               "Over a Claude Code chat at work: its own count, Compact waiting for it, and the project's files · " + suffix)
-        // The estimate from its transcript, idle, with the messages opened.
-        try picture(claude, contextEstimateReport(at, folder: project.path), "Estimate", open: ["messages"])
-        check(state.contextPanel(claude).compact.enabled && state.contextPanel(claude).totalTag, "Idle, Compact can be used · " + suffix)
-        // Almost full.
-        try picture(claude, contextEstimateReport(at, total: 112_400, folder: project.path), "Full", open: [])
-        check(state.contextPanel(claude).crowded, "Almost full, the popover says so · " + suffix)
-        // Codex: only the total is exact.
-        try picture(codex, contextEstimateReport(at, codex: true, total: 61_300, folder: project.path), "Codex", open: ["memoryFiles"])
+        // The estimate from its transcript, idle, with the messages opened, and Claude Code's room for compacting by its rule.
+        try picture(claude, state.compacted(contextEstimateReport(at, folder: project.path)), "Estimate", open: ["messages"])
+        check(state.contextPanel(claude).compact.enabled && state.contextPanel(claude).totalTag
+              && state.contextPanel(claude).room.map(\.title) == ["Free space", "Auto-compact buffer"], "Idle, Compact can be used · " + suffix)
+        // Almost full, past the auto-compact point: nothing is free.
+        try picture(claude, state.compacted(contextEstimateReport(at, total: 112_400, folder: project.path)), "Full", open: [])
+        check(state.contextPanel(claude).crowded && state.contextPanel(claude).room.map(\.tokens) == [0, 131_072 - 112_400],
+              "Almost full, the popover says so · " + suffix)
+        // Claude Code's own count past the point, as the Chat view has it: Free space 0, and what is left of the buffer.
+        if let usage = try pastContextUsage(), let past = ContextReport.claudeCode(usage, at: at) {
+            try picture(claude, past, "Past", open: [])
+            check(state.status(of: claude).contains { $0.text == "120K of 128K" } && state.contextPanel(claude).percent == "94%",
+                  "Past the point the status bar and the popover say the same · " + suffix)
+        }
+        // Codex: only the total is exact, and it fills 95% of the model's window.
+        var rollout = contextEstimateReport(at, codex: true, total: 61_300, folder: project.path)
+        (rollout.harnessWindow, rollout.usable) = (false, 124_518)
+        try picture(codex, rollout, "Codex", open: ["memoryFiles"])
         let panel = state.contextPanel(codex)
-        check(panel.memory.title == "Open AGENTS.md" && panel.footer.first == "Window 131,072 tokens from oMLX; Codex agrees."
+        check(panel.memory.title == "Open AGENTS.md" && panel.footer.first == "Window 131,072 tokens from oMLX; Codex uses 124,518."
               && (!madeUp || panel.mcp.enabled && panel.memory.enabled),
-              "Over a Codex chat: its window agrees with the engine's, and Open AGENTS.md · " + suffix)
+              "Over a Codex chat: the model's window, the part of it Codex fills, and Open AGENTS.md · " + suffix)
 
         for chat in [working, claude, codex] { terminals.close(chat) }
         (state.catalog, state.recent) = kept

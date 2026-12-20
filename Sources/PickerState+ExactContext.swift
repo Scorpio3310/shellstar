@@ -10,8 +10,9 @@ final class ContextCounter {
     var idle = false
     /// A question is out, and news came while it was, for which it is asked once more after.
     var asking = false, again = false
-    /// The engine's tokens that the newest answer was had at. News that says the same asks nothing again.
-    var answered = false, answeredAt: ChatUsage?
+    /// The engine's tokens that the newest answer was had at, and the chat's hooks' count then. News that says the same
+    /// asks nothing again, and the answer is the newest count while both stay as they were (see `newestExact`).
+    var answered = false, answeredAt: ChatUsage?, hooksAt: Int?
 
     init(_ engine: any ChatEngine) { self.engine = engine }
 }
@@ -37,10 +38,43 @@ extension PickerState {
         return counting
     }
 
-    /// The Chat view's engine's own total and window, with nothing of what fills them.
+    /// The Chat view's engine's own total and window, with nothing of what fills them. Codex's window is the model's, as
+    /// in its terminal, with the part of it that Codex fills said apart (see `ContextReport.codexWindow`).
     func chatModeTotal(_ chat: OpenChat) -> ContextReport? {
         let usage = chat.conversation?.usage
-        return ContextReport.total(usage?.context ?? 0, window: usage?.window ?? chat.limit, harnessWindow: usage?.window != nil, at: Date())
+        guard chat.tool == "codex" else {
+            return ContextReport.total(usage?.context ?? 0, window: usage?.window ?? chat.limit, harnessWindow: usage?.window != nil, at: Date())
+        }
+        let counted = ContextReport.codexWindow(own: usage?.window, listed: listedWindow(chat) ?? chat.limit)
+        var report = ContextReport.total(usage?.context ?? 0, window: counted.window, harnessWindow: counted.harness, at: Date())
+        report?.usable = counted.usable
+        return report
+    }
+
+    /// Claude Code's own count of a chat's context in the Chat view while it is the newest count there is: neither the
+    /// engine nor the chat's hooks have counted a request since it was had, as after a compact or a resume, when the
+    /// engine's last count is of a conversation that is no more. Nil once either has counted since, and without one.
+    func newestExact(_ chat: OpenChat) -> ContextReport? {
+        guard chat.conversation != nil, let report = chatContext[chat.id], report.source == .claudeCode,
+              let counter = contextCounters[chat.id], counter.answered, counter.answeredAt == chat.conversation?.usage,
+              counter.hooksAt == chat.usage?.context else { return nil }
+        return report
+    }
+
+    /// The chat's row says that its context is almost full by the count the status bar shows: Claude Code's own while it
+    /// is the newest, else the engine's or the hooks'.
+    func markCrowded(_ chat: OpenChat) {
+        let tokens = newestExact(chat)?.total ?? StatusItem.tokens(facts: chat.conversation?.facts, usage: chat.usage)
+        let full = StatusItem.crowded(tokens: tokens, limit: chatContext[chat.id]?.window ?? chat.limit)
+        if chat.crowded != full { chat.crowded = full }
+    }
+
+    /// A Claude Code chat's estimate in its terminal, with the room Claude Code keeps for compacting: from where its own
+    /// count in the Chat view last said it begins for the window, else where its rule puts it.
+    func compacted(_ report: ContextReport) -> ContextReport {
+        guard let window = report.window else { return report }
+        if let point = compactPoints[window] { return point > 0 ? report.compacting(at: point, exact: true) : report }
+        return ContextReport.claudeCompaction(window: window).map { report.compacting(at: $0, exact: false) } ?? report
     }
 
     /// News of a chat in the Chat view while it is idle asks Claude Code for its count. False when there is none to ask.
@@ -78,8 +112,8 @@ extension PickerState {
     /// comes, with no turn and no tokens since it was asked: an answer from before a turn began says nothing of the
     /// turn, even once the chat is idle again. Asked again then.
     private func count(_ chat: OpenChat, _ counter: ContextCounter) {
-        let usage = chat.conversation?.usage, id = chat.id, turns = chat.conversation?.turns.count
-        if counter.answered, counter.answeredAt == usage, chatContext[id]?.source == .claudeCode { return }
+        let usage = chat.conversation?.usage, hooks = chat.usage?.context, id = chat.id, turns = chat.conversation?.turns.count
+        if counter.answered, counter.answeredAt == usage, counter.hooksAt == hooks, chatContext[id]?.source == .claudeCode { return }
         guard !counter.asking else { counter.again = true; return }
         guard let engine = counter.engine else { return }
         counter.asking = true
@@ -95,14 +129,19 @@ extension PickerState {
             }
             if let answer, let report = ContextReport.claudeCode(answer, at: Date()) {
                 counter.answered = true
-                counter.answeredAt = usage
+                (counter.answeredAt, counter.hooksAt) = (usage, hooks)
                 if self.chatContext[id] != report { self.chatContext[id] = report }
+                // Where it compacts, for the estimates of the chats in their terminal with the same window.
+                if answer.window > 0, let point = answer.raw["isAutoCompactEnabled"]?.bool == false ? 0 : report.compactsAt {
+                    self.compactPoints[answer.window] = point
+                }
             } else {
                 // No answer, none in time, or nothing used: the engine's total stands alone, rather than an older count.
                 counter.answered = false
                 let found = self.chatModeTotal(chat)
                 if self.chatContext[id] != found { self.chatContext[id] = found }
             }
+            self.markCrowded(chat)
             if counter.again {
                 counter.again = false
                 self.count(chat, counter)

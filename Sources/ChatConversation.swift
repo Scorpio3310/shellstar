@@ -1,0 +1,474 @@
+import Foundation
+
+// What the Chat view makes of a conversation before it draws it: the blocks in the reading column, which of them are
+// open, what each tool call's line says, and what the composer and the cards send. Nothing here draws, so the checks
+// read it as it is.
+
+/// One thing in the reading column. The model's tool calls that come one after another make one group.
+enum ChatBlock: Identifiable, Equatable {
+    case user(ChatItem, ChatUserMessage)
+    case text(ChatItem, ChatText)
+    case thinking(ChatItem, ChatThinking)
+    case tools([ChatItem])
+    case approval(ChatItem, ChatApproval)
+    case question(ChatItem, ChatQuestion)
+    case plan(ChatItem, [ChatTodo])
+    case notice(ChatItem, ChatNote)
+    case compaction(ChatItem, ChatCompaction)
+    /// What a finished turn changed, file by file, when the harness says it as a whole or it was more than one file.
+    case changes(turn: String, [DiffModel])
+
+    var id: String {
+        switch self {
+        case .user(let item, _), .text(let item, _), .thinking(let item, _), .approval(let item, _), .question(let item, _),
+             .plan(let item, _), .notice(let item, _), .compaction(let item, _): item.id
+        case .tools(let items): "tools:" + (items.first?.id ?? "")
+        case .changes(let turn, _): "changes:" + turn
+        }
+    }
+
+    /// The conversation's turns as blocks. What a subagent does stays inside the call that started it, and words that
+    /// are only white space are left out.
+    static func of(_ turns: [ChatTurn]) -> [ChatBlock] {
+        var blocks: [ChatBlock] = []
+        for turn in turns {
+            var group: [ChatItem] = []
+            func flush() {
+                if !group.isEmpty { blocks.append(.tools(group)) }
+                group = []
+            }
+            for item in turn.items where item.parent == nil {
+                if case .tool = item.content { group.append(item); continue }
+                switch item.content {
+                case .user(let message):
+                    flush(); blocks.append(.user(item, message))
+                case .assistant(let text):
+                    guard text.streaming || !text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                    flush(); blocks.append(.text(item, text))
+                case .thinking(let thinking):
+                    guard thinking.streaming || !thinking.text.isEmpty || !(thinking.summary ?? "").isEmpty else { continue }
+                    flush(); blocks.append(.thinking(item, thinking))
+                case .approval(let approval):
+                    // An approval comes after the call it is about, which then waits in its group.
+                    flush(); blocks.append(.approval(item, approval))
+                case .question(let question):
+                    flush(); blocks.append(.question(item, question))
+                case .plan(let todos):
+                    guard !todos.isEmpty else { continue }
+                    // A plan that changes is shown once, where it is now.
+                    blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
+                    flush(); blocks.append(.plan(item, todos))
+                case .notice(let note):
+                    flush(); blocks.append(.notice(item, note))
+                case .compaction(let compaction):
+                    flush(); blocks.append(.compaction(item, compaction))
+                case .tool:
+                    break
+                }
+            }
+            flush()
+            let files = ChatChanges.of(turn)
+            if turn.stop != nil, !files.isEmpty, !turn.diffs.isEmpty || files.count > 1 {
+                blocks.append(.changes(turn: turn.id, files))
+            }
+        }
+        return blocks
+    }
+}
+
+/// What is open in the reading column. A group of tool calls has one call open at most: the one the person looks at,
+/// else the one that matters by itself (one that runs, else one that failed, else an edit). Thinking starts closed,
+/// a summary of reasoning open, and a turn's list of changes without its diffs.
+struct ChatFolds: Equatable, Sendable {
+    /// The tool call the person opened.
+    private(set) var looked: String?
+    /// Calls the person closed, which would open by themselves.
+    private(set) var shut: Set<String> = []
+    /// Blocks the person opened or closed against how they start.
+    private(set) var flipped: Set<String> = []
+
+    /// The call that opens by itself in a group, while nobody has chosen.
+    static func standard(_ group: [ChatItem], shut: Set<String> = []) -> String? {
+        let calls = group.compactMap { item -> (String, ChatToolCall)? in
+            guard case .tool(let call) = item.content, !shut.contains(item.id) else { return nil }
+            return (item.id, call)
+        }
+        if let running = calls.last(where: { $0.1.status == .running && $0.1.kind == .execute && !$0.1.output.isEmpty }) { return running.0 }
+        // A failure shows until a later call of its kind goes well, as a run of the tests after the fix does.
+        if let failed = calls.lastIndex(where: { $0.1.status == .failed && !$0.1.output.isEmpty }),
+           !calls[(failed + 1)...].contains(where: { $0.1.kind == calls[failed].1.kind && $0.1.status == .done }) {
+            return calls[failed].0
+        }
+        // An edit of one file shows its short diff; one of several, as Codex makes them, says its counts and opens when asked.
+        if let edit = calls.last(where: { $0.1.kind == .edit && $0.1.diffs.count == 1 && $0.1.status != .failed }) { return edit.0 }
+        return nil
+    }
+
+    func opens(_ id: String, in group: [ChatItem]) -> Bool {
+        if let looked, group.contains(where: { $0.id == looked }) { return looked == id }
+        return Self.standard(group, shut: shut) == id
+    }
+
+    /// Opens the call, which closes the one open beside it, or closes it. A group the person closed something in opens
+    /// nothing by itself again.
+    mutating func toggle(_ id: String, in group: [ChatItem]) {
+        if opens(id, in: group) {
+            if looked == id { looked = nil }
+            shut.formUnion(group.map(\.id))
+        } else {
+            looked = id
+            shut.remove(id)
+        }
+    }
+
+    func shows(_ id: String, standard: Bool) -> Bool { flipped.contains(id) != standard }
+    mutating func flip(_ id: String) {
+        if flipped.contains(id) { flipped.remove(id) } else { flipped.insert(id) }
+    }
+
+    /// Thinking starts closed; a summary of reasoning, which is short and written to be read, starts open.
+    static func opensThinking(_ thinking: ChatThinking) -> Bool { !(thinking.summary ?? "").isEmpty }
+}
+
+/// What a tool call's line says at its end, in a colour of its own.
+struct ChatToolSummary: Equatable, Sendable {
+    enum Tone: Equatable, Sendable { case plain, good, bad }
+    var text: String
+    var tone: Tone
+
+    static func of(_ call: ChatToolCall, harness: String) -> ChatToolSummary? {
+        switch call.status {
+        case .pending, .running: return nil
+        case .cancelled: return ChatToolSummary(text: "Stopped", tone: .plain)
+        case .done, .failed: break
+        }
+        let failed = call.status == .failed
+        if call.kind == .edit, !call.diffs.isEmpty, !failed { return nil }
+        if call.kind == .execute || call.kind == .other, let tests = tests(call.output) { return tests }
+        if failed { return ChatToolSummary(text: "Failed", tone: .bad) }
+        let lines = lineCount(call.output)
+        switch call.kind {
+        case .execute: return harness == "codex" ? ChatToolSummary(text: "exit 0", tone: .good) : nil
+        case .read: return lines > 0 ? ChatToolSummary(text: lines == 1 ? "1 line" : "\(lines) lines", tone: .plain) : nil
+        case .search: return ChatToolSummary(text: lines == 1 ? "1 result" : "\(lines) results", tone: .plain)
+        case .edit, .fetch, .other: return nil
+        }
+    }
+
+    /// "1 failed" or "12 passed", from what a test runner printed last.
+    static func tests(_ output: String) -> ChatToolSummary? {
+        let tail = output.split(separator: "\n").suffix(40).joined(separator: "\n")
+        func count(_ word: String) -> Int? {
+            guard let found = tail.ranges(of: try! Regex("([0-9]+) \(word)")).last else { return nil }
+            return Int(tail[found].prefix(while: \.isNumber))
+        }
+        if let failed = count("failed"), failed > 0 { return ChatToolSummary(text: "\(failed) failed", tone: .bad) }
+        if let passed = count("passed"), passed > 0 { return ChatToolSummary(text: "\(passed) passed", tone: .good) }
+        return nil
+    }
+
+    static func lineCount(_ text: String) -> Int {
+        text.split(separator: "\n", omittingEmptySubsequences: true).count
+    }
+}
+
+/// The words of a tool call's line.
+enum ChatToolWords {
+    /// Claude Code's own name for the tool, or what Codex's call did.
+    static func verb(_ call: ChatToolCall) -> String {
+        if let first = call.name.first, first.isUppercase { return call.name }
+        let done = call.status != .pending && call.status != .running
+        switch call.kind {
+        case .execute: return done ? "Ran" : "Running"
+        case .edit: return done ? "Edited" : "Editing"
+        case .read: return "Read"
+        case .search: return done ? "Searched" : "Searching"
+        case .fetch: return done ? "Fetched" : "Fetching"
+        case .other: return call.name.isEmpty ? "Tool" : call.name
+        }
+    }
+
+    /// What it was about, with the project's folder left off a path in it.
+    static func title(_ call: ChatToolCall, folder: String) -> String {
+        short(call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title, folder: folder)
+    }
+
+    static func short(_ text: String, folder: String) -> String {
+        let base = folder.hasSuffix("/") ? folder : folder + "/"
+        return text.replacingOccurrences(of: base, with: "")
+    }
+
+    static func symbol(_ kind: ChatToolCall.Kind) -> String {
+        switch kind {
+        case .read: "doc.text"
+        case .edit: "pencil"
+        case .execute: "apple.terminal"
+        case .search: "magnifyingglass"
+        case .fetch: "globe"
+        case .other: "wrench.and.screwdriver"
+        }
+    }
+
+    /// Whether the call has anything to show when opened.
+    static func opens(_ call: ChatToolCall) -> Bool {
+        !call.output.isEmpty || !call.diffs.isEmpty
+    }
+
+    /// The command of a call that runs one, as its input says it.
+    static func command(_ call: ChatToolCall?) -> String? {
+        guard let call, let arguments = call.arguments else { return nil }
+        return (arguments["command"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    }
+    /// What the model said a call is for, where its input says (Claude Code's Bash does).
+    static func purpose(_ call: ChatToolCall?) -> String? {
+        guard let call, let arguments = call.arguments else { return nil }
+        return (arguments["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
+/// The words of an approval card and of its answers.
+enum ChatApprovalWords {
+    static func title(_ option: ChatApproval.Option) -> String {
+        switch option {
+        case .once: "Allow Once"
+        case .session: "Allow for This Chat"
+        case .always: "Allow Always"
+        case .deny: "Deny"
+        }
+    }
+
+    static func headline(_ approval: ChatApproval) -> String {
+        switch approval.kind {
+        case .execute: "Run a command?"
+        case .edit: "Make this change?"
+        case .read: "Read this file?"
+        case .search: "Look through these files?"
+        case .fetch: "Fetch this page?"
+        case .other: "Allow this?"
+        }
+    }
+
+    /// The buttons at the right end of the card, the one that allows least last: it is the default. Two at most: of
+    /// remembering for this chat and for good, Claude Code's card offers the rule it would keep and Codex's this chat,
+    /// as each does in its terminal. The other goes in the card's menu (`more`).
+    static func allowing(_ approval: ChatApproval, harness: String) -> [ChatApproval.Option] {
+        let all = approval.options.filter { $0 != .deny }
+        guard all.contains(.session), all.contains(.always) else { return all.reversed() }
+        return all.filter { $0 != (harness == "codex" ? .always : .session) }.reversed()
+    }
+    static func more(_ approval: ChatApproval, harness: String) -> [ChatApproval.Option] {
+        let shown = allowing(approval, harness: harness)
+        return approval.options.filter { $0 != .deny && !shown.contains($0) }
+    }
+
+    /// One line for an approval that has been answered.
+    static func resolved(_ approval: ChatApproval) -> String {
+        switch approval.resolution {
+        case .chosen(.once): "Allowed once"
+        case .chosen(.session): "Allowed for this chat"
+        case .chosen(.always): "Always allowed"
+        case .chosen(.deny): "Denied"
+        case .cancelled: "Not answered"
+        case nil: "Waiting"
+        }
+    }
+}
+
+/// What the person has chosen on a question's card, part by part, and the answer it makes.
+struct ChatAnswers: Equatable, Sendable {
+    private(set) var chosen: [[String]]
+    /// The words written in each part's "Other…" field.
+    var other: [String]
+    /// Whether "Other…" is chosen in each part.
+    private(set) var writing: [Bool]
+    let question: ChatQuestion
+
+    /// A part that takes one answer comes with the choice the model recommends chosen, as its label says.
+    init(_ question: ChatQuestion) {
+        self.question = question
+        chosen = question.parts.map { part in
+            guard !part.multiple, let recommended = part.choices.first(where: { $0.label.hasSuffix("(Recommended)") }) else { return [] }
+            return [recommended.label]
+        }
+        other = question.parts.map { _ in "" }
+        writing = question.parts.map { _ in false }
+    }
+
+    func picked(_ part: Int, _ label: String) -> Bool { chosen[part].contains(label) }
+
+    /// One choice of a part. A part that takes one answer keeps only this one, and leaves "Other…".
+    mutating func choose(_ part: Int, _ label: String) {
+        if question.parts[part].multiple {
+            if let index = chosen[part].firstIndex(of: label) { chosen[part].remove(at: index) } else { chosen[part].append(label) }
+        } else {
+            chosen[part] = [label]
+            writing[part] = false
+        }
+    }
+
+    /// "Other…" chosen or not. In a part that takes one answer it takes the place of the choices.
+    mutating func write(_ part: Int, _ on: Bool = true) {
+        writing[part] = on
+        if on, !question.parts[part].multiple { chosen[part] = [] }
+    }
+
+    /// The labels chosen, in the order the card has them, and the words written last.
+    var answers: [[String]] {
+        question.parts.indices.map { index in
+            let labels = question.parts[index].choices.map(\.label).filter { chosen[index].contains($0) }
+            let words = other[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            return labels + (writing[index] && !words.isEmpty ? [words] : [])
+        }
+    }
+    /// Every part has an answer.
+    var ready: Bool { answers.allSatisfy { !$0.isEmpty } }
+    /// Skip answers nothing to every part.
+    static func skipped(_ question: ChatQuestion) -> [[String]] { question.parts.map { _ in [] } }
+
+    /// One line for a question that has been answered.
+    static func resolved(_ question: ChatQuestion) -> String {
+        switch question.resolution {
+        case .answered(let answers):
+            let words = answers.flatMap { $0 }
+            return words.isEmpty ? "Skipped" : "Answered: " + words.joined(separator: ", ")
+        case .cancelled: return "Not answered"
+        case nil: return "Waiting"
+        }
+    }
+}
+
+/// The button at the end of the composer: Send while nothing runs, Stop while a turn does.
+enum ChatComposerAction: Equatable, Sendable {
+    case send
+    /// Send, but there is nothing to send.
+    case empty
+    case stop
+
+    static func of(_ status: ChatSession.Status, draft: String, attachments: Int = 0) -> ChatComposerAction {
+        switch status {
+        case .working, .waitingApproval, .waitingQuestion, .retrying: return .stop
+        case .starting, .idle, .ended: break
+        }
+        return draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments == 0 ? .empty : .send
+    }
+}
+
+/// The modes the composer's menu offers, in each harness's own words.
+struct ChatPermissionMode: Equatable, Sendable, Identifiable {
+    var permission: ChatPermission
+    var title: String
+    var note: String?
+    var symbol: String
+    var id: String { permission.rawValue }
+
+    static let never = "Never asks before it acts"
+
+    static func modes(_ harness: String) -> [ChatPermissionMode] {
+        if harness == "codex" {
+            return [ChatPermissionMode(permission: .plan, title: "Read Only", note: "Asks before it changes anything", symbol: "eye"),
+                    ChatPermissionMode(permission: .auto, title: "Auto", note: "Works in the project, asks to go further", symbol: "checkmark.shield"),
+                    ChatPermissionMode(permission: .bypass, title: "Full Access", note: never, symbol: "exclamationmark.shield")]
+        }
+        return [ChatPermissionMode(permission: .ask, title: "Ask Before Edits", symbol: "hand.raised"),
+                ChatPermissionMode(permission: .acceptEdits, title: "Accept Edits", symbol: "pencil"),
+                ChatPermissionMode(permission: .plan, title: "Plan Mode", symbol: "list.bullet.clipboard"),
+                ChatPermissionMode(permission: .bypass, title: "Bypass Permissions", note: never, symbol: "exclamationmark.shield")]
+    }
+
+    static func named(_ permission: ChatPermission, harness: String) -> ChatPermissionMode {
+        modes(harness).first { $0.permission == permission }
+            ?? ChatPermissionMode(permission: permission, title: permission == .auto ? "Auto" : permission.rawValue, symbol: "shield")
+    }
+}
+
+/// The line under a turn at work: what it does, how fast and for how long.
+enum ChatProgress {
+    /// What the open turn does now, in a word.
+    static func doing(_ turn: ChatTurn?) -> String {
+        guard let turn else { return "Starting" }
+        for item in turn.items.reversed() where item.parent == nil {
+            switch item.content {
+            case .approval(let approval) where approval.pending: return "Waiting for you"
+            case .question(let question) where question.pending: return "Waiting for you"
+            case .thinking(let thinking) where thinking.streaming: return "Thinking"
+            case .assistant(let text) where text.streaming: return "Writing"
+            case .tool(let call) where call.status == .running || call.status == .pending:
+                return call.kind == .execute ? "Running a command" : "Working"
+            case .compaction(let compaction) where !compaction.done: return "Compacting"
+            default: return "Working"
+            }
+        }
+        return "Working"
+    }
+
+    /// "Writing · 47 tok/s · 0:41". The model's speed only while it writes or thinks.
+    static func line(_ doing: String, speed: String?, elapsed: TimeInterval?) -> String {
+        let writes = doing == "Writing" || doing == "Thinking"
+        return ([doing, writes ? speed : nil] + [elapsed.map(clock)]).compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// "0:41", "12:05", "1:02:03".
+    static func clock(_ seconds: TimeInterval) -> String {
+        let whole = max(0, Int(seconds)), hours = whole / 3600, minutes = whole / 60 % 60, rest = whole % 60
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%d:%02d", minutes, rest)
+    }
+
+    /// "Thought for 9 s", "Thought for 1 min 5 s", or "Thinking…" while it goes on.
+    static func thought(_ thinking: ChatThinking, seconds: TimeInterval?) -> String {
+        if thinking.streaming { return "Thinking…" }
+        guard let seconds else { return "Thought" }
+        let whole = max(1, Int(seconds.rounded()))
+        return whole < 60 ? "Thought for \(whole) s" : "Thought for \(whole / 60) min" + (whole % 60 > 0 ? " \(whole % 60) s" : "")
+    }
+}
+
+/// A short diff's lines with the numbers the column shows beside them: the new file's for a line that is there,
+/// the old one's for a line that went.
+struct ChatDiffLine: Equatable, Identifiable {
+    var id: Int
+    var number: Int?
+    var line: DiffModel.Line?
+
+    /// The lines of every hunk, a gap between hunks, at most `limit` of them.
+    static func lines(_ diff: DiffModel, limit: Int = 80) -> (lines: [ChatDiffLine], more: Int) {
+        var lines: [ChatDiffLine] = [], total = 0
+        for (index, hunk) in diff.hunks.enumerated() {
+            if index > 0 {
+                if lines.count < limit { lines.append(ChatDiffLine(id: lines.count, number: nil, line: nil)) }
+            }
+            var old = hunk.oldStart, new = hunk.newStart
+            for line in hunk.lines {
+                total += 1
+                let number: Int
+                switch line.kind {
+                case .context: number = new; old += 1; new += 1
+                case .removed: number = old; old += 1
+                case .added: number = new; new += 1
+                }
+                if lines.count < limit { lines.append(ChatDiffLine(id: lines.count, number: diff.numbered ? number : nil, line: line)) }
+            }
+        }
+        return (lines, max(0, total - lines.filter { $0.line != nil }.count))
+    }
+}
+
+extension ChatSessionController {
+    /// Sends what the person wrote, and empties the field. Nothing happens while a turn runs or with nothing to send.
+    /// What could not be sent goes back into the field.
+    func submit(attachments: [ChatAttachment] = []) async throws {
+        guard ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .send else { return }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = ""
+        do {
+            try await send(text, attachments: attachments)
+        } catch {
+            if draft.isEmpty { draft = text }
+            throw error
+        }
+    }
+
+    /// The person's answer on a question's card. Skip answers nothing.
+    func answer(_ id: String, _ answers: ChatAnswers?, question: ChatQuestion) async throws {
+        try await answer(id, with: answers?.answers ?? ChatAnswers.skipped(question))
+    }
+}

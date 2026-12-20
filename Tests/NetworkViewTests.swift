@@ -284,8 +284,9 @@ extension Tests {
         func inView() -> Bool {
             guard let toolbar = window.toolbar, let visible = toolbar.visibleItems else { return false }
             let tools = toolbar.items.filter { ["Keep Mac Awake", "Open Terminal Menu", "Network", "Browser"].contains($0.label) }
+            // The capsule, and Chat | Terminal before it where a Claude Code chat has room for it.
             let capsule = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
-            return tools.count == 4 && capsule.count == 1 && (tools + capsule).allSatisfy(visible.contains)
+            return tools.count == 4 && (1 ... 2).contains(capsule.count) && (tools + capsule).allSatisfy(visible.contains)
         }
         check(inView(), "The capsule and every tool are in view")
         // At once, as a zoom or a tiled window does: the capsule can go into the toolbar's menu with the buttons, and comes back.
@@ -311,8 +312,9 @@ extension Tests {
         try await settled()
         found = elements(window)
         check(found.contains { $0.text == "Connections" } && found.contains { $0.text.hasPrefix("api.anthropic.com, claude, Harness · telemetry") }
-              && !found.contains { $0.text.hasPrefix("127.0.0.1") } && !found.contains { $0.text == "Pane" || $0.role == "AXRadioButton" },
-              "The tab lists what went online, newest first, with no switch over it")
+              && !found.contains { $0.text.hasPrefix("127.0.0.1") }
+              && !found.contains { $0.text == "Pane" || $0.role == "AXRadioButton" && !["Chat", "Terminal"].contains($0.text) },
+              "The tab lists what went online, newest first, with no switch over it (the toolbar's Chat | Terminal aside)")
         check(found.contains { $0.text.hasPrefix("20.250.119.72:443, direct") }, "A connection that went around the proxy is marked direct")
         check(found.contains { $0.text == "Online · 5 hosts" && $0.role == "AXStaticText" }, "The tab's header says how the chat is doing")
 

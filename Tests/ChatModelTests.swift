@@ -30,7 +30,8 @@ actor FakeChatEngine: ChatEngine {
         starts.append(start)
         if atStart { offered.withLock { $0 = levels } }
         running = true
-        continuation.yield(.session(id: start.resume ?? "11111111-1111-4111-8111-111111111111", model: start.model, permission: start.permission))
+        continuation.yield(.session(id: start.resume ?? start.named ?? "11111111-1111-4111-8111-111111111111", model: start.model,
+                                    permission: start.permission))
     }
     func send(_ message: ChatUserMessage) async throws {
         guard running else { throw ChatEngineError.notRunning }

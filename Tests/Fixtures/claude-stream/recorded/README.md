@@ -1,7 +1,7 @@
 Recorded from Claude Code 2.1.353 (`claude -p --input-format stream-json --output-format stream-json --verbose
 --include-partial-messages --replay-user-messages --permission-prompt-tool stdio`) in a macOS VM, against a canned
 Anthropic Messages API server (fake-anthropic.js, which answers by a keyword in the prompt: `[bash …]`, `[write …]`,
-`[edit …]`, `[ask]`, `[ask multi]`, `[ask two]`, `[todo]`, `[think]`, `[slow]`). The driver answered as the engine answers. Each line is prefixed:
+`[edit …]`, `[ask]`, `[ask multi]`, `[ask two]`, `[todo]`, `[think]`, `[slow]`, `[late]`). The driver answered as the engine answers. Each line is prefixed:
 "> " what the app wrote, "< " what Claude Code wrote on standard output, "! " on standard error, "^C" Ctrl+C to the
 program's group, "= N" the program ended with status N, "# " a note. Home folders, the host's name and temporary
 folders are scrubbed to /Users/someone, Someones-Mac and xx/yyyy; the project is /Users/someone/project.
@@ -17,6 +17,10 @@ folders are scrubbed to /Users/someone, Someones-Mac and xx/yyyy; the project is
 - ask: AskUserQuestion answered as the engine answers it: a choice, several, the person's own words, a skip, one of two
   skipped, both skipped, and a stop at the question. ask-shapes: other shapes of an answer, to see what the model reads.
 - effort: --effort low at the start, then the apply_flag_settings request with effortLevel medium and max.
+- interrupted.transcript: not a stream but Claude Code's own transcript, its conversation's records only, of a turn
+  interrupted before the model said anything (`[late]`, which answers after ten seconds), the run ended there, and the
+  conversation resumed with `--resume` and one more message. As it resumed, Claude Code wrote a `<synthetic>` reply
+  "No response requested." in place of the one that never came. It says nothing of it on the stream.
 
 What the recordings settled, for the engine:
 - Nothing comes before the first message but the answer to `initialize`. `system/init` comes with every turn, after
@@ -47,3 +51,9 @@ What the recordings settled, for the engine:
   set_max_thinking_tokens answers success and changes nothing in the request.
 - TodoWrite is not among the tools in -p (2.1.353): the model's call of it fails with "No such tool available", and the
   engine shows no plan for it.
+- A new conversation has no transcript until its first message, on pipes and in the terminal alike, though the
+  terminal says its id at once (`sessions/<pid>.json`). `--resume` of one without a transcript ends at once with an
+  `error_during_execution` result, `errors` ["No conversation found with session ID: …"], status 1.
+  `--session-id <id>` begins a new one under that id, on pipes and in the terminal; `system/init` says it, and the
+  transcript is written with the first message, after which `--resume` goes on with it. `--session-id` of one that has
+  a transcript ends with "Error: Session ID … is already in use." on standard error, status 1.

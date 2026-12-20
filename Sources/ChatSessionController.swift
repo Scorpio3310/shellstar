@@ -47,6 +47,11 @@ final class ChatSessionController {
     private(set) var permission: ChatPermission
     /// The conversation, by the harness's id for it. Nil until a new one has one.
     private(set) var session: String?
+    /// The harness has the conversation written down, and the next program goes on with it by its id. Claude Code says
+    /// a new conversation's id as it starts but writes its transcript only with the first message, and refuses to go on
+    /// with one it has not ("No conversation found with session ID"): for a chat that came to the Chat view before
+    /// then, the next program begins the conversation under the same id, until a message has gone.
+    @ObservationIgnored var recorded = true
     private(set) var phase = Phase.resting
     /// The turns from before this run.
     private(set) var earlier: [ChatTurn] = []
@@ -179,7 +184,10 @@ final class ChatSessionController {
     func begin() {
         guard engine == nil else { return }
         runs += 1
-        let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: session, effort: effort)
+        // A message the last run had has the conversation written down.
+        if !recorded, transcript.turns.contains(where: Self.prompted) { recorded = true }
+        let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: recorded ? session : nil,
+                                          effort: effort, named: recorded ? nil : session)
         // An ended run's turns stay, before the next run's.
         if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
         if let usage = transcript.usage { before = usage }
@@ -187,7 +195,7 @@ final class ChatSessionController {
         state = ChatRunState()
         turnBegan = nil
         thinkingSince = [:]
-        replaying = harness == "codex" && session != nil
+        replaying = harness == "codex" && start.resume != nil
         stopping = false
         heardAt = ContinuousClock.now
         key = SymmetricKey(size: .bits256)
@@ -338,6 +346,11 @@ final class ChatSessionController {
         step(event)
         guard !replaying, let said = state.next(transcript) else { return }
         heard(.activity(said.activity, reason: said.reason))
+    }
+
+    /// Whether the person said something in the turn.
+    static func prompted(_ turn: ChatTurn) -> Bool {
+        turn.items.contains { if case .user = $0.content { true } else { false } }
     }
 
     /// Whether the event is the model's reply under way: its words, its thinking or a tool call.

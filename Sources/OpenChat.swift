@@ -92,6 +92,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored private var holds = 0
     /// `begin` was asked for while the run waited.
     @ObservationIgnored private var beginsHeld = false
+    /// The words that started this run's harness in the mode and at the effort the chat had in the Chat view, when the
+    /// run began with a move from there (see `ChatSurface.terminalWords`). Resume starts it with them again.
+    @ObservationIgnored private(set) var moveWords: [String] = []
     /// A Hermes Agent chat's pass for the browser, for this run. Its folder goes when the run ends.
     @ObservationIgnored private(set) var browserPass: HermesBrowser.Pass?
     /// The run's own proxy, which watches its connections. It stops when the run ends.
@@ -138,6 +141,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         self.mode = mode
         self.engine = engine
         self.launch = launch
+        moveWords = launch?.moveWords ?? []
         browserPass = launch?.browserPass
         network = launch?.network
         view = OpenChat.makeView(font: font)
@@ -368,6 +372,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         self.session = session
         dormant = false
         self.launch = launch
+        moveWords = launch.moveWords
         browserPass = launch.browserPass
         network = launch.network
         self.mode = mode
@@ -463,6 +468,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A move to the other mode is under way: what ran is being ended. Another move waits until it is over
     /// (see `switchToChat`).
     @ObservationIgnored var moving = false
+    /// The conversation that last moved from the Chat view to the terminal, and the mode it had there.
+    @ObservationIgnored var leftChatView: (session: String, permission: ChatPermission)?
 
     /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
     /// with nothing running, until a message is sent; another is about to start its run.

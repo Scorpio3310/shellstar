@@ -320,6 +320,47 @@ extension Tests {
         try await chatClaudeRecordedMentions()
         try await chatClaudeRecordedQuestions()
         try await chatClaudeRecordedEffort()
+        try chatClaudeRecordedUnanswered()
+        chatClaudeNewConversation()
+    }
+
+    /// Claude Code writes "No response requested." in place of the reply to a turn that was interrupted, as it goes on
+    /// with the conversation. It is no reply and nothing to show: not in the column read from the transcript, nor as the
+    /// stream would bring it.
+    static func chatClaudeRecordedUnanswered() throws {
+        let text = try String(contentsOfFile: "Tests/Fixtures/claude-stream/recorded/interrupted.transcript.jsonl", encoding: .utf8)
+        let lines = text.split(separator: "\n")
+        let events = ClaudeHistory.events(lines, folder: recordedProject)
+        let history = ChatHistory.of(events, harness: "claude", folder: recordedProject)
+        let shown = history.turns.flatMap(\.items).map(\.content)
+        let notices = shown.compactMap { if case .notice(let note) = $0 { note.text } else { nil } }
+        check(lines.contains { $0.contains(#""model":"<synthetic>""#) && $0.contains(ClaudeStreamAssistant.unanswered) }
+              && history.turns.map(\.stop) == [.cancelled, .endTurn] && notices.isEmpty
+              && !shown.contains { if case .assistant(let reply) = $0 { reply.text.contains("No response") } else { false } },
+              "Read from the transcript, the interrupted turn ends as stopped, and Claude Code's stand-in reply does not show: \(notices)")
+        guard let line = lines.first(where: { $0.contains(ClaudeStreamAssistant.unanswered) }),
+              case .assistant(let standIn)? = ClaudeStreamMessage.decode(line: line) else {
+            check(false, "The stand-in reply reads as Claude Code's own")
+            return
+        }
+        check(standIn.synthetic && standIn.content.isEmpty, "On the stream it would read as a reply of Claude Code's without words")
+        let other = #"{"type":"assistant","message":{"id":"m","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Prompt is too long"}]},"session_id":"s","uuid":"u"}"#
+        if case .assistant(let kept)? = ClaudeStreamMessage.decode(line: Substring(other)) {
+            check(kept.content == [.text("Prompt is too long")], "Claude Code's other words in place of a reply stay")
+        } else {
+            check(false, "Claude Code's other words in place of a reply stay")
+        }
+    }
+
+    /// A new conversation under the id the chat knows from its terminal, which Claude Code had not written down yet:
+    /// `--session-id` instead of `--resume`, as the VM showed Claude Code 2.1.353 takes it.
+    static func chatClaudeNewConversation() {
+        let id = "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a69"
+        let named = ClaudeStreamEngine.words(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask, resume: nil, named: id))
+        let resumed = ClaudeStreamEngine.words(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask, resume: id, named: id))
+        let bad = ClaudeStreamEngine.words(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask, resume: nil, named: "not-an-id"))
+        check(named.suffix(2) == ["--session-id", id] && !resumed.contains("--session-id") && !bad.contains("--session-id"),
+              "A new conversation takes the chat's id, one that goes on is resumed by it, and a word that is no id is not passed")
     }
 
     /// AskUserQuestion answered as the question card answers it: a choice, several, words of the person's own, a skip,

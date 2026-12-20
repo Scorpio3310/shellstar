@@ -15,7 +15,8 @@ extension OpenChat {
 
     /// Ends the chat's terminal and goes on with its conversation in the Chat view. The conversation's turns so far
     /// are read from the harness's records once the terminal's programs have gone, and the harness then starts again
-    /// on it, resumed by its id.
+    /// on it, resumed by its id. One the harness had not written down yet, as a new Claude Code chat before its first
+    /// message, is begun in the Chat view under the same id instead: there is nothing to go on with.
     func switchToChat() async -> ChatSwitch {
         if let reason = refusal(to: .chat) { return .refused(reason) }
         guard let id = conversationID else { return .refused("The conversation is not known.") }
@@ -30,22 +31,30 @@ extension OpenChat {
         controller.note(note)
         enterChat(controller, resting: false)
         await ending.value
+        let written = await recorded(id)
         await readHistory(into: controller)
         // The chat may have been closed meanwhile, or moved back.
         guard conversation === controller else { return .refused("The chat was closed before it could move.") }
+        if !written {
+            controller.recorded = false
+            controller.note(nil)
+        }
         controller.begin()
-        return .switched(note: note)
+        return .switched(note: written ? note : nil)
     }
 
-    /// Ends the chat's program in the Chat view and goes on with its conversation in a new terminal in the same row.
+    /// Ends the chat's program in the Chat view and goes on with its conversation in a new terminal in the same row, or
+    /// begins a new one there when the harness had not written this one down: no message went in the Chat view either.
     func switchToTerminal() async -> ChatSwitch {
         if let reason = refusal(to: .terminal) { return .refused(reason) }
         guard let id = conversationID, let controller = leaveChat() else { return .refused("The conversation is not known.") }
         moving = true
         defer { moving = false }
         await controller.end()
-        chatMode.resume(self, id, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
-        return .switched(note: ChatSurface.prefill(harness))
+        leftChatView = (id, controller.permission)
+        let written = await recorded(id)
+        chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
+        return .switched(note: written ? ChatSurface.prefill(harness) : nil)
     }
 
     /// A chat from the last time the app ran that was in Chat mode: its turns show, read from the harness's records,
@@ -54,7 +63,10 @@ extension OpenChat {
         guard conversation == nil, ChatSurface.offered(tool), mode != .update, let id = session else { return }
         let controller = conversation(id)
         enterChat(controller, resting: true)
-        Task { await readHistory(into: controller) }
+        Task {
+            if await !recorded(id) { controller.recorded = false }
+            await readHistory(into: controller)
+        }
     }
 
     /// A controller for the conversation, whose engines the app makes.
@@ -66,11 +78,22 @@ extension OpenChat {
     }
 
     /// Reads the conversation's turns away from the main actor and shows them, unless the chat has left Chat mode since.
+    /// A conversation back from its terminal goes on in the mode it left the Chat view in, where the terminal only had
+    /// the nearest to that one (see `ChatSurface.returning`).
     private func readHistory(into controller: ChatSessionController) async {
         guard let id = controller.session else { controller.load(nil); return }
         let read = chatMode.history, harness = tool, place = folder
-        let history = await Task.detached { read(harness, place, id) }.value
+        var history = await Task.detached { read(harness, place, id) }.value
         guard conversation === controller else { return }
+        if let left = leftChatView, left.session == id, let said = history?.permission {
+            history?.permission = ChatSurface.returning(said, left: left.permission, harness: harness)
+        }
         controller.load(history)
+    }
+
+    /// Whether the harness has written the conversation down, asked away from the main actor.
+    private func recorded(_ id: String) async -> Bool {
+        let ask = chatMode.recorded, harness = tool, place = folder
+        return await Task.detached { ask(harness, place, id) }.value
     }
 }

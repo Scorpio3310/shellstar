@@ -47,7 +47,8 @@ actor CodexAppServerEngine: ChatEngine {
     static let policies: [(permission: ChatPermission, policy: Policy)] = [
         // Codex's own default: edits and commands in the project without asking, and a question to go further.
         (.auto, Policy(approval: .onRequest, sandbox: .workspaceWrite)),
-        // Codex asks before every command it does not know to be safe, and before every change of a file.
+        // Codex asks before every command it does not know to be safe, and before every change of a file. Only its
+        // app-server has this one: its terminal starts in Read Only for it (see `terminalPolicy`).
         (.ask, Policy(approval: .untrusted, sandbox: .workspaceWrite)),
         // Codex has no mode that changes files without asking and asks for every command: this is the nearest.
         (.acceptEdits, Policy(approval: .onRequest, sandbox: .workspaceWrite)),
@@ -834,6 +835,23 @@ extension CodexAppServerEngine {
         let policy = Policy(approval: .init(rawValue: words[0]), sandbox: .init(rawValue: words[1]))
         guard [.untrusted, .onRequest, .never].contains(policy.approval),
               [.readOnly, .workspaceWrite, .dangerFullAccess].contains(policy.sandbox) else { return nil }
+        return policy
+    }
+
+    /// The approval policies Codex's command line takes (`-a`), as `codex --help` 0.179.0 lists them. It refuses
+    /// `untrusted`, which its app-server still takes: "approval_policy = "untrusted" is no longer supported".
+    static let terminalApprovals: [CodexAppServer.ApprovalPolicy] = [.onRequest, .never]
+    /// The sandboxes it takes (`-s`).
+    static let terminalSandboxes: [CodexAppServer.SandboxMode] = [.readOnly, .workspaceWrite, .dangerFullAccess]
+
+    /// A permission mode as Codex's terminal takes it. A policy its command line has no word for is its Read Only
+    /// there, the nearest that still asks before anything changes: Ask First starts the terminal in Read Only. Moving
+    /// back reads that as the mode the chat left (see `ChatSurface.returning`).
+    static func terminalPolicy(_ permission: ChatPermission) -> Policy? {
+        guard let policy = policy(permission) else { return nil }
+        guard terminalApprovals.contains(policy.approval), terminalSandboxes.contains(policy.sandbox) else {
+            return Policy(approval: .onRequest, sandbox: .readOnly)
+        }
         return policy
     }
 

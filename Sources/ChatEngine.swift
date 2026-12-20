@@ -10,6 +10,10 @@ struct ChatStart: Equatable, Sendable {
     var resume: String?
     /// The reasoning effort to begin with, one the engine offered before. Nil leaves it to the harness.
     var effort: String? = nil
+    /// The id a new conversation takes, where the harness takes one from the app (Claude Code's `--session-id`): the
+    /// one the chat knows from its terminal, for a conversation the harness had not written down yet. Only without
+    /// `resume`. Nil lets the harness choose.
+    var named: String? = nil
 }
 
 enum ChatEngineError: LocalizedError, Equatable {

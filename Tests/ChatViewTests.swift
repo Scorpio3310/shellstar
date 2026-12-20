@@ -526,7 +526,8 @@ extension Tests {
         chat.chatMode.engine = { _, _ in chatEngine }
         chat.chatMode.history = { _, _, _ in nil }
         chat.chatMode.retire = { _ in }
-        chat.chatMode.resume = { _, id, _ in moves.resumed.append(id) }
+        chat.chatMode.recorded = { _, _, _ in true }
+        chat.chatMode.resume = { _, id, _ in moves.resumed.append(id ?? "new") }
         state.show(chat)
         check(state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "A Claude Code chat in its terminal can move to the Chat view")
         state.perform(.chatView)
@@ -560,11 +561,29 @@ extension Tests {
               && ChatSurface.terminalWords("claude", permission: .bypass, effort: "max") == ["--permission-mode", "bypassPermissions", "--effort", "max"]
               && ChatSurface.terminalWords("claude", permission: .acceptEdits, effort: "a b") == ["--permission-mode", "acceptEdits"],
               "Claude Code's terminal starts in the chat's mode and at its effort")
-        check(ChatSurface.terminalWords("codex", permission: .ask, effort: "high")
-                == ["-c", #"approval_policy="untrusted""#, "-c", #"sandbox_mode="workspace-write""#, "-c", #"model_reasoning_effort="high""#]
-              && ChatSurface.terminalWords("codex", permission: .plan, effort: nil) == ["-c", #"approval_policy="on-request""#, "-c", #"sandbox_mode="read-only""#]
+        check(ChatSurface.terminalWords("codex", permission: .plan, effort: "high")
+                == ["-a", "on-request", "-s", "read-only", "-c", #"model_reasoning_effort="high""#]
+              && ChatSurface.terminalWords("codex", permission: .bypass, effort: nil) == ["-a", "never", "-s", "danger-full-access"]
               && ChatSurface.terminalWords("pi", permission: .auto, effort: "high").isEmpty,
-              "Codex's terminal takes them as its settings, and a harness without a Chat view gets none")
+              "Codex's terminal takes the mode as its options and the effort as a setting, and a harness without a Chat view gets none")
+        // What `codex --help` 0.179.0 lists for -a and -s. It refuses "untrusted" as it starts: "approval_policy = "untrusted"
+        // is no longer supported".
+        let approvals: Set<String> = ["on-request", "never"], sandboxes: Set<String> = ["read-only", "workspace-write", "danger-full-access"]
+        let modes = CodexAppServerEngine.policies.map(\.permission)
+            + ["untrusted read-only", "untrusted danger-full-access", "never workspace-write", "on-request read-only"].map { ChatPermission(rawValue: $0) }
+        let refused = modes.filter { mode in
+            let words = ChatSurface.terminalWords("codex", permission: mode, effort: nil)
+            guard words.count == 4, words[0] == "-a", words[2] == "-s" else { return true }
+            return !approvals.contains(words[1]) || !sandboxes.contains(words[3])
+        }
+        check(refused.isEmpty, "Every mode of a Codex chat starts its terminal with an approval policy and a sandbox Codex takes: \(refused)")
+        check(ChatSurface.terminalWords("codex", permission: .ask, effort: nil) == ["-a", "on-request", "-s", "read-only"]
+              && ChatSurface.returning(.plan, left: .ask, harness: "codex") == .ask
+              && ChatSurface.returning(.auto, left: .ask, harness: "codex") == .auto
+              && ChatSurface.returning(.auto, left: .acceptEdits, harness: "codex") == .acceptEdits
+              && ChatSurface.returning(.plan, left: .ask, harness: "claude") == .plan
+              && ChatSurface.returning(nil, left: .ask, harness: "codex") == nil,
+              "Ask First starts Codex's terminal in Read Only, the nearest it has, and comes back as Ask First while the terminal stayed there")
 
         let base = root.appendingPathComponent("chat-view-move"), project = base.appendingPathComponent("shop")
         try fm.createDirectory(at: project, withIntermediateDirectories: true)
@@ -635,6 +654,7 @@ extension Tests {
             return made
         }
         chat.chatMode.history = { _, _, _ in ChatHistory(turns: [], permission: .auto, effort: "high") }
+        chat.chatMode.recorded = { _, _, _ in true }
         let there = await chat.switchToChat()
         guard case .switched = there, let conversation = chat.conversation, let first = engines.withLock({ $0.first }) else {
             check(false, "The chat moves to the Chat view: \(there)")
@@ -655,6 +675,13 @@ extension Tests {
         check(back == .switched(note: ChatSurface.prefill(chat.harness)) && resumed && retitled && chat.surface == .terminal
               && SidebarWords.title(chat) == "[think] Say hi",
               "Its terminal starts in the mode and at the effort it had in the Chat view, and the row keeps the conversation's title")
+
+        // Its program ends, as when the engine is down, and Resume starts it again as the move did.
+        chat.view.send(txt: "\n")
+        check(await until { chat.over }, "The terminal's program ends")
+        state.resume(in: chat)
+        check(await until { screen(chat).contains("RAN:resume:claude:\(id):--permission-mode plan --effort xhigh") },
+              "Resume goes on in the mode and at the effort the move gave the terminal, not the harness's default")
         state.terminals.endAll()
         _ = await until { !state.terminals.busy }
     }

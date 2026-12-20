@@ -2543,10 +2543,11 @@ final class PickerState {
     /// Resume goes on with the conversation that ran in the row, when that is known, and otherwise with the folder's
     /// newest. Either way in the harness the row ran in, whichever one the project uses now: a chat opened from the
     /// list may be of another. Two chats in one folder each get their own back that way.
+    /// A chat that moved from the Chat view starts again in the mode and at the effort the move gave it.
     func resume(in chat: OpenChat) {
-        let own = resumes(chat) ? chat.session : nil, tool = chat.tool
+        let own = resumes(chat) ? chat.session : nil, tool = chat.tool, words = chat.moveWords
         guard adopt(chat) else { return }
-        if let own { launch("resume", chat: own, tool: tool, replacing: chat) } else { launch("continue", tool: tool, replacing: chat) }
+        if let own { launch("resume", chat: own, tool: tool, words: words, replacing: chat) } else { launch("continue", tool: tool, replacing: chat) }
     }
     /// Whether Resume under an ended chat can start anything: its own conversation, or the folder's newest of its harness,
     /// with the harness's own way to continue or by its id.

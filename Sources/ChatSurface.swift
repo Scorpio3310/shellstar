@@ -44,7 +44,9 @@ enum ChatSurface: String, Codable, Sendable {
 
     /// The words that start the harness in its terminal in the mode and at the effort the chat had in the Chat view: a
     /// harness that goes on with a conversation starts in its own default mode otherwise. Claude Code takes them as
-    /// options; Codex as settings, as the app's hooks are given to it. A word that is not plain is left out.
+    /// options. Codex takes the mode as its options for it, `-a` and `-s`, in the nearest it has to the chat's (see
+    /// `CodexAppServerEngine.terminalPolicy`), and the effort as a setting, as the app's hooks are given to it: it has
+    /// no option for that. A word that is not plain is left out.
     static func terminalWords(_ harness: String, permission: ChatPermission, effort: String?) -> [String] {
         let effort = effort.flatMap { ChatHistory.plain($0) ? $0 : nil }
         var words: [String] = []
@@ -54,15 +56,36 @@ enum ChatSurface: String, Codable, Sendable {
             if ChatHistory.plain(mode) { words += ["--permission-mode", mode] }
             if let effort { words += ["--effort", effort] }
         case "codex":
-            if let policy = CodexAppServerEngine.policy(permission),
+            if let policy = CodexAppServerEngine.terminalPolicy(permission),
                ChatHistory.plain(policy.approval.rawValue), ChatHistory.plain(policy.sandbox.rawValue) {
-                words += ["-c", "approval_policy=\"\(policy.approval.rawValue)\"", "-c", "sandbox_mode=\"\(policy.sandbox.rawValue)\""]
+                words += ["-a", policy.approval.rawValue, "-s", policy.sandbox.rawValue]
             }
             if let effort { words += ["-c", "model_reasoning_effort=\"\(effort)\""] }
         default:
             break
         }
         return words
+    }
+
+    /// The mode a chat that comes back to the Chat view goes on in, when its records say `read`: the one it left the
+    /// Chat view in, while its terminal is still in the mode it was started in for that one. Codex's terminal has
+    /// the nearest it has to some modes, as Read Only for Ask First, and the records say that one.
+    static func returning(_ read: ChatPermission?, left: ChatPermission?, harness: String) -> ChatPermission? {
+        guard harness == "codex", let read, let left, let started = CodexAppServerEngine.terminalPolicy(left),
+              CodexAppServerEngine.permission(started) == read else { return read }
+        return left
+    }
+
+    /// Whether the harness has written the conversation down, so that a program can go on with it by its id. Claude
+    /// Code says a new conversation's id as it starts, but writes its transcript only with the first message, and
+    /// refuses to go on with one it has not: "No conversation found with session ID". The app knows a Codex
+    /// conversation only from its rollout, which is written by then.
+    static func recorded(harness: String, folder: String, session: String, claude: URL = Sessions.root) -> Bool {
+        guard harness == "claude" else { return true }
+        guard UUID(uuidString: session) != nil, folder.hasPrefix("/"),
+              let url = LiveSession.transcript(LiveSession.Entry(id: session, folder: folder), in: claude),
+              let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int else { return false }
+        return size > 0
     }
 }
 
@@ -82,12 +105,18 @@ struct ChatModeHost {
         throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view here")
     }
     /// Starts the chat again in its terminal, going on with the conversation by this id, with these words for the
-    /// harness (see `ChatSurface.terminalWords`).
-    var resume: @MainActor (_ chat: OpenChat, _ id: String, _ words: [String]) -> Void = { _, _, _ in }
+    /// harness (see `ChatSurface.terminalWords`). Without an id it begins a new one: the harness had not written the
+    /// conversation down, so there is nothing to go on with.
+    var resume: @MainActor (_ chat: OpenChat, _ id: String?, _ words: [String]) -> Void = { _, _, _ in }
     /// The conversation's turns from the harness's own records, read without starting the harness. It runs away from
     /// the main actor. Nil when there are none to read.
     var history: @Sendable (_ harness: String, _ folder: String, _ session: String) -> ChatHistory? = {
         ChatHistory.read(harness: $0, folder: $1, session: $2)
+    }
+    /// Whether the harness has written the conversation down, so that a program can go on with it by its id (see
+    /// `ChatSurface.recorded`). It runs away from the main actor.
+    var recorded: @Sendable (_ harness: String, _ folder: String, _ session: String) -> Bool = {
+        ChatSurface.recorded(harness: $0, folder: $1, session: $2)
     }
     /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
     /// then ends it as it ends what a closed chat left.

@@ -501,10 +501,16 @@ struct ClaudeStreamAssistant: Sendable, Equatable, Decodable {
         isAPIError = fields.bool("is_api_error_message") ?? false
         apiErrorStatus = fields.int("api_error_status")
         apiError = fields.string("api_error")
+        // Nothing to show: Claude Code's stand-in for the reply to an interrupted turn (see `unanswered`).
+        if synthetic, !isAPIError, error == nil, content == [.text(Self.unanswered)] { content = [] }
     }
 
     /// Made by Claude Code rather than by the model, as for an engine that refused or could not be reached.
     var synthetic: Bool { model == "<synthetic>" }
+    /// What Claude Code 2.1.353 writes in place of the reply to a turn that was interrupted, as it goes on with the
+    /// conversation (`--resume`): the turn ended with the person's stop, and no reply came. Its record holds it as a
+    /// reply of `<synthetic>`'s; the app reads it as one without words, live and from the transcript alike.
+    static let unanswered = "No response requested."
 }
 
 /// A user message: tool results, the person's own words, or text Claude Code adds to the conversation.

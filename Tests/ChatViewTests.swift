@@ -557,10 +557,13 @@ extension Tests {
             .toolStarted(id: "grep-1", name: "Grep", kind: .search, title: "WELCOME20"),
             .toolInput(id: "grep-1", #"{"pattern":"WELCOME20"}"#),
             .toolFinished(id: "grep-1", output: "src/lib/codes.ts\nsrc/lib/cart.ts\nsrc/lib/cart.test.ts", failed: false),
+            .usage(ChatUsage(input: 700, cachedInput: 22_000, output: 160, context: 23 * 1024, window: 128 * 1024)),
             .question(id: "q-1", CartScript.question)])
-        spin { ask.pendingQuestion != nil }
+        spin { ask.pendingQuestion != nil && ask.usage != nil }
         ask.turnBegan = Date().addingTimeInterval(-12)
         state.show(asking)
+        check(state.status(of: asking).contains { $0.text == "23K of 128K" },
+              "While Claude Code asks, the line under the chat counts the context it said · " + suffix)
         try render(window, "ChatView-Question-" + suffix, Self.chatViewSize)
         terminals.close(asking)
 
@@ -585,11 +588,14 @@ extension Tests {
             .notice(id: nil, ChatNote(level: .warning, text: "Model metadata for `Qwen4-35B-A3B-oQ6e-mtp` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.")),
             .toolStarted(id: "cmd-2", name: "commandExecution", kind: .execute, title: "rm -rf node_modules/.vite && npm test"),
             .toolInput(id: "cmd-2", #"{"command":"/bin/zsh -lc 'rm -rf node_modules/.vite && npm test'"}"#),
-            .approval(id: "ask-2", ChatApproval(tool: "cmd-2", kind: .execute, summary: "rm -rf node_modules/.vite && npm test",
+            .usage(ChatUsage(input: 600, cachedInput: 18_000, output: 90, context: 19 * 1024, window: 128 * 1024)),
+            .approval(id: "ask-2", ChatApproval(tool: "cmd-2", kind: .execute, summary: "Run rm -rf node_modules/.vite && npm test",
                                                 detail: "Clear Vite's cache, which keeps the old cart module", options: [.once, .session, .always, .deny]))])
-        spin { asks.pendingApproval != nil }
+        spin { asks.pendingApproval != nil && asks.usage != nil }
         asks.turnBegan = Date().addingTimeInterval(-8)
         state.show(codexAsks)
+        check(state.status(of: codexAsks).contains { $0.text == "19K of 128K" },
+              "While Codex asks, the line under the chat counts the context it said · " + suffix)
         check(ChatApprovalWords.allowing(asks.pendingApproval!.approval, harness: "codex") == [.session, .once],
               "Codex's card offers Allow for This Chat and Allow Once, and Allow in All Projects in its menu · " + suffix)
         try render(window, "ChatView-CodexAsks-" + suffix, Self.chatViewSize)

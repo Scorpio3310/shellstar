@@ -286,7 +286,10 @@ struct ChatStatusLine: View {
             VStack(spacing: 0) {
                 Divider()
                 ChatStatusBar(items: items, chosen: state.statusItems, choose: state.setStatusItem,
-                              hide: { state.setStatusBar(false) }, settings: { state.openSettings(pane: .statusBar) })
+                              hide: { state.setStatusBar(false) }, settings: { state.openSettings(pane: .statusBar) },
+                              context: state.measures(chat) ? { state.contextPanel(chat) } : nil,
+                              actions: ContextActions(compact: { state.compactContext(chat) }, mcp: { state.openMCPSettings(chat) },
+                                                      memory: { state.openMemoryFile(chat) }))
             }
         }
     }
@@ -295,7 +298,8 @@ struct ChatStatusLine: View {
 /// One line under a running chat: the model that answers, its effort, the context in use, speed and
 /// memory, and the Mac's processors, graphics processor and memory, as many as are chosen. A window
 /// too narrow for all of it leaves out the least telling first (see `StatusItem.Kind.rank`), and at the
-/// last shortens what is left in its middle. Its own menu chooses what it shows.
+/// last shortens what is left in its middle. Its own menu chooses what it shows. The context's figure has a small bar
+/// after it, and opens what fills the context (`ContextPopover`) where the chat says.
 struct ChatStatusBar: View {
     let items: [StatusItem]
     /// What is chosen, for the checkmarks in the menu.
@@ -303,17 +307,26 @@ struct ChatStatusBar: View {
     var choose: (StatusItem.Kind, Bool) -> Void = { _, _ in }
     var hide: () -> Void = {}
     var settings: () -> Void = {}
+    /// What the context popover shows, asked for while it is open. Nil: the context's figure opens nothing.
+    var context: (() -> ContextPanel)?
+    var actions = ContextActions()
+    @State private var contextOpen = false
+    @Environment(\.contextStandIn) private var standIn
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             ForEach((1 ... max(1, items.count)).reversed(), id: \.self) { count in
                 HStack(spacing: 14) {
                     ForEach(StatusItem.fitting(items, count: count)) { item in
-                        Label(item.text, systemImage: item.symbol)
-                            .labelStyle(StatusLabel(shortens: count == 1))
-                            .foregroundStyle(Self.style(item))
-                            .help(item.help)
-                            .accessibilityLabel(item.help + ": " + item.text)
+                        if item.kind == .context {
+                            contextItem(item, shortens: count == 1)
+                        } else {
+                            Label(item.text, systemImage: item.symbol)
+                                .labelStyle(StatusLabel(shortens: count == 1))
+                                .foregroundStyle(Self.style(item))
+                                .help(item.help)
+                                .accessibilityLabel(item.help + ": " + item.text)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -321,10 +334,44 @@ struct ChatStatusBar: View {
         }
         .font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
         .padding(.horizontal, 12).frame(height: 26)
+        // The popover hangs from the figure that is shown, whichever of the bar's widths fits.
+        .overlayPreferenceValue(ContextAnchorKey.self) { anchor in
+            if let anchor, let context {
+                GeometryReader { proxy in
+                    let rect = proxy[anchor]
+                    Color.clear.frame(width: rect.width, height: rect.height)
+                        .overlay(alignment: .bottom) {
+                            if let standIn, standIn.card {
+                                ContextPopoverCard(panel: context(), open: standIn.open).offset(y: -(rect.height + 3))
+                            }
+                        }
+                        .popover(isPresented: $contextOpen, arrowEdge: .top) {
+                            ContextPopover(panel: context(), actions: actions) { contextOpen = false }
+                        }
+                        .position(x: rect.midX, y: rect.midY)
+                }
+            }
+        }
         // The whole width answers a right click, also where no fact is.
         .contentShape(Rectangle())
         .contextMenu { StatusBarMenu(chosen: chosen, choose: choose, hide: hide, settings: settings) }
         .accessibilityElement(children: .contain).accessibilityLabel("Chat status")
+    }
+
+    /// The context's figure: a button that opens the popover where there is one to open.
+    @ViewBuilder private func contextItem(_ item: StatusItem, shortens: Bool) -> some View {
+        let label = ContextStatusLabel(item: item, open: contextOpen || standIn != nil, shortens: shortens)
+            .foregroundStyle(Self.style(item))
+            .accessibilityLabel(item.help + ": " + item.text)
+        if context != nil {
+            Button { contextOpen.toggle() } label: { label }
+                .buttonStyle(.plain)
+                .help(item.help + ". Click to see what fills it")
+                .accessibilityHint("Shows what fills the context")
+                .anchorPreference(key: ContextAnchorKey.self, value: .bounds) { $0 }
+        } else {
+            label.help(item.help)
+        }
     }
 
     /// A number of this moment stands out from those that are looked up now and then, and memory that

@@ -123,7 +123,9 @@ enum ClaudeHistory {
                 return
             }
             guard record["isMeta"]?.bool != true, record["isCompactSummary"]?.bool != true, record["toolUseResult"] == nil,
-                  ["typed", "queued"].contains(record["promptSource"]?.string ?? "typed"),
+                  // What the person typed in the terminal, queued there, or sent from the Chat view, which runs Claude Code as
+                  // its SDK does.
+                  ["typed", "queued", "sdk"].contains(record["promptSource"]?.string ?? "typed"),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else { return }
             let pictured = user.content.contains { if case .image = $0 { true } else { false } }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pictured else { return }
@@ -285,6 +287,8 @@ enum CodexHistory {
         var turn: String?
         /// The open turn has the person's words, or more than those.
         var prompted = false, busy = false
+        /// The open turn's words from the person.
+        var said: String?
         var replied = false
         var turns = 0, made = 0
         /// The tool calls, by their ids, with their names.
@@ -314,10 +318,12 @@ enum CodexHistory {
                 // A turn that only has the person's words so far began with them.
                 if turn == nil || busy { begin(payload["turn_id"]?.string) }
             case "user_message":
-                if turn == nil || prompted || busy { begin(nil) }
-                waiting = false
-                events.append(.user(id: "\(turn ?? "turn")-prompt", ChatUserMessage(text: payload["message"]?.string ?? "")))
-                prompted = true
+                prompt(payload["message"]?.string ?? "")
+            case "item_completed":
+                // Codex 0.179 says the person's words only as a finished item of the turn.
+                guard let item = payload["item"], item["type"]?.string == "UserMessage" else { return }
+                let words = (item["content"]?.array ?? []).compactMap { $0["type"]?.string == "text" ? $0["text"]?.string : nil }
+                prompt(words.joined(separator: "\n"))
             case "task_complete", "turn_complete":
                 close(.endTurn)
             case "turn_aborted":
@@ -342,6 +348,17 @@ enum CodexHistory {
             default:
                 break
             }
+        }
+
+        /// The person's words, which begin a turn unless the open one has nothing yet. A Codex that says them twice, as an
+        /// event and as an item, shows them once.
+        mutating func prompt(_ text: String) {
+            if prompted, !busy, said == text { return }
+            if turn == nil || prompted || busy { begin(nil) }
+            waiting = false
+            events.append(.user(id: "\(turn ?? "turn")-prompt", ChatUserMessage(text: text)))
+            prompted = true
+            said = text
         }
 
         mutating func item(_ payload: CodexAppServer.JSON) {
@@ -428,8 +445,9 @@ enum CodexHistory {
             return words.joined(separator: " ")
         }
 
-        /// What a tool gave back, and whether it failed. Codex keeps a command's result as JSON with its exit code, or
-        /// as text that begins with it.
+        /// What a tool gave back, and whether it failed. Codex keeps a command's result as JSON with its exit code, as
+        /// text that begins with it, or (0.179) as text that says it after the time the command took. A command that
+        /// could not start, as one the person refused, failed.
         static func output(_ value: CodexAppServer.JSON?) -> (String?, Bool) {
             guard let text = value?.string else { return (value.map(CodexAppServerEngine.text), false) }
             if text.hasPrefix("{"), let object = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(text.utf8)),
@@ -437,7 +455,10 @@ enum CodexHistory {
                 return (output, (object["metadata"]?["exit_code"]?.int ?? 0) != 0)
             }
             if let match = text.prefixMatch(of: /Exit code: (-?\d+)/), let code = Int(match.1) { return (text, code != 0) }
-            return (text, false)
+            if let match = text.firstMatch(of: /^Process exited with code (-?\d+)$/.anchorsMatchLineEndings()), let code = Int(match.1) {
+                return (text, code != 0)
+            }
+            return (text, text.hasPrefix("exec_command failed:"))
         }
 
         mutating func begin(_ id: String?) {

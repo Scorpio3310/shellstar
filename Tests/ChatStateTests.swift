@@ -26,6 +26,7 @@ extension Tests {
         try chatStateClaudeHistory(root)
         try chatStateCodexHistory(root)
         try await chatStateRestored(root)
+        try await chatStateCodexRestored(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -378,7 +379,8 @@ extension Tests {
             ["type": "user", "uuid": "cmd-1", "message": ["role": "user", "content": "<command-name>/compact</command-name>"]],
             ["type": "system", "subtype": "compact_boundary", "uuid": "c-1", "compactMetadata": ["trigger": "manual", "preTokens": 1060]],
             ["type": "user", "uuid": "sum-1", "isCompactSummary": true, "message": ["role": "user", "content": "This session is being continued."]],
-            ["type": "user", "uuid": "u-2", "message": ["role": "user", "content": [["type": "text", "text": "Run the tests"]]]],
+            // Sent from the Chat view, which runs Claude Code as its SDK does.
+            ["type": "user", "uuid": "u-2", "promptSource": "sdk", "message": ["role": "user", "content": [["type": "text", "text": "Run the tests"]]]],
             ["type": "assistant", "uuid": "a-7", "message": reply("msg_5", [["type": "tool_use", "id": "toolu_4", "name": "Bash", "input": ["command": "swift test"]]])],
             ["type": "user", "uuid": "r-4", "message": result("toolu_4", "[Request interrupted by user for tool use]", error: true)],
             ["type": "user", "uuid": "i-1", "message": ["role": "user", "content": [["type": "text", "text": "[Request interrupted by user for tool use]"]]]],
@@ -472,6 +474,57 @@ extension Tests {
         ]
         try (records.map(record).joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
         return (home, id, file)
+    }
+
+    /// A Codex chat that was in Chat mode when the app last quit, read from what Codex 0.179.0 wrote (recorded in a VM,
+    /// scrubbed to /Users/someone, Codex's own instructions left out): the person's words are in its finished items only.
+    static func chatStateCodexRestored(_ root: URL) async throws {
+        let home = root.appendingPathComponent("codex-restored"), id = "01a29459-8c23-7921-8a89-ef969940d507"
+        let folder = "/Users/someone/projects/webshop"
+        let file = home.appendingPathComponent("sessions/2026/12/20/rollout-2026-12-20T16-47-06-\(id).jsonl")
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/codex-rollout/restored-0.179.0.jsonl"), to: file)
+        let words = ["Hello from the terminal [think]", "Make a file [cmd touch made.txt]", "Another file [cmd touch denied.txt]",
+                     "Chat file [cmd touch chat.txt]", "Same again [cmd touch chat.txt]", "Update the notes [patches notes.txt added.txt]",
+                     "A long story please [slow]"]
+        guard let history = ChatHistory.read(harness: "codex", folder: folder, session: id, codex: home) else {
+            check(false, "Codex 0.179.0's rollout reads back")
+            return
+        }
+        let turns = history.turns
+        let said = turns.map { turn in turn.items.compactMap { if case .user(let message) = $0.content { message.text } else { nil } } }
+        check(said == words.map { [$0] }, "Each turn has the person's words once, from Codex 0.179.0's finished items: \(said)")
+        check(turns.first?.id == "01a29459-c2e5-7ee1-a883-056e71374988" && turns.last?.stop == .cancelled
+              && turns.dropLast().allSatisfy { $0.stop == .endTurn }, "Each turn under Codex's id for it; the long story was stopped")
+        check(turns[0].items.map(\.content).contains(.assistant(ChatText(text: "Hi! I thought about it first.", streaming: false)))
+              && !said.joined().contains { $0.contains("AGENTS.md") || $0.contains("<environment_context>") || $0.contains("<turn_aborted>") },
+              "The replies are there, and nothing Codex added to the person's words")
+        if case .tool(let made) = turns[1].items.first(where: { if case .tool = $0.content { true } else { false } })?.content,
+           case .tool(let denied) = turns[2].items.first(where: { if case .tool = $0.content { true } else { false } })?.content {
+            check(made.title == "touch made.txt" && made.status == .done && denied.title == "touch denied.txt" && denied.status == .failed,
+                  "A command that ran is done, and one the person refused failed")
+        } else {
+            check(false, "Codex 0.179.0's commands read back as commands")
+        }
+        check(history.model == "demo-model" && history.usage?.window == 124_518, "The model and the window come with it")
+
+        let (chats, _, _) = watched()
+        let engine = FakeChatEngine(harness: "codex"), started = ChatStateLog()
+        chats.chatMode.engine = { _, start in
+            started.starts.append(start)
+            return engine
+        }
+        chats.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, codex: home) }
+        chats.restore([KeptChat(folder: folder, harness: "codex", model: "demo-model", session: id, surface: .chat)])
+        guard let chat = chats.chats.first, let conversation = chat.conversation else { check(false, "A Codex chat in Chat mode comes back in it"); return }
+        check(await until { conversation.loaded } && conversation.turns.count == words.count && started.starts.isEmpty && chat.dormant,
+              "Restored, it shows the turns from its rollout before anything runs: \(conversation.turns.count) turns")
+        if case .user(_, let first) = ChatBlock.of(conversation.turns).first {
+            check(first.text == words[0], "The column begins with the person's first message")
+        } else {
+            check(false, "The column begins with the person's first message")
+        }
+        chats.close(chat)
     }
 
     /// A chat that was in Chat mode when the app last quit shows its history again, and starts its harness only when a

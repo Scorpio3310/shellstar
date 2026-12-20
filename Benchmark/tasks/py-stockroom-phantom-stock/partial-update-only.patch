@@ -1,0 +1,26 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -23,6 +23,7 @@
+ - Schema step 5.
+ - Receiving, shipping and moving stock of an item that tracks lots changes the bin's lot level in place, in one
+   statement: `stock import stock` of a delivery note with many lots is about twice as fast.
++- Fixed: receiving or shipping one item's lot added to another item's lot of the same number in the same bin.
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/stockroom/repo/lots.py b/stockroom/repo/lots.py
+--- a/stockroom/repo/lots.py
++++ b/stockroom/repo/lots.py
+@@ -76,8 +76,9 @@
+     if new == 0:
+         conn.execute("DELETE FROM lot_stock WHERE lot = ? AND warehouse = ? AND bin = ?",
+                      (code, location.warehouse, location.bin))
+-    elif not conn.execute("UPDATE lot_stock SET qty = qty + ? WHERE lot = ? AND warehouse = ? AND bin = ?",
+-                          (delta, code, location.warehouse, location.bin)).rowcount:
++    elif not conn.execute("UPDATE lot_stock SET qty = qty + ? "
++                          "WHERE sku = ? AND lot = ? AND warehouse = ? AND bin = ?",
++                          (delta, sku, code, location.warehouse, location.bin)).rowcount:
+         conn.execute("INSERT INTO lot_stock (sku, lot, warehouse, bin, qty) VALUES (?, ?, ?, ?, ?)",
+                      (sku, code, location.warehouse, location.bin, new))
+     return new

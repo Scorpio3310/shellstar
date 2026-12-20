@@ -1,0 +1,134 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -24,6 +24,8 @@
+ - `stock import scans FILE...`: the handhelds' end-of-shift files (JSON Lines), each scan booked as a receipt,
+   shipment, move or count with the scan's time and `SCAN <handheld>#<number>` as its reference. All or nothing.
+   `inventory.count` takes a `reference`, as the other bookings do.
++- Fixed: `stock import scans` booked the files one after the other, so a scan was booked before scans another
++  handheld had made earlier. The scans of an import are now booked in the order they were made.
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/docs/commands.md b/docs/commands.md
+--- a/docs/commands.md
++++ b/docs/commands.md
+@@ -232,6 +232,11 @@
+   counted as `qty`); `lot` is optional. Each scan is booked as the command of the same name books it, stamped
+   with the scan's time in UTC and with `SCAN H2#57` as its reference. Give the files of a shift in one import.
+   A scan number that appears twice in one import is refused.
++  The scans of one import are booked in the order they were made, whatever files they are in and however the
++  files are sorted: each handheld's scans in the order of their numbers, and between handhelds by their times
++  as instants (`09:40+01:00` is before `08:45Z`), the handhelds' codes in order where the times are the same.
++  Where a handheld's clock went back, its scan counts, and is stamped, as made at the latest time that
++  handheld had shown before it.
+ 
+ Imports are all or nothing: every problem is reported as `FILE:LINE: message` (up to `import.max_errors`) and
+ nothing is written.
+diff --git a/stockroom/importer/scans.py b/stockroom/importer/scans.py
+--- a/stockroom/importer/scans.py
++++ b/stockroom/importer/scans.py
+@@ -12,6 +12,9 @@
+ up), ``at`` the handheld's clock with its UTC offset (or Z). ``op`` is ``receive`` (into ``to``), ``ship`` (out
+ of ``from``), ``move`` (``from`` and ``to``) or ``count`` (``bin``; ``qty`` is what was counted). ``lot`` is
+ optional, for items that track lots. Blank lines are skipped.
++
++The scans of one import are booked together, in the order they were made on the floor, whatever files they
++come in: see ``floor_order``. Problems are still listed by file and line.
+ """
+ 
+ from __future__ import annotations
+@@ -43,6 +46,8 @@
+     qty: Any
+     places: dict
+     lot: Optional[str] = None
++    file: int = 0
++    made: Optional[datetime] = None
+ 
+     @property
+     def name(self) -> str:
+@@ -115,9 +120,17 @@
+             raise StockError("cannot read %s: %s" % (path, error))
+ 
+ 
++def floor_order(scans: Sequence[Scan]) -> list[Scan]:
++    """The scans in the order they were made: by time, compared as instants whatever their UTC offsets, then by
++    handheld and number, so a handheld's scans of the same second stay in order."""
++    for scan in scans:
++        scan.made = scan.at
++    return sorted(scans, key=lambda scan: (scan.at, scan.device, scan.seq))
++
++
+ def book(conn: sqlite3.Connection, scan: Scan, config: Config) -> None:
+-    """Books one scan, stamped with its time."""
+-    at = dates.stamp(scan.at)
++    """Books one scan, stamped with the time it counts as made."""
++    at = dates.stamp(scan.made or scan.at)
+     reference = "SCAN " + scan.name
+     if scan.op == "receive":
+         inventory.receive(conn, scan.sku, scan.qty, scan.places["to"], reference=reference,
+@@ -133,37 +146,42 @@
+ 
+ 
+ def import_scans(conn: sqlite3.Connection, paths: Sequence[str], config: Config, *, dry_run: bool = False) -> int:
+-    """Books every scan of the files, a file at a time, in the order given; returns how many were booked. Give
+-    the files of one shift together: each handheld writes its scans in the order it made them."""
++    """Books every scan of the files in the order they were made (``floor_order``), whatever order the files come
++    in; returns how many were booked. The problems are listed by file, in the order given, and line."""
+     limit = config["import.max_errors"]
+-    problems: list[tuple[str, int, str]] = []
++    problems: list[tuple[int, int, str, str]] = []
+     first: dict[tuple[str, int], str] = {}
+-    booked = 0
++    found: list[Scan] = []
++    for index, path in enumerate(paths):
++        source = os.path.basename(path)
++        for line, text in read(path):
++            try:
++                scan = parse(source, line, text)
++                seen = first.setdefault((scan.device, scan.seq), scan.where)
++                if seen != scan.where:
++                    raise ValidationError("%s appears again (first at %s)" % (scan.name, seen), "seq")
++            except StockError as error:
++                problems.append((index, line, source, str(error)))
++                continue
++            scan.file = index
++            found.append(scan)
++    if not found and not problems:
++        problems.append((0, 1, os.path.basename(paths[0]), "no scans to import"))
+     # One transaction around every scan: each booking joins it, and a bad scan anywhere undoes them all.
+     conn.execute("BEGIN IMMEDIATE")
+     try:
+-        for path in paths:
+-            source = os.path.basename(path)
+-            for line, text in read(path):
+-                try:
+-                    scan = parse(source, line, text)
+-                    seen = first.setdefault((scan.device, scan.seq), scan.where)
+-                    if seen != scan.where:
+-                        raise ValidationError("%s appears again (first at %s)" % (scan.name, seen), "seq")
+-                    book(conn, scan, config)
+-                    booked += 1
+-                except StockError as error:
+-                    problems.append((source, line, str(error)))
+-                    if len(problems) >= limit:
+-                        break
++        for scan in floor_order(found):
+             if len(problems) >= limit:
+                 break
++            try:
++                book(conn, scan, config)
++            except StockError as error:
++                problems.append((scan.file, scan.line, scan.source, str(error)))
+     except BaseException:
+         conn.execute("ROLLBACK")
+         raise
+-    if not booked and not problems:
+-        problems.append((os.path.basename(paths[0]), 1, "no scans to import"))
+     conn.execute("ROLLBACK" if problems or dry_run else "COMMIT")
+     if problems:
+-        raise ScansFailed(problems)
+-    return booked
++        problems.sort(key=lambda problem: (problem[0], problem[1]))
++        raise ScansFailed([(source, line, message) for _, line, source, message in problems[:limit]])
++    return len(found)

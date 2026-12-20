@@ -1,0 +1,25 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -23,6 +23,7 @@
+ - Schema step 5.
+ - Receiving, shipping and moving stock of an item that tracks lots changes the bin's lot level in place, in one
+   statement: `stock import stock` of a delivery note with many lots is about twice as fast.
++- Fixed: shipping or moving an item that tracks lots could take more than its bin held.
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/stockroom/services/inventory.py b/stockroom/services/inventory.py
+--- a/stockroom/services/inventory.py
++++ b/stockroom/services/inventory.py
+@@ -90,6 +90,10 @@
+     held = lot_repo.level(conn, sku, code, place)
+     if held < count:
+         raise InsufficientStock(sku, "%s lot %s" % (place, code), held, count)
++    # A lot never holds more than its bin: whatever the lots say, the bin's own level is the limit.
++    in_bin = stock_repo.level(conn, sku, place)
++    if in_bin < count:
++        raise InsufficientStock(sku, str(place), in_bin, count)
+     lot_repo.change(conn, sku, code, place, -count)
+ 
+ 

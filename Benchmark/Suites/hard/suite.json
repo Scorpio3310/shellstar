@@ -4,5 +4,9 @@
   "title": "Hard",
   "licence": "MIT",
   "preview": true,
-  "tasks": []
+  "tasks": [
+    "py-stockroom-phantom-stock",
+    "ts-ledger-credit-notes",
+    "py-stockroom-event-replay"
+  ]
 }

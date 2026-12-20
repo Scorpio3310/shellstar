@@ -1,0 +1,151 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -23,7 +23,8 @@
+ - Schema step 5.
+ - `stock import scans FILE...`: the handhelds' end-of-shift files (JSON Lines), each scan booked as a receipt,
+   shipment, move or count with the scan's time and `SCAN <handheld>#<number>` as its reference. All or nothing.
+-  `inventory.count` takes a `reference`, as the other bookings do.
++  `inventory.count` takes a `reference`, as the other bookings do. The scans of an import are booked as they
++  happened on the floor, across files and handhelds, not one file after the other.
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/docs/commands.md b/docs/commands.md
+--- a/docs/commands.md
++++ b/docs/commands.md
+@@ -230,8 +230,12 @@
+   scan (each handheld numbers its own scans, counting up), `at` its clock with the UTC offset (or `Z`). `op` is
+   `receive` (into `to`), `ship` (out of `from`), `move` (`from` and `to`) or `count` (`bin`, with what was
+   counted as `qty`); `lot` is optional. Each scan is booked as the command of the same name books it, stamped
+-  with the scan's time in UTC and with `SCAN H2#57` as its reference. Give the files of a shift in one import.
+-  A scan number that appears twice in one import is refused.
++  with the scan's time in UTC and with `SCAN H2#57` as its reference. Give the files of a shift in one import:
++  its scans are booked as they happened, not file by file. Each handheld's scans go in the order of their
++  numbers; the next scan booked is the earliest of the handhelds' next ones (times compared as instants, the
++  handhelds' codes in order when they are the same). A scan made after the handheld's clock went back is
++  stamped with the latest time that handheld had shown. A scan number that appears twice in one import is
++  refused.
+ 
+ Imports are all or nothing: every problem is reported as `FILE:LINE: message` (up to `import.max_errors`) and
+ nothing is written.
+diff --git a/stockroom/importer/scans.py b/stockroom/importer/scans.py
+--- a/stockroom/importer/scans.py
++++ b/stockroom/importer/scans.py
+@@ -16,6 +16,7 @@
+ 
+ from __future__ import annotations
+ 
++import heapq
+ import json
+ import os
+ import sqlite3
+@@ -115,9 +116,37 @@
+             raise StockError("cannot read %s: %s" % (path, error))
+ 
+ 
+-def book(conn: sqlite3.Connection, scan: Scan, config: Config) -> None:
+-    """Books one scan, stamped with its time."""
+-    at = dates.stamp(scan.at)
++def merged(scans: Sequence[Scan]) -> list[tuple[datetime, Scan]]:
++    """The scans as they happened, each with the time to stamp it with.
++
++    Every handheld is a stream of its scans in the order of their numbers. The streams are merged as they
++    stand: the next scan is the earliest of the streams' next scans (an instant, whatever the UTC offset), the
++    handheld whose code sorts first when two are the same. A handheld whose clock went back keeps the time it
++    had reached: its scan is stamped with the latest time that handheld showed before it."""
++    streams: dict[str, list[Scan]] = {}
++    for scan in scans:
++        streams.setdefault(scan.device, []).append(scan)
++    heads = []
++    for device, stream in streams.items():
++        stream.sort(key=lambda scan: scan.seq)
++        heads.append((stream[0].at, device, 0))
++    heapq.heapify(heads)
++    reached: dict[str, datetime] = {}
++    order: list[tuple[datetime, Scan]] = []
++    while heads:
++        _, device, index = heapq.heappop(heads)
++        scan = streams[device][index]
++        when = max(reached.get(device, scan.at), scan.at)
++        reached[device] = when
++        order.append((when, scan))
++        if index + 1 < len(streams[device]):
++            heapq.heappush(heads, (streams[device][index + 1].at, device, index + 1))
++    return order
++
++
++def book(conn: sqlite3.Connection, scan: Scan, config: Config, when: Optional[datetime] = None) -> None:
++    """Books one scan, stamped with ``when`` (its own time unless said)."""
++    at = dates.stamp(when or scan.at)
+     reference = "SCAN " + scan.name
+     if scan.op == "receive":
+         inventory.receive(conn, scan.sku, scan.qty, scan.places["to"], reference=reference,
+@@ -133,37 +162,44 @@
+ 
+ 
+ def import_scans(conn: sqlite3.Connection, paths: Sequence[str], config: Config, *, dry_run: bool = False) -> int:
+-    """Books every scan of the files, a file at a time, in the order given; returns how many were booked. Give
+-    the files of one shift together: each handheld writes its scans in the order it made them."""
++    """Books every scan of the files as they happened (``merged``), not file by file; returns how many were
++    booked. Problems are listed by file, in the order the files were given, then by line."""
+     limit = config["import.max_errors"]
+-    problems: list[tuple[str, int, str]] = []
++    rank = {}
++    problems: dict[tuple[int, int], str] = {}
+     first: dict[tuple[str, int], str] = {}
+-    booked = 0
+-    # One transaction around every scan: each booking joins it, and a bad scan anywhere undoes them all.
++    found: list[Scan] = []
++    names: dict[int, str] = {}
++    for index, path in enumerate(paths):
++        source = os.path.basename(path)
++        names[index] = source
++        for line, text in read(path):
++            try:
++                scan = parse(source, line, text)
++                seen = first.setdefault((scan.device, scan.seq), scan.where)
++                if seen != scan.where:
++                    raise ValidationError("%s appears again (first at %s)" % (scan.name, seen), "seq")
++            except StockError as error:
++                problems[(index, line)] = str(error)
++            else:
++                rank[id(scan)] = index
++                found.append(scan)
++    if not found and not problems:
++        problems[(0, 1)] = "no scans to import"
+     conn.execute("BEGIN IMMEDIATE")
+     try:
+-        for path in paths:
+-            source = os.path.basename(path)
+-            for line, text in read(path):
+-                try:
+-                    scan = parse(source, line, text)
+-                    seen = first.setdefault((scan.device, scan.seq), scan.where)
+-                    if seen != scan.where:
+-                        raise ValidationError("%s appears again (first at %s)" % (scan.name, seen), "seq")
+-                    book(conn, scan, config)
+-                    booked += 1
+-                except StockError as error:
+-                    problems.append((source, line, str(error)))
+-                    if len(problems) >= limit:
+-                        break
++        for when, scan in merged(found):
+             if len(problems) >= limit:
+                 break
++            try:
++                book(conn, scan, config, when)
++            except StockError as error:
++                problems[(rank[id(scan)], scan.line)] = str(error)
+     except BaseException:
+         conn.execute("ROLLBACK")
+         raise
+-    if not booked and not problems:
+-        problems.append((os.path.basename(paths[0]), 1, "no scans to import"))
+     conn.execute("ROLLBACK" if problems or dry_run else "COMMIT")
+     if problems:
+-        raise ScansFailed(problems)
+-    return booked
++        listed = sorted(problems.items())[:limit]
++        raise ScansFailed([(names[index], line, message) for (index, line), message in listed])
++    return len(found)

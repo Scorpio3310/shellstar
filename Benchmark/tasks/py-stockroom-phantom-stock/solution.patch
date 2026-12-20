@@ -1,0 +1,36 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -23,6 +23,8 @@
+ - Schema step 5.
+ - Receiving, shipping and moving stock of an item that tracks lots changes the bin's lot level in place, in one
+   statement: `stock import stock` of a delivery note with many lots is about twice as fast.
++- Fixed: a change to one item's lot also changed, or removed, the lot of the same number of another item in the
++  same bin, so shipping could take stock that was not there and lots stopped adding up to the levels.
+ 
+ ## 1.7.0 (2026-09-14)
+ 
+diff --git a/stockroom/repo/lots.py b/stockroom/repo/lots.py
+--- a/stockroom/repo/lots.py
++++ b/stockroom/repo/lots.py
+@@ -71,13 +71,15 @@
+ 
+ def change(conn: sqlite3.Connection, sku: str, code: str, location: Location, delta: int) -> int:
+     """Adds ``delta`` (which may be negative) to what a bin holds of a lot and returns the new level. Most changes
+-    are to a lot the bin holds already: those are one UPDATE in place, and a lot that runs out leaves the bin."""
++    are to a lot the bin holds already: those are one UPDATE in place, and a lot that runs out leaves the bin.
++    A lot is an item's: other items may have lots of the same number, in the same bin, and are left alone."""
+     new = level(conn, sku, code, location) + delta
+     if new == 0:
+-        conn.execute("DELETE FROM lot_stock WHERE lot = ? AND warehouse = ? AND bin = ?",
+-                     (code, location.warehouse, location.bin))
+-    elif not conn.execute("UPDATE lot_stock SET qty = qty + ? WHERE lot = ? AND warehouse = ? AND bin = ?",
+-                          (delta, code, location.warehouse, location.bin)).rowcount:
++        conn.execute("DELETE FROM lot_stock WHERE sku = ? AND lot = ? AND warehouse = ? AND bin = ?",
++                     (sku, code, location.warehouse, location.bin))
++    elif not conn.execute("UPDATE lot_stock SET qty = qty + ? "
++                          "WHERE sku = ? AND lot = ? AND warehouse = ? AND bin = ?",
++                          (delta, sku, code, location.warehouse, location.bin)).rowcount:
+         conn.execute("INSERT INTO lot_stock (sku, lot, warehouse, bin, qty) VALUES (?, ?, ?, ?, ?)",
+                      (sku, code, location.warehouse, location.bin, new))
+     return new

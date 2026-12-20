@@ -1,0 +1,32 @@
+{
+  "id": "ts-ledger-credit-notes",
+  "title": "Void a credit note issued by mistake",
+  "version": 1,
+  "language": "typescript",
+  "kind": "feature",
+  "order": 2,
+  "difficulty": "hard",
+  "tags": ["feature", "cross-cutting", "existing-pattern", "reports", "as-of", "api", "typescript", "node"],
+  "timeout": 1800,
+  "maxTurns": 150,
+  "minutes": 20,
+  "requires": ["node>=22.18"],
+  "protected": ["test/"],
+  "testCommands": ["node --test", "npm test", "npm run test"],
+  "expectedFiles": [
+    "CHANGELOG.md",
+    "docs/api.md",
+    "docs/reports.md",
+    "src/credit-notes/credit-note.ts",
+    "src/credit-notes/service.ts",
+    "src/events/event.ts",
+    "src/invoices/service.ts",
+    "src/reports/source.ts",
+    "src/routes/credit-notes.ts",
+    "src/serializers/credit-note.ts",
+    "src/statements/statement.ts",
+    "src/store/credit-notes-repo.ts"
+  ],
+  "canary": "427da0b6-a557-411d-ab5c-5cc681a81e21",
+  "verify": { "command": ["sh", "hidden_tests/test.sh"], "timeout": 120, "groups": ["target", "keep"], "channel": true }
+}

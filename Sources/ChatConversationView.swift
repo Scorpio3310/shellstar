@@ -90,6 +90,8 @@ struct ChatConversationView: View {
         .onChange(of: conversation.status) { if pinned { toEnd(settled: true) } }
         .onAppear { toEnd(settled: true) }
         .scrollContentBackground(.hidden)
+        // The conversation stops cleanly at the toolbar, as a document's does, instead of showing through its title.
+        .scrollEdgeEffectStyle(.hard, for: .top)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 if let notice = conversation.notice {

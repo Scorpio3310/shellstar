@@ -92,6 +92,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored private var holds = 0
     /// `begin` was asked for while the run waited.
     @ObservationIgnored private var beginsHeld = false
+    /// The words that started this run's harness in the mode and at the effort the chat had in the Chat view, when the
+    /// run began with a move from there (see `ChatSurface.terminalWords`). Resume starts it with them again.
+    @ObservationIgnored private(set) var moveWords: [String] = []
     /// A Hermes Agent chat's pass for the browser, for this run. Its folder goes when the run ends.
     @ObservationIgnored private(set) var browserPass: HermesBrowser.Pass?
     /// The run's own proxy, which watches its connections. It stops when the run ends.
@@ -138,6 +141,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         self.mode = mode
         self.engine = engine
         self.launch = launch
+        moveWords = launch?.moveWords ?? []
         browserPass = launch?.browserPass
         network = launch?.network
         view = OpenChat.makeView(font: font)
@@ -368,6 +372,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         self.session = session
         dormant = false
         self.launch = launch
+        moveWords = launch.moveWords
         browserPass = launch.browserPass
         network = launch.network
         self.mode = mode

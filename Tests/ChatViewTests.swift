@@ -655,6 +655,13 @@ extension Tests {
         check(back == .switched(note: ChatSurface.prefill(chat.harness)) && resumed && retitled && chat.surface == .terminal
               && SidebarWords.title(chat) == "[think] Say hi",
               "Its terminal starts in the mode and at the effort it had in the Chat view, and the row keeps the conversation's title")
+
+        // Its program ends, as when the engine is down, and Resume starts it again as the move did.
+        chat.view.send(txt: "\n")
+        check(await until { chat.over }, "The terminal's program ends")
+        state.resume(in: chat)
+        check(await until { screen(chat).contains("RAN:resume:claude:\(id):--permission-mode plan --effort xhigh") },
+              "Resume goes on in the mode and at the effort the move gave the terminal, not the harness's default")
         state.terminals.endAll()
         _ = await until { !state.terminals.busy }
     }

@@ -134,6 +134,8 @@ struct ChatLaunch: Equatable, Sendable {
     var browserPass: HermesBrowser.Pass? = nil
     /// The chat's own proxy, listening already. The chat keeps it while it runs.
     var network: ChatNetwork? = nil
+    /// The words of a move from the Chat view that the harness starts with (see `moveWordsVariable`).
+    var moveWords: [String] = []
 
     /// The checks are the ones the hand-off to Terminal makes, and the ones the script makes itself.
     /// `tool` is the harness. One that cannot be asked for `mode`, or for one conversation by its id, starts nothing.
@@ -181,7 +183,8 @@ struct ChatLaunch: Equatable, Sendable {
         if let network { values.merge(network.environment()) { $1 } }
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
-                          environment: ChatEnvironment.list(values), directory: path, start: home, browserPass: pass, network: network)
+                          environment: ChatEnvironment.list(values), directory: path, start: home, browserPass: pass, network: network,
+                          moveWords: words)
     }
     /// A harness's own update command, in the shell a chat starts in: that shell's `PATH` is where the
     /// program is. It runs in the home folder, since an update is about the program and not about a

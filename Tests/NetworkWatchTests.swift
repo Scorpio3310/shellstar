@@ -252,7 +252,9 @@ extension Tests {
         }
         check(launcher.contains("\n  browser_path\n  network_words\n"), "The launcher reads the proxy's words as it starts, with the browser's")
         check(launcher.contains(#"network_proxy && exec "${LAUNCHER[@]}" "${args[@]}" )"#)
-              && launcher.contains("\n    network_proxy\n    exec \"${NET_FENCE[@]}\" /bin/zsh -fc 'trap - INT QUIT; cd \"$1\""),
+              && launcher.contains("\nembedded_tool() {")
+              && launcher.contains("\n  network_proxy\n  exec \"${NET_FENCE[@]}\" /bin/zsh -fc 'trap - INT QUIT; cd \"$1\"")
+              && launcher.contains("embedded_tool \"$@\" <&3 >&4 3<&- 4>&- &") && launcher.contains("embedded_tool \"$@\" <&0 &"),
               "In Terminal and in the window alike, the proxy variables are set in the subshell that becomes the harness, just before it does")
         func ran(_ given: String) throws -> [String: String] {
             let process = Process(), output = Pipe()

@@ -69,10 +69,11 @@ struct ContextPanel: Equatable {
     // MARK: Words and numbers
 
     static func number(_ value: Int) -> String { value.formatted(.number.locale(Locale(identifier: "en_US"))) }
-    /// "14.6K", "980", "1.2M": thousands, as the rows give them.
+    /// "14.3K", "980", "1.2M": the rows' sizes in the unit of the status bar and the rest of the app (`Chat.size`), where
+    /// a K is 1,024 tokens, to a tenth.
     static func tokens(_ value: Int) -> String {
-        if value >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000) }
-        if value >= 1_000 { return String(format: "%.1fK", Double(value) / 1_000) }
+        if value >= 1_048_576 { return String(format: "%.1fM", Double(value) / 1_048_576) }
+        if value >= 1_024 { return String(format: "%.1fK", Double(value) / 1_024) }
         return "\(value)"
     }
     /// "41%": a whole percent, and "<1%" for less than half of one.

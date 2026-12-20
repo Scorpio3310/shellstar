@@ -436,7 +436,7 @@ extension Tests {
         check(own.rows.map(\.id) == ["systemPrompt", "systemTools", "mcpTools", "memoryFiles", "skills", "messages"]
               && own.rows.map(\.title) == ["System prompt", "System tools", "MCP tools", "Memory files", "Skills", "Messages"]
               && own.rows.map(\.tokens) == [3_100, 14_600, 9_800, 2_400, 1_100, 23_000] && own.rows.allSatisfy { $0.exact == true }
-              && own.rows.map { ContextPanel.tokens($0.tokens) } == ["3.1K", "14.6K", "9.8K", "2.4K", "1.1K", "23.0K"]
+              && own.rows.map { ContextPanel.tokens($0.tokens) } == ["3.0K", "14.3K", "9.6K", "2.3K", "1.1K", "22.5K"]
               && own.rows.compactMap { $0.share.map(ContextPanel.share) } == ["2.4%", "11.1%", "7.5%", "1.8%", "0.8%", "17.5%"],
               "A row for each part of Claude Code's count, in the order it fills the context, with its tokens, its share of the window and Exact")
         check(own.row("mcpTools")?.children.map(\.title) == ["shellstar-browser", "context7"] && own.row("mcpTools")?.children.map(\.detail) == ["14 tools", "2 tools"]
@@ -520,9 +520,10 @@ extension Tests {
         check(ContextPanel.busy(.working) && ContextPanel.busy(.waiting(ChatCall(headline: "Asks", text: "approve")))
               && !ContextPanel.busy(.done) && !ContextPanel.busy(.idle) && !ContextPanel.busy(nil),
               "A chat at work, or waiting for the person, is not idle")
-        check(ContextPanel.tokens(980) == "980" && ContextPanel.tokens(1_234_567) == "1.2M" && ContextPanel.percent(0.004) == "<1%"
+        check(ContextPanel.tokens(980) == "980" && ContextPanel.tokens(1_000) == "1000" && ContextPanel.tokens(1_024) == "1.0K"
+              && ContextPanel.tokens(54_000) == "52.7K" && ContextPanel.tokens(1_234_567) == "1.2M" && ContextPanel.percent(0.004) == "<1%"
               && ContextPanel.percent(0) == "0%" && ContextPanel.share(0.0024) == "0.2%",
-              "Tokens in thousands, and shares as the rows and the heading give them")
+              "Tokens in the status bar's unit, where a K is 1,024 of them, and shares as the rows and the heading give them")
     }
 
     // MARK: The files the buttons open

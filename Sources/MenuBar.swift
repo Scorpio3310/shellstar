@@ -265,7 +265,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     /// What a chat is doing, in words: its state, then its title or what it waits for. Claude Code
     /// leads its title with a mark that turns while it works, which the state has said already.
     static func detail(_ chat: OpenChat) -> String {
-        let text = chat.subtitle.drop { !($0.isLetter || $0.isNumber) }
+        let text = chat.subtitle.drop(while: SidebarWords.mark)
         return text.isEmpty ? chat.status : chat.status + " · " + text
     }
     /// A chat's name behind the mark its row has in the sidebar. The mark is part of the title,

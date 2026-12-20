@@ -15,7 +15,8 @@ extension PickerState {
         host.resume = { [weak self] chat, id in
             // A chat closed while its program ended is not opened again.
             guard let self, self.terminals.chats.contains(where: { $0 === chat }), self.adopt(chat) else { return }
-            self.launch("resume", chat: id, tool: chat.tool, replacing: chat)
+            // The row keeps the conversation's title until the terminal gives it one of its own.
+            self.launch("resume", chat: id, tool: chat.tool, topic: SidebarWords.own(chat) ?? "", replacing: chat)
         }
         return host
     }

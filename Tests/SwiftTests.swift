@@ -6666,7 +6666,8 @@ extension Tests {
               "The menu lists the open chats as the sidebar does, each with its mark and what it is doing")
         check(MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2810} Tidy the tokens", activity: .working)) == "Working · Tidy the tokens"
               && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} 3 files to rename")) == "Running · 3 files to rename"
-              && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} ")).hasPrefix("Running"),
+              && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} ")).hasPrefix("Running")
+              && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} [think] Say hi")) == "Running · [think] Say hi",
               "What a chat is doing is said without the turning mark Claude Code leads its title with")
         let barAsking = OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} Fix the login redirect loop",
                                        activity: .waiting(ChatCall(headline: "Claude Code asks for permission", text: "Run npm test -- login?")))
@@ -8089,6 +8090,11 @@ extension Tests {
         check(named.allSatisfy { SidebarWords.title($0) == "New chat" } && SidebarWords.title(starting) == "New chat"
               && SidebarMood.of(starting) == .starting && SidebarWords.title(titled) == "Fix the Claude Code hook",
               "A new chat is a New chat while its terminal's title is only its program's name, and starts with the dotted mark")
+        let marked = [("✳ [think] Say hi", "[think] Say hi"), ("\u{2810} (draft) notes", "(draft) notes"), ("· \"Quoted\" words", "\"Quoted\" words"),
+                      ("✳ /init the project", "/init the project"), ("• $5 budget", "$5 budget")]
+        check(marked.allSatisfy { title, shown in
+            SidebarWords.title(OpenChat.still(folder: at("alpha"), model: large, phase: .running, title: title)) == shown
+        }, "The program's mark goes from a title, and the conversation's own first bracket, quote or slash stays")
 
         try await sidebarWorktree(dir, result)
     }

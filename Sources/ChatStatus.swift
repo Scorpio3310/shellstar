@@ -190,6 +190,8 @@ struct StatusItem: Identifiable, Equatable {
     }
     let kind: Kind
     let text: String
+    /// What a bar too narrow for `text` says instead, where there is a shorter way to say it. Nil: there is none.
+    var short: String? = nil
     /// What the number is, for whoever rests the pointer on it or has it read out.
     let help: String
     /// The number is of this moment and changes from one second to the next.
@@ -320,7 +322,8 @@ struct StatusItem: Identifiable, Equatable {
             let limit = window.map { " of " + Self.window($0) } ?? ""
             let full = crowded(tokens: tokens, limit: window)
             // Without a window to count against, the number says what it is.
-            items.append(StatusItem(kind: .context, text: Chat.size(tokens) + (limit.isEmpty ? " tokens" : limit), help: "Tokens the conversation takes"
+            items.append(StatusItem(kind: .context, text: Chat.size(tokens) + (limit.isEmpty ? " tokens" : limit), short: Chat.size(tokens),
+                                    help: "Tokens the conversation takes"
                 + (limit.isEmpty ? "" : ", of the model's context window")
                 + (full ? ", which is almost full" : "") + totals(usage),
                 pressure: full ? .warning : .normal,

@@ -346,17 +346,14 @@ struct ContextAnchorKey: PreferenceKey {
 struct ContextStatusLabel: View {
     let item: StatusItem
     var open = false
-    var shortens = false
+    /// Its short form, "8K" for "8K of 128K", in a bar too narrow for the whole. It is never cut.
+    var short = false
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: item.symbol).imageScale(.small).accessibilityHidden(true)
-            if shortens {
-                Text(item.text).truncationMode(.middle)
-            } else {
-                Text(item.text).fixedSize()
-            }
+            Text(short ? item.short ?? item.text : item.text).fixedSize()
             if let fraction = item.fraction {
                 ContextMeter(fraction: fraction, warning: item.pressure != .normal).padding(.leading, 3)
             }

@@ -315,8 +315,9 @@ struct ChatStatusLine: View {
 
 /// One line under a running chat: the model that answers, its effort, the context in use, speed and
 /// memory, and the Mac's processors, graphics processor and memory, as many as are chosen. A window
-/// too narrow for all of it leaves out the least telling first (see `StatusItem.Kind.rank`), and at the
-/// last shortens what is left in its middle. Its own menu chooses what it shows. The context's figure has a small bar
+/// too narrow for all of it leaves out the least telling first (see `StatusItem.Kind.rank`), then shortens the model's
+/// name in its middle, then says the context in its short form, "8K" for "8K of 128K", and at the last keeps only what
+/// leads the bar. A number is never cut. Its own menu chooses what it shows. The context's figure has a small bar
 /// after it, and opens what fills the context (`ContextPopover`) where the chat says.
 struct ChatStatusBar: View {
     let items: [StatusItem]
@@ -333,17 +334,35 @@ struct ChatStatusBar: View {
     @State private var contextOpen = false
     @Environment(\.contextStandIn) private var standIn
 
+    /// One way the bar can be laid out. `layouts` lists them from the widest to the narrowest.
+    struct Layout: Hashable {
+        /// How many facts it keeps: the most telling (see `StatusItem.fitting`).
+        var count: Int
+        /// A name, the model's, is shortened in its middle. A number never is.
+        var tight = false
+        /// A fact with a short form says it: the context as "8K", without the window it counts against.
+        var short = false
+    }
+    /// Every fact, then one fewer at a time down to the most telling; then that one with the model's name shortened,
+    /// then in its short form; and, where something leads the bar, that alone.
+    static func layouts(_ count: Int, lead: Bool) -> [Layout] {
+        var all = (1 ... max(1, count)).reversed().map { Layout(count: $0) }
+        all += [Layout(count: 1, tight: true), Layout(count: 1, tight: true, short: true)]
+        if lead { all.append(Layout(count: 0, tight: true, short: true)) }
+        return all
+    }
+
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            ForEach((1 ... max(1, items.count)).reversed(), id: \.self) { count in
+            ForEach(Self.layouts(items.count, lead: lead != nil), id: \.self) { layout in
                 HStack(spacing: 14) {
-                    if let lead { lead(count == 1) }
-                    ForEach(StatusItem.fitting(items, count: count)) { item in
+                    if let lead { lead(layout.tight) }
+                    ForEach(StatusItem.fitting(items, count: layout.count)) { item in
                         if item.kind == .context {
-                            contextItem(item, shortens: count == 1)
+                            contextItem(item, short: layout.short)
                         } else {
-                            Label(item.text, systemImage: item.symbol)
-                                .labelStyle(StatusLabel(shortens: count == 1))
+                            Label(layout.short ? item.short ?? item.text : item.text, systemImage: item.symbol)
+                                .labelStyle(StatusLabel(shortens: layout.tight && item.kind == .model))
                                 .foregroundStyle(Self.style(item))
                                 .help(item.help)
                                 .accessibilityLabel(item.help + ": " + item.text)
@@ -380,8 +399,8 @@ struct ChatStatusBar: View {
     }
 
     /// The context's figure: a button that opens the popover where there is one to open.
-    @ViewBuilder private func contextItem(_ item: StatusItem, shortens: Bool) -> some View {
-        let label = ContextStatusLabel(item: item, open: contextOpen || standIn != nil, shortens: shortens)
+    @ViewBuilder private func contextItem(_ item: StatusItem, short: Bool) -> some View {
+        let label = ContextStatusLabel(item: item, open: contextOpen || standIn != nil, short: short)
             .foregroundStyle(Self.style(item))
             .accessibilityLabel(item.help + ": " + item.text)
         if context != nil {
@@ -436,6 +455,7 @@ struct StatusBarMenu: View {
 /// A small symbol close to its text, and text that never wraps or shrinks out of the row. The last
 /// thing the bar can do in a narrow window is to shorten the one fact left, in its middle.
 private struct StatusLabel: LabelStyle {
+    /// A name may be shortened in its middle. A number is not: the bar leaves it out instead.
     var shortens = false
 
     func makeBody(configuration: Configuration) -> some View {

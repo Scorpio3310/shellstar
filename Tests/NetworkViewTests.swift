@@ -410,6 +410,78 @@ extension Tests {
         _ = await asking.value
         browsers.close(chat.id)
 
+        // Beside an open pane the chat keeps the room it needs: the sidebar cannot be dragged into it, gives way in a window too
+        // narrow for the three, and comes back. Before, the composer and the status bar slid under the sidebar.
+        func split(_ view: NSView? = nil) -> NSSplitView? {
+            guard let view = view ?? window.contentView?.superview else { return nil }
+            if let split = view as? NSSplitView { return split }
+            for child in view.subviews { if let split = split(child) { return split } }
+            return nil
+        }
+        func sidebar() -> CGFloat { state.columns == .detailOnly ? 0 : split()?.arrangedSubviews.first?.frame.width ?? 0 }
+        /// The chat's status bar wholly right of the sidebar and as wide as the chat's side gets, and the pane, from `edge`,
+        /// beside it and in the window.
+        func roomy(_ edge: String? = nil) -> Bool {
+            found = elements(window)
+            let width = window.contentRect(forFrameRect: window.frame).width
+            guard let bar = found.first(where: { $0.text == "Chat status" })?.frame else { return false }
+            // The pane, by one of its controls, or else by the room after the bar.
+            let pane = edge.map { edge in found.first { $0.text == edge }?.frame } ?? CGRect(x: bar.maxX + 1, y: 0, width: BrowserSplit.pane, height: 1)
+            guard let pane else { return false }
+            return bar.minX >= sidebar() - 0.5 && bar.width >= BrowserSplit.terminal - 1 && pane.minX >= bar.maxX && pane.maxX <= width + 0.5
+        }
+        NetworkTab.show(chat.id, true, network: hub, browsers: browsers)
+        hub.tabs.insert(chat.id)
+        // The time a window has to grow for a pane just opened, before the sidebar gives way.
+        try await Task.sleep(for: SidebarRoom.Probe.grace + .milliseconds(200))
+        window.setContentSize(CGSize(width: 900, height: LauncherLayout.chat.height))
+        try await settled()
+        split()?.setPosition(SidebarRoom.sidebar.most, ofDividerAt: 0)
+        try await settled()
+        check(state.columns != .detailOnly && sidebar() > 0 && sidebar() <= 900 - BrowserSplit.least + 0.5 && roomy("Block Internet"),
+              "With the Network tab open, the sidebar stops where the chat and the pane would get less than they need: \(sidebar()) points")
+        window.setContentSize(LauncherLayout.minimum)
+        try await settled()
+        check(state.columns == .detailOnly && roomy("Block Internet"),
+              "In a window too narrow for the sidebar beside them, the sidebar gives way, and the chat and the pane keep their room")
+        // Shown by the person, the sidebar has the window grow for it, as AppKit grows a window for its sidebar; a window that
+        // cannot grow has it give way again, after a moment.
+        state.columns = .all
+        try await settled()
+        try await Task.sleep(for: SidebarRoom.Probe.grace + .milliseconds(200))
+        try await settled()
+        let grown = window.contentRect(forFrameRect: window.frame).width
+        check(roomy("Block Internet") && (state.columns == .detailOnly || grown >= sidebar() + BrowserSplit.least - 0.5),
+              "Shown again, the sidebar has the window grow for it, to \(grown) points, or gives way again")
+        window.setContentSize(LauncherLayout.chat)
+        try await settled()
+        check(state.columns == .all && roomy("Block Internet"), "Wide enough again, the sidebar comes back by itself")
+        window.setContentSize(LauncherLayout.minimum)
+        try await settled()
+        check(state.columns == .detailOnly, "Narrow again, it gives way")
+        NetworkTab.show(chat.id, false, network: hub, browsers: browsers)
+        try await settled()
+        let closed = window.contentRect(forFrameRect: window.frame).width
+        check(state.columns == .detailOnly && closed == LauncherLayout.minimum.width,
+              "Closing the pane leaves the window as it is, \(closed) points, and the sidebar hidden until the window is wide enough for it")
+        // The browser's pane, opened beside the sidebar and then made narrowest: the sidebar gives way for it too.
+        state.columns = .all
+        try await settled()
+        browsers.shown.insert(chat.id)
+        try await settled()
+        try await Task.sleep(for: SidebarRoom.Probe.grace + .milliseconds(200))
+        try await settled()
+        let opened = window.contentRect(forFrameRect: window.frame).width
+        check(browsers.shown.contains(chat.id) && roomy() && (state.columns == .detailOnly || opened >= sidebar() + BrowserSplit.least - 0.5),
+              "The browser opened beside the chat and the sidebar has its room, in a window of \(opened) points")
+        window.setContentSize(LauncherLayout.minimum)
+        try await settled()
+        check(state.columns == .detailOnly && roomy(), "Made narrowest with the browser open, the sidebar gives way for it too")
+        browsers.shown.remove(chat.id)
+        window.setContentSize(LauncherLayout.chat)
+        try await settled()
+        check(state.columns == .all, "The sidebar is back for what comes next")
+
         // No chat shown: no Network in the toolbar.
         terminals.close(chat)
         state.select(state.projects[0])
@@ -508,7 +580,9 @@ extension Tests {
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = graphics
             appearance?.performAsCurrentDrawingAppearance {
-                if let list = all(output).compactMap({ $0 as? NSOutlineView }).first, let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds) {
+                // A sidebar that gave way keeps its list, hidden: not drawn.
+                if state.columns != .detailOnly, let list = all(output).compactMap({ $0 as? NSOutlineView }).first,
+                   let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds) {
                     let selected = list.selectedRow >= 0 ? list.rowView(atRow: list.selectedRow, makeIfNecessary: false) : nil
                     selected?.isSelected = false
                     list.cacheDisplay(in: list.bounds, to: rows)
@@ -580,6 +654,10 @@ extension Tests {
             try window("Network-Toolbar-" + suffix, LauncherLayout.chat, appearance, network: hub, height: 64)
             NetworkTab.show(chat.id, true, network: hub, browsers: browsers)
             try window("Network-Tab-" + suffix, LauncherLayout.browsing, appearance, network: hub)
+            // The narrowest window: the sidebar gives way, and the chat and the pane keep the room they need.
+            try window("Network-Tab-Narrowest-" + suffix, LauncherLayout.minimum, appearance, network: hub)
+            check(state.columns == .detailOnly, "In the narrowest window with the Network tab open the sidebar gave way · " + suffix)
+            state.columns = .all
             try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Narrow-" + suffix, appearance,
                      width: BrowserSplit.pane, height: 560)
             try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Wide-" + suffix, appearance,

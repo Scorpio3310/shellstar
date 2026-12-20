@@ -98,6 +98,11 @@ extension PickerState {
 /// toolbar has no capsule: the status bar's first item says what the chat runs on.
 struct EngineCapsule: View {
     let state: PickerState
+    /// Reload was pressed and the engine is being asked again: a spinner for the dot, and the button says so until the
+    /// answer is in, and a moment longer, so that an answer that comes at once is seen to have been asked for.
+    @State private var checking = false
+    /// How long "Checking…" stays after the answer.
+    static let linger = Duration.milliseconds(600)
 
     /// Whether the toolbar has the capsule: while the engine is in trouble, and while it starts once asked to.
     static func shown(_ facts: ChatHeader.Facts, starting: Bool) -> Bool {
@@ -108,7 +113,7 @@ struct EngineCapsule: View {
         let facts = ChatHeader.Facts(state)
         HStack(spacing: 8) {
             HStack(spacing: 5) {
-                EngineDot(engine: facts.engine)
+                EngineDot(engine: checking ? .waiting : facts.engine)
                 // In label colours, legible on the glass in either appearance: the dot says that something is wrong,
                 // and the words say what.
                 Text(facts.words).lineLimit(1)
@@ -126,9 +131,19 @@ struct EngineCapsule: View {
                     .accessibilityLabel("Start \(facts.name)")
                     .help("Start \(facts.name)")
             case .reload:
-                Button("Reload") { state.perform(.reload) }
-                    .buttonStyle(CapsuleButtonStyle())
-                    .help("Reload (⌘R)")
+                Button(checking ? "Checking…" : "Reload") {
+                    checking = true
+                    state.perform(.reload)
+                    Task {
+                        // Waits for the answer that Reload asked for, already on its way.
+                        await state.refresh()
+                        try? await Task.sleep(for: Self.linger)
+                        checking = false
+                    }
+                }
+                .buttonStyle(CapsuleButtonStyle())
+                .disabled(checking)
+                .help(checking ? "Asking \(facts.name) again…" : "Reload (⌘R)")
             case nil:
                 EmptyView()
             }

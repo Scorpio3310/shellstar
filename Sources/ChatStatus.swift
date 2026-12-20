@@ -197,6 +197,9 @@ struct StatusItem: Identifiable, Equatable {
     /// For the Mac's memory: how hard macOS is pressed for it. For the context: `warning` once it is almost full.
     /// It gives the item a colour and a mark.
     var pressure = MemoryPressure.normal
+    /// For the context: how much of the window it takes, from 0 to 1 and over, for the small bar after its text. Nil
+    /// while the window is not known.
+    var fraction: Double? = nil
     var id: Kind { kind }
     var symbol: String {
         switch kind {
@@ -302,10 +305,12 @@ struct StatusItem: Identifiable, Equatable {
         if tokens > 0 {
             let limit = known?.limit.map { " of " + Catalog.size($0) } ?? ""
             let full = crowded(tokens: tokens, limit: known?.limit)
-            items.append(StatusItem(kind: .context, text: Chat.size(tokens) + limit, help: "Tokens the conversation takes"
+            // Without a window to count against, the number says what it is.
+            items.append(StatusItem(kind: .context, text: Chat.size(tokens) + (limit.isEmpty ? " tokens" : limit), help: "Tokens the conversation takes"
                 + (limit.isEmpty ? "" : ", of the model's context window")
                 + (full ? ", which is almost full" : "") + totals(usage),
-                pressure: full ? .warning : .normal))
+                pressure: full ? .warning : .normal,
+                fraction: known?.limit.flatMap { $0 > 0 ? Double(tokens) / Double($0) : nil }))
         }
         // oMLX files its numbers under the name it was asked by.
         func speed(_ speeds: [String: Speed]) -> Speed? {

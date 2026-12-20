@@ -321,7 +321,8 @@ struct Tests {
         /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, =header only those of the
         /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
         /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
-        /// =checksetup only Check Setup's, which is quicker.
+        /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
+        /// bar and of its popover.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -550,6 +551,10 @@ struct Tests {
                 try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "context" {
+                try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
                 let compact = size == LauncherLayout.minimum
                 try render(PickerView(state: state), "Projects-" + suffix + (compact ? "-Small" : ""), size, appearance)
@@ -644,6 +649,7 @@ struct Tests {
             try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance) }
             try renderHeader(state, suffix) { try render($0, $1, $2, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)
+            try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
@@ -5878,7 +5884,7 @@ extension Tests {
               && picker.status(of: other).first { $0.kind == .context }.map { $0.pressure == .warning && $0.text == "224K of 256K" } == true,
               "A conversation that takes most of the model's context window turns the figure in the bar into a warning, and the row says so")
         try add(reply("Some-Other-Model", ["perTurnEffort": "max"], usage: ["input_tokens": 49152]))
-        check(await observed { picker.chatFacts[other.id]?.model == "Some-Other-Model" } && texts(other) == ["Some-Other-Model", "max", "48K"],
+        check(await observed { picker.chatFacts[other.id]?.model == "Some-Other-Model" } && texts(other) == ["Some-Other-Model", "max", "48K tokens"],
               "After /model the line follows. A model that oMLX does not list is named as Claude Code names it, with what is known of it")
         check(!other.crowded && other.subtitle == "New chat", "Of a model whose context window is not known nothing is said to be full")
         try add(reply(large, ["effort": "very high\u{1B}[31m"]))

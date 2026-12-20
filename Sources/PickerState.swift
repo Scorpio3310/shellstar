@@ -512,6 +512,8 @@ final class PickerState {
     var chatFacts: [OpenChat.ID: ChatFacts] = [:]
     /// What fills the context of each running Claude Code and Codex chat, since its last request or turn's end.
     var chatContext: [OpenChat.ID: ContextReport] = [:]
+    /// Opens a file in the app that opens its kind, for the context popover's buttons. The checks hand in their own.
+    @ObservationIgnored var openFile: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     /// The chats whose context is being read, and those of them that had news while it was.
     @ObservationIgnored private var measuringContext: Set<OpenChat.ID> = []
     @ObservationIgnored private var contextAgain: Set<OpenChat.ID> = []
@@ -982,7 +984,15 @@ final class PickerState {
     /// or Claude Code's status line, a turn's end, a new reply. Only what the harness wrote since the last read is read,
     /// away from the main thread, and news that comes while it is read has it read once more after.
     func measureContext(_ chat: OpenChat) {
-        guard ["claude", "codex"].contains(chat.tool), !chat.over, chat.mode != .update, let leader = chat.process else { return }
+        guard measures(chat), !chat.over, chat.mode != .update else { return }
+        // In the Chat view the harness's engine says the total and the window itself, and nothing of what fills them.
+        if let conversation = chat.conversation {
+            let usage = conversation.usage
+            let found = ContextReport.total(usage?.context ?? 0, window: usage?.window ?? chat.limit, harnessWindow: usage?.window != nil, at: Date())
+            if chatContext[chat.id]?.total != found?.total || chatContext[chat.id]?.window != found?.window { chatContext[chat.id] = found }
+            return
+        }
+        guard let leader = chat.process else { return }
         let id = chat.id
         guard measuringContext.insert(id).inserted else { contextAgain.insert(id); return }
         let services = services, tool = chat.tool, place = sole(chat), opened = chat.session, window = chat.limit

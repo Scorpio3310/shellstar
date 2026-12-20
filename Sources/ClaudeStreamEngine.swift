@@ -16,6 +16,7 @@ import Foundation
 // - interrupt: the `interrupt` control request. Ctrl+C to the program's group when that cannot be written, is refused,
 //   or has no answer within `grace`.
 // - setModel and setPermission: the `set_model` and `set_permission_mode` control requests, which wait for the answer.
+// - contextUsage: the `get_context_usage` control request, Claude Code's own count of what fills the context.
 // - stop: the program ends as a closed chat's does, and whatever waited for it is cancelled.
 
 /// What `ClaudeStreamEngine` speaks with: Claude Code on its pipes (see `ChatPipe`), or in the checks a script that
@@ -98,6 +99,8 @@ actor ClaudeStreamEngine: ChatEngine {
         /// Claude Code has asked the person about it.
         var asked = false
         var finished = false
+        /// TodoWrite's list, which is the plan once Claude Code has taken it.
+        var todos: [ChatTodo]?
     }
     /// How much of each streaming text, thinking and tool input has been passed on, in bytes.
     private var passed: [String: Int] = [:]
@@ -124,6 +127,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private var compactions = 0
     /// The person asked for the compaction with /compact.
     private var compactingByHand = false
+    /// What the session had cost at the last result, as Claude Code says it.
+    private var costSoFar: Double?
     /// What the conversation took of the context window at its last request, and the window.
     private var context: Int?
     private var window: Int?
@@ -265,6 +270,14 @@ actor ClaudeStreamEngine: ChatEngine {
         let mode = ClaudeStreamPermissionMode(permission)
         _ = try await request(.setPermissionMode(mode))
         say(.session(id: nil, model: nil, permission: mode.permission))
+    }
+
+    /// What fills the context window now, by Claude Code's own count, part by part (the `get_context_usage` request).
+    func contextUsage() async throws -> ClaudeStreamContextUsage {
+        guard let usage = ClaudeStreamContextUsage(try await request(.contextUsage)) else {
+            throw ChatEngineError.refused("Claude Code did not say what fills the context.")
+        }
+        return usage
     }
 
     func stop() async {
@@ -589,13 +602,14 @@ actor ClaudeStreamEngine: ChatEngine {
         item(.toolUpdated(id: id, ChatToolUpdate(title: title)), parent: call.parent)
     }
 
-    /// A call's input is whole: it is passed on with what it says, the plan for TodoWrite, and for an edit its diff.
+    /// A call's input is whole: it is passed on with what it says, and for an edit its diff. TodoWrite's list waits for
+    /// the call's result.
     private func settle(_ id: String, input: ClaudeStreamJSON) {
         guard var call = calls[id], !call.whole else { return }
         call.whole = true
         if call.hidden {
+            if call.name == "TodoWrite" { call.todos = ClaudeStreamTools.todos(input) }
             calls[id] = call
-            if call.name == "TodoWrite" { item(.plan(id: id, ClaudeStreamTools.todos(input)), parent: call.parent) }
             return
         }
         let title = ClaudeStreamTools.title(call.name, input: input, within: folders), renamed = title != call.title
@@ -619,7 +633,9 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         let text = user.text
         if user.isReplay {
-            guard !echoed(user.uuid, text), user.parentToolUseID == nil else { return }
+            // Claude Code echoes its own local commands too, as messages nobody sent: the output of the `/model` that a
+            // `set_model` request runs, and after a /compact the ones it keeps. They are not the person's.
+            guard !echoed(user.uuid, text), user.parentToolUseID == nil, !user.local else { return }
             let id = user.uuid ?? "\(tag)-user-\(turns + 1)"
             open(id)
             item(.user(id: id, ChatUserMessage(text: text)))
@@ -655,6 +671,9 @@ actor ClaudeStreamEngine: ChatEngine {
             if call.name == "AskUserQuestion", result.isError, !call.asked, !result.text.isEmpty {
                 item(.notice(id: nil, ChatNote(level: .warning, text: result.text)), parent: call.parent)
             }
+            // A plan Claude Code did not take is none: 2.1.353 has no TodoWrite in -p, and a model that calls it all the
+            // same is told "No such tool available".
+            if let todos = call.todos, !result.isError { item(.plan(id: id, todos), parent: call.parent) }
             return
         }
         // The change an edit made, as Claude Code reports it: it replaces the one read from the input.
@@ -688,8 +707,9 @@ actor ClaudeStreamEngine: ChatEngine {
             item(.question(id: id, ChatQuestion(parts: questions.map(ClaudeStreamTools.part))), parent: parent)
             return
         }
-        // Claude Code says which rules would allow calls like this one. Without them there is nothing to remember.
-        let options: [ChatApproval.Option] = permission.suggestions.isEmpty ? [.once, .deny] : [.once, .session, .always, .deny]
+        // Claude Code says which rules would allow calls like this one. Without them there is nothing to remember, and a
+        // mode alone is for this session only (see `ClaudeStreamTools.remembered`).
+        let options: [ChatApproval.Option] = [.once] + ClaudeStreamTools.rememberable(permission.suggestions) + [.deny]
         asked[id] = Asked(permission: permission, parent: parent, question: false, options: options)
         if let toolID = permission.toolUseID, let tool, !tool.hidden, !tool.finished {
             item(.toolUpdated(id: toolID, ChatToolUpdate(status: .pending)), parent: parent)
@@ -748,7 +768,7 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         let usage = result.usage
         say(.turnEnded(stop, usage: ChatUsage(input: usage.flatMap(Self.fresh), cachedInput: usage?.cacheRead, output: usage?.output,
-                                               context: context, window: window, cost: result.costUSD)))
+                                               context: context, window: window, cost: cost(of: result))))
         // Nothing of this turn waits any longer.
         asked = [:]
         passed = [:]
@@ -756,6 +776,21 @@ actor ClaudeStreamEngine: ChatEngine {
         retrying = nil
         interrupted = false
         signalled = false
+    }
+
+    /// What the turn cost. `total_cost_usd` is the session's so far, earlier runs of a resumed one included: the turn's
+    /// is what each model cost since the result before (`model_usage_since_last_result`), or, from a Claude Code that does
+    /// not say that, what the total grew by in this run. The first turn of a resumed chat then has none.
+    private func cost(of result: ClaudeStreamResult) -> Double? {
+        defer { if let total = result.costUSD { costSoFar = total } }
+        if let models = result.turnModelUsage {
+            // None at all is a turn no model had a part in, as /context's.
+            let costs = models.values.compactMap(\.costUSD)
+            return models.isEmpty ? 0 : costs.isEmpty ? nil : costs.reduce(0, +)
+        }
+        guard let total = result.costUSD else { return nil }
+        if let before = costSoFar { return total >= before ? total - before : nil }
+        return begun?.resume == nil ? total : nil
     }
 
     /// The program has gone. An end the app did not ask for says why, with what the program said on standard error.
@@ -970,8 +1005,17 @@ enum ClaudeStreamTools {
     /// The rules a request suggests, to be remembered for this session or from now on. From now on they go where Claude
     /// Code suggests, which is the project's local settings unless it says another file; a suggestion for the session
     /// alone goes there too.
+    ///
+    /// A suggestion of a mode (`setMode`, acceptEdits for an edit and beside a command's rules) is another answer than
+    /// the rules: allowed with them, it switched Claude Code 2.1.353 to that mode for the rest of the session, so that
+    /// nothing was asked any more. It is sent only when it is all there is, as Claude Code's own "allow all edits during
+    /// this session", and never from now on: saved, it became the project's `defaultMode`, which the app's own
+    /// `--permission-mode` overrides at every start, so that it did nothing for the app's chats and changed the person's
+    /// terminal ones.
     static func remembered(_ suggestions: [ClaudeStreamJSON], always: Bool) -> [ClaudeStreamJSON] {
-        suggestions.map { suggestion in
+        let rules = suggestions.filter { !isMode($0) }
+        let chosen = always || !rules.isEmpty ? rules : suggestions
+        return chosen.map { suggestion in
             guard var fields = suggestion.object else { return suggestion }
             if !always {
                 fields["destination"] = .string("session")
@@ -981,6 +1025,14 @@ enum ClaudeStreamTools {
             return .object(fields)
         }
     }
+
+    /// How a request that suggests these may be remembered, besides once and deny.
+    static func rememberable(_ suggestions: [ClaudeStreamJSON]) -> [ChatApproval.Option] {
+        if suggestions.isEmpty { return [] }
+        return suggestions.allSatisfy(isMode) ? [.session] : [.session, .always]
+    }
+
+    private static func isMode(_ suggestion: ClaudeStreamJSON) -> Bool { suggestion["type"]?.string == "setMode" }
 
     /// A request that is tried again, said for the person.
     static func note(_ retry: ClaudeStreamRetry) -> ChatNote {

@@ -122,6 +122,7 @@ extension Tests {
         try await chatViewMenu(root)
         try await chatViewKeys(root)
         chatViewScroll()
+        chatViewDiffWidth()
         try await chatViewMove(root)
     }
 
@@ -223,6 +224,25 @@ extension Tests {
               && ChatToolWords.verb(call("cmd-1", codex)) == "Ran" && ChatToolWords.verb(call("fc-1", codex)) == "Edited"
               && ChatToolWords.verb(call("bash-1")) == "Bash",
               "Codex's commands say they ran, and how they exited; Claude Code's tools go by their own names")
+        var made = ChatTranscript(session: ChatSession(harness: "codex", folder: "/p", model: large, permission: .ask))
+        for (id, created, deleted) in [("add", true, false), ("delete", false, true), ("mixed", true, false), ("mixed", false, false)] {
+            made.apply(.toolStarted(id: id, name: "fileChange", kind: .edit, title: "draft.txt"))
+            var diff = DiffModel(path: "/p/" + id + ".txt")
+            diff.created = created
+            diff.deleted = deleted
+            var diffs: [DiffModel] = []
+            if case .tool(let call)? = made.item(id)?.content { diffs = call.diffs }
+            made.apply(.toolUpdated(id: id, ChatToolUpdate(status: .pending, diffs: diffs + [diff])))
+        }
+        let asked = ChatApproval(tool: "add", kind: .edit, summary: "Edit draft.txt", options: [.once, .deny])
+        check(ChatToolWords.verb(call("add", made)) == "Add" && ChatToolWords.verb(call("delete", made)) == "Delete" && ChatToolWords.verb(call("mixed", made)) == "Edit"
+              && ChatApprovalWords.summary(asked, call: call("add", made)) == "Add draft.txt"
+              && ChatApprovalWords.summary(asked, call: call("mixed", made)) == "Edit draft.txt",
+              "A change that only makes a file asks to add it, one that only deletes asks to delete, as Codex's own terminal words them")
+        made.apply(.toolFinished(id: "add", output: nil, failed: false))
+        made.apply(.toolFinished(id: "delete", output: nil, failed: true))
+        check(ChatToolWords.verb(call("add", made)) == "Added" && ChatToolWords.verb(call("delete", made)) == "Delete",
+              "Made, it says it added the file; refused or failed, what it would have done")
         check(ChatToolWords.title(call("read-1"), folder: CartScript().folder) == "src/lib/cart.ts"
               && ChatToolWords.command(call("bash-2")) == "npm test -- cart" && ChatToolWords.purpose(call("bash-2")) == "Run the cart tests",
               "A path is shown within the project, and a command with what it is for")
@@ -676,6 +696,19 @@ extension Tests {
         check(follow(at(1100, 690), pinned: false, scrolling: true, from: at(1100, 500)) == (true, false)
               && follow(at(1100, 690), pinned: false, from: at(1100, 650)) == (true, true),
               "Scrolled back near the end, with a trackpad or a wheel, the column keeps to it again and goes the rest of the way")
+    }
+
+    /// A diff with a line longer than the column is as wide as the column, as the cards around it are: the line is cut.
+    private static func chatViewDiffWidth() {
+        let long = "export function cartTotal(subtotal: number, shipping: number, code?: string): number { return subtotal + shipping; }"
+        let diff = DiffModel(path: "/p/src/cart.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [
+            DiffModel.Line(kind: .context, text: "import { discounts } from \"./discounts\";"),
+            DiffModel.Line(kind: .context, text: ""),
+            DiffModel.Line(kind: .removed, text: long),
+            DiffModel.Line(kind: .added, text: long + " // and more"),
+        ])])
+        let fit = NSHostingController(rootView: ChatDiffView(diff: diff)).sizeThatFits(in: CGSize(width: 320, height: 2000))
+        check(fit.width <= 320, "A diff's long line is cut at the column's edge, and the box is no wider than the column: \(fit.width)")
     }
 
     // MARK: Keys

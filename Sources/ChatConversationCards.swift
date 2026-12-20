@@ -190,7 +190,8 @@ struct ChatDiffView: View {
                         Text(line.kind == .added ? "+" : line.kind == .removed ? "−" : " ")
                             .foregroundStyle(line.kind == .added ? ChatColumn.added : line.kind == .removed ? ChatColumn.removed : .secondary)
                             .frame(width: 14, alignment: .leading)
-                        Text(line.text).lineLimit(1).fixedSize()
+                        // An empty line is as tall as the others.
+                        Text(line.text.isEmpty ? " " : line.text).lineLimit(1).fixedSize()
                         Spacer(minLength: 0)
                     }
                     .padding(.vertical, 1.5)
@@ -206,7 +207,8 @@ struct ChatDiffView: View {
         .font(.system(size: 11.5, design: .monospaced))
         .textSelection(.enabled)
         .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // As wide as the column, however long a line: what does not fit is cut at its edge.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
         .background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -256,7 +258,7 @@ struct ChatApprovalCard: View {
                 if let name = call?.name, name.first?.isUppercase == true { Text(name).font(.callout).foregroundStyle(.secondary) }
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(command.map { "$ " + $0 } ?? ChatToolWords.short(approval.summary, folder: conversation.folder))
+                Text(command.map { "$ " + $0 } ?? ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder))
                     .font(.system(.callout, design: command == nil ? .default : .monospaced))
                     .lineLimit(4).textSelection(.enabled)
                 Spacer(minLength: 8)
@@ -317,7 +319,8 @@ struct ChatApprovalCard: View {
     private var answered: some View {
         let allowed = approval.resolution.map { if case .chosen(let option) = $0 { option != .deny } else { false } } ?? false
         return Label {
-            Text(ChatApprovalWords.resolved(approval, harness: conversation.harness) + ": " + ChatToolWords.short(approval.summary, folder: conversation.folder))
+            Text(ChatApprovalWords.resolved(approval, harness: conversation.harness) + ": "
+                 + ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder))
                 .lineLimit(1).truncationMode(.middle)
         } icon: {
             Image(systemName: allowed ? "checkmark.circle" : "xmark.circle")

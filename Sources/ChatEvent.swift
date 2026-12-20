@@ -202,7 +202,8 @@ struct ChatApproval: Equatable, Sendable {
         case once
         /// For as long as this chat runs.
         case session
-        /// From now on, in this project's settings.
+        /// From now on: Claude Code keeps the rule in the project's `.claude/settings.local.json`, Codex in
+        /// `~/.codex/rules/default.rules`, for every project.
         case always
         case deny
     }

@@ -199,6 +199,9 @@ final class ChatSessionController {
             await hold?.value
             do {
                 try await made.start(start)
+                // The program runs and takes messages, also where it says so only later, as Claude Code does: its
+                // first turn may be under way before then, and is stopped and told of as any other.
+                self?.started(run)
                 return true
             } catch {
                 self?.failed(error, run: run)
@@ -304,10 +307,7 @@ final class ChatSessionController {
             }
             if let named, !named.isEmpty { model = named }
             if let mode { permission = mode }
-            if phase == .starting {
-                phase = .running
-                heard(.started)
-            }
+            started(run)
         case .usage(let usage):
             report(usage, request: true)
         case .turnEnded(_, let usage):
@@ -349,6 +349,12 @@ final class ChatSessionController {
         }
     }
 
+    /// The program has started.
+    private func started(_ run: Int) {
+        guard run == runs, phase == .starting else { return }
+        phase = .running
+        heard(.started)
+    }
     /// The program has gone: it said so, or its stream ended.
     private func over(_ run: Int) {
         guard run == runs else { return }

@@ -30,6 +30,7 @@ extension Tests {
         try await chatStateKeptEnded(root)
         try await chatStateRestartWaits(root)
         try await chatStateMoving(root)
+        try await chatStateLateStart(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -624,6 +625,53 @@ extension Tests {
               "Moving back while the terminal still ends is refused, and the first move goes through: \(back) \(moved)")
         check(await until { chat.running } && log.starts.count == 1 && !chat.moving && chat.refusal(to: .terminal) == nil,
               "One program runs, in the Chat view, and the chat may move again")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+    }
+
+    /// Claude Code starts at once and says which conversation it is only later, while the first message may already be
+    /// at work: that turn shows as working, and Stop stops it.
+    static func chatStateLateStart(_ root: URL) async throws {
+        actor LateEngine: ChatEngine {
+            nonisolated let harness = "claude"
+            nonisolated let events: AsyncStream<ChatEvent>
+            private let continuation: AsyncStream<ChatEvent>.Continuation
+            private(set) var asked: [String] = []
+            init() { (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
+            func start(_ start: ChatStart) async throws { asked.append("start") }
+            func send(_ message: ChatUserMessage) async throws {
+                asked.append("send")
+                continuation.yield(.turnStarted(id: "late-1"))
+                continuation.yield(.user(id: "late-user-1", message))
+            }
+            func interrupt() async {
+                asked.append("interrupt")
+                continuation.yield(.turnEnded(.cancelled, usage: nil))
+            }
+            func respond(to approval: String, with option: ChatApproval.Option) async throws {}
+            func answer(_ question: String, with answers: [[String]]) async throws {}
+            func setModel(_ model: String) async throws {}
+            func setPermission(_ permission: ChatPermission) async throws {}
+            func stop() async {
+                asked.append("stop")
+                continuation.yield(.ended(error: nil))
+                continuation.finish()
+            }
+            func initialized(_ id: String) { continuation.yield(.session(id: id, model: "demo-model", permission: .ask)) }
+        }
+        let (chats, _, _) = watched()
+        let engine = LateEngine(), id = "6f5e4d3c-2b1a-4098-8f7e-6d5c4b3a2918"
+        chats.chatMode.engine = { _, _ in engine }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.restore([KeptChat(folder: root.appendingPathComponent("late").path, harness: "claude", model: "demo-model", session: id, surface: .chat)])
+        guard let chat = chats.chats.last, let conversation = chat.conversation else { check(false, "A chat in the Chat view"); return }
+        try await conversation.send("Fix the build")
+        check(await until { chat.activity == .working } && chat.running && conversation.running && SidebarMood.of(chat) == .working,
+              "The first turn shows as working before the program has said which conversation it is")
+        chat.interrupt()
+        check(await until { await engine.asked.contains("interrupt") && chat.activity == .idle }, "Stop stops it then as well")
+        await engine.initialized(id)
+        check(await until { chat.session == id } && chat.running, "What the program says later changes nothing of that")
         chats.close(chat)
         _ = await until { !chats.busy }
     }

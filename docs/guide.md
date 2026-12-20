@@ -574,6 +574,7 @@ A reviewer who did not write the tasks then checked each test against its ticket
 #### How much can I trust it?
 
 - The Work suite is marked **Preview** in the window and in its results: its tasks are new, and how hard they are is still being checked against real models. Until that is done, read its results as a first look.
+- **Hard**, a second suite in preview, has six tasks a local model is meant to fail about half the time. Choose it to see which harness solves more: on Work, most runs pass, and harnesses differ mostly in time.
 - **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: every gap in success is a tie, however often it runs.
 - For a real decision, run **Standard** or **Full** with 3 repeats overnight. With 11 tasks run 3 times, a gap of about 35 points can be told from chance; with 20, about 25. The window says this for your choice before the start.
 - More tasks help more than more runs. Repeats tell most where the harnesses disagreed: **Repeat the Close Calls** runs only those, in a fraction of the time of full repeats.

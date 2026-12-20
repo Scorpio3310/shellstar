@@ -26,6 +26,7 @@ extension Tests {
         try chatStateClaudeHistory(root)
         try chatStateCodexHistory(root)
         try await chatStateRestored(root)
+        try await chatStateKeptEnded(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -501,5 +502,48 @@ extension Tests {
               "The harness starts when a message is sent, on the same conversation, after the turns from before")
         chats.close(chat)
         check(await until { await engine.asked.last == "stop" } && chats.chats.count == 1, "Closing it ends its program")
+    }
+
+    /// A chat in Chat mode whose program has ended is still the chat: the next message goes on with it. Quitting keeps
+    /// it, and the next start has it in the Chat view again.
+    static func chatStateKeptEnded(_ root: URL) async throws {
+        let store = Store(root.appendingPathComponent("chat-state-kept-ended"))
+        let project = root.appendingPathComponent("kept-ended-shop")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let id = "5e4d3c2b-1a09-4f8e-9d7c-6b5a49382716"
+        let kept = KeptChat(folder: project.path, harness: "claude", model: "demo-model", session: id, surface: .chat)
+        try store.keep(chats: [kept])
+        func window(_ engine: FakeChatEngine) -> PickerState {
+            let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+            var host = ChatModeHost()
+            host.engine = { _, _ in engine }
+            host.history = { _, _, _ in nil }
+            host.retire = { _ in }
+            state.terminals.chatMode = host
+            return state
+        }
+        let engine = FakeChatEngine(), first = window(engine)
+        first.restoreChats()
+        check(await until { first.chatsRestored } && first.terminals.chats.first?.conversation != nil, "The chat comes back in the Chat view")
+        guard let chat = first.terminals.chats.first, let conversation = chat.conversation else { return }
+        try await conversation.send("Fix the build")
+        check(await until { chat.running && chat.activity == .working }, "A message starts its program")
+        await engine.say(.turnEnded(.endTurn, usage: nil), .ended(error: "Claude Code stopped."))
+        check(await until { chat.over } && chat.surface == .chat, "The program ends by itself, and the chat stays in the Chat view")
+        await first.remember()
+        await first.settled()
+        check(store.openChats() == [kept], "A chat in Chat mode whose program ended is kept for the next start: \(store.openChats())")
+        first.freeze()
+        first.terminals.endAll()
+        _ = await until { !first.terminals.busy }
+        check(store.openChats() == [kept], "Quitting keeps it")
+
+        let second = window(FakeChatEngine())
+        second.restoreChats()
+        check(await until { second.chatsRestored } && second.terminals.chats.count == 1
+              && second.terminals.chats.first?.surface == .chat && second.terminals.chats.first?.session == id,
+              "The next start has it in the Chat view, on the same conversation")
+        second.terminals.endAll()
+        _ = await until { !second.terminals.busy }
     }
 }

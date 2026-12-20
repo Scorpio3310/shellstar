@@ -8,7 +8,7 @@ target="arm64-apple-macosx$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVe
 source TerminalKit/build.sh
 terminal_kit
 swiftc -typecheck -D TESTING -swift-version 6 -parse-as-library -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/SettingsTests.swift Tests/HeaderTests.swift Tests/Network*.swift Tests/UpdaterTests.swift Tests/Engine*.swift Tests/Bench*.swift Tests/Browser*.swift Tests/Hook*.swift Tests/CheckSetup*.swift
+    "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/SettingsTests.swift Tests/HeaderTests.swift Tests/Network*.swift Tests/UpdaterTests.swift Tests/Engine*.swift Tests/Bench*.swift Tests/Browser*.swift Tests/Hook*.swift Tests/CheckSetup*.swift Tests/Chat*.swift
 swiftc -typecheck -swift-version 6 -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" Hook/*.swift Sources/HookProtocol.swift
 if [[ -d Helper ]]; then
     swiftc -typecheck -swift-version 6 -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" Helper/*.swift Sources/BrowserProtocol.swift

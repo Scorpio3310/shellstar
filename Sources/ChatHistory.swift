@@ -12,9 +12,18 @@ struct ChatHistory: Equatable, Sendable {
     var model: String?
     /// The newest request's tokens, where the records say.
     var usage: ChatUsage?
+    /// The mode the conversation was last in, and the reasoning effort of its newest reply, where the records say: a
+    /// chat that goes on with it in the Chat view goes on in them.
+    var permission: ChatPermission?
+    var effort: String?
 
     /// The most of a file that is read, from its end.
     static let most = 16 << 20
+
+    /// A word from the records that can be taken as a mode or an effort: short, and of letters, digits and dashes.
+    static func plain(_ word: String) -> Bool {
+        !word.isEmpty && word.count <= 32 && word.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }
+    }
 
     /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, or Codex's rollout
     /// where `CodexStore` does. Nil for another harness, or when there is no such conversation.
@@ -26,10 +35,14 @@ struct ChatHistory: Equatable, Sendable {
             guard UUID(uuidString: session) != nil, folder.hasPrefix("/"),
                   let url = LiveSession.transcript(LiveSession.Entry(id: session, folder: folder), in: claude),
                   let read = lines(of: url) else { return nil }
-            return of(ClaudeHistory.events(read.lines, folder: folder, cut: read.cut), harness: harness, folder: folder)
+            var history = of(ClaudeHistory.events(read.lines, folder: folder, cut: read.cut), harness: harness, folder: folder)
+            (history.permission, history.effort) = ClaudeHistory.settings(read.lines)
+            return history
         case "codex":
             guard let url = CodexStore.rollout(of: session, in: codex), let read = lines(of: url) else { return nil }
-            return of(CodexHistory.events(read.lines, cut: read.cut), harness: harness, folder: folder)
+            var history = of(CodexHistory.events(read.lines, cut: read.cut), harness: harness, folder: folder)
+            (history.permission, history.effort) = CodexHistory.settings(read.lines)
+            return history
         default:
             return nil
         }
@@ -71,6 +84,26 @@ enum ClaudeHistory {
         var reader = Reader(folders: [folder], waiting: cut)
         for line in lines { reader.take(line) }
         return reader.end()
+    }
+
+    /// The mode Claude Code was last in, as its own records of it say ("permission-mode", or "mode" in older ones),
+    /// and the effort of the newest reply of the conversation's own.
+    static func settings(_ lines: [Substring]) -> (permission: ChatPermission?, effort: String?) {
+        var permission: ChatPermission?, effort: String?
+        for line in lines.reversed() where permission == nil || effort == nil {
+            if permission == nil, line.contains("\"permission-mode\"") || line.contains("\"type\":\"mode\""),
+               let record = ClaudeStreamJSON.parse(line), let type = record["type"]?.string,
+               let word = (type == "permission-mode" ? record["permissionMode"] : type == "mode" ? record["mode"] : nil)?.string,
+               ChatHistory.plain(word) {
+                permission = ClaudeStreamPermissionMode(rawValue: word).permission
+            } else if effort == nil, line.contains("\"effort\"") || line.contains("\"perTurnEffort\""),
+                      let record = ClaudeStreamJSON.parse(line), record["type"]?.string == "assistant",
+                      record["isSidechain"]?.bool != true,
+                      let word = (record["effort"] ?? record["perTurnEffort"])?.string, ChatHistory.plain(word) {
+                effort = word
+            }
+        }
+        return (permission, effort)
     }
 
     private struct Reader {
@@ -273,6 +306,18 @@ enum CodexHistory {
         var reader = Reader(waiting: cut)
         for line in lines { reader.take(line) }
         return reader.end()
+    }
+
+    /// The approval policy and sandbox of the newest turn, as the mode the app has a name for, and its effort.
+    static func settings(_ lines: [Substring]) -> (permission: ChatPermission?, effort: String?) {
+        for line in lines.reversed() where line.contains("\"turn_context\"") {
+            guard let record = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(line.utf8)),
+                  record["type"]?.string == "turn_context", let payload = record["payload"] else { continue }
+            let policy = CodexAppServerEngine.policy(approval: payload["approval_policy"], sandbox: payload["sandbox_policy"])
+            let effort = payload["effort"]?.string.flatMap { ChatHistory.plain($0) ? $0 : nil }
+            return (policy.map { CodexAppServerEngine.permission($0) }, effort)
+        }
+        return (nil, nil)
     }
 
     /// Tools that run a command, by Codex's names for them.

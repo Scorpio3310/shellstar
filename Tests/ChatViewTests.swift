@@ -122,6 +122,7 @@ extension Tests {
         try await chatViewMenu(root)
         try await chatViewKeys(root)
         chatViewScroll()
+        try await chatViewMove(root)
     }
 
     private static func cartTranscript(_ events: [ChatEvent], harness: String = "claude") -> ChatTranscript {
@@ -274,11 +275,16 @@ extension Tests {
               && ChatProgress.thought(ChatThinking(text: "", streaming: true), seconds: nil) == "Thinking…"
               && ChatProgress.doing(chat.openTurn) == "Waiting for you",
               "The line under a turn at work, and how long the model thought")
-        check(ChatPermissionMode.modes("claude").map(\.title) == ["Ask Before Edits", "Accept Edits", "Plan Mode", "Bypass Permissions"]
+        check(ChatPermissionMode.modes("claude").map(\.title) == ["Ask Before Edits", "Accept Edits", "Plan Mode", "Auto Mode", "Bypass Permissions"]
               && ChatPermissionMode.modes("claude").last?.note == ChatPermissionMode.never
+              && ChatPermissionMode.named(.auto, harness: "claude").title == "Auto Mode"
               && ChatPermissionMode.modes("codex").map(\.title) == ["Read Only", "Ask First", "Auto", "Full Access"]
               && ChatPermissionMode.named(.auto, harness: "codex").title == "Auto" && ChatPermissionMode.named(.acceptEdits, harness: "codex").title == "Auto",
-              "The mode menu speaks each harness's words")
+              "The mode menu speaks each harness's words, with the modes Claude Code has, Auto Mode too")
+        check(ChatPermissionMode.named(ChatPermission(rawValue: "dontAsk"), harness: "claude").title == "Don't Ask"
+              && ChatPermissionMode.named(ChatPermission(rawValue: "on-failure workspace-write"), harness: "codex").title == "On Failure, Workspace Write"
+              && ["low", "medium", "high", "xhigh", "max", "minimal"].map(ChatEffort.title) == ["Low", "Medium", "High", "XHigh", "Max", "Minimal"],
+              "A mode the menu has no item for, and each effort, read as words")
         let lines = ChatDiffLine.lines(CartScript().edit).lines
         check(lines.map { $0.number ?? 0 } == [41, 42, 42, 43] && lines.map { $0.line?.kind } == [.context, .removed, .added, .added],
               "A short diff numbers a removed line as the old file did and an added one as the new file does")
@@ -498,7 +504,7 @@ extension Tests {
         chat.chatMode.engine = { _, _ in chatEngine }
         chat.chatMode.history = { _, _, _ in nil }
         chat.chatMode.retire = { _ in }
-        chat.chatMode.resume = { _, id in moves.resumed.append(id) }
+        chat.chatMode.resume = { _, id, _ in moves.resumed.append(id) }
         state.show(chat)
         check(state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "A Claude Code chat in its terminal can move to the Chat view")
         state.perform(.chatView)
@@ -521,6 +527,114 @@ extension Tests {
         check(await soon { chat.surface == .terminal && moves.resumed == [id] } && state.title(.chatView) == "Show in Chat View",
               "Show in Terminal moves it back, and the same conversation goes on in a terminal")
         for open in [pi, fresh, chat, other] { terminals.close(open) }
+    }
+
+    // MARK: Moves
+
+    /// A chat keeps its title, its mode and its effort as it moves between its terminal and the Chat view.
+    private static func chatViewMove(_ root: URL) async throws {
+        check(ChatSurface.terminalWords("claude", permission: .auto, effort: "xhigh") == ["--permission-mode", "auto", "--effort", "xhigh"]
+              && ChatSurface.terminalWords("claude", permission: .ask, effort: nil) == ["--permission-mode", "default"]
+              && ChatSurface.terminalWords("claude", permission: .bypass, effort: "max") == ["--permission-mode", "bypassPermissions", "--effort", "max"]
+              && ChatSurface.terminalWords("claude", permission: .acceptEdits, effort: "a b") == ["--permission-mode", "acceptEdits"],
+              "Claude Code's terminal starts in the chat's mode and at its effort")
+        check(ChatSurface.terminalWords("codex", permission: .ask, effort: "high")
+                == ["-c", #"approval_policy="untrusted""#, "-c", #"sandbox_mode="workspace-write""#, "-c", #"model_reasoning_effort="high""#]
+              && ChatSurface.terminalWords("codex", permission: .plan, effort: nil) == ["-c", #"approval_policy="on-request""#, "-c", #"sandbox_mode="read-only""#]
+              && ChatSurface.terminalWords("pi", permission: .auto, effort: "high").isEmpty,
+              "Codex's terminal takes them as its settings, and a harness without a Chat view gets none")
+
+        let base = root.appendingPathComponent("chat-view-move"), project = base.appendingPathComponent("shop")
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        // A stand-in for the launcher script: Claude Code's title for the conversation, and what it was given.
+        let script = base.appendingPathComponent("stub.command")
+        try #"""
+        if [ "$2" = new ]; then printf '\033]0;\342\234\263 [think] Say hi\007'; else printf '\033]0;\342\234\263 Claude Code\007'; fi
+        printf 'RAN:%s:%s:%s:%s\n' "$2" "$5" "${6:--}" "$(printf '%s' "$SHELLSTAR_MOVE_WORDS" | tr '\n' ' ')"
+        IFS= read -r line
+        exit 0
+        """#.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": base.path, "PATH": "/usr/bin:/bin", "TERM": "dumb", ChatLaunch.moveWordsVariable: "--theirs"]
+        setup.browser = { nil }
+        setup.hooks = { nil }
+        setup.network = { nil }
+        let id = "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d"
+        let moved = try ChatLaunch.make(mode: .resume, path: project.path, model: large, session: id, words: ["--permission-mode", "auto"], setup: setup)
+        let plain = try ChatLaunch.make(mode: .new, path: project.path, model: large, setup: setup)
+        check(moved.environment.contains(ChatLaunch.moveWordsVariable + "=--permission-mode\nauto")
+              && !plain.environment.contains { $0.hasPrefix(ChatLaunch.moveWordsVariable + "=") }
+              && (try? ChatLaunch.make(mode: .new, path: project.path, model: large, words: ["two\nwords"], setup: setup)) == nil,
+              "The words go to the launcher one a line, never from the app's own environment, and a word with a line break is refused")
+
+        // The launcher script's part: in the window only, one word a line, and the variable goes no further.
+        let driver = """
+            eval "$(sed -n '/^move_words() {/,/^}/p' Shellstar.command)"
+            EMBEDDED=1; move_words; printf '%s|' "${MOVE_WORDS[@]}"; printf '%s\\n' "${SHELLSTAR_MOVE_WORDS-unset}"
+            EMBEDDED=0; SHELLSTAR_MOVE_WORDS=--yolo; move_words; printf '%s:%s\\n' "${#MOVE_WORDS[@]}" "${SHELLSTAR_MOVE_WORDS-unset}"
+            """
+        let process = Process(), out = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-c", driver]
+        process.environment = ["PATH": "/usr/bin:/bin", ChatLaunch.moveWordsVariable: "--permission-mode\nauto\n-c\nsandbox_mode=\"read-only\""]
+        process.currentDirectoryURL = URL(fileURLWithPath: fm.currentDirectoryPath)
+        process.standardOutput = out
+        try process.run()
+        process.waitUntilExit()
+        let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        check(said == "--permission-mode|auto|-c|sandbox_mode=\"read-only\"|unset\n0:unset\n",
+              "The launcher script gives the harness the words of a chat in the window, and to nothing else: \(said)")
+
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let state = PickerState(store: Store(base.appendingPathComponent("settings")), handoff: { _ in fatalError("Unexpected hand-off") },
+                                chats: { _ in [] }, fetch: { _, _ in result }, services: inert, setup: setup)
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        state.catalog = result
+        state.choose(project.path)
+        state.pickModel(large)
+        await state.settled()
+        state.launch("new")
+        await state.settled()
+        guard let chat = state.terminals.chats.first else { check(false, "A chat opens in the window"); return }
+        let ran = await until { screen(chat).contains("RAN:new:claude:-:") }, titled = await until { SidebarWords.title(chat) == "[think] Say hi" }
+        check(ran && titled && !screen(chat).contains("--theirs") && !screen(chat).contains("--permission-mode"),
+              "A new chat starts with no words of the move, and its row shows the conversation's title with its first bracket")
+
+        // To the Chat view: the mode and effort the terminal was last in, as its records say.
+        chat.note(session: id)
+        let engines = Mutex<[FakeChatEngine]>([])
+        chat.chatMode.engine = { _, _ in
+            let made = FakeChatEngine(efforts: ["low", "medium", "high", "xhigh", "max"], offeredAtStart: true)
+            engines.withLock { $0.append(made) }
+            return made
+        }
+        chat.chatMode.history = { _, _, _ in ChatHistory(turns: [], permission: .auto, effort: "high") }
+        let there = await chat.switchToChat()
+        guard case .switched = there, let conversation = chat.conversation, let first = engines.withLock({ $0.first }) else {
+            check(false, "The chat moves to the Chat view: \(there)")
+            return
+        }
+        let running = await until { conversation.running }, started = await first.starts.first
+        check(running && conversation.permission == .auto && conversation.effort == "high"
+              && started?.permission == .auto && started?.effort == "high"
+              && state.status(of: chat).contains { $0.kind == .effort && $0.text == "high" } && SidebarWords.title(chat) == "[think] Say hi",
+              "In the Chat view it goes on in the mode and at the effort its terminal was in, the status bar says the effort, and the row keeps its title")
+
+        // Back to the terminal: as the chat was in the Chat view.
+        try await conversation.setPermission(.plan)
+        try await conversation.setEffort("xhigh")
+        let back = await chat.switchToTerminal()
+        let resumed = await until { screen(chat).contains("RAN:resume:claude:\(id):--permission-mode plan --effort xhigh") }
+        let retitled = await until { chat.title.contains("Claude Code") }
+        check(back == .switched(note: ChatSurface.prefill(chat.harness)) && resumed && retitled && chat.surface == .terminal
+              && SidebarWords.title(chat) == "[think] Say hi",
+              "Its terminal starts in the mode and at the effort it had in the Chat view, and the row keeps the conversation's title")
+        state.terminals.endAll()
+        _ = await until { !state.terminals.busy }
     }
 
     // MARK: Scrolling

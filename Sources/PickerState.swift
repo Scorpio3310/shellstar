@@ -2109,8 +2109,10 @@ final class PickerState {
     /// `chat` resumes that session. Without it, "resume" opens the harness's own list.
     /// `tool` is the harness to start, when it is not the project's own: an earlier chat goes on in the harness it
     /// ran in. `topic` is what that chat is called, for its row until the harness names its terminal.
-    /// `replacing` names an ended chat in the window that the new one takes the place of.
-    func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", replacing: OpenChat? = nil) {
+    /// `replacing` names an ended chat in the window that the new one takes the place of. `words` go to the harness
+    /// after the launcher's own, for a chat in the window (see `ChatLaunch.moveWordsVariable`).
+    func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", words: [String] = [],
+                replacing: OpenChat? = nil) {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
@@ -2169,7 +2171,7 @@ final class PickerState {
                     // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
                     if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
                     let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
-                                           replacing: replacing, switches: switches, switched: switched)
+                                           words: words, replacing: replacing, switches: switches, switched: switched)
                     // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
                     if switched == nil { self.started(in: project.path) }
                     started.limit = model.limit
@@ -2464,9 +2466,10 @@ final class PickerState {
     /// still runs there is ended first. `switches`: Block Internet and Quiet for the chat.
     @discardableResult
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
-                      replacing: OpenChat?, switches: NetSwitches = NetSwitches(), switched: NetworkRestart? = nil) throws -> OpenChat {
+                      words: [String] = [], replacing: OpenChat?, switches: NetSwitches = NetSwitches(),
+                      switched: NetworkRestart? = nil) throws -> OpenChat {
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, engine: engine,
-                                         switches: switches, setup: setup)
+                                         switches: switches, words: words, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
            terminals.chats.contains(where: { $0 === replacing }) {

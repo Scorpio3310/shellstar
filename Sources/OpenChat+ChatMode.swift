@@ -38,7 +38,7 @@ extension OpenChat {
         if let reason = refusal(to: .terminal) { return .refused(reason) }
         guard let id = conversationID, let controller = leaveChat() else { return .refused("The conversation is not known.") }
         await controller.end()
-        chatMode.resume(self, id)
+        chatMode.resume(self, id, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
         return .switched(note: ChatSurface.prefill(harness))
     }
 

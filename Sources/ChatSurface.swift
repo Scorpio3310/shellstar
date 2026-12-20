@@ -41,6 +41,29 @@ enum ChatSurface: String, Codable, Sendable {
         guard harness.id == "claude" else { return nil }
         return "Claude Code reads the whole conversation again with your next message. On a local model that reply can take a while to start."
     }
+
+    /// The words that start the harness in its terminal in the mode and at the effort the chat had in the Chat view: a
+    /// harness that goes on with a conversation starts in its own default mode otherwise. Claude Code takes them as
+    /// options; Codex as settings, as the app's hooks are given to it. A word that is not plain is left out.
+    static func terminalWords(_ harness: String, permission: ChatPermission, effort: String?) -> [String] {
+        let effort = effort.flatMap { ChatHistory.plain($0) ? $0 : nil }
+        var words: [String] = []
+        switch harness {
+        case "claude":
+            let mode = ClaudeStreamPermissionMode(permission).rawValue
+            if ChatHistory.plain(mode) { words += ["--permission-mode", mode] }
+            if let effort { words += ["--effort", effort] }
+        case "codex":
+            if let policy = CodexAppServerEngine.policy(permission),
+               ChatHistory.plain(policy.approval.rawValue), ChatHistory.plain(policy.sandbox.rawValue) {
+                words += ["-c", "approval_policy=\"\(policy.approval.rawValue)\"", "-c", "sandbox_mode=\"\(policy.sandbox.rawValue)\""]
+            }
+            if let effort { words += ["-c", "model_reasoning_effort=\"\(effort)\""] }
+        default:
+            break
+        }
+        return words
+    }
 }
 
 /// What came of asking a chat to move to the other mode.
@@ -58,8 +81,9 @@ struct ChatModeHost {
     var engine: @MainActor (OpenChat, ChatStart) throws -> any ChatEngine = { chat, _ in
         throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view here")
     }
-    /// Starts the chat again in its terminal, going on with the conversation by this id.
-    var resume: @MainActor (OpenChat, String) -> Void = { _, _ in }
+    /// Starts the chat again in its terminal, going on with the conversation by this id, with these words for the
+    /// harness (see `ChatSurface.terminalWords`).
+    var resume: @MainActor (_ chat: OpenChat, _ id: String, _ words: [String]) -> Void = { _, _, _ in }
     /// The conversation's turns from the harness's own records, read without starting the harness. It runs away from
     /// the main actor. Nil when there are none to read.
     var history: @Sendable (_ harness: String, _ folder: String, _ session: String) -> ChatHistory? = {

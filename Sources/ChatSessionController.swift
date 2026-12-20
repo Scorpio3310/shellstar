@@ -134,8 +134,8 @@ final class ChatSessionController {
     }
     /// What the line under the chat says of the conversation, as it reads it from the records for a chat in its terminal.
     var facts: ChatFacts? {
-        guard let usage else { return nil }
-        return ChatFacts(model: transcript.session.model, tokens: usage.context ?? 0)
+        guard usage != nil || effort != nil else { return nil }
+        return ChatFacts(model: transcript.session.model, effort: effort ?? "", tokens: usage?.context ?? 0)
     }
     /// The turns that changed files, oldest first, with what each changed.
     var changes: [ChatChanges] {
@@ -158,6 +158,9 @@ final class ChatSessionController {
         guard runs == 0, let history else { return }
         earlier = history.turns
         before = history.usage
+        // The conversation goes on in the mode and at the effort its records say it was last in, as in its terminal.
+        if let mode = history.permission { permission = mode }
+        if let chosen = history.effort, !chosen.isEmpty { effort = chosen }
     }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }

@@ -410,9 +410,11 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
                     ChatPermissionMode(permission: .auto, title: "Auto", note: "Works in the project, asks to go further", symbol: "checkmark.shield"),
                     ChatPermissionMode(permission: .bypass, title: "Full Access", note: never, symbol: "exclamationmark.shield")]
         }
+        // Claude Code's modes as Shift-Tab goes through them in its terminal, and as `-p` takes them.
         return [ChatPermissionMode(permission: .ask, title: "Ask Before Edits", symbol: "hand.raised"),
                 ChatPermissionMode(permission: .acceptEdits, title: "Accept Edits", symbol: "pencil"),
                 ChatPermissionMode(permission: .plan, title: "Plan Mode", symbol: "list.bullet.clipboard"),
+                ChatPermissionMode(permission: .auto, title: "Auto Mode", note: "Claude Code decides what needs asking", symbol: "checkmark.shield"),
                 ChatPermissionMode(permission: .bypass, title: "Bypass Permissions", note: never, symbol: "exclamationmark.shield")]
     }
 
@@ -420,7 +422,32 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
         // Codex has no mode of its own for Accept Edits: the engine runs it as Auto.
         modes(harness).first { $0.permission == permission }
             ?? (harness == "codex" && permission == .acceptEdits ? modes(harness).first { $0.permission == .auto } : nil)
-            ?? ChatPermissionMode(permission: permission, title: permission.rawValue.capitalized, symbol: "shield")
+            ?? ChatPermissionMode(permission: permission, title: title(permission.rawValue), symbol: "shield")
+    }
+
+    /// A mode the menu has no item for, in words: Claude Code's "dontAsk" is "Don't Ask", and Codex's "on-failure
+    /// workspace-write" is "On Failure, Workspace Write".
+    static func title(_ word: String) -> String {
+        if word == "dontAsk" { return "Don't Ask" }
+        return word.split(separator: " ").map { part in
+            var spaced = ""
+            for character in part {
+                if character.isUppercase, let last = spaced.last, last.isLowercase { spaced.append(" ") }
+                spaced.append(character == "-" || character == "_" ? " " : character)
+            }
+            return spaced.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        }.joined(separator: ", ")
+    }
+}
+
+/// A reasoning effort in words, as the harnesses spell them: "XHigh" for "xhigh", "Max" for "max".
+enum ChatEffort {
+    static func title(_ effort: String) -> String {
+        switch effort.lowercased() {
+        case "xhigh": "XHigh"
+        case "": "Default"
+        default: effort.prefix(1).uppercased() + effort.dropFirst()
+        }
     }
 }
 

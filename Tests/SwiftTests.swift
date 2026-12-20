@@ -729,6 +729,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "hooks" { try await hooks(temp); return }
         // SHELLSTAR_TEST_ONLY=stuck runs the checks of Notice Stuck Chats alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "stuck" { try await stuck(temp); return }
+        // SHELLSTAR_TEST_ONLY=chatmodel runs the checks of the Chat view's model, its reducer and its pipes alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatmodel" { try await chatModel(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }
@@ -1512,6 +1514,7 @@ struct Tests {
         try await hooks(temp)
         try await network(temp)
         try await checkSetup(temp)
+        try await chatModel(temp)
     }
 
     // MARK: Which version a harness is, and its update

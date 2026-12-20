@@ -1,0 +1,379 @@
+import Foundation
+
+// The Chat view's own words for what goes on in a chat, the same for every harness. An engine turns what its program
+// says (Claude Code's stream-json, Codex's app-server messages) into `ChatEvent`s, and `ChatTranscript` keeps what they
+// add up to. Nothing of either protocol is in here, so that another engine, such as one that speaks ACP, fits too.
+
+/// How far a harness may go without asking. The set is open: an engine says these in its own program's words, and a
+/// mode the app has no name for is kept as the program said it.
+struct ChatPermission: RawRepresentable, Hashable, Sendable {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    /// Asks before anything that changes the project or runs a command.
+    static let ask = ChatPermission(rawValue: "ask")
+    /// Changes files without asking, and asks for the rest.
+    static let acceptEdits = ChatPermission(rawValue: "acceptEdits")
+    /// Reads and plans, and changes nothing until the plan is accepted.
+    static let plan = ChatPermission(rawValue: "plan")
+    /// The harness decides for itself what needs asking.
+    static let auto = ChatPermission(rawValue: "auto")
+    /// Never asks.
+    static let bypass = ChatPermission(rawValue: "bypass")
+}
+
+/// One chat as its program runs it.
+struct ChatSession: Equatable, Sendable {
+    enum Status: Equatable, Sendable {
+        /// The program has been started and has not said anything about itself yet.
+        case starting
+        /// It waits for the person's next message.
+        case idle
+        case working
+        /// A turn cannot go on until the person answers an approval or a question.
+        case waitingApproval, waitingQuestion
+        /// The model's server did not answer, and the program tries again.
+        case retrying
+        /// The program has gone. `error` says why, when it ended in one.
+        case ended(error: String?)
+    }
+    /// The harness's own id of the conversation, once it has said it. A chat is resumed by it.
+    var id: String?
+    /// The harness, by the app's id for it (see `Harness`).
+    var harness: String
+    /// The project folder.
+    var folder: String
+    var model: String
+    var permission: ChatPermission
+    var status: Status = .starting
+
+    var ended: Bool { if case .ended = status { true } else { false } }
+}
+
+/// What a request to the model took, as the program says it. Fields the program does not give are nil.
+struct ChatUsage: Equatable, Sendable {
+    /// Tokens of the prompt that were read anew, and that came from the server's cache.
+    var input: Int?
+    var cachedInput: Int?
+    var output: Int?
+    /// What the conversation takes of the model's context window now, and the window itself.
+    var context: Int?
+    var window: Int?
+    /// What the program says the turn cost, in US dollars.
+    var cost: Double?
+}
+
+/// A file or picture sent with a message.
+struct ChatAttachment: Equatable, Sendable {
+    enum Kind: Equatable, Sendable { case image, file }
+    var path: String
+    var kind: Kind
+}
+
+/// What the person wrote.
+struct ChatUserMessage: Equatable, Sendable {
+    var text: String
+    var attachments: [ChatAttachment] = []
+}
+
+/// The model's words, whole or still coming.
+struct ChatText: Equatable, Sendable {
+    var text: String
+    var streaming: Bool
+}
+
+/// What the model thought before it answered. Some programs send only a summary of it, some neither.
+struct ChatThinking: Equatable, Sendable {
+    var text: String
+    var summary: String?
+    var streaming: Bool
+}
+
+/// A place in a file that a tool call is about.
+struct ChatLocation: Equatable, Sendable {
+    var path: String
+    var line: Int?
+}
+
+/// One call of a tool, from the moment the model starts to write it until its result is in.
+struct ChatToolCall: Equatable, Sendable {
+    /// What the call does, for its icon and for how it is shown. Each engine sorts its program's tools into these.
+    enum Kind: String, Equatable, Sendable {
+        case read, edit, execute, search, fetch, other
+    }
+    enum Status: Equatable, Sendable {
+        /// Written, or still being written, and not running yet.
+        case pending
+        case running
+        case done, failed
+        /// It never finished: its turn was stopped or ended first.
+        case cancelled
+    }
+    /// How far its input has come. The input is the program's text and is read only when it is shown, so input that
+    /// is not JSON, or JSON that was cut off, makes an incomplete call and never an error.
+    enum Input: Equatable, Sendable {
+        case streaming
+        case whole
+        /// The stream ended before the input did, or what came is not a JSON object.
+        case incomplete
+    }
+    /// About the longest output that is kept whole. Of a longer one the start and the newest part stay, `cut` between.
+    static let outputLimit = 1 << 20
+    static let cut = "\n…\n"
+
+    /// The program's own name for the tool: "Bash", "commandExecution".
+    var name: String
+    var kind: Kind
+    /// One line about what it does: the command, the file.
+    var title: String
+    /// The input as the program sent it, JSON text in every protocol the app speaks.
+    var input: String
+    var inputState: Input
+    var status: Status
+    var output = ""
+    /// Whether `output` lost its middle to `outputLimit`.
+    private(set) var outputCut = false
+    /// How much of the start of an output that was cut is kept, in bytes of UTF-8.
+    private var kept = 0
+    var diffs: [DiffModel] = []
+    var locations: [ChatLocation] = []
+
+    init(name: String, kind: Kind, title: String, input: String = "", inputState: Input = .streaming, status: Status = .pending) {
+        self.name = name; self.kind = kind; self.title = title
+        self.input = input; self.inputState = inputState; self.status = status
+    }
+
+    /// The input as a JSON object, once it is whole. It is read each time it is asked for.
+    var arguments: [String: Any]? {
+        guard inputState == .whole, let data = input.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+    /// Whether text is a whole JSON object, which is what every tool call's input is.
+    static func whole(_ input: String) -> Bool {
+        guard let data = input.data(using: .utf8) else { return false }
+        return (try? JSONSerialization.jsonObject(with: data)) is [String: Any]
+    }
+    /// The input is all there: whole, or incomplete when it is not a JSON object.
+    mutating func settleInput() {
+        inputState = Self.whole(input) ? .whole : .incomplete
+    }
+    /// Adds to the output, and keeps its start and its newest part once it grows well past `outputLimit`.
+    mutating func append(output more: String) {
+        output += more
+        trimOutput()
+    }
+    /// Cuts the output when it has grown half as long again as `outputLimit`, so that output that keeps coming is
+    /// cut once in a while rather than at every piece.
+    mutating func trimOutput() {
+        let bytes = output.utf8, half = Self.outputLimit / 2
+        guard bytes.count > Self.outputLimit + half else { return }
+        if !outputCut {
+            var end = bytes.index(bytes.startIndex, offsetBy: half)
+            while end.samePosition(in: output.unicodeScalars) == nil { end = bytes.index(before: end) }
+            kept = bytes.distance(from: bytes.startIndex, to: end)
+        }
+        let head = bytes.index(bytes.startIndex, offsetBy: kept)
+        var start = bytes.index(bytes.endIndex, offsetBy: -half)
+        while start.samePosition(in: output.unicodeScalars) == nil { start = bytes.index(after: start) }
+        output = String(output.unicodeScalars[..<head]) + Self.cut + String(output.unicodeScalars[start...])
+        outputCut = true
+    }
+}
+
+/// What changes of a tool call an engine passes on once the call has started. A nil field leaves that part as it is.
+struct ChatToolUpdate: Equatable, Sendable {
+    var title: String?
+    var kind: ChatToolCall.Kind?
+    var status: ChatToolCall.Status?
+    var diffs: [DiffModel]?
+    var locations: [ChatLocation]?
+}
+
+/// One step of the model's plan, from Claude Code's to-do list or Codex's plan.
+struct ChatTodo: Equatable, Sendable {
+    enum Status: Equatable, Sendable { case pending, active, done }
+    var text: String
+    var status: Status
+}
+
+/// The program asks whether it may do something.
+struct ChatApproval: Equatable, Sendable {
+    enum Option: String, Equatable, Sendable {
+        /// This once.
+        case once
+        /// For as long as this chat runs.
+        case session
+        /// From now on, in this project's settings.
+        case always
+        case deny
+    }
+    enum Resolution: Equatable, Sendable {
+        case chosen(Option)
+        /// Nobody answered: the turn was stopped, or the program went, first.
+        case cancelled
+    }
+    /// The tool call it is about, when there is one.
+    var tool: String?
+    var kind: ChatToolCall.Kind
+    /// One line about what it would do: "Run npm test", "Edit src/app.ts".
+    var summary: String
+    /// More of it, such as the whole command or the program's reason for asking.
+    var detail: String?
+    /// What the person can answer, in the order they are offered. Each program allows its own.
+    var options: [Option] = [.once, .session, .deny]
+    var resolution: Resolution?
+
+    var pending: Bool { resolution == nil }
+}
+
+/// The program asks the person something, with answers to choose from or room for their own.
+struct ChatQuestion: Equatable, Sendable {
+    struct Choice: Equatable, Sendable {
+        var label: String
+        var detail: String?
+    }
+    /// One question of several asked together.
+    struct Part: Equatable, Sendable {
+        /// A word or two that stands for it.
+        var header: String?
+        var text: String
+        var choices: [Choice] = []
+        /// Whether more than one choice can be taken.
+        var multiple = false
+    }
+    enum Resolution: Equatable, Sendable {
+        /// What was answered to each part, in the order of `parts`: labels of choices, or the person's own words.
+        case answered([[String]])
+        case cancelled
+    }
+    var parts: [Part]
+    var resolution: Resolution?
+
+    var pending: Bool { resolution == nil }
+}
+
+/// Something the program or the app says about the chat rather than in it.
+struct ChatNote: Equatable, Sendable {
+    enum Level: Equatable, Sendable { case info, warning, error }
+    /// A request that failed and is tried again.
+    struct Retry: Equatable, Sendable {
+        var attempt: Int
+        var attempts: Int?
+        /// Seconds until the next try.
+        var delay: Double?
+        /// When a usage limit that stops the requests ends.
+        var resets: Date?
+    }
+    var level: Level
+    var text: String
+    var retry: Retry?
+}
+
+/// The program made the conversation shorter to fit the model's context window.
+struct ChatCompaction: Equatable, Sendable {
+    /// It did so by itself, rather than because the person asked.
+    var automatic: Bool
+    /// What the conversation took before, in tokens, when the program says it.
+    var before: Int?
+    var done: Bool
+}
+
+/// One entry of a turn.
+struct ChatItem: Identifiable, Equatable, Sendable {
+    enum Content: Equatable, Sendable {
+        case user(ChatUserMessage)
+        case assistant(ChatText)
+        case thinking(ChatThinking)
+        case tool(ChatToolCall)
+        case plan([ChatTodo])
+        case approval(ChatApproval)
+        case question(ChatQuestion)
+        case notice(ChatNote)
+        case compaction(ChatCompaction)
+    }
+    /// The program's own id for it, or one the engine made. Unique in the chat.
+    let id: String
+    var content: Content
+    /// The tool call of the agent that this came from, for what a subagent does inside the main conversation.
+    var parent: String?
+}
+
+/// From one message of the person's to the end of what the program did about it.
+struct ChatTurn: Identifiable, Equatable, Sendable {
+    enum Stop: Equatable, Sendable {
+        /// The model finished its answer.
+        case endTurn
+        /// The person stopped it, or the program went before it ended.
+        case cancelled
+        /// The answer reached the longest the model may write.
+        case maxTokens
+        case refusal
+        /// It ended in an error, with the program's words for it when it gave any.
+        case error(String?)
+    }
+    let id: String
+    var items: [ChatItem] = []
+    /// Nil while the turn runs.
+    var stop: Stop?
+    var usage: ChatUsage?
+    /// What the turn changed in the project, file by file, when the program says it as a whole (Codex does).
+    var diffs: [DiffModel] = []
+
+    var open: Bool { stop == nil }
+}
+
+/// What an engine says has happened. `ChatTranscript.apply(_:)` adds each to what the chat shows.
+///
+/// Items are named by id. An event about an id the transcript does not have yet starts that item, so an engine never
+/// has to announce one first, and an event about an id that is another kind of item is passed over.
+enum ChatEvent: Equatable, Sendable {
+    /// What the program says of itself as it starts, or later: the conversation's id, its model, its permission mode.
+    /// A nil field leaves that as it was.
+    case session(id: String?, model: String?, permission: ChatPermission?)
+    /// The program has gone. `error` says why, when it ended in one.
+    case ended(error: String?)
+
+    /// A turn begins. Items that come while no turn is open begin one of their own.
+    case turnStarted(id: String)
+    case turnEnded(ChatTurn.Stop, usage: ChatUsage?)
+    /// The latest usage, while a turn runs or after it.
+    case usage(ChatUsage)
+    /// What the open turn has changed in the project, as a whole. It replaces what was said before.
+    case turnDiff([DiffModel])
+
+    /// The person's message, as the app sent it or the program repeated it. The same id again replaces it.
+    case user(id: String, ChatUserMessage)
+    /// More of the model's answer, added to the open item. An item that is whole already takes no more.
+    case textDelta(id: String, String)
+    /// The model's answer whole, which replaces what the pieces added up to.
+    case text(id: String, String)
+    case thinkingDelta(id: String, String)
+    case thinkingSummaryDelta(id: String, String)
+    /// Thinking whole. A nil summary leaves the one that came in pieces.
+    case thinking(id: String, text: String, summary: String?)
+    /// The model's message has ended. Whatever of it is still coming in never will: its text stops, and a tool call
+    /// whose input is still open is an incomplete one.
+    case messageStopped
+
+    /// The model has begun to write a tool call. Again with the same id, it only renames it.
+    case toolStarted(id: String, name: String, kind: ChatToolCall.Kind, title: String)
+    case toolInputDelta(id: String, String)
+    /// The input is all there: `input` whole, or nil for what came in pieces.
+    case toolInput(id: String, String?)
+    case toolUpdated(id: String, ChatToolUpdate)
+    case toolOutputDelta(id: String, String)
+    /// The call's result. A nil output keeps what came in pieces.
+    case toolFinished(id: String, output: String?, failed: Bool)
+
+    /// The plan as it is now. The same id again replaces it.
+    case plan(id: String, [ChatTodo])
+    case approval(id: String, ChatApproval)
+    case approvalResolved(id: String, ChatApproval.Resolution)
+    case question(id: String, ChatQuestion)
+    case questionResolved(id: String, ChatQuestion.Resolution)
+    /// Something to tell the person. A note with `retry` says that the program waits to try again. Without an id the
+    /// transcript makes one.
+    case notice(id: String?, ChatNote)
+    case compaction(id: String, ChatCompaction)
+    /// An event of a subagent's, which belongs to the tool call `parent` that started it.
+    indirect case child(of: String, ChatEvent)
+}

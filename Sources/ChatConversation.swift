@@ -377,6 +377,13 @@ struct ChatAnswers: Equatable, Sendable {
     }
 }
 
+/// A message the person sent while a turn ran. It goes once the turn has ended.
+struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
+    let id = UUID()
+    var text: String
+    var attachments: [ChatAttachment] = []
+}
+
 /// The button at the end of the composer: Send while nothing runs, Stop while a turn does.
 enum ChatComposerAction: Equatable, Sendable {
     case send
@@ -525,16 +532,59 @@ struct ChatDiffLine: Equatable, Identifiable {
 extension ChatSessionController {
     /// Sends what the person wrote, and empties the field. Nothing happens while a turn runs or with nothing to send.
     /// What could not be sent goes back into the field.
-    func submit(attachments: [ChatAttachment] = []) async throws {
+    func submit() async throws {
         guard ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .send else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
+        attachments = []
         do {
-            try await send(text, attachments: attachments)
+            try await send(text, attachments: files)
         } catch {
             if draft.isEmpty { draft = text }
+            if attachments.isEmpty { attachments = files }
             throw error
         }
+    }
+
+    /// Return in the composer: sends the message, and while a turn runs queues it for when the turn has ended, as
+    /// Claude Code and Codex do in their terminals.
+    func enter() async throws {
+        if ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop { queue() } else { try await submit() }
+    }
+
+    /// Keeps the message for when the turn that runs has ended. Nothing to send keeps nothing.
+    func queue() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty else { return }
+        queued.append(ChatQueuedMessage(text: text, attachments: attachments))
+        draft = ""
+        attachments = []
+    }
+    /// Takes a queued message back: it is not sent.
+    func unqueue(_ id: UUID) { queued.removeAll { $0.id == id } }
+
+    /// A turn has ended. The queued messages go then as one, as the terminals send them; a turn the person stopped,
+    /// or that the program's end cut short, gives them back to the composer instead, to be sent again or not.
+    func turnOver(_ stop: ChatTurn.Stop) {
+        guard !queued.isEmpty else { return }
+        guard stop != .cancelled else { return unqueue() }
+        let waiting = queued
+        queued = []
+        let text = waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        Task {
+            do { try await send(text, attachments: waiting.flatMap(\.attachments)) } catch {
+                queued = waiting + queued
+                unqueue()
+            }
+        }
+    }
+    /// Gives every queued message back to the composer, before what it holds now.
+    func unqueue() {
+        guard !queued.isEmpty else { return }
+        let words = queued.map(\.text) + [draft.trimmingCharacters(in: .whitespacesAndNewlines)]
+        draft = words.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        attachments = queued.flatMap(\.attachments) + attachments.filter { file in !queued.contains { $0.attachments.contains(file) } }
+        queued = []
     }
 
     /// The person's answer on a question's card. Skip answers nothing.

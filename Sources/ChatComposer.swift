@@ -8,20 +8,38 @@ struct ChatComposer: View {
     let state: PickerState
     let chat: OpenChat
     @Bindable var conversation: ChatSessionController
-    @State private var attachments: [ChatAttachment] = []
     @FocusState private var focused: Bool
 
     var body: some View {
-        let action = ChatComposerAction.of(conversation.status, draft: conversation.draft, attachments: attachments.count)
+        let action = ChatComposerAction.of(conversation.status, draft: conversation.draft, attachments: conversation.attachments.count)
         VStack(alignment: .leading, spacing: 10) {
-            if !attachments.isEmpty {
+            // What waits for the turn to end, oldest first, each to be taken back.
+            if !conversation.queued.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(conversation.queued) { message in
+                        HStack(spacing: 6) {
+                            Image(systemName: "clock").foregroundStyle(.tertiary)
+                            Text(ChatComposerKeys.line(message)).lineLimit(1).truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Text("Queued").foregroundStyle(.tertiary)
+                            Button("Remove", systemImage: "xmark.circle.fill") { conversation.unqueue(message.id) }
+                                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                                .help("Don't send this message")
+                        }
+                        .font(.callout).foregroundStyle(.secondary)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Queued: " + ChatComposerKeys.line(message))
+                    }
+                }
+            }
+            if !conversation.attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(attachments, id: \.path) { file in
+                        ForEach(conversation.attachments, id: \.path) { file in
                             HStack(spacing: 4) {
                                 Image(systemName: file.kind == .image ? "photo" : "doc").foregroundStyle(.secondary)
                                 Text(URL(fileURLWithPath: file.path).lastPathComponent).lineLimit(1)
-                                Button("Remove", systemImage: "xmark.circle.fill") { attachments.removeAll { $0.path == file.path } }
+                                Button("Remove", systemImage: "xmark.circle.fill") { conversation.attachments.removeAll { $0.path == file.path } }
                                     .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
                             }
                             .font(.caption)
@@ -35,7 +53,23 @@ struct ChatComposer: View {
                 .textFieldStyle(.plain)
                 .lineLimit(1 ... 10)
                 .focused($focused)
-                .onSubmit { send() }
+                // Return sends, and queues while a turn runs; Shift-Return and Option-Return start a new line. Keys
+                // that an input method takes to finish what it composes are its own.
+                .onKeyPress(.return, phases: .down) { press in
+                    switch ChatComposerKeys.enter(press.modifiers, composing: ChatComposerKeys.composing()) {
+                    case .send: enter()
+                    case .newline: ChatComposerKeys.newline(in: $conversation.draft)
+                    case .pass: return .ignored
+                    }
+                    return .handled
+                }
+                // Escape stops the turn that runs, as in the harness's own terminal and as ⌘. does here.
+                .onKeyPress(.escape, phases: .down) { _ in
+                    guard ChatComposerAction.of(conversation.status, draft: "") == .stop, !ChatComposerKeys.composing() else { return .ignored }
+                    chat.interrupt()
+                    return .handled
+                }
+                .onSubmit { enter() }
                 .accessibilityLabel("Message to \(chat.harness.name)")
             HStack(spacing: 6) {
                 Button("Add Files…", systemImage: "plus") { attach() }
@@ -56,7 +90,7 @@ struct ChatComposer: View {
                     .help("Stop (⌘.)")
                     .accessibilityLabel("Stop")
                 } else {
-                    Button { send() } label: {
+                    Button { enter() } label: {
                         Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
                             .foregroundStyle(action == .send ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
                             .frame(width: 26, height: 26)
@@ -80,13 +114,10 @@ struct ChatComposer: View {
         .onAppear { focused = true }
     }
 
-    private func send() {
-        let files = attachments
-        guard ChatComposerAction.of(conversation.status, draft: conversation.draft, attachments: files.count) == .send else { return }
-        attachments = []
+    /// Sends the message, or queues it while a turn runs.
+    private func enter() {
         Task {
-            do { try await conversation.submit(attachments: files) } catch {
-                attachments = files
+            do { try await conversation.enter() } catch {
                 state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
         }
@@ -99,10 +130,43 @@ struct ChatComposer: View {
         panel.directoryURL = URL(fileURLWithPath: chat.folder)
         panel.prompt = "Add"
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls where !attachments.contains(where: { $0.path == url.path }) {
+        for url in panel.urls where !conversation.attachments.contains(where: { $0.path == url.path }) {
             let image = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
-            attachments.append(ChatAttachment(path: url.path, kind: image ? .image : .file))
+            conversation.attachments.append(ChatAttachment(path: url.path, kind: image ? .image : .file))
         }
+    }
+}
+
+/// What the composer's keys do.
+enum ChatComposerKeys {
+    enum Enter: Equatable { case send, newline, pass }
+
+    /// Return and ⌘Return send; Shift-Return and Option-Return start a new line. While an input method composes, its
+    /// Return finishes what it composes, and Control-Return is left to the system.
+    static func enter(_ modifiers: EventModifiers, composing: Bool) -> Enter {
+        if composing || modifiers.contains(.control) { return .pass }
+        if modifiers.contains(.shift) || modifiers.contains(.option) { return .newline }
+        return .send
+    }
+
+    /// Whether an input method composes in the field that has the keyboard.
+    @MainActor static func composing() -> Bool {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+    }
+
+    /// A new line where the text is being written, or at its end when the field cannot say where that is.
+    @MainActor static func newline(in draft: Binding<String>) {
+        if let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable, text.string == draft.wrappedValue {
+            text.insertNewlineIgnoringFieldEditor(nil)
+        } else {
+            draft.wrappedValue += "\n"
+        }
+    }
+
+    /// A queued message in a line: its words, or the files it carries.
+    static func line(_ message: ChatQueuedMessage) -> String {
+        if !message.text.isEmpty { return message.text.split(whereSeparator: \.isNewline).joined(separator: " ") }
+        return message.attachments.map { URL(fileURLWithPath: $0.path).lastPathComponent }.joined(separator: ", ")
     }
 }
 

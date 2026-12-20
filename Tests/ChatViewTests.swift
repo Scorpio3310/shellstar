@@ -685,7 +685,8 @@ extension Tests {
         let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
         chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
         terminals.add(chat)
-        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in FakeChatEngine() }
+        let fake = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in fake }
         chat.enterChat(conversation, resting: true)
         conversation.load(nil)
         state.show(chat)
@@ -738,6 +739,52 @@ extension Tests {
         state.searching = true
         check(state.key(key("\u{1B}", 53), focus: typing) && state.search.isEmpty, "Escape in the sidebar's search clears it")
         state.searching = false
+
+        // The composer's own keys, typed into it: Shift-Return and Option-Return start a new line and Return sends.
+        func press(_ event: NSEvent) async {
+            window.makeFirstResponder(field)
+            window.sendEvent(event)
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        func asked() async -> [String] { await fake.asked.filter { $0.hasPrefix("send") || $0 == "interrupt" } }
+        conversation.draft = "Fix it"
+        try? await Task.sleep(for: .milliseconds(150))
+        await press(key("\r", 36, .shift))
+        await press(key("\r", 36, .option))
+        var sent = await asked()
+        check(conversation.draft == "Fix it\n\n" && sent.isEmpty,
+              "Shift-Return and Option-Return start a new line, and send nothing: \(conversation.draft.debugDescription) \(sent)")
+        await press(key("\r", 36))
+        let going = await soon { await asked() == ["send Fix it"] && conversation.status == .working }
+        sent = await asked()
+        check(going && conversation.draft.isEmpty, "Return sends: \(sent)")
+        // While the turn runs, Return queues the message for its end, and Escape stops the turn, as in the terminals.
+        conversation.draft = "And the tests"
+        try? await Task.sleep(for: .milliseconds(150))
+        await press(key("\r", 36))
+        sent = await asked()
+        check(conversation.queued.map(\.text) == ["And the tests"] && conversation.draft.isEmpty && sent == ["send Fix it"],
+              "Return while the turn runs queues the message, and the field is empty for the next: \(conversation.queued.map(\.text))")
+        await press(key("\u{1B}", 53))
+        let stopped = await soon { await asked().last == "interrupt" && conversation.status == .idle }
+        check(stopped && conversation.queued.isEmpty && conversation.draft == "And the tests",
+              "Escape stops the turn, as ⌘. does, and the queued message comes back to the field instead of going")
+        await press(key("\u{1B}", 53))
+        sent = await asked()
+        check(sent.filter { $0 == "interrupt" }.count == 1 && conversation.draft == "And the tests", "Escape with no turn running does nothing")
+        await press(key("\r", 36))
+        _ = await soon { conversation.status == .working }
+        conversation.draft = "One"
+        conversation.queue()
+        conversation.draft = "Two"
+        conversation.queue()
+        conversation.draft = "Three"
+        conversation.queue()
+        if let second = conversation.queued.dropFirst().first { conversation.unqueue(second.id) }
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        let together = await soon { await asked().last == "send One\n\nThree" }
+        sent = await asked()
+        check(together && conversation.queued.isEmpty, "At the turn's end what was queued goes as one message, without what was taken back: \(sent)")
         window.contentView = nil
         terminals.close(chat)
     }
@@ -799,11 +846,16 @@ extension Tests {
                                     .textDelta(id: "text-2", "All 12 cart tests pass. The cart now shows **€12.60** with WELCOME20. I’ll check the page once more in the brow")]
         Task { for event in writing { await cartEngine.say(event) } }
         spin { cart.transcript.item("text-2") != nil }
+        // What the person wrote meanwhile waits for the turn's end.
+        cart.draft = "Then check it on a phone-sized window too."
+        cart.queue()
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         cart.turnBegan = Date().addingTimeInterval(-41)
         check(ChatProgress.doing(cart.transcript.openTurn) == "Writing" && ChatComposerAction.of(cart.status, draft: "") == .stop,
               "While the model writes, the line under it says so and the composer offers Stop · " + suffix)
         try render(window, "ChatView-Writing-" + suffix, Self.chatViewSize)
+        cart.unqueue()
+        cart.draft = ""
         terminals.close(claude)
 
         let (asking, ask, _) = chat("claude", permission: .ask, message: "Add a check for the discount code.", events: [

@@ -525,7 +525,8 @@ struct ChatSurfacePicker: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(surface == .chat ? "Chat: go on with this conversation in the Chat view"
-              : "Terminal: go on with this conversation in \(chat.harness.name)'s terminal")
+        // View › Show in Chat View and Show in Terminal move it too, with the key said for the mode it is not in.
+        .help((surface == .chat ? "Chat: go on with this conversation in the Chat view"
+               : "Terminal: go on with this conversation in \(chat.harness.name)'s terminal") + (chosen ? "" : " (⌘J)"))
     }
 }

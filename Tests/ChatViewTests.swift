@@ -1,6 +1,11 @@
 import SwiftUI
 import AppKit
 
+/// The conversations that went on in a terminal after the menu moved them there.
+@MainActor private final class MenuMoves {
+    var resumed: [String] = []
+}
+
 /// A Claude Code conversation in the coffee shop's project, as the pictures and the checks of the Chat view have it.
 private struct CartScript {
     var folder = "/Users/someone/Sites/coffee-store"
@@ -106,13 +111,14 @@ extension Tests {
 
     /// The Chat view's logic: the blocks of the column, what is open, what a tool call's line says, the cards' answers
     /// and the composer. Part of SHELLSTAR_TEST_ONLY=chatmodel.
-    static func chatView() async throws {
+    static func chatView(_ root: URL) async throws {
         chatViewBlocks()
         chatViewWords()
         chatViewAnswers()
         chatViewMarkdown()
         chatViewReports()
         try await chatViewController()
+        try await chatViewMenu(root)
     }
 
     private static func cartTranscript(_ events: [ChatEvent], harness: String = "claude") -> ChatTranscript {
@@ -406,6 +412,65 @@ extension Tests {
         check(deep.efforts == ["low", "medium", "high"] && deep.effort == "high" && chosen == "effort high",
               "An engine that offers efforts has the menu's Effort, and the choice goes to it")
         await deep.end()
+    }
+
+    // MARK: The menu
+
+    /// View › Show in Chat View, or Show in Terminal: Chat | Terminal from the menu bar and with ⌘J, which a toolbar
+    /// without room for the switch still has.
+    static func chatViewMenu(_ root: URL) async throws {
+        final class Target: NSObject { @objc func run(_ sender: NSMenuItem) {} }
+        let target = Target()
+        let bar = MainMenu.make(target: target, action: #selector(Target.run(_:))).bar
+        func leaves(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { $0.submenu.map(leaves) ?? ($0.isSeparatorItem ? [] : [$0]) } }
+        let items = leaves(bar), view = bar.items.first { $0.title == "View" }?.submenu
+        let item = items.first { $0.action == #selector(Target.run(_:)) && $0.tag == Command.chatView.rawValue }
+        let keyed = items.filter { !$0.keyEquivalent.isEmpty }.map { "\($0.keyEquivalentModifierMask.rawValue) \($0.keyEquivalent)" }
+        check(item != nil && view?.items.first === item && view?.items.dropFirst().first?.isSeparatorItem == true
+              && item?.title == "Show in Chat View" && item?.keyEquivalent == "j" && item?.keyEquivalentModifierMask == .command,
+              "The View menu starts with Show in Chat View, with Command-J")
+        check(Set(keyed).count == keyed.count && keyed.filter { $0.hasSuffix(" j") }.count == 1
+              && !BrowserMenus.keys.contains { $0.key == "j" } && BenchWindow.shortcut.key != "j" && CheckSetupWindow.shortcut.key != "j",
+              "No other item of the menu bar, window or browser has Command-J")
+
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("chat-view-menu")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let folder = CartScript().folder
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        check(!state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "Without a chat shown there is nothing to move")
+        let pi = OpenChat.still(folder: folder, model: large, tool: "pi", phase: .running)
+        pi.note(session: "5c4b3a29-1807-4f6e-9d5c-4b3a29180f7e")
+        terminals.add(pi)
+        state.show(pi)
+        check(!state.enabled(.chatView), "A chat of a harness without a Chat view has nowhere to move")
+        let fresh = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running)
+        terminals.add(fresh)
+        state.show(fresh)
+        check(!state.enabled(.chatView), "Nor has one whose conversation the harness has not named yet, as the switch says")
+
+        let id = "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d", chatEngine = FakeChatEngine()
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: id)
+        terminals.add(chat)
+        let moves = MenuMoves()
+        chat.chatMode.engine = { _, _ in chatEngine }
+        chat.chatMode.history = { _, _, _ in nil }
+        chat.chatMode.retire = { _ in }
+        chat.chatMode.resume = { _, id in moves.resumed.append(id) }
+        state.show(chat)
+        check(state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "A Claude Code chat in its terminal can move to the Chat view")
+        state.perform(.chatView)
+        check(await soon { chat.surface == .chat && chat.running } && state.title(.chatView) == "Show in Terminal" && state.enabled(.chatView),
+              "Show in Chat View moves it there, and the item becomes Show in Terminal")
+
+        state.perform(.chatView)
+        check(await soon { chat.surface == .terminal && moves.resumed == [id] } && state.title(.chatView) == "Show in Chat View",
+              "Show in Terminal moves it back, and the same conversation goes on in a terminal")
+        for open in [pi, fresh, chat] { terminals.close(open) }
     }
 
     // MARK: Pictures

@@ -11,6 +11,8 @@ enum ChatSurface: String, Codable, Sendable {
     /// The harnesses the app drives with structured events: Claude Code over stream-json, Codex over its app-server.
     static let harnesses: Set<String> = ["claude", "codex"]
     static func offered(_ harness: String) -> Bool { harnesses.contains(harness) }
+    /// The mode a chat in this one moves to.
+    var other: ChatSurface { self == .chat ? .terminal : .chat }
 
     /// A word that a later version may write reads as the terminal, so that the chats that were open still come back.
     init(from decoder: Decoder) throws {

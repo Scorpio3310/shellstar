@@ -2738,6 +2738,8 @@ final class PickerState {
         case .newTab: return canToggleBrowser && chat.map { browsers.roomForTab($0.id) } == true
         case .reopenTab: return canToggleBrowser && chat.map { browsers.canReopen($0.id) } == true
         case .previousTab, .nextTab: return canToggleBrowser && chat.map { browsers.records($0.id).count > 1 } == true
+        // The chat shown, to the other mode, where it can move now: Chat | Terminal's rule (`ChatSurface.refusal`).
+        case .chatView: return chat.map { $0.refusal(to: $0.surface.other) == nil } == true
         }
     }
     /// Whether the menu shows a checkmark beside a command.
@@ -2758,6 +2760,7 @@ final class PickerState {
         case .statusBar where !statusBar: "Show Status Bar"
         case .close where closesTab: "Close Tab"
         case .close where terminals.shown != nil: "Close Chat"
+        case .chatView where terminals.shown?.surface == .chat: "Show in Terminal"
         case .updateHarness where selected != nil: "Update \(harness.name)…"
         default: command.title
         }
@@ -2803,6 +2806,7 @@ final class PickerState {
         case .reopenTab: if let chat { browsers.reopenClosedTab(chat) }
         case .previousTab: if let chat { switchTab(chat, by: -1) }
         case .nextTab: if let chat { switchTab(chat, by: 1) }
+        case .chatView: if let chat { Task { await move(chat, to: chat.surface.other) } }
         }
     }
     /// ⌘W closes the browser's front tab while the keyboard is in the browser and the chat has two tabs or more;

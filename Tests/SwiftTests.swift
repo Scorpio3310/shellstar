@@ -1399,12 +1399,12 @@ struct Tests {
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
-        // Two commands move between open chats, one is about the chat that is shown and four about its browser's
+        // Two commands move between open chats, two are about the chat that is shown and four about its browser's
         // tabs, and none is open here. A worktree is of a repository, and this folder is in none.
-        let needChat: [Command] = [.nextChat, .previousChat, .keepAwake, .newTab, .reopenTab, .previousTab, .nextTab]
+        let needChat: [Command] = [.nextChat, .previousChat, .keepAwake, .chatView, .newTab, .reopenTab, .previousTab, .nextTab]
         check(Command.allCases.filter { !(needChat + [.worktreeChat]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat),
-              "With a project, a model and oMLX, every command is enabled except the seven that need an open chat and the one that needs a repository")
+              "With a project, a model and oMLX, every command is enabled except the eight that need an open chat and the one that needs a repository")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)

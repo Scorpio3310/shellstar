@@ -520,6 +520,9 @@ struct ClaudeStreamUser: Sendable, Equatable, Decodable {
     /// What the tool returned, in its own shape (sdk-tools.d.ts): for Bash `stdout`, `stderr` and `interrupted`, for
     /// Edit and Write the file and a `structuredPatch`.
     var toolUseResult: ClaudeStreamJSON?
+    /// The command Claude Code ran itself whose output this message is, such as `model` after a `set_model` request or
+    /// `compact` after /compact (`local_command_run`). It comes as an echo of a message nobody sent.
+    var localCommand: String?
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: ClaudeStreamKey.self)
@@ -530,6 +533,15 @@ struct ClaudeStreamUser: Sendable, Equatable, Decodable {
         isReplay = fields.bool("isReplay") ?? false
         isSynthetic = fields.bool("isSynthetic") ?? false
         toolUseResult = fields.json("tool_use_result")
+        localCommand = fields.nested("local_command_run")?.string("command")
+    }
+
+    /// Claude Code's own words in the conversation rather than the person's: a local command's output, or the command
+    /// as Claude Code writes it down (`<command-name>/context</command-name>…`).
+    var local: Bool {
+        if localCommand != nil { return true }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<command-name>"].contains { words.hasPrefix($0) }
     }
 
     var toolResults: [ClaudeStreamToolResult] {

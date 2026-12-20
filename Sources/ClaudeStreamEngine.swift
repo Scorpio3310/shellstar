@@ -619,7 +619,9 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         let text = user.text
         if user.isReplay {
-            guard !echoed(user.uuid, text), user.parentToolUseID == nil else { return }
+            // Claude Code echoes its own local commands too, as messages nobody sent: the output of the `/model` that a
+            // `set_model` request runs, and after a /compact the ones it keeps. They are not the person's.
+            guard !echoed(user.uuid, text), user.parentToolUseID == nil, !user.local else { return }
             let id = user.uuid ?? "\(tag)-user-\(turns + 1)"
             open(id)
             item(.user(id: id, ChatUserMessage(text: text)))

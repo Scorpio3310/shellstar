@@ -46,6 +46,7 @@ extension Tests {
         chatClaudeCuts()
         chatClaudePartialJSON()
         try await chatClaudeEngine()
+        try await chatClaudeReal()
     }
 
     // MARK: JSON values

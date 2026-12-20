@@ -296,10 +296,14 @@ struct ChatStatusLine: View {
 
     var body: some View {
         let items = state.status(of: chat)
-        if !items.isEmpty {
+        // The engine's item leads the bar even with nothing after it, as for a chat without a model before the Mac's load is known.
+        if !items.isEmpty || (state.statusBar && !chat.over && chat.mode != .update) {
+            // The engine and the model lead the bar, as one pop-up (`EngineStatusMenu`): the model is not said again after it.
+            let model = items.first { $0.kind == .model }
             VStack(spacing: 0) {
                 Divider()
-                ChatStatusBar(items: items, chosen: state.statusItems, choose: state.setStatusItem,
+                ChatStatusBar(items: items.filter { $0.kind != .model }, lead: { AnyView(EngineStatusMenu(state: state, chat: chat, model: model, shortens: $0)) },
+                              chosen: state.statusItems, choose: state.setStatusItem,
                               hide: { state.setStatusBar(false) }, settings: { state.openSettings(pane: .statusBar) },
                               context: state.measures(chat) ? { state.contextPanel(chat) } : nil,
                               actions: ContextActions(compact: { state.compactContext(chat) }, mcp: { state.openMCPSettings(chat) },
@@ -316,6 +320,8 @@ struct ChatStatusLine: View {
 /// after it, and opens what fills the context (`ContextPopover`) where the chat says.
 struct ChatStatusBar: View {
     let items: [StatusItem]
+    /// What comes first, before the facts, told whether the bar is at its narrowest. Under a chat: the engine and the model.
+    var lead: ((_ shortens: Bool) -> AnyView)? = nil
     /// What is chosen, for the checkmarks in the menu.
     var chosen = StatusItem.Kind.standard
     var choose: (StatusItem.Kind, Bool) -> Void = { _, _ in }
@@ -331,6 +337,7 @@ struct ChatStatusBar: View {
         ViewThatFits(in: .horizontal) {
             ForEach((1 ... max(1, items.count)).reversed(), id: \.self) { count in
                 HStack(spacing: 14) {
+                    if let lead { lead(count == 1) }
                     ForEach(StatusItem.fitting(items, count: count)) { item in
                         if item.kind == .context {
                             contextItem(item, shortens: count == 1)

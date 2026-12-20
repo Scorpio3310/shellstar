@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-// The window's header over a chat: the folder and its path on the left, and in the middle one capsule with the harness,
-// the model and the engine, which offers Start or Reload when the engine is not ready. `SHELLSTAR_TEST_ONLY=header`.
+// The window's header over a chat: the folder on the left with the harness and the path under it; at the end Chat |
+// Terminal and the chat's tools, Keep Mac Awake, Network and Browser; in the middle a capsule only while the engine is not
+// ready, with Start or Reload. The engine and the model lead the status bar, as one pop-up. `SHELLSTAR_TEST_ONLY=header`.
 extension Tests {
     static func header(_ temp: URL) async throws {
         headerFacts()
@@ -95,49 +96,80 @@ extension Tests {
         }
         try await settled()
         var found = elements(window)
-        // The capsule's parts. A project's details have a Harness and a Model of their own, without these tooltips.
-        func part(_ label: String) -> Element? {
-            found.first { $0.text == label && $0.role != "AXButton" && ($0.help.hasPrefix(label + ": ") || label.hasSuffix(" status")) }
-        }
+        // The capsule's parts, which only it has: the engine's words, labelled with its name.
+        func part(_ label: String) -> Element? { found.first { $0.text == label && $0.role != "AXButton" } }
         func button(_ label: String) -> Element? { found.first { $0.text == label && $0.role == "AXButton" } }
+        /// The status bar's first item.
+        func lead() -> Element? {
+            // The bar is at the window's foot, where the screen's y starts.
+            let parts = found.filter { $0.role == "AXMenuButton" && $0.frame.minY < 30 }
+            return parts.count == 1 ? parts[0] : nil
+        }
+        func awake() -> Element? { found.first { $0.text == "Keep Mac Awake" && ["AXButton", "AXCheckBox"].contains($0.role) } }
         let labels = { window.toolbar?.items.map(\.label) ?? [] }
+        let tools = ["Keep Mac Awake", "Network", "Browser"]
+        /// Every item after the sidebar's is in view, none in the toolbar's menu, and the chat's tools are three, in order.
+        func inView(_ other: NSWindow? = nil) -> Bool {
+            guard let toolbar = (other ?? window).toolbar, let visible = toolbar.visibleItems else { return false }
+            let items = toolbar.items.dropFirst(3).filter { $0.view != nil && $0.itemIdentifier != .flexibleSpace }
+            let order = tools.compactMap { name in toolbar.items.firstIndex { $0.label == name } }
+            return order.count == 3 && order == order.sorted() && items.allSatisfy(visible.contains)
+        }
+        /// Chat | Terminal's item, unlabelled, before the tools. Nil where the toolbar has none.
+        func picker(_ other: NSWindow? = nil) -> NSToolbarItem? {
+            guard let toolbar = (other ?? window).toolbar, let first = toolbar.items.firstIndex(where: { $0.label == tools[0] }) else { return nil }
+            return toolbar.items[..<first].dropFirst(3).last { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace
+                && !ToolbarMarker.marks($0.view!, .engine) }
+        }
+        /// The engine's capsule's item. Nil while it is not there.
+        func capsule() -> NSToolbarItem? { window.toolbar?.items.first { $0.view.map { ToolbarMarker.marks($0, .engine) } ?? false } }
 
-        check(window.title == name && window.subtitle == "~/Sites/" + name && shortened(folder) == "~/Sites/" + name,
-              "The title is the chat's folder, and the subtitle its path with the home folder as ~")
-        check(part("Harness")?.value == "Pi" && part("Model")?.value == large && part("Harness")?.help == "Harness: Pi"
-              && part("Model")?.help == "Model: " + large,
-              "The capsule names the harness and the model, each part by its own label for VoiceOver, and in its tooltip")
-        check(part("oMLX status")?.value == "Online" && part("oMLX status")?.help == "Online" && button("Start oMLX") == nil && button("Reload") == nil,
-              "Its engine's part keeps the status's label, value and tooltip, and has no button while the engine runs")
-        let order = ["Harness", "Model", "oMLX status"].compactMap { part($0)?.frame }
-        check(order.count == 3 && order.map(\.midX) == order.map(\.midX).sorted() && order.allSatisfy { abs($0.midY - order[0].midY) < 3 },
-              "Harness, model and engine, side by side from left to right")
-        check(["Keep Mac Awake", "Open Terminal Menu", "Browser"].allSatisfy(labels().contains)
-              && !labels().contains("Start oMLX") && !labels().contains("Reload"),
-              "The tools stay at the end of the toolbar, and Start and Reload are not among them")
+        check(window.title == name && window.subtitle == "Pi · ~/Sites/" + name && shortened(folder) == "~/Sites/" + name,
+              "The title is the chat's folder, and the subtitle its harness and its path, with the home folder as ~")
+        check(inView() && !labels().contains("Open Terminal Menu") && capsule() == nil && part("oMLX status") == nil
+              && button("Start oMLX") == nil && button("Reload") == nil,
+              "While the engine runs the toolbar has the chat's tools at its end, Keep Mac Awake, Network and Browser, and no capsule; Open Terminal Menu is in the File menu")
+        check(lead()?.value == "oMLX, " + large && lead()?.help.hasPrefix("oMLX runs \(large).") == true,
+              "The status bar starts with the engine and the model, one pop-up, which says them in its tooltip")
+        check(found.filter { $0.text == large || $0.text.hasSuffix(": " + large) }.isEmpty,
+              "The model is not said again after it in the bar")
+        check(awake()?.value == "0", "Keep Mac Awake is off, and says so")
+        terminals.keepAwake(chat, true)
+        try await settled()
+        found = elements(window)
+        check(awake()?.value == "1" && chat.wakeful, "On, it says so, and the chat holds the Mac awake")
+        check(awake()?.press() == true, "It can be pressed")
+        try await settled()
+        found = elements(window)
+        check(!chat.keepsAwake && awake()?.value == "0", "Pressed, it lets the Mac sleep again")
 
-        // Stopped: Start in the capsule, beside the engine's words, and nowhere else.
+        // Stopped: the capsule, with Start, in the middle of the toolbar.
         state.catalog = Catalog(state: .offline)
         try await settled()
         found = elements(window)
         let start = button("Start oMLX"), status = part("oMLX status")
-        check(status?.value == "Offline" && status?.help == "oMLX offline" && ChatHeader.Facts(state).words == "oMLX stopped",
-              "Stopped, the engine's part says so")
+        check(capsule() != nil && status?.value == "Offline" && status?.help == "oMLX offline" && ChatHeader.Facts(state).words == "oMLX stopped",
+              "Stopped, the capsule says so")
         check(start?.help == "Start oMLX" && found.filter { $0.text == "Start oMLX" }.count == 1 && !labels().contains("Start oMLX")
               && start.map { $0.frame.minX > status!.frame.maxX && abs($0.frame.midY - status!.frame.midY) < 3 } == true,
               "Start is in the capsule, after the engine's words, and not among the toolbar's buttons")
+        check(lead()?.value == "oMLX stopped" && inView(), "The status bar's item says it too, without the model, and the tools stay in view")
         check(start?.press() == true, "Start can be pressed")
         for _ in 0 ..< 200 where (try? String(contentsOfFile: note, encoding: .utf8)) == nil { try await Task.sleep(for: .milliseconds(10)) }
         check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\n", "Start runs the engine's own start command")
         for _ in 0 ..< 200 where state.starting { try await Task.sleep(for: .milliseconds(10)) }
 
-        // Waiting: the spinner, and no button.
+        // Waiting after Start: the spinner, and no button.
         state.starting = true
         try await settled()
         found = elements(window)
         check(ChatHeader.Facts(state).engine == .waiting && part("oMLX status")?.value == "Starting…" && button("Start oMLX") == nil && button("Reload") == nil,
-              "While the engine starts, its part says so, and offers nothing")
+              "While the engine starts, the capsule says so, and offers nothing")
         state.starting = false
+        // Asked, as the app asks an engine at its start, the toolbar has no capsule: only a start that was asked for shows one.
+        state.catalog = Catalog(state: .checking)
+        try await settled()
+        check(capsule() == nil && ChatHeader.Facts(state).engine == .waiting, "While the engine is only being asked, no capsule")
 
         // Something else wrong: Reload, which asks the engine again.
         state.catalog = Catalog(state: .auth)
@@ -152,6 +184,8 @@ extension Tests {
         for _ in 0 ..< 200 where asked.get() == before { try await Task.sleep(for: .milliseconds(10)) }
         for _ in 0 ..< 200 where state.catalog.state != .ready { try await Task.sleep(for: .milliseconds(10)) }
         check(asked.get() > before && state.catalog.state == .ready, "Reload asks the engine again")
+        try await settled()
+        check(capsule() == nil, "Running again, the capsule goes")
 
         // Not answering: three checks in a row without an answer.
         answers.set([])
@@ -166,43 +200,49 @@ extension Tests {
         await state.refresh()
         check(!state.unresponsive, "And answering again")
 
-        // A narrow window: the model's name gives way first, then the harness's symbol. The tools stay in view.
+        // The status bar hidden: the model joins the subtitle, and the bar's item is gone with the bar.
+        state.setStatusBar(false)
         try await settled()
         found = elements(window)
-        let wide = (model: part("Model")?.frame.width ?? 0, harness: part("Harness")?.frame.width ?? 0)
-        func inView(_ other: NSWindow? = nil) -> Bool {
-            guard let toolbar = (other ?? window).toolbar, let visible = toolbar.visibleItems else { return false }
-            let tools = toolbar.items.filter { ["Keep Mac Awake", "Open Terminal Menu", "Browser"].contains($0.label) }
-            // The capsule's item has no label of its own, and comes after the sidebar's button. So has Chat | Terminal's,
-            // before it, for a chat that has a Chat view where the toolbar has room for it.
-            let capsule = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
-            return tools.count == 3 && (1 ... 2).contains(capsule.count) && (tools + capsule).allSatisfy(visible.contains)
-        }
-        check(inView() && wide.model > 140, "In a wide window everything is in view, and the model's name is whole")
-        window.setContentSize(CGSize(width: 800, height: LauncherLayout.chat.height))
+        check(window.subtitle == "Pi · \(large) · ~/Sites/" + name && lead() == nil,
+              "With the status bar hidden the subtitle says the model too, between the harness and the path")
+        state.setStatusBar(true)
         try await settled()
-        found = elements(window)
-        let narrow = (model: part("Model")?.frame.width ?? 0, harness: part("Harness")?.frame.width ?? 0)
-        check(inView() && narrow.model >= ChatHeader.modelMinimum - 1 && narrow.model < wide.model && narrow.harness == wide.harness,
-              "In a narrower window the capsule and every tool stay in view: the model's name is shortened first, and the harness keeps its symbol")
+        check(window.subtitle == "Pi · ~/Sites/" + name, "Shown again, the model is in the bar")
+
+        // Narrow windows. The tools stay in view, and nothing goes into the toolbar's menu.
         window.setContentSize(LauncherLayout.minimum)
         try await settled()
-        found = elements(window)
-        check(inView() && (part("Model").map { $0.frame.width >= ChatHeader.modelMinimum - 1 } ?? false),
-              "In the narrowest window everything is still in view, with the model's name")
+        check(inView(), "In the narrowest window everything is in view")
         state.catalog = Catalog(state: .offline)
         try await settled()
         found = elements(window)
-        check(inView() && button("Start oMLX") != nil && part("oMLX status") != nil && part("Model") == nil
-              && (part("Harness").map { $0.frame.width < wide.harness } ?? true),
-              "In the narrowest window, with Start, the capsule and every tool stay in view: the model has gone and the harness's symbol too, and Start is there")
+        check(inView() && button("Start oMLX") != nil && part("oMLX status") != nil,
+              "In the narrowest window, with Start, the capsule and every tool stay in view")
         let long = OpenChat.still(folder: folder + "/clients/acme-corporation/website-redesign-2026", model: large, tool: "codex", phase: .running)
         terminals.add(long)
         state.show(long)
         try await settled()
         found = elements(window)
-        check(inView() && window.title == "website-redesign-2026" && window.subtitle.hasSuffix("/acme-corporation/website-redesign-2026")
-              && button("Start oMLX") != nil, "And with a long folder and its long path")
+        check(inView() && window.title == "website-redesign-2026" && window.subtitle.hasPrefix("Codex · ")
+              && window.subtitle.hasSuffix("/acme-corporation/website-redesign-2026") && button("Start oMLX") != nil,
+              "And with a long folder and its long path, for a chat that has Chat | Terminal: it makes room, in symbols or not at all")
+        // A little wider, with the room for symbols but not for words: Chat | Terminal in symbols, the tools in view.
+        if let reading = ToolbarRoom.read(window), let span = reading.span {
+            let room = ToolbarRoom.room(width: window.frame.width, title: reading.title, span: span, engine: reading.engine)
+            window.setContentSize(CGSize(width: LauncherLayout.minimum.width + (ChatSurfacePicker.compactWidth + 20 - room),
+                                         height: LauncherLayout.minimum.height))
+            try await settled()
+            found = elements(window)
+            let width = picker()?.view?.frame.width ?? 0
+            check(room < ChatSurfacePicker.compactWidth && inView() && button("Start oMLX") != nil
+                  && width > 0 && width < ChatSurfacePicker.compactWidth,
+                  "A little wider, Chat | Terminal comes back in symbols, \(width) points, before it has the room for its words")
+            window.setContentSize(LauncherLayout.minimum)
+            try await settled()
+        } else {
+            check(false, "The narrow toolbar can be measured")
+        }
         state.columns = .detailOnly
         try await settled()
         check(inView(), "And with the sidebar hidden")
@@ -211,39 +251,50 @@ extension Tests {
         try await settled()
         found = elements(window)
         let surface = { found.filter { $0.role == "AXRadioButton" && ["Chat", "Terminal"].contains($0.text) }.count == 2 }
-        check(inView() && surface() && part("Harness")?.value == "Codex" && (part("Model")?.frame.width ?? 0) >= ChatHeader.modelMinimum - 1
+        check(inView() && surface() && picker() != nil && (picker()?.view?.frame.width ?? 0) > ChatSurfacePicker.compactWidth
               && button("Start oMLX") != nil,
-              "Wide again, Chat | Terminal is beside the capsule, which has the harness, the model's name and Start")
+              "Wide again, Chat | Terminal is in words before the tools, beside the capsule with Start")
         window.setContentSize(CGSize(width: 1240, height: LauncherLayout.chat.height))
         try await settled()
         found = elements(window)
-        check(inView() && surface() && (part("Model")?.frame.width ?? 0) > 140 && button("Start oMLX") != nil,
-              "Wider still, the model's whole name too")
+        check(inView() && surface() && button("Start oMLX") != nil, "Wider still, the same")
         window.setContentSize(LauncherLayout.chat)
         try await settled()
-        // Claude Code has the longer name of the two harnesses with a Chat view. With its engine running, a window of the size
-        // a chat's window opens at has Chat | Terminal beside the capsule, and the capsule the harness and the model's name.
+        // Claude Code has the longer name of the two harnesses with a Chat view. With its engine running, Chat | Terminal
+        // keeps its words down to the narrowest window.
         let claude = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running)
         terminals.add(claude)
         state.show(claude)
         state.catalog = Catalog(state: .ready)
         try await settled()
         found = elements(window)
-        check(inView() && surface() && part("Harness")?.value == "Claude Code" && (part("Model")?.frame.width ?? 0) >= ChatHeader.modelMinimum - 1,
-              "A Claude Code chat at the size a chat's window opens at has Chat | Terminal, and its capsule the harness and the model's name")
+        let wide = picker()?.view?.frame.width ?? 0
+        // What `fit` asks for is the picker's own width and the space after it, in words and in symbols.
+        let words = NSHostingView(rootView: ChatSurfacePicker(state: state, chat: claude, compact: false)).fittingSize.width
+        let symbols = NSHostingView(rootView: ChatSurfacePicker(state: state, chat: claude, compact: true)).fittingSize.width
+        check(words > symbols && words < ChatSurfacePicker.width && symbols < ChatSurfacePicker.compactWidth
+              && ChatSurfacePicker.width - words < 40 && ChatSurfacePicker.compactWidth - symbols < 40,
+              "Chat | Terminal asks for the room it takes, in words, \(words) points, and in symbols, \(symbols), with the space after it")
+        check(inView() && surface() && wide > ChatSurfacePicker.compactWidth && window.subtitle == "Claude Code · ~/Sites/" + name,
+              "A Claude Code chat at the size a chat's window opens at has Chat | Terminal in words")
+        window.setContentSize(LauncherLayout.minimum)
+        try await settled()
+        found = elements(window)
+        check(inView() && surface() && (picker()?.view?.frame.width ?? 0) == wide,
+              "And in the narrowest window too, while the engine runs")
+        window.setContentSize(LauncherLayout.chat)
         state.show(long)
         terminals.close(claude)
         state.catalog = Catalog(state: .offline)
         try await settled()
-        // A window that opens as narrow as it gets: the capsule starts small, and grows into the room it has.
+        // A window that opens as narrow as it gets: everything in view from the start.
         let narrowest = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())),
                                             size: LauncherLayout.minimum)
         for _ in 0 ..< 2 {
             try await settle(narrowest)
             narrowest.contentView?.superview?.layoutSubtreeIfNeeded()
         }
-        check(inView(narrowest) && (narrowest.toolbar?.items.first { $0.view.map { $0.frame.width > ChatHeader.provisional } ?? false } != nil),
-              "A window that opens at the narrowest has the capsule and every tool in view, the capsule grown past its first size")
+        check(inView(narrowest), "A window that opens at the narrowest has the capsule and every tool in view")
         let laidOut = narrowest.contentMinSize
         narrowest.contentMinSize = .zero
         narrowest.minSize = .zero
@@ -273,44 +324,53 @@ extension Tests {
         terminals.close(long)
 
         // No model, and no chat.
+        state.catalog = Catalog(state: .ready)
         let bare = OpenChat.still(folder: folder, model: "", tool: "hermes", phase: .running)
         terminals.add(bare)
         state.show(bare)
         try await settled()
         found = elements(window)
-        check(part("Harness")?.value == "Hermes Agent" && part("Model") == nil && part("oMLX status") != nil,
-              "A chat without a model: the harness and the engine")
+        check(window.subtitle == "Hermes Agent · ~/Sites/" + name && lead()?.value == "oMLX" && picker() == nil,
+              "A chat without a model: the status bar's item has the engine alone, and a harness without a Chat view has no Chat | Terminal")
         terminals.close(bare)
         terminals.close(chat)
+        state.catalog = Catalog(state: .offline)
         state.select(state.projects[0])
         try await settled()
         found = elements(window)
-        check(window.title == name && window.subtitle.isEmpty && part("Harness") == nil && part("Model") == nil
+        check(window.title == name && window.subtitle.isEmpty && !tools.contains(where: labels().contains)
               && part("oMLX status")?.value == "Offline" && button("Start oMLX") != nil,
-              "With no chat shown the title and subtitle are as before, and the capsule has the engine alone, with its button")
+              "With no chat shown the title and subtitle are as before, no tools, and the capsule while the engine is stopped")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
     }
 
     // MARK: Pictures
 
-    /// The header running, stopped with Start, and stopped in the narrowest window. Each picture is the window's top.
+    /// The header of a Claude Code chat in its terminal: running, with Keep Mac Awake on, stopped with Start, and in the
+    /// narrowest window running and stopped. Each picture is the window's top; one more is the status bar at its foot.
     static func renderHeader(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
         let terminals = state.terminals, kept = state.catalog
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
-        let chat = OpenChat.still(folder: state.projects[0].path, model: large, tool: "pi", phase: .running)
+        let chat = OpenChat.still(folder: state.projects[0].path, model: large, tool: "claude", phase: .running, title: "Fix the cart discount")
         terminals.add(chat)
         state.show(chat)
         ChatHeader.drawnActive = true
         defer { ChatHeader.drawnActive = false }
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
-        func picture(_ name: String, _ size: CGSize) throws {
+        func picture(_ name: String, _ size: CGSize, foot: Bool = false) throws {
             try render(window, "Header-" + name + "-" + suffix, size)
-            try top("Header-" + name + "-" + suffix, width: size.width)
+            try (foot ? bottom : top)("Header-" + name + "-" + suffix, size.width, 64)
         }
         try picture("Running", LauncherLayout.chat)
+        try picture("StatusBar", LauncherLayout.chat, foot: true)
+        terminals.keepAwake(chat, true)
+        try picture("Awake", LauncherLayout.chat)
+        terminals.keepAwake(chat, false)
+        try picture("Narrow", LauncherLayout.minimum)
         state.catalog = Catalog(state: .offline)
         try picture("Stopped", LauncherLayout.chat)
-        try picture("Narrow", LauncherLayout.minimum)
+        try picture("Stopped-Narrow", LauncherLayout.minimum)
+        try picture("StatusBar-Stopped", LauncherLayout.chat, foot: true)
         state.catalog = kept
         terminals.close(chat)
         state.select(state.projects[0])
@@ -318,10 +378,14 @@ extension Tests {
     }
 
     /// Keeps the top of a picture: the toolbar and a little of what is under it.
-    private static func top(_ name: String, width: CGFloat, height: CGFloat = 64) throws {
+    private static func top(_ name: String, _ width: CGFloat, _ height: CGFloat) throws { try cut(name, width, height, foot: false) }
+    /// Keeps the foot of a picture: the status bar and a little of what is over it.
+    private static func bottom(_ name: String, _ width: CGFloat, _ height: CGFloat) throws { try cut(name, width, height, foot: true) }
+    private static func cut(_ name: String, _ width: CGFloat, _ height: CGFloat, foot: Bool) throws {
         let url = URL(fileURLWithPath: "build/Preview-" + name + ".png")
-        guard let image = NSBitmapImageRep(data: try Data(contentsOf: url))?.cgImage,
-              let part = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: Int(height * CGFloat(image.width) / width)))
+        guard let image = NSBitmapImageRep(data: try Data(contentsOf: url))?.cgImage else { fatalError("FAILED: The picture \(name) could not be read") }
+        let high = Int(height * CGFloat(image.width) / width)
+        guard let part = image.cropping(to: CGRect(x: 0, y: foot ? image.height - high : 0, width: image.width, height: high))
         else { fatalError("FAILED: The picture \(name) could not be cut") }
         try NSBitmapImageRep(cgImage: part).representation(using: .png, properties: [:])!.write(to: url)
     }

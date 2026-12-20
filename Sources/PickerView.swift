@@ -3,7 +3,7 @@ import AppKit
 
 struct PickerView: View {
     @Bindable var state: PickerState
-    /// How wide the capsule in the middle of the toolbar may be. See `ToolbarRoom`.
+    /// The room between the window's title and the chat's tools, for Chat | Terminal. See `ToolbarRoom`.
     @State private var headerRoom: CGFloat?
 
     private var selection: Binding<String?> {
@@ -36,34 +36,31 @@ struct PickerView: View {
                 if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
                 else { ProjectDetail(state: state) }
             }
-                // The room the capsule has in the toolbar, which the title and the buttons change.
-                .background(ToolbarRoom(room: $headerRoom, key: "\(state.terminals.shownID?.uuidString ?? state.path) \(state.browserShown)"))
+                // The room left of the chat's tools in the toolbar, which the title, the tools and the engine's capsule change.
+                .background(ToolbarRoom(room: $headerRoom, key: "\(state.terminals.shownID?.uuidString ?? state.path) \(state.browserShown) \(engineCapsule)"))
                 // The window is named after what it shows. The app's name is already in the menu bar.
                 .navigationTitle(state.terminals.shown?.name ?? state.selected?.name ?? "Projects")
-                // Under the chat's folder, where it is: the model, the harness and the engine are in the capsule.
-                .navigationSubtitle(state.terminals.shown.map { shortened($0.folder) } ?? "")
+                // Under the chat's name: its harness and where its folder is. The status bar says the engine and the model.
+                .navigationSubtitle(ChatHeader.subtitle(state))
                 .toolbar {
-                    // Chat | Terminal, for a harness that has a Chat view, in a capsule of its own, as far as the toolbar has
-                    // room for it beside the harness's capsule, which gives it the room it takes. See `ChatSurfacePicker.fit`.
-                    let fit = ChatSurfacePicker.fit(state.terminals.shown, room: headerRoom)
-                    if let chat = state.terminals.shown, let fit {
-                        ToolbarItem(placement: .status) { ChatSurfacePicker(state: state, chat: chat, compact: fit == .symbols) }
-                        ToolbarSpacer(.fixed, placement: .status)
+                    // In the middle while the engine is not ready: what is wrong, with Start or Reload. See `EngineCapsule`.
+                    if engineCapsule {
+                        ToolbarItem(placement: .status) { EngineCapsule(state: state) }
                     }
-                    // What the chat runs on, with Start or Reload when the engine is not ready. See `ChatHeader`.
-                    ToolbarItem(placement: .status) { ChatHeader(state: state, room: headerRoom.map { ChatSurfacePicker.rest($0, fit) }) }
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        if let chat = state.terminals.shown {
-                            KeepAwakeToggle(state: state, chat: chat).help(KeepAwakeToggle.help)
+                    if let chat = state.terminals.shown {
+                        // Chat | Terminal, for a harness that has a Chat view, in a capsule of its own before the tools, in
+                        // words or symbols as far as the toolbar has room for it. See `ChatSurfacePicker.fit`.
+                        if let fit = ChatSurfacePicker.fit(chat, room: headerRoom) {
+                            ToolbarItem(placement: .primaryAction) { ChatSurfacePicker(state: state, chat: chat, compact: fit == .symbols) }
+                            ToolbarSpacer(.fixed, placement: .primaryAction)
                         }
-                        Button("Open Terminal Menu", systemImage: "terminal") { state.openTerminal() }
-                            .help("Open Terminal Menu")
-                        // What the chat sends and gets. See `NetworkButton`.
-                        if let chat = state.terminals.shown { NetworkButton(state: state, chat: chat) }
-                    }
-                    // At the trailing end, as the pane it opens is.
-                    if state.terminals.shown != nil {
-                        ToolbarItem(placement: .primaryAction) { BrowserToggle(state: state) }
+                        // The chat's switches, one group: Keep Mac Awake, what the chat sends and gets (`NetworkButton`),
+                        // and the browser, at the trailing end as the pane it opens is. Open Terminal Menu is in the File menu.
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            KeepAwakeButton(state: state, chat: chat)
+                            NetworkButton(state: state, chat: chat)
+                            BrowserToggle(state: state)
+                        }
                     }
                 }
         }
@@ -80,6 +77,9 @@ struct PickerView: View {
         .modifier(UpdateConfirmation(state: state))
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
     }
+
+    /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.
+    private var engineCapsule: Bool { EngineCapsule.shown(ChatHeader.Facts(state), starting: state.starting) }
 
     /// One list of the projects with their chats under them. See `SidebarList`.
     private var sidebar: some View { SidebarList(state: state, selection: selection) }

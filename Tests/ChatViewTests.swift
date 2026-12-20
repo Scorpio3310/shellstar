@@ -198,10 +198,12 @@ extension Tests {
 
     static func chatViewWords() {
         let claude = OpenChat.still(folder: "/p", model: large, tool: "claude", phase: .running), pi = OpenChat.still(folder: "/p", model: large, tool: "pi", phase: .running)
-        check(ChatSurfacePicker.fit(claude, room: 520) == .words && ChatSurfacePicker.fit(claude, room: 300) == .symbols
-              && ChatSurfacePicker.fit(claude, room: 260) == nil && ChatSurfacePicker.fit(claude, room: nil) == nil
-              && ChatSurfacePicker.fit(pi, room: 520) == nil && ChatSurfacePicker.rest(520, .words) == 520 - ChatSurfacePicker.width,
-              "Chat | Terminal is in words in a wide toolbar, in symbols in a narrower one, and gone where the capsule needs the room, or for a harness without a Chat view")
+        check(ChatSurfacePicker.fit(claude, room: 520) == .words && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.width) == .words
+              && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.width - 1) == .symbols
+              && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.compactWidth) == .symbols
+              && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.compactWidth - 1) == nil && ChatSurfacePicker.fit(claude, room: nil) == nil
+              && ChatSurfacePicker.fit(pi, room: 520) == nil,
+              "Chat | Terminal is in words in a wide toolbar, in symbols in a narrower one, and gone where there is no room for it, or for a harness without a Chat view")
         let chat = cartTranscript(CartScript().claude)
         func call(_ id: String, _ transcript: ChatTranscript = chat) -> ChatToolCall {
             guard case .tool(let call)? = transcript.item(id)?.content else { fatalError("FAILED: no call \(id)") }

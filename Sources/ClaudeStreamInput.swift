@@ -25,6 +25,8 @@ enum ClaudeStreamControl: Sendable, Equatable {
     /// Nil goes back to the default model.
     case setModel(String?)
     case setPermissionMode(ClaudeStreamPermissionMode)
+    /// What fills the context window, by Claude Code's own count: the parts /context shows (see ClaudeStreamContextUsage).
+    case contextUsage
 }
 
 /// The app's answer to a can_use_tool request.
@@ -96,6 +98,7 @@ enum ClaudeStreamInput: Sendable, Equatable {
             case .interrupt: ["subtype": .string("interrupt")]
             case .setModel(let model): ["subtype": .string("set_model"), "model": model.map { .string($0) } ?? .null]
             case .setPermissionMode(let mode): ["subtype": .string("set_permission_mode"), "mode": .string(mode.rawValue)]
+            case .contextUsage: ["subtype": .string("get_context_usage")]
             }
             return .object(["type": .string("control_request"), "request_id": .string(id), "request": .object(request)])
         case .permission(let id, let answer):

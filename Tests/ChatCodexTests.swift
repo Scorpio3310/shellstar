@@ -57,6 +57,7 @@ extension Tests {
         try chatCodexResume()
         try chatCodexUnknown()
         try await chatCodexEngine()
+        try await chatCodexReal()
     }
 
     // MARK: Lines

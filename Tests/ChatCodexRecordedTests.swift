@@ -1,0 +1,203 @@
+import Foundation
+
+// The Codex engine on sessions recorded from the real `codex app-server` (codex-cli 0.179.0) in the VM, against a
+// canned Responses API server: Tests/Fixtures/codex-app-server/recorded (see its README). The engine is driven the way
+// the Chat view drives it, and has to write what the recording's app wrote, line for line.
+
+private let recordedCodexProject = "/Users/someone/project"
+
+private func recordedValue(_ line: String) -> CodexAppServer.JSON? {
+    try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(line.utf8))
+}
+
+/// A recorded session played to an engine, and what came of it.
+private struct CodexReplay {
+    var script: CodexScript
+    var watch: CodexWatch
+    /// What the app wrote in the recording, but for the requests the engine has no call for.
+    var expected: [CodexAppServer.JSON?]
+    var chat: ChatTranscript { watch.chat }
+    /// The engine wrote what the app wrote, and every step was played.
+    var faithful: Bool { script.mismatches.isEmpty && script.done && script.written == expected }
+    var problems: String {
+        let written = script.written
+        let first = Array(zip(written, expected)).firstIndex { $0.0 != $0.1 } ?? min(written.count, expected.count)
+        let got = first < written.count ? written[first].map(CodexAppServerEngine.text) ?? "nil" : "nothing"
+        let wanted = first < expected.count ? expected[first].map(CodexAppServerEngine.text) ?? "nil" : "nothing"
+        return "\(script.mismatches.prefix(2)) at line \(first) of the app's: wanted \(wanted), got \(got)"
+    }
+}
+
+/// Plays a recording to an engine and does at each line of the app's what the person did then: sends the message,
+/// answers the approval, stops the turn. The model and thread lists the recordings ask for are left out: the engine
+/// has no call for them.
+private func codexReplayed(_ name: String, permission: ChatPermission, resume: String? = nil) async throws -> CodexReplay {
+    var steps = try CodexScript.steps("recorded/" + name)
+    let lists = steps.compactMap { step -> CodexAppServer.JSON? in
+        guard case .app(let line) = step, let value = recordedValue(line),
+              ["model/list", "thread/list"].contains(value["method"]?.string ?? "") else { return nil }
+        return value["id"]
+    }
+    steps = steps.filter { step in
+        switch step {
+        case .app(let line), .server(let line):
+            guard let value = recordedValue(line), let id = value["id"], lists.contains(id) else { return true }
+            return false
+        case .error: return true
+        }
+    }
+    // The recordings' app said its version as 1.0; this one says its own.
+    let expected = steps.compactMap { step -> CodexAppServer.JSON?? in
+        guard case .app(let line) = step else { return nil }
+        return recordedValue(line.replacingOccurrences(of: #""version":"1.0""#, with: #""version":"\#(version)""#))
+    }
+    let script = CodexScript(steps)
+    let engine = CodexAppServerEngine(messages: "message") { _, _ in script.connection }
+    let watch = CodexWatch(engine, model: "demo-model", permission: permission)
+    try await engine.start(ChatStart(folder: recordedCodexProject, model: "demo-model", permission: permission, resume: resume))
+    var rounds = 0
+    while let line = script.waiting, rounds < 200 {
+        rounds += 1
+        await quiet(watch)
+        let before = script.position
+        let value = recordedValue(line)
+        if value?["method"]?.string == "turn/start" {
+            let text = value?["params"]?["input"]?.array?.first?["text"]?.string ?? ""
+            try await engine.send(ChatUserMessage(text: text))
+        } else if value?["method"]?.string == "turn/interrupt" {
+            await engine.interrupt()
+        } else if let decision = value?["result"]?["decision"] {
+            guard let asked = watch.chat.pendingApproval?.id else { throw ChatEngineError.refused("no approval waits for \(line)") }
+            switch decision.string {
+            case "accept": try await engine.respond(to: asked, with: .once)
+            case "acceptForSession": try await engine.respond(to: asked, with: .session)
+            case "decline": try await engine.respond(to: asked, with: .deny)
+            // The engine answers cancel when the person stops the turn, and interrupts it.
+            case "cancel": await engine.interrupt()
+            default: try await engine.respond(to: asked, with: .always)
+            }
+        } else {
+            throw ChatEngineError.unsupported("replay \(line)")
+        }
+        let clock = ContinuousClock(), end = clock.now + .seconds(5)
+        while script.position == before, script.waiting != nil {
+            guard clock.now < end else { throw ChatEngineError.refused("the engine did not write \(line)") }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+    await quiet(watch)
+    await engine.stop()
+    await watch.wait()
+    return CodexReplay(script: script, watch: watch, expected: expected)
+}
+
+/// Waits until no event has come for a moment: the engine has taken what it was given.
+private func quiet(_ watch: CodexWatch, _ still: Duration = .milliseconds(40), limit: Duration = .seconds(3)) async {
+    let clock = ContinuousClock(), end = clock.now + limit
+    var count = watch.events.count, since = clock.now
+    while clock.now < end, !watch.done {
+        try? await Task.sleep(for: .milliseconds(5))
+        let now = watch.events.count
+        if now != count { count = now; since = clock.now } else if clock.now - since >= still { return }
+    }
+}
+
+private extension ChatTranscript {
+    var codexItems: [ChatItem] { turns.flatMap(\.items) }
+    var codexUsers: [String] { codexItems.compactMap { if case .user(let message) = $0.content { message.text } else { nil } } }
+    var codexCalls: [ChatToolCall] { codexItems.compactMap { if case .tool(let call) = $0.content { call } else { nil } } }
+    var codexApprovals: [ChatApproval] { codexItems.compactMap { if case .approval(let approval) = $0.content { approval } else { nil } } }
+    var codexNotices: [ChatNote] { codexItems.compactMap { if case .notice(let note) = $0.content { note } else { nil } } }
+}
+
+extension Tests {
+    static func chatCodexReal() async throws {
+        try await chatCodexRecordedSession()
+        try await chatCodexRecordedInterrupt()
+        try await chatCodexRecordedResume()
+        try await chatCodexRecordedAuto()
+    }
+
+    /// A session in Ask (untrusted, workspace-write): commands and patches answered every way the person can.
+    static func chatCodexRecordedSession() async throws {
+        let replay = try await codexReplayed("session.jsonl", permission: .ask)
+        let chat = replay.chat
+        check(replay.faithful, "Codex: the engine writes what the app wrote in the recorded session: \(replay.problems)")
+        let approvals = chat.codexApprovals
+        check(approvals.map(\.resolution) == [.chosen(.once), .chosen(.deny), .chosen(.session), .chosen(.deny), .chosen(.always), .cancelled,
+                                              .chosen(.once), .chosen(.deny), .chosen(.session), .chosen(.deny)],
+              "Codex: each approval is resolved as it was answered, and a command allowed for the chat is not asked again: \(approvals.map(\.resolution))")
+        check(approvals.first?.options == [.once, .session, .always, .deny] && approvals.first?.kind == .execute
+              && approvals[6].options == [.once, .session, .deny] && approvals[6].kind == .edit,
+              "Codex: a command can be allowed always by the rule Codex proposes, a patch for the chat at most")
+        let stops = chat.turns.map(\.stop)
+        check(chat.turns.count == 14 && stops[8] == .cancelled && stops.enumerated().allSatisfy { $0.offset == 8 || $0.element == .endTurn },
+              "Codex: the turn stopped while it asked is cancelled, and every other ends: \(stops)")
+        let first = chat.turns.first?.items.map { item -> String in
+            switch item.content {
+            case .user: "user"
+            case .notice: "notice"
+            default: "other"
+            }
+        } ?? []
+        check(chat.codexNotices.filter { $0.level == .warning }.count == 1 && Array(first.prefix(2)) == ["user", "notice"],
+              "Codex: the warning it says with every turn, that it does not know the model, is shown once, after the first message: \(first) \(chat.codexNotices)")
+        check(chat.codexApprovals.first?.summary == "Run touch made-by-codex.txt" && chat.codexCalls.first?.title == "touch made-by-codex.txt"
+              && chat.codexCalls.first?.arguments?["command"] as? String == "/bin/zsh -lc 'touch made-by-codex.txt'",
+              "Codex: a command is said as it was written, without the shell Codex runs it in, which its input keeps: \(chat.codexCalls.first?.title ?? "")")
+        check(CodexAppServerEngine.shown("/bin/zsh -lc 'npm test'") == "npm test"
+              && CodexAppServerEngine.shown(#"bash -c 'echo '\''hi'\'''"#) == "echo 'hi'"
+              && CodexAppServerEngine.shown("/bin/zsh -lc 'a' && rm 'b'") == "/bin/zsh -lc 'a' && rm 'b'"
+              && CodexAppServerEngine.shown("npm test") == "npm test" && CodexAppServerEngine.shown("python -c 'print(1)'") == "python -c 'print(1)'",
+              "Codex: only a whole command in a shell's quotes is taken out of them")
+        check(chat.codexUsers.count == 14 && chat.codexUsers.first == "[think] Say hi"
+              && chat.codexItems.contains { if case .thinking(let thought) = $0.content { thought.summary?.isEmpty == false } else { false } },
+              "Codex: each message is shown once, and the reasoning with its summary")
+        let declined = chat.codexCalls.filter { $0.status == .failed }
+        check(declined.count >= 3 && chat.codexCalls.contains { $0.kind == .edit && $0.status == .done },
+              "Codex: commands and patches turned down did not run, and the patch allowed did: \(chat.codexCalls.map { "\($0.kind) \($0.status)" })")
+        check(chat.turns[10].diffs.map(\.path) == ["added.txt"] && chat.turns[10].diffs.first?.created == true,
+              "Codex: the turn's diff has the file its patch added: \(chat.turns[10].diffs.map(\.path))")
+        check(chat.usage?.window == 31129 && (chat.usage?.context ?? 0) > 0,
+              "Codex: usage has the window Codex leaves of model_context_window: \(String(describing: chat.usage))")
+
+        // A new thread after it: the command allowed always is not asked about, the one allowed for that chat is.
+        let next = try await codexReplayed("always.jsonl", permission: .ask)
+        check(next.faithful && next.chat.codexApprovals.map(\.resolution) == [.chosen(.deny)]
+              && next.chat.codexApprovals.first?.summary.contains("session-one.txt") == true,
+              "Codex: Always lasts beyond the chat, For This Chat does not: \(next.problems) \(next.chat.codexApprovals.map(\.summary))")
+    }
+
+    /// turn/interrupt in the middle of a reply, and a turn after it.
+    static func chatCodexRecordedInterrupt() async throws {
+        let replay = try await codexReplayed("interrupt.jsonl", permission: .ask)
+        check(replay.faithful, "Codex: the engine stops the turn as the app did in the recording: \(replay.problems)")
+        check(replay.chat.turns.map(\.stop) == [.cancelled, .endTurn], "Codex: the interrupted turn is cancelled, and the chat goes on")
+    }
+
+    /// thread/resume of the recorded session's thread, after a terminal went on with it, and of one a terminal began.
+    static func chatCodexRecordedResume() async throws {
+        let thread = "01a2938f-7348-79b3-b284-d0391dcc7fc3"
+        let replay = try await codexReplayed("resume.jsonl", permission: .ask, resume: thread)
+        let chat = replay.chat
+        check(replay.faithful && chat.session.id == thread, "Codex: a thread is resumed as the app resumed it: \(replay.problems)")
+        check(chat.codexUsers.first == "[think] Say hi" && chat.codexUsers.last == "Chat after resume" && chat.turns.last?.stop == .endTurn,
+              "Codex: the resumed thread shows its turns, and the new one after them: \(chat.codexUsers)")
+        let back = try await codexReplayed("resume-back.jsonl", permission: .ask, resume: thread)
+        check(back.faithful && back.chat.codexUsers.contains("Terminal after the chat") && back.chat.codexUsers.last == "Back in the chat",
+              "Codex: what a terminal said in the thread with codex exec resume is in the chat after it: \(back.chat.codexUsers.suffix(3))")
+        let begun = try await codexReplayed("resume-terminal.jsonl", permission: .ask, resume: "01a2938f-82bb-7963-bb64-4d8b32a565e6")
+        check(begun.faithful && begun.chat.codexUsers == ["Terminal first", "Chat after the terminal"],
+              "Codex: a thread a terminal began goes on in a chat: \(begun.chat.codexUsers)")
+    }
+
+    /// Auto (on-request, workspace-write): a command and a patch in the project, neither asked about; and the provider's
+    /// words after app-server, which Codex takes as well.
+    static func chatCodexRecordedAuto() async throws {
+        let replay = try await codexReplayed("auto.jsonl", permission: .auto)
+        check(replay.faithful && replay.chat.codexApprovals.isEmpty && replay.chat.codexCalls.map(\.status) == [.done, .done],
+              "Codex: in Auto a command and a patch in the project run without a question: \(replay.problems)")
+        let after = try await codexReplayed("words-after.jsonl", permission: .auto)
+        check(after.faithful && after.chat.turns.first?.stop == .endTurn, "Codex: a session started with the words after app-server goes as any")
+    }
+}

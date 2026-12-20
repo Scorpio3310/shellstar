@@ -1,0 +1,436 @@
+import Foundation
+import Synchronization
+
+// The Claude Code engine on streams recorded from the real Claude Code (2.1.353) in the VM, against a canned model
+// server: Tests/Fixtures/claude-stream/recorded (see its README). Each recording has both sides: what the app wrote
+// and what Claude Code wrote back, in the order they came. The engine is driven the way the Chat view drives it, and has
+// to write what the recording's app wrote, line for line, while it is given what Claude Code wrote.
+
+/// The project the recordings were made in, as they say it after scrubbing.
+private let recordedProject = "/Users/someone/project"
+
+/// Claude Code as it was recorded. It plays the program's lines up to the next line of the app's, and when the engine
+/// writes that line (or sends Ctrl+C where the recording did) it plays on. The ids the app made in the recording (its
+/// messages' uuids, its requests' ids) are the engine's from then on: they are put in place of the recorded ones in
+/// what is played after.
+private final class ClaudeRecording: Sendable {
+    enum Step: Sendable {
+        /// "> ": what the app wrote.
+        case app(String)
+        /// "< ": a line of Claude Code's standard output.
+        case claude(String)
+        /// "! ": a line of its standard error.
+        case error(String)
+        /// "^C": the app sent Ctrl+C to the program's group.
+        case signal
+        /// "= N": the program ended by itself with this status.
+        case exit(Int32)
+    }
+    private struct State {
+        var steps: [Step]
+        var next = 0
+        /// Recorded ids and the engine's in their place.
+        var ids: [(recorded: String, given: String)] = []
+        var log: [String] = []
+        var mismatches: [String] = []
+        var ended = false
+    }
+    private let state: Mutex<State>
+    let output: AsyncStream<ChatPipe.Output>
+    private let continuation: AsyncStream<ChatPipe.Output>.Continuation
+
+    init(_ steps: [Step]) {
+        state = Mutex(State(steps: steps))
+        (output, continuation) = AsyncStream.makeStream(of: ChatPipe.Output.self)
+        state.withLock { play(&$0) }
+    }
+
+    static func steps(_ name: String) throws -> [Step] {
+        let text = try String(contentsOfFile: "Tests/Fixtures/claude-stream/recorded/\(name).jsonl", encoding: .utf8)
+        return text.split(separator: "\n").compactMap { line -> Step? in
+            if line.hasPrefix("> ") { return .app(String(line.dropFirst(2))) }
+            if line.hasPrefix("< ") { return .claude(String(line.dropFirst(2))) }
+            if line.hasPrefix("! ") { return .error(String(line.dropFirst(2))) }
+            if line == "^C" { return .signal }
+            if line.hasPrefix("= "), let status = Int32(line.dropFirst(2)) { return .exit(status) }
+            return nil
+        }
+    }
+
+    func connect(_ start: ChatStart, _ words: [String]) -> ClaudeStreamLink {
+        ClaudeStreamLink(output: output, send: { self.take($0) }, interrupt: { self.signal() }, stop: { self.stop() })
+    }
+
+    /// The step the recording waits at for the engine, nil once it waits for nothing.
+    var waiting: Step? {
+        state.withLock { state in
+            guard !state.ended, state.next < state.steps.count else { return nil }
+            return state.steps[state.next]
+        }
+    }
+    /// How far the recording has got, in steps.
+    var position: Int { state.withLock { $0.next } }
+    var mismatches: [String] { state.withLock { $0.mismatches } }
+    var log: [String] { state.withLock { $0.log } }
+    /// Every step has been played.
+    var done: Bool { state.withLock { $0.next == $0.steps.count } }
+
+    private func take(_ data: Data) -> Bool {
+        state.withLock { state in
+            guard !state.ended else { return false }
+            let line = String(decoding: data, as: UTF8.self)
+            state.log.append(line)
+            guard state.next < state.steps.count, case .app(let expected) = state.steps[state.next] else {
+                state.mismatches.append("not in the recording: " + line)
+                return true
+            }
+            if let problem = Self.compare(line, Self.renumber(expected, state.ids), &state.ids) { state.mismatches.append(problem) }
+            state.next += 1
+            play(&state)
+            return true
+        }
+    }
+
+    /// Passes over the app's line the recording waits at, for something the engine rightly does not write.
+    func skip() {
+        state.withLock { state in
+            guard state.next < state.steps.count, case .app = state.steps[state.next] else { return }
+            state.next += 1
+            play(&state)
+        }
+    }
+
+    private func signal() -> Bool {
+        state.withLock { state in
+            guard !state.ended else { return false }
+            state.log.append("<Ctrl+C>")
+            guard state.next < state.steps.count, case .signal = state.steps[state.next] else {
+                state.mismatches.append("Ctrl+C where the recording has none")
+                return true
+            }
+            state.next += 1
+            play(&state)
+            return true
+        }
+    }
+
+    private func stop() {
+        state.withLock { state in
+            state.log.append("<stop>")
+            guard !state.ended else { return }
+            state.ended = true
+            continuation.yield(.ended(128 + SIGHUP))
+            continuation.finish()
+        }
+    }
+
+    private func play(_ state: inout State) {
+        while state.next < state.steps.count {
+            switch state.steps[state.next] {
+            case .app, .signal: return
+            case .claude(let line): continuation.yield(.line(Data(Self.renumber(line, state.ids).utf8)))
+            case .error(let line): continuation.yield(.errorLine(line))
+            case .exit(let status):
+                state.next += 1
+                state.ended = true
+                continuation.yield(.ended(status))
+                continuation.finish()
+                return
+            }
+            state.next += 1
+        }
+    }
+
+    private static func renumber(_ line: String, _ ids: [(recorded: String, given: String)]) -> String {
+        ids.reduce(line) { $0.replacingOccurrences(of: $1.recorded, with: $1.given) }
+    }
+
+    /// What is wrong with the line the engine wrote, when the app wrote another in the recording. Messages and requests
+    /// are the same but for their ids, and answers to Claude Code's requests the same in all.
+    private static func compare(_ wrote: String, _ expected: String, _ ids: inout [(recorded: String, given: String)]) -> String? {
+        guard let line = ClaudeStreamJSON.parse(wrote), let wanted = ClaudeStreamJSON.parse(expected) else { return "not JSON: \(wrote)" }
+        let same: Bool
+        switch wanted["type"]?.string {
+        case "user":
+            same = line["type"] == wanted["type"] && line["message"] == wanted["message"] && line["parent_tool_use_id"] == wanted["parent_tool_use_id"]
+            if let recorded = wanted["uuid"]?.string, let given = line["uuid"]?.string { ids.append((recorded, given)) }
+        case "control_request":
+            same = line["type"] == wanted["type"] && line["request"] == wanted["request"]
+            if let recorded = wanted["request_id"]?.string, let given = line["request_id"]?.string, recorded != given { ids.append((recorded, given)) }
+        default:
+            same = line == wanted
+        }
+        return same ? nil : "wanted \(expected), got \(wrote)"
+    }
+}
+
+/// What an engine says, and the transcript it adds up to.
+private final class RecordedLog: Sendable {
+    private struct State {
+        var chat: ChatTranscript
+        var events: [ChatEvent] = []
+        var done = false
+    }
+    private let state: Mutex<State>
+
+    init(_ engine: some ChatEngine) {
+        state = Mutex(State(chat: ChatTranscript(session: ChatSession(harness: engine.harness, folder: recordedProject, model: "", permission: .ask))))
+        Task.detached { [self] in
+            for await event in engine.events {
+                state.withLock { state in
+                    state.chat.apply(event)
+                    state.events.append(event)
+                }
+            }
+            state.withLock { $0.done = true }
+        }
+    }
+
+    var chat: ChatTranscript { state.withLock { $0.chat } }
+    var events: [ChatEvent] { state.withLock { $0.events } }
+    var done: Bool { state.withLock { $0.done } }
+
+    /// Waits until no event has come for a moment: the engine has taken what it was given.
+    func settle(_ quiet: Duration = .milliseconds(40), limit: Duration = .seconds(3)) async {
+        let clock = ContinuousClock(), end = clock.now + limit
+        var count = events.count, since = clock.now
+        while clock.now < end, !done {
+            try? await Task.sleep(for: .milliseconds(5))
+            let now = events.count
+            if now != count { count = now; since = clock.now } else if clock.now - since >= quiet { return }
+        }
+    }
+}
+
+private extension ChatTranscript {
+    var recordedItems: [ChatItem] { turns.flatMap(\.items) }
+    var recordedUsers: [String] { recordedItems.compactMap { if case .user(let message) = $0.content { message.text } else { nil } } }
+    var recordedTexts: [String] { recordedItems.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } } }
+    var recordedCalls: [ChatToolCall] { recordedItems.compactMap { if case .tool(let call) = $0.content { call } else { nil } } }
+    var recordedApprovals: [ChatApproval] { recordedItems.compactMap { if case .approval(let approval) = $0.content { approval } else { nil } } }
+    var recordedNotices: [ChatNote] { recordedItems.compactMap { if case .notice(let note) = $0.content { note } else { nil } } }
+}
+
+/// A recording played to an engine, and what came of it.
+private struct Replay {
+    var recording: ClaudeRecording
+    var log: RecordedLog
+    /// What `get_context_usage` answered, each time the app asked.
+    var usages: [ClaudeStreamContextUsage] = []
+    /// The app's lines the engine did not write, because the person could not have done what the app did then.
+    var skipped: [String] = []
+    var chat: ChatTranscript { log.chat }
+    var mismatches: [String] { recording.mismatches }
+    var done: Bool { recording.done }
+}
+
+/// Plays a recording to an engine started as the Chat view starts one, and does at each line of the app's what the
+/// person did then: sends the message, answers the approval or the question, stops the turn, changes the model or the
+/// mode, asks what fills the context. An interrupt while nothing runs is passed over: the Chat view has no Stop then,
+/// and the engine sends none. Ends with `stop` unless the program ended by itself.
+private func replayed(_ name: String, permission: ChatPermission = .ask, resume: String? = nil, grace: Duration = .seconds(5),
+                      stopping: Bool = true) async throws -> Replay {
+    let recording = ClaudeRecording(try ClaudeRecording.steps(name))
+    let engine = ClaudeStreamEngine(patience: .seconds(5), grace: grace) { start, words in recording.connect(start, words) }
+    var replay = Replay(recording: recording, log: RecordedLog(engine))
+    let log = replay.log
+    try await engine.start(ChatStart(folder: recordedProject, model: "demo-model", permission: permission, resume: resume))
+    var rounds = 0
+    while let step = recording.waiting, rounds < 400 {
+        rounds += 1
+        await log.settle()
+        let before = recording.position
+        guard case .app(let text) = step, let line = ClaudeStreamJSON.parse(text) else {
+            // Ctrl+C: the engine sends it once its interrupt has had no answer for `grace`.
+            try await advanced(recording, from: before, limit: grace + .seconds(3))
+            continue
+        }
+        switch line["type"]?.string {
+        case "user":
+            try await engine.send(ChatUserMessage(text: line["message"]?["content"]?.string ?? ""))
+        case "control_request":
+            let request = line["request"]
+            switch request?["subtype"]?.string {
+            case "interrupt" where log.chat.session.status == .idle:
+                replay.skipped.append(text)
+                recording.skip()
+                continue
+            case "interrupt": await engine.interrupt()
+            case "set_model": try await engine.setModel(request?["model"]?.string ?? "")
+            case "set_permission_mode":
+                try await engine.setPermission(ClaudeStreamPermissionMode(rawValue: request?["mode"]?.string ?? "").permission)
+            case "get_context_usage": replay.usages.append(try await engine.contextUsage())
+            case let other: throw ChatEngineError.unsupported("replay a \(other ?? "") request")
+            }
+        case "control_response":
+            let id = line["response"]?["request_id"]?.string ?? "", answer = line["response"]?["response"]
+            if answer?["behavior"]?.string == "deny" {
+                if answer?["interrupt"]?.bool == true { await engine.interrupt() } else { try await engine.respond(to: id, with: .deny) }
+            } else if let answers = answer?["updatedInput"]?["answers"]?.object {
+                let questions = answer?["updatedInput"]?["questions"]?.array ?? []
+                try await engine.answer(id, with: questions.map { question in
+                    (answers[question["question"]?.string ?? ""]?.string).map { [$0] } ?? []
+                })
+            } else if let remembered = answer?["updatedPermissions"]?.array, !remembered.isEmpty {
+                let session = remembered.allSatisfy { $0["destination"]?.string == "session" }
+                try await engine.respond(to: id, with: session ? .session : .always)
+            } else {
+                try await engine.respond(to: id, with: .once)
+            }
+        case let other:
+            throw ChatEngineError.unsupported("replay a line of type \(other ?? "")")
+        }
+        try await advanced(recording, from: before)
+    }
+    await log.settle()
+    if stopping { await engine.stop() }
+    _ = await finished(log)
+    return replay
+}
+
+/// Waits until the recording has gone past the step it was at.
+private func advanced(_ recording: ClaudeRecording, from position: Int, limit: Duration = .seconds(5)) async throws {
+    let clock = ContinuousClock(), end = clock.now + limit
+    while recording.position == position, recording.waiting != nil {
+        guard clock.now < end else { throw ChatEngineError.refused("the engine did not write what the recording has next") }
+        try await Task.sleep(for: .milliseconds(2))
+    }
+}
+
+private func finished(_ log: RecordedLog, limit: Duration = .seconds(5)) async -> ChatTranscript {
+    let clock = ContinuousClock(), end = clock.now + limit
+    while !log.done, clock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
+    return log.chat
+}
+
+extension Tests {
+    static func chatClaudeReal() async throws {
+        try await chatClaudeRecordedSession()
+        try await chatClaudeRecordedPermissions()
+        try await chatClaudeRecordedInterrupts()
+        try await chatClaudeRecordedResume()
+        try await chatClaudeRecordedModes()
+        try await chatClaudeRecordedMentions()
+    }
+
+    /// A session of plain turns: thinking, the model changed, /context, /cost and /compact as messages.
+    static func chatClaudeRecordedSession() async throws {
+        let replay = try await replayed("session")
+        let chat = replay.chat
+        check(replay.mismatches.isEmpty && replay.done, "The engine writes what the app wrote in the recorded session: \(replay.mismatches.prefix(2))")
+        check(chat.recordedUsers == ["[think] Say hi", "Second message", "After the switch", "/context", "/cost", "/compact", "After compact"],
+              "Each message is shown once, and Claude Code's echoes of its own commands (the model it was set to, the compaction) are not the person's")
+        check(chat.turns.count == 7 && chat.turns.allSatisfy { $0.stop == .endTurn }, "Every message is a turn of its own, and each ends: \(chat.turns.map(\.stop))")
+        check(chat.recordedTexts.contains("Hi! I thought about it first.") && chat.recordedItems.contains { if case .thinking(let thought) = $0.content { !thought.text.isEmpty } else { false } },
+              "The thinking and the reply of the first turn are shown")
+        let said = chat.recordedNotices.filter { $0.level == .info }.map(\.text)
+        check(said.count == 2 && said[0].hasPrefix("## Context Usage") && said[0].contains("| System prompt |") && said[1].hasPrefix("Estimated cost:"),
+              "/context's table and what /cost says are Claude Code's notes, once each though Claude Code says them again after the compaction: \(said.map { $0.prefix(20) })")
+        check(chat.session.id == "fc68cb73-8446-4ac8-b131-253df1dc2644" && chat.session.model == "demo-model[1m]",
+              "The session's id comes with the first turn, and the model is the one Claude Code names in the turn's init: \(chat.session.id ?? "") \(chat.session.model)")
+        let costs = chat.turns.map { $0.usage?.cost }
+        check(costs.allSatisfy { $0 != nil } && abs(costs.compactMap { $0 }.reduce(0, +) - 0.159215) < 0.000001 && costs[3] == 0 && costs[4] == 0
+              && (costs[0] ?? 0) < 0.03,
+              "A turn's cost is its own, not the session's so far, /context and /cost cost nothing, and together they are the session's: \(costs)")
+        check(chat.turns[1].usage?.input == 4426 && chat.turns[1].usage?.window == 1_000_000,
+              "A turn says its tokens and the window Claude Code assumes for the model: \(String(describing: chat.turns[1].usage))")
+        check(chat.recordedItems.contains { if case .compaction(let compaction) = $0.content { !compaction.automatic && compaction.done && compaction.before == 4879 } else { false } },
+              "/compact is shown as a compaction the person asked for, with what the conversation took before")
+        let before = replay.usages.first, after = replay.usages.last
+        check(replay.usages.count == 2 && before?.window == 1_000_000 && before?.total == 13033 && before?.compactsAt == 967_000
+              && before?.parts.map(\.id) == ["system_prompt", "system_tools", "system_tools_deferred", "skills", "autocompact_buffer", "free_space"]
+              && before?.parts.first?.tokens == 1878 && before?.skills.count == 13 && before?.messages?.total == 64
+              && (after?.messages?.user ?? 0) > 500,
+              "Claude Code says what fills the context by its own parts, and the messages apart, the compaction's summary among them after it: \(replay.usages.map { "\($0.parts.map(\.id)) \(String(describing: $0.messages))" })")
+    }
+
+    /// Approvals as the person answers them: once, for the session, always, no, and a turn stopped while one waits.
+    static func chatClaudeRecordedPermissions() async throws {
+        // The suggestions of a Bash call, as Claude Code 2.1.353 sends them, and of a Write, which has only the mode.
+        let bash = ClaudeStreamJSON.parse(#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch a.txt"}],"behavior":"allow","destination":"localSettings"},{"type":"addDirectories","directories":["/p"],"destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}]"#)?.array ?? []
+        let write = ClaudeStreamJSON.parse(#"[{"type":"setMode","mode":"acceptEdits","destination":"session"}]"#)?.array ?? []
+        let session = ClaudeStreamTools.remembered(bash, always: false), always = ClaudeStreamTools.remembered(bash, always: true)
+        check(session.map { $0["type"]?.string ?? "" } == ["addRules", "addDirectories"] && session.allSatisfy { $0["destination"]?.string == "session" }
+              && always.map { $0["destination"]?.string ?? "" } == ["localSettings", "localSettings"]
+              && ClaudeStreamTools.remembered(write, always: false) == write
+              && ClaudeStreamTools.rememberable(bash) == [.session, .always] && ClaudeStreamTools.rememberable(write) == [.session]
+              && ClaudeStreamTools.rememberable([]) == [],
+              "A command's rules are remembered without the mode Claude Code suggests beside them, and an edit's mode only for the session")
+
+        let replay = try await replayed("permission")
+        let chat = replay.chat
+        check(replay.mismatches.isEmpty && replay.done, "The engine answers Claude Code as the app did in the recording: \(replay.mismatches.prefix(2))")
+        let approvals = chat.recordedApprovals
+        check(approvals.map(\.resolution) == [.chosen(.once), .chosen(.session), .chosen(.always), .chosen(.deny), .chosen(.once), .cancelled, .chosen(.session)],
+              "Each approval is resolved as it was answered, and the calls remembered are not asked again: \(approvals.map(\.resolution))")
+        check(approvals.first?.options == [.once, .session, .always, .deny] && approvals.last?.options == [.once, .session, .deny],
+              "A command's rules can be remembered for the session or always, an edit's mode for the session alone")
+        check(chat.turns.count == 14 && chat.turns[9].stop == .cancelled
+              && chat.turns.enumerated().allSatisfy { $0.offset == 9 || $0.element.stop == .endTurn },
+              "The turn stopped while it asked ends as cancelled, the others as they should: \(chat.turns.map(\.stop))")
+        check(chat.recordedItems.contains { if case .question(let question) = $0.content { question.resolution == .answered([["Violet"]]) } else { false } }
+              && chat.plan == nil,
+              "AskUserQuestion is answered as a question, and a TodoWrite Claude Code refuses as a tool it does not have is no plan")
+        check(chat.session.permission == .acceptEdits, "Allowing all edits for the session puts the chat in Accept Edits, as Claude Code says")
+        let writes = chat.recordedCalls.filter { $0.name == "Write" }.map(\.status)
+        check(writes.count == 4 && writes[0] == .failed && [.failed, .cancelled].contains(writes[1]) && writes[2] == .done && writes[3] == .done
+              && chat.recordedCalls.filter { $0.name != "Write" }.allSatisfy { $0.status == .done },
+              "The write refused and the one stopped at did not run, and every other call did: \(chat.recordedCalls.map { "\($0.name) \($0.status)" })")
+    }
+
+    /// The interrupt request, an interrupt with nothing running, and Ctrl+C, which ends the program in -p.
+    static func chatClaudeRecordedInterrupts() async throws {
+        let replay = try await replayed("interrupt")
+        let chat = replay.chat
+        check(replay.mismatches.isEmpty && replay.done && replay.skipped.count == 1,
+              "The engine stops a turn as the app did in the recording, and sends no interrupt while nothing runs: \(replay.mismatches.prefix(2))")
+        check(chat.turns.map(\.stop) == [.cancelled, .endTurn] && chat.recordedNotices.allSatisfy { $0.level != .error },
+              "A stopped turn ends as cancelled, without Claude Code's diagnostic as an error, and the chat goes on: \(chat.turns.map(\.stop)) \(chat.recordedNotices)")
+
+        let signalled = try await replayed("sigint", grace: .milliseconds(200), stopping: false)
+        let ended = signalled.chat
+        check(signalled.mismatches.isEmpty && signalled.done, "With no answer to its interrupt the engine sends Ctrl+C: \(signalled.mismatches.prefix(2))")
+        check(ended.turns.map(\.stop) == [.cancelled] && ended.session.status == .ended(error: nil),
+              "Ctrl+C stops the turn and ends Claude Code, which is not an error: \(ended.turns.map(\.stop)) \(ended.session.status)")
+    }
+
+    /// A chat resumed by its id goes on in the same session, the chat's own and one a terminal began.
+    static func chatClaudeRecordedResume() async throws {
+        let id = "fc68cb73-8446-4ac8-b131-253df1dc2644"
+        let replay = try await replayed("resume", resume: id)
+        let chat = replay.chat
+        check(replay.mismatches.isEmpty && replay.done, "The resumed chat goes as recorded: \(replay.mismatches.prefix(2))")
+        check(chat.session.id == id && chat.recordedUsers == ["Chat after resume"] && chat.turns.first?.usage?.cost == 0.02786,
+              "It keeps the session's id, and its first turn's cost is its own, not the session's: \(chat.session.id ?? "") \(chat.turns.first?.usage?.cost ?? -1)")
+        let terminal = "5f252ae3-0506-45a3-a8e3-18481a00e627"
+        let begun = try await replayed("resume-terminal", resume: terminal)
+        check(begun.mismatches.isEmpty && begun.done && begun.chat.session.id == terminal && begun.chat.turns.first?.stop == .endTurn,
+              "A session a terminal began goes on in a chat")
+    }
+
+    /// A mode changed in the session, and a chat that never asks.
+    static func chatClaudeRecordedModes() async throws {
+        let replay = try await replayed("controls")
+        let chat = replay.chat
+        check(replay.mismatches.isEmpty && replay.done, "The engine changes the mode as the app did in the recording: \(replay.mismatches.prefix(2))")
+        check(chat.session.permission == .acceptEdits && chat.recordedApprovals.isEmpty && chat.recordedCalls.map(\.status) == [.done, .done, .done],
+              "In Accept Edits neither the edit nor a command that writes in the project is asked about")
+        let usage = replay.usages.first
+        check(usage.map { $0.total == 13033 && ($0.messages?.toolCalls ?? 0) > 0 && ($0.messages?.toolResults ?? 0) > 0 } == true,
+              "The context's messages count the tool calls and their results: \(String(describing: usage?.messages))")
+
+        let bypass = try await replayed("bypass", permission: .bypass)
+        check(bypass.mismatches.isEmpty && bypass.done && bypass.chat.session.permission == .bypass && bypass.chat.recordedApprovals.isEmpty
+              && bypass.chat.recordedCalls.map(\.status) == [.done],
+              "Bypass Permissions runs a command that writes a file without asking, with no other flag")
+    }
+
+    /// Messages with @-mentions go as they are: Claude Code reads the files itself.
+    static func chatClaudeRecordedMentions() async throws {
+        let replay = try await replayed("mention")
+        check(replay.mismatches.isEmpty && replay.done
+              && replay.chat.recordedUsers == ["Look at @notes.txt please", "And @/Users/someone/project/src/main.txt too", "And @\"/Users/someone/project/src\""]
+              && replay.chat.recordedCalls.isEmpty,
+              "A message's @-mentions are shown as typed, and the files Claude Code reads for them are not calls")
+    }
+}

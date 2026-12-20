@@ -99,6 +99,11 @@ actor CodexAppServerEngine: ChatEngine {
     private var files: [String: [String]] = [:]
     /// The last lines of standard error.
     private var errors: [String] = []
+    /// The warnings said in this chat. Codex says some on every turn: 0.179.0 says that it has no metadata for the model
+    /// with each turn/start, which is every turn for a model it does not know, as every local one.
+    private var warned: Set<String> = []
+    /// Warnings that came with the engine's message before its turn was named, for that turn.
+    private var held: [ChatNote] = []
     private var stopping = false, ended = false
     /// Why the program ended, when it ended in an error.
     private var reason: String?
@@ -202,6 +207,7 @@ actor CodexAppServerEngine: ChatEngine {
             if sending?.id == id {
                 sending = nil
                 interruptOnStart = false
+                say(held)
             }
             if nextModel == nil { nextModel = model }
             if nextPolicy == nil { nextPolicy = policy }
@@ -413,8 +419,10 @@ actor CodexAppServerEngine: ChatEngine {
             guard ours(event.threadId) else { return }
             failed(event)
         case .warning(let warning):
-            guard warning.threadId.map(ours) ?? true else { return }
-            emit(.notice(id: nil, ChatNote(level: .warning, text: warning.message)))
+            guard warning.threadId.map(ours) ?? true, warned.insert(warning.message).inserted else { return }
+            // Codex says it before its answer to turn/start: it goes in the turn, after the person's message.
+            let note = ChatNote(level: .warning, text: warning.message)
+            if sending != nil { held.append(note) } else { emit(.notice(id: nil, note)) }
         // The thread's own state follows from its turns and approvals, and the reasoning's parts from their deltas.
         case .threadStarted, .threadStatusChanged, .reasoningSummaryPartAdded, .unknown: break
         }
@@ -439,6 +447,7 @@ actor CodexAppServerEngine: ChatEngine {
             unsaid.insert(id)
             emit(.user(id: waiting.id, waiting.message))
         }
+        say(held)
         if interruptOnStart {
             interruptOnStart = false
             sendInterrupt()
@@ -549,7 +558,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     private func describe(_ command: CodexAppServer.CommandExecution) {
         let (kind, locations) = Self.sort(command.commandActions)
-        emit(.toolStarted(id: command.id, name: "commandExecution", kind: kind, title: command.command))
+        emit(.toolStarted(id: command.id, name: "commandExecution", kind: kind, title: Self.shown(command.command)))
         emit(.toolInput(id: command.id, Self.text(.object(["command": .string(command.command), "cwd": command.cwd.map { .string($0) } ?? .null]))))
         if !locations.isEmpty { emit(.toolUpdated(id: command.id, ChatToolUpdate(locations: locations))) }
     }
@@ -602,7 +611,7 @@ actor CodexAppServerEngine: ChatEngine {
             let human = asked.kind == "humanCommand"
             let amendment = human ? nil : asked.proposedExecpolicyAmendment.flatMap { $0.isEmpty ? nil : $0 }
             let options: [ChatApproval.Option] = human ? [.once, .deny] : amendment == nil ? [.once, .session, .deny] : [.once, .session, .always, .deny]
-            let command = asked.command ?? ""
+            let command = Self.shown(asked.command ?? "")
             let summary = command.isEmpty ? "Run a command" : asked.kind == "writeStdin" ? "Send input to \(command)" : "Run \(command)"
             let network = asked.networkApprovalContext.map { "It would reach \($0.host) over \($0.protocol)." }
             let detail = [asked.reason, network].compactMap { $0 }.joined(separator: "\n")
@@ -655,6 +664,11 @@ actor CodexAppServerEngine: ChatEngine {
     }
 
     private func emit(_ event: ChatEvent) { continuation.yield(event) }
+    /// The warnings held for a turn, now.
+    private func say(_ notes: [ChatNote]) {
+        held = []
+        for note in notes { emit(.notice(id: nil, note)) }
+    }
 
     // MARK: Words
 
@@ -729,6 +743,22 @@ extension CodexAppServerEngine {
         case .failed: .error(turn.error?.message)
         default: .endTurn
         }
+    }
+
+    /// A command as it was written: Codex 0.179.0 runs each in the person's shell and says it so, `/bin/zsh -lc '…'`.
+    /// One that is not just that is left as it is.
+    static func shown(_ command: String) -> String {
+        guard command.hasSuffix("'") else { return command }
+        let quote = "'\\''"
+        for flag in [" -lc '", " -c '"] {
+            guard let range = command.range(of: flag) else { continue }
+            let shell = command[..<range.lowerBound]
+            guard !shell.contains(" "), ["sh", "bash", "zsh"].contains(shell.split(separator: "/").last.map(String.init) ?? "") else { continue }
+            let inner = String(command[range.upperBound ..< command.index(before: command.endIndex)])
+            guard !inner.replacingOccurrences(of: quote, with: "").contains("'") else { return command }
+            return inner.replacingOccurrences(of: quote, with: "'")
+        }
+        return command
     }
 
     /// What a command does, as Codex read it, and the files it reads or searches.

@@ -520,6 +520,9 @@ struct ClaudeStreamUser: Sendable, Equatable, Decodable {
     /// What the tool returned, in its own shape (sdk-tools.d.ts): for Bash `stdout`, `stderr` and `interrupted`, for
     /// Edit and Write the file and a `structuredPatch`.
     var toolUseResult: ClaudeStreamJSON?
+    /// The command Claude Code ran itself whose output this message is, such as `model` after a `set_model` request or
+    /// `compact` after /compact (`local_command_run`). It comes as an echo of a message nobody sent.
+    var localCommand: String?
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: ClaudeStreamKey.self)
@@ -530,6 +533,15 @@ struct ClaudeStreamUser: Sendable, Equatable, Decodable {
         isReplay = fields.bool("isReplay") ?? false
         isSynthetic = fields.bool("isSynthetic") ?? false
         toolUseResult = fields.json("tool_use_result")
+        localCommand = fields.nested("local_command_run")?.string("command")
+    }
+
+    /// Claude Code's own words in the conversation rather than the person's: a local command's output, or the command
+    /// as Claude Code writes it down (`<command-name>/context</command-name>…`).
+    var local: Bool {
+        if localCommand != nil { return true }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<command-name>"].contains { words.hasPrefix($0) }
     }
 
     var toolResults: [ClaudeStreamToolResult] {
@@ -630,9 +642,15 @@ struct ClaudeStreamResult: Sendable, Equatable, Decodable {
     var turns: Int?
     var sessionID: String?
     var stopReason: String?
+    /// What the session has cost so far: Claude Code 2.1.353 adds every turn to it, those of earlier runs of a resumed
+    /// session too.
     var costUSD: Double?
+    /// The turn's tokens: those of all its requests to the model, added up.
     var usage: ClaudeStreamUsage?
+    /// Each model's tokens and cost in the session so far, like `costUSD`.
     var modelUsage: [String: ClaudeStreamModelUsage]
+    /// Each model's tokens and cost since the result before this one (`model_usage_since_last_result`): this turn's.
+    var turnModelUsage: [String: ClaudeStreamModelUsage]?
     var permissionDenials: [ClaudeStreamDenial]
     /// Why the loop stopped: `completed`, `api_error`, and others.
     var terminalReason: String?
@@ -654,6 +672,7 @@ struct ClaudeStreamResult: Sendable, Equatable, Decodable {
         costUSD = fields.double("total_cost_usd")
         usage = fields.value(ClaudeStreamUsage.self, "usage")
         modelUsage = (fields.value([String: Lenient<ClaudeStreamModelUsage>].self, "modelUsage") ?? [:]).compactMapValues(\.value)
+        turnModelUsage = fields.value([String: Lenient<ClaudeStreamModelUsage>].self, "model_usage_since_last_result")?.compactMapValues(\.value)
         permissionDenials = fields.items(ClaudeStreamDenial.self, "permission_denials")
         terminalReason = fields.string("terminal_reason")
         apiErrorStatus = fields.int("api_error_status")
@@ -837,6 +856,88 @@ struct ClaudeStreamQuestion: Sendable, Equatable {
             option["label"]?.string.map { Option(label: $0, description: option["description"]?.string ?? "") }
         } ?? []
         multiSelect = json["multiSelect"]?.bool ?? false
+    }
+}
+
+/// What fills the context window, by Claude Code's own count: its answer to the `get_context_usage` request, the parts
+/// /context shows as a table. Recorded from Claude Code 2.1.353: `categories` (id, name, tokens, kind), `totalTokens`,
+/// `maxTokens`, `percentage`, `autoCompactThreshold`, `model`, the skills and memory files and MCP tools one by one, and
+/// `messageBreakdown`, the messages' tokens by what they are. Parts with nothing in them are left out, and so are the
+/// messages: in 2.1.353 the request's `categories` and `totalTokens` leave them out, while /context counts them as a part
+/// of its own (the sum of `messages`, so `total + messages.total` is the total /context says). A memory file came as
+/// `{path, type: "Project", tokens}`, with a part `memory_files`; MCP tools were not recorded, and are read by `name`
+/// and `serverName`.
+struct ClaudeStreamContextUsage: Sendable, Equatable {
+    struct Part: Sendable, Equatable {
+        /// `system_prompt`, `system_tools`, `system_tools_deferred`, `mcp_tools`, `memory_files`, `skills`, `messages`,
+        /// `autocompact_buffer`, `free_space`, and others a newer Claude Code adds.
+        var id: String
+        /// Claude Code's own name for it, as /context says it.
+        var name: String
+        var tokens: Int
+        /// `used`, `deferred` (tools whose definitions load when they are needed), `buffer` (kept free for the automatic
+        /// compaction) or `free`.
+        var kind: String
+    }
+    /// One skill, memory file or MCP tool, by its name and what it takes.
+    struct Entry: Sendable, Equatable {
+        var name: String
+        var tokens: Int
+        /// Where it comes from: a skill's source (`built-in`, a plugin's), a memory file's kind, an MCP tool's server.
+        var source: String?
+    }
+    /// The messages' tokens by what they are.
+    struct Messages: Sendable, Equatable {
+        var toolCalls: Int
+        var toolResults: Int
+        /// What Claude Code adds to the messages itself: reminders, a file an @-mention read, the skills' list.
+        var attachments: Int
+        var assistant: Int
+        var user: Int
+        /// What the conversation's own messages take, without what Claude Code adds to them: /context's Messages.
+        var total: Int { toolCalls + toolResults + assistant + user }
+    }
+    var parts: [Part]
+    /// What the conversation takes of the window now.
+    var total: Int
+    var window: Int
+    var percentage: Double?
+    /// Where the automatic compaction begins, in tokens, while it is on.
+    var compactsAt: Int?
+    var model: String?
+    var skills: [Entry]
+    var memoryFiles: [Entry]
+    var mcpTools: [Entry]
+    var messages: Messages?
+    /// The whole answer, for what this does not read.
+    var raw: ClaudeStreamJSON
+
+    init?(_ json: ClaudeStreamJSON?) {
+        guard let json, let categories = json["categories"]?.array, let total = json["totalTokens"]?.int, let window = json["maxTokens"]?.int else { return nil }
+        parts = categories.compactMap { part in
+            guard let id = part["id"]?.string, let tokens = part["tokens"]?.int else { return nil }
+            return Part(id: id, name: part["name"]?.string ?? id, tokens: tokens, kind: part["kind"]?.string ?? "used")
+        }
+        self.total = total
+        self.window = window
+        percentage = json["percentage"]?.double
+        compactsAt = json["isAutoCompactEnabled"]?.bool == false ? nil : json["autoCompactThreshold"]?.int
+        model = json["model"]?.string
+        func entries(_ list: ClaudeStreamJSON?, name: String, source: String) -> [Entry] {
+            (list?.array ?? []).compactMap { entry in
+                guard let label = entry[name]?.string ?? entry["name"]?.string, let tokens = entry["tokens"]?.int else { return nil }
+                return Entry(name: label, tokens: tokens, source: entry[source]?.string)
+            }
+        }
+        skills = entries(json["skills"]?["skillFrontmatter"], name: "name", source: "source")
+        memoryFiles = entries(json["memoryFiles"], name: "path", source: "type")
+        mcpTools = entries(json["mcpTools"], name: "name", source: "serverName")
+        messages = json["messageBreakdown"].map { breakdown in
+            Messages(toolCalls: breakdown["toolCallTokens"]?.int ?? 0, toolResults: breakdown["toolResultTokens"]?.int ?? 0,
+                     attachments: breakdown["attachmentTokens"]?.int ?? 0, assistant: breakdown["assistantMessageTokens"]?.int ?? 0,
+                     user: breakdown["userMessageTokens"]?.int ?? 0)
+        }
+        raw = json
     }
 }
 

@@ -38,12 +38,14 @@ final class CodexScript: Sendable {
         state.withLock { play(&$0) }
     }
 
-    /// The steps of a session in Tests/Fixtures/codex-app-server: "> " lines are the app's, "< " lines the server's.
+    /// The steps of a session in Tests/Fixtures/codex-app-server: "> " lines are the app's, "< " lines the server's,
+    /// "! " lines its standard error.
     static func steps(_ name: String) throws -> [Step] {
         let text = try String(contentsOfFile: "Tests/Fixtures/codex-app-server/" + name, encoding: .utf8)
         return text.split(separator: "\n").compactMap { line in
             if line.hasPrefix("> ") { return .app(String(line.dropFirst(2))) }
             if line.hasPrefix("< ") { return .server(String(line.dropFirst(2))) }
+            if line.hasPrefix("! ") { return .error(String(line.dropFirst(2))) }
             return nil
         }
     }
@@ -63,6 +65,15 @@ final class CodexScript: Sendable {
     var mismatches: [String] { state.withLock { $0.mismatches } }
     /// Every step has been played.
     var done: Bool { state.withLock { $0.next == $0.steps.count } }
+    /// The line of the app's the session waits at, nil once it waits for none.
+    var waiting: String? {
+        state.withLock { state in
+            guard !state.ended, state.next < state.steps.count, case .app(let line) = state.steps[state.next] else { return nil }
+            return line
+        }
+    }
+    /// How far the session has got, in steps.
+    var position: Int { state.withLock { $0.next } }
 
     private func take(_ data: Data) -> Bool {
         state.withLock { state in

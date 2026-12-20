@@ -31,6 +31,7 @@ extension Tests {
         try await chatStateRestartWaits(root)
         try await chatStateMoving(root)
         try await chatStateLateStart(root)
+        try await chatStateReplay(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -674,5 +675,52 @@ extension Tests {
         check(await until { chat.session == id } && chat.running, "What the program says later changes nothing of that")
         chats.close(chat)
         _ = await until { !chats.busy }
+    }
+
+    /// Codex says the past turns of a conversation as it goes on with it. What it says just after its start returned is
+    /// heard out before the message goes, and is no news of this run's.
+    static func chatStateReplay(_ root: URL) async throws {
+        actor ReplayingEngine: ChatEngine {
+            nonisolated let harness = "codex"
+            nonisolated let events: AsyncStream<ChatEvent>
+            private let continuation: AsyncStream<ChatEvent>.Continuation
+            init() { (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
+            func start(_ start: ChatStart) async throws {
+                // The app-server takes a while to answer, and its past turns come just after.
+                continuation.yield(.session(id: start.resume, model: start.model, permission: start.permission))
+                try await Task.sleep(for: .milliseconds(120))
+                let continuation = continuation
+                Task {
+                    try? await Task.sleep(for: .milliseconds(15))
+                    continuation.yield(.turnStarted(id: "old-turn"))
+                    continuation.yield(.user(id: "old-user", ChatUserMessage(text: "Earlier")))
+                    continuation.yield(.usage(ChatUsage(input: 500, cachedInput: 0, output: 20, context: 520, window: 32768)))
+                    continuation.yield(.turnEnded(.endTurn, usage: nil))
+                }
+            }
+            func send(_ message: ChatUserMessage) async throws {
+                continuation.yield(.turnStarted(id: "new-turn"))
+                continuation.yield(.user(id: "new-user", message))
+            }
+            func interrupt() async {}
+            func respond(to approval: String, with option: ChatApproval.Option) async throws {}
+            func answer(_ question: String, with answers: [[String]]) async throws {}
+            func setModel(_ model: String) async throws {}
+            func setPermission(_ permission: ChatPermission) async throws {}
+            func stop() async {
+                continuation.yield(.ended(error: nil))
+                continuation.finish()
+            }
+        }
+        let engine = ReplayingEngine()
+        let controller = ChatSessionController(harness: "codex", folder: root.path, model: "m", session: "019a0000-0000-7000-8000-000000000001") { _ in engine }
+        var heard: [ChatSessionController.Update] = []
+        controller.heard = { heard.append($0) }
+        try await controller.send("Go on")
+        check(await until { controller.turns.map(\.id) == ["old-turn", "new-turn"] }
+              && !heard.contains { if case .report = $0 { true } else { false } }
+              && !heard.contains { if case .activity(let activity, _) = $0 { activity != .working } else { false } },
+              "The past turns come before the new one and tell nothing: \(heard)")
+        await controller.end()
     }
 }

@@ -279,10 +279,11 @@ final class ChatSessionController {
         begin()
     }
 
-    /// Returns once the engine has said nothing for a moment, or after a second.
+    /// Returns once the engine has said nothing for a moment, or after a second. The moment counts from now at the
+    /// earliest: what the engine said as its start returned may not have been taken yet.
     private func settled() async {
-        let clock = ContinuousClock(), limit = clock.now + .seconds(1)
-        while clock.now < limit, clock.now - heardAt < .milliseconds(50) { try? await Task.sleep(for: .milliseconds(10)) }
+        let clock = ContinuousClock(), now = clock.now, limit = now + .seconds(1)
+        while clock.now < limit, clock.now - max(heardAt, now) < .milliseconds(50) { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     private func live() throws -> any ChatEngine {

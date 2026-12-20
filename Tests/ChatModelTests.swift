@@ -10,8 +10,11 @@ actor FakeChatEngine: ChatEngine {
     private(set) var asked: [String] = []
     private var running = false, turns = 0
 
-    init(harness: String = "claude") {
+    nonisolated let efforts: [String]
+
+    init(harness: String = "claude", efforts: [String] = []) {
         self.harness = harness
+        self.efforts = efforts
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
     }
 
@@ -42,6 +45,10 @@ actor FakeChatEngine: ChatEngine {
     func setModel(_ model: String) async throws {
         asked.append("model \(model)")
         continuation.yield(.session(id: nil, model: model, permission: nil))
+    }
+    func setEffort(_ effort: String) async throws {
+        guard efforts.contains(effort) else { throw ChatEngineError.unsupported("change the reasoning effort") }
+        asked.append("effort \(effort)")
     }
     func setPermission(_ permission: ChatPermission) async throws {
         asked.append("permission \(permission.rawValue)")
@@ -103,6 +110,7 @@ extension Tests {
         try await chatPipes(root)
         try await chatLaunch(root)
         try await chatState(root)
+        try await chatView()
     }
 
     private static func transcript() -> ChatTranscript {

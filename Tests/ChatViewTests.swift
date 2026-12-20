@@ -1,0 +1,427 @@
+import SwiftUI
+import AppKit
+
+/// A Claude Code conversation in the coffee shop's project, as the pictures and the checks of the Chat view have it.
+private struct CartScript {
+    var folder = "/Users/someone/Sites/coffee-store"
+    static let read = (1 ... 84).map { "\($0)\t" + ($0 == 41 ? "  const discount = applyCode(subtotal, cart.code);" : "  // line \($0)") }.joined(separator: "\n")
+    static let failing = """
+         ✓ src/lib/cart.test.ts > adds shipping under €30
+         × takes WELCOME20 off the total
+           → expected 15.75 to be 12.6
+
+         Tests  1 failed | 11 passed (12)
+        """
+    static let passing = """
+         ✓ src/lib/cart.test.ts (12 tests) 38ms
+
+         Tests  12 passed (12)
+        """
+    var edit: DiffModel { DiffModel.replacing("  const discount = applyCode(subtotal, cart.code);\n  return subtotal + shipping(cart);\n",
+                                          with: "  const discount = applyCode(subtotal, cart.code);\n  const total = subtotal - discount + shipping(cart);\n  return Math.round(total * 100) / 100;\n",
+                                          path: folder + "/src/lib/cart.ts", line: 41) }
+    var test: DiffModel { DiffModel.writing("it('takes WELCOME20 off the total', () => {\n  const cart = cartWith(1575, 'WELCOME20');\n  expect(cartTotal(cart)).toBe(12.6);\n})\n",
+                                        path: folder + "/src/lib/cart.test.ts", previous: "") }
+
+    /// The first turn: a read, a test that fails, the model's words, an edit, and a command that waits for approval.
+    var claude: [ChatEvent] {
+        [.thinkingDelta(id: "think-1", "The discount is worked out in cartTotal(), but the total it returns may not use it."),
+         .thinking(id: "think-1", text: "The discount is worked out in cartTotal(), but the total it returns may not use it.", summary: nil),
+         .toolStarted(id: "read-1", name: "Read", kind: .read, title: folder + "/src/lib/cart.ts"),
+         .toolInput(id: "read-1", #"{"file_path":"\#(folder)/src/lib/cart.ts"}"#),
+         .toolFinished(id: "read-1", output: Self.read, failed: false),
+         .toolStarted(id: "bash-1", name: "Bash", kind: .execute, title: "npm test -- cart"),
+         .toolInput(id: "bash-1", #"{"command":"npm test -- cart","description":"Run the cart tests"}"#),
+         .toolFinished(id: "bash-1", output: Self.failing, failed: true),
+         .text(id: "text-1", "`cartTotal()` works out the discount, then returns `subtotal + shipping`, so the discount never reaches the total. I’ll take it off and round to cents."),
+         .toolStarted(id: "edit-1", name: "Edit", kind: .edit, title: folder + "/src/lib/cart.ts"),
+         .toolInput(id: "edit-1", #"{"file_path":"\#(folder)/src/lib/cart.ts"}"#),
+         .toolUpdated(id: "edit-1", ChatToolUpdate(diffs: [edit])),
+         .toolFinished(id: "edit-1", output: "The file has been updated.", failed: false),
+         .toolStarted(id: "bash-2", name: "Bash", kind: .execute, title: "npm test -- cart"),
+         .toolInput(id: "bash-2", #"{"command":"npm test -- cart","description":"Run the cart tests"}"#),
+         .toolUpdated(id: "bash-2", ChatToolUpdate(status: .pending)),
+         .approval(id: "ask-1", ChatApproval(tool: "bash-2", kind: .execute, summary: "Run npm test -- cart", detail: "Run the cart tests",
+                                             options: [.once, .session, .always, .deny])),
+         .usage(ChatUsage(input: 1200, cachedInput: 52_000, output: 310, context: 54 * 1024, window: 128 * 1024))]
+    }
+
+    static var question: ChatQuestion {
+        ChatQuestion(parts: [ChatQuestion.Part(header: "Who", text: "WELCOME20 is meant for first orders. Should the cart check that?", choices: [
+            ChatQuestion.Choice(label: "First orders only (Recommended)", detail: "Checks the customer’s past orders at checkout."),
+            ChatQuestion.Choice(label: "Anyone", detail: "Keeps it as it is now: any customer can use it."),
+        ])])
+    }
+
+    /// Codex's turn: a summary of its reasoning, a command, an edit of two files, its words and the turn's changes.
+    var codex: [ChatEvent] {
+        let summary = "**Finding the total.** `cartTotal()` works out the discount but returns the subtotal.\n\n**Planning the fix.** Subtract the discount, round to cents, add a test."
+        return [.thinkingSummaryDelta(id: "rs-1", summary),
+                .thinking(id: "rs-1", text: "", summary: summary),
+                .toolStarted(id: "cmd-1", name: "commandExecution", kind: .execute, title: "npm test -- cart"),
+                .toolFinished(id: "cmd-1", output: "> coffee-store@1.4.0 test\n> vitest run cart\n\n ✓ src/lib/cart.test.ts (13 tests) 41ms", failed: false),
+                .toolStarted(id: "fc-1", name: "fileChange", kind: .edit, title: "src/lib/cart.ts, src/lib/cart.test.ts"),
+                .toolUpdated(id: "fc-1", ChatToolUpdate(diffs: [edit, test])),
+                .toolFinished(id: "fc-1", output: nil, failed: false),
+                .text(id: "msg-1", "Fixed: the total takes WELCOME20 off and rounds to cents. The new test covers a cart of €15.75."),
+                .turnDiff([edit, test]),
+                .turnEnded(.endTurn, usage: ChatUsage(input: 900, cachedInput: 40_000, output: 420, context: 41 * 1024, window: 128 * 1024))]
+    }
+}
+
+extension Tests {
+    /// Whether `done` holds within `limit`, asked every few milliseconds.
+    private static func soon(_ limit: Duration = .seconds(5), _ done: () async -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while await !done() {
+            if clock.now >= end { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
+    /// The Chat view's logic: the blocks of the column, what is open, what a tool call's line says, the cards' answers
+    /// and the composer. Part of SHELLSTAR_TEST_ONLY=chatmodel.
+    static func chatView() async throws {
+        chatViewBlocks()
+        chatViewWords()
+        chatViewAnswers()
+        chatViewMarkdown()
+        try await chatViewController()
+    }
+
+    private static func cartTranscript(_ events: [ChatEvent], harness: String = "claude") -> ChatTranscript {
+        var chat = ChatTranscript(session: ChatSession(id: "s", harness: harness, folder: CartScript().folder, model: large, permission: .ask))
+        chat.apply(.turnStarted(id: "turn-1"))
+        chat.apply(.user(id: "user-1", ChatUserMessage(text: "Find out why and fix it, then run the cart tests.")))
+        for event in events { chat.apply(event) }
+        return chat
+    }
+
+    static func chatViewBlocks() {
+        let chat = cartTranscript(CartScript().claude)
+        let blocks = ChatBlock.of(chat.turns)
+        let kinds = blocks.map { block -> String in
+            switch block {
+            case .user: "user"
+            case .text: "text"
+            case .thinking: "thinking"
+            case .tools(let items): "tools \(items.count)"
+            case .approval: "approval"
+            case .question: "question"
+            case .plan: "plan"
+            case .notice: "notice"
+            case .compaction: "compaction"
+            case .changes(_, let files): "changes \(files.count)"
+            }
+        }
+        check(kinds == ["user", "thinking", "tools 2", "text", "tools 2", "approval"],
+              "The column: the message, the thinking, the read and the test in one group, the words, the edit and the command that waits, and the approval")
+        guard case .tools(let first) = blocks[2], case .tools(let second) = blocks[4] else { return check(false, "Two groups of tool calls") }
+        var folds = ChatFolds()
+        check(folds.opens("bash-1", in: first) && !folds.opens("read-1", in: first) && folds.opens("edit-1", in: second)
+              && !folds.opens("bash-2", in: second),
+              "Of the read and the test, the test that failed is open; of the edit and the waiting command, the edit")
+        folds.toggle("read-1", in: first)
+        check(folds.opens("read-1", in: first) && !folds.opens("bash-1", in: first) && folds.opens("edit-1", in: second),
+              "Opening the read closes the test beside it, and leaves the other group as it was: only the one looked at is open")
+        folds.toggle("read-1", in: first)
+        check(!folds.opens("read-1", in: first) && !folds.opens("bash-1", in: first), "Closed again, nothing in the group opens by itself")
+        folds.toggle("edit-1", in: second)
+        check(!folds.opens("edit-1", in: second), "An edit that is open closes")
+        check(folds.shows("think-1", standard: false) == false && { var f = folds; f.flip("think-1"); return f.shows("think-1", standard: false) }(),
+              "Thinking starts closed and opens")
+        check(!ChatFolds.opensThinking(ChatThinking(text: "…", streaming: false)) && ChatFolds.opensThinking(ChatThinking(text: "", summary: "**Plan.**", streaming: false)),
+              "A summary of reasoning starts open, thinking itself closed")
+
+        var running = ChatTranscript(session: ChatSession(harness: "claude", folder: "/p", model: large, permission: .ask))
+        running.apply(.toolStarted(id: "a", name: "Bash", kind: .execute, title: "npm test"))
+        running.apply(.toolFinished(id: "a", output: "boom", failed: true))
+        running.apply(.toolStarted(id: "b", name: "Bash", kind: .execute, title: "npm run build"))
+        running.apply(.toolOutputDelta(id: "b", "compiling…"))
+        check(ChatFolds.standard(running.turns[0].items) == "b", "A command that runs and prints is the one open, over one that failed before it")
+        running.apply(.toolFinished(id: "b", output: "built", failed: false))
+        check(ChatFolds.standard(running.turns[0].items) == nil, "Once a later command goes well, the one that failed closes")
+
+        let codex = cartTranscript(CartScript().codex, harness: "codex")
+        let ends = ChatBlock.of(codex.turns)
+        guard case .changes(_, let files)? = ends.last else { return check(false, "A Codex turn ends with what it changed") }
+        check(files.map(\.path) == [CartScript().folder + "/src/lib/cart.ts", CartScript().folder + "/src/lib/cart.test.ts"]
+              && files.map(\.added) == [2, 4] && files.map(\.removed) == [1, 0],
+              "A finished Codex turn ends with its changes, file by file")
+        check(!ChatBlock.of(cartTranscript(CartScript().claude).turns).contains { if case .changes = $0 { true } else { false } },
+              "A turn that runs has no list of changes yet, and one edit in Claude Code shows where it was made")
+        // A subagent's steps stay inside the call that started them, and a plan shows once, as it is now.
+        var agent = ChatTranscript(session: ChatSession(harness: "claude", folder: "/p", model: large, permission: .ask))
+        agent.apply(.toolStarted(id: "task", name: "Task", kind: .other, title: "Look through the tests"))
+        agent.apply(.child(of: "task", .toolStarted(id: "inner", name: "Grep", kind: .search, title: "WELCOME20")))
+        agent.apply(.plan(id: "todo", [ChatTodo(text: "Read", status: .active)]))
+        agent.apply(.text(id: "t", "  \n"))
+        agent.apply(.plan(id: "todo", [ChatTodo(text: "Read", status: .done), ChatTodo(text: "Fix", status: .active)]))
+        let inside = ChatBlock.of(agent.turns)
+        check(inside.count == 2 && inside.last == .plan(agent.item("todo")!, [ChatTodo(text: "Read", status: .done), ChatTodo(text: "Fix", status: .active)])
+              && { if case .tools(let items) = inside[0] { items.map(\.id) == ["task"] } else { false } }(),
+              "A subagent's calls stay inside its own, empty words are left out, and the plan shows once")
+    }
+
+    static func chatViewWords() {
+        let claude = OpenChat.still(folder: "/p", model: large, tool: "claude", phase: .running), pi = OpenChat.still(folder: "/p", model: large, tool: "pi", phase: .running)
+        check(ChatSurfacePicker.fit(claude, room: 520) == .words && ChatSurfacePicker.fit(claude, room: 300) == .symbols
+              && ChatSurfacePicker.fit(claude, room: 260) == nil && ChatSurfacePicker.fit(claude, room: nil) == nil
+              && ChatSurfacePicker.fit(pi, room: 520) == nil && ChatSurfacePicker.rest(520, .words) == 520 - ChatSurfacePicker.width,
+              "Chat | Terminal is in words in a wide toolbar, in symbols in a narrower one, and gone where the capsule needs the room, or for a harness without a Chat view")
+        let chat = cartTranscript(CartScript().claude)
+        func call(_ id: String, _ transcript: ChatTranscript = chat) -> ChatToolCall {
+            guard case .tool(let call)? = transcript.item(id)?.content else { fatalError("FAILED: no call \(id)") }
+            return call
+        }
+        check(ChatToolSummary.of(call("bash-1"), harness: "claude") == ChatToolSummary(text: "1 failed", tone: .bad)
+              && ChatToolSummary.of(call("read-1"), harness: "claude") == ChatToolSummary(text: "84 lines", tone: .plain)
+              && ChatToolSummary.of(call("edit-1"), harness: "claude") == nil && ChatToolSummary.of(call("bash-2"), harness: "claude") == nil,
+              "A test that failed says how many, a read how many lines, an edit its counts beside it, and a waiting call nothing")
+        check(ChatToolSummary.tests(CartScript.passing) == ChatToolSummary(text: "12 passed", tone: .good) && ChatToolSummary.tests("ok") == nil,
+              "Passing tests say how many passed")
+        let codex = cartTranscript(CartScript().codex, harness: "codex")
+        check(ChatToolSummary.of(call("cmd-1", codex), harness: "codex") == ChatToolSummary(text: "exit 0", tone: .good)
+              && ChatToolWords.verb(call("cmd-1", codex)) == "Ran" && ChatToolWords.verb(call("fc-1", codex)) == "Edited"
+              && ChatToolWords.verb(call("bash-1")) == "Bash",
+              "Codex's commands say they ran, and how they exited; Claude Code's tools go by their own names")
+        check(ChatToolWords.title(call("read-1"), folder: CartScript().folder) == "src/lib/cart.ts"
+              && ChatToolWords.command(call("bash-2")) == "npm test -- cart" && ChatToolWords.purpose(call("bash-2")) == "Run the cart tests",
+              "A path is shown within the project, and a command with what it is for")
+        var cancelled = call("bash-2")
+        cancelled.status = .cancelled
+        check(ChatToolSummary.of(cancelled, harness: "claude")?.text == "Stopped", "A call that never finished says it stopped")
+
+        let both = ChatApproval(tool: nil, kind: .execute, summary: "Run npm test", options: [.once, .session, .always, .deny])
+        check(ChatApprovalWords.allowing(both, harness: "claude") == [.always, .once] && ChatApprovalWords.more(both, harness: "claude") == [.session]
+              && ChatApprovalWords.allowing(both, harness: "codex") == [.session, .once] && ChatApprovalWords.more(both, harness: "codex") == [.always]
+              && ChatApprovalWords.allowing(ChatApproval(tool: nil, kind: .edit, summary: "Edit a", options: [.once, .deny]), harness: "claude") == [.once],
+              "Claude Code's card offers Allow Always and Allow Once, Codex's Allow for This Chat and Allow Once, and the other goes in the menu")
+        check(ChatApprovalWords.headline(both) == "Run a command?" && ChatApprovalWords.title(.session) == "Allow for This Chat"
+              && ChatApprovalWords.resolved(ChatApproval(tool: nil, kind: .execute, summary: "", resolution: .chosen(.deny))) == "Denied",
+              "The card's words")
+
+        check(ChatComposerAction.of(.idle, draft: "  \n") == .empty && ChatComposerAction.of(.idle, draft: "Fix it") == .send
+              && ChatComposerAction.of(.ended(error: "gone"), draft: "Again") == .send && ChatComposerAction.of(.idle, draft: "", attachments: 1) == .send
+              && [.working, .waitingApproval, .waitingQuestion, .retrying].allSatisfy { ChatComposerAction.of($0, draft: "More") == .stop },
+              "The composer sends what was written while nothing runs, and stops the turn while one does")
+        check(ChatProgress.line("Writing", speed: "47 tok/s", elapsed: 41) == "Writing · 47 tok/s · 0:41" && ChatProgress.clock(3723) == "1:02:03"
+              && ChatProgress.thought(ChatThinking(text: "", streaming: false), seconds: 9.2) == "Thought for 9 s"
+              && ChatProgress.thought(ChatThinking(text: "", streaming: false), seconds: 65) == "Thought for 1 min 5 s"
+              && ChatProgress.thought(ChatThinking(text: "", streaming: true), seconds: nil) == "Thinking…"
+              && ChatProgress.doing(chat.openTurn) == "Waiting for you",
+              "The line under a turn at work, and how long the model thought")
+        check(ChatPermissionMode.modes("claude").map(\.title) == ["Ask Before Edits", "Accept Edits", "Plan Mode", "Bypass Permissions"]
+              && ChatPermissionMode.modes("claude").last?.note == ChatPermissionMode.never
+              && ChatPermissionMode.modes("codex").map(\.title) == ["Read Only", "Auto", "Full Access"]
+              && ChatPermissionMode.named(.auto, harness: "codex").title == "Auto",
+              "The mode menu speaks each harness's words")
+        let lines = ChatDiffLine.lines(CartScript().edit).lines
+        check(lines.map { $0.number ?? 0 } == [41, 42, 42, 43] && lines.map { $0.line?.kind } == [.context, .removed, .added, .added],
+              "A short diff numbers a removed line as the old file did and an added one as the new file does")
+        let model = Model(id: large, alias: "", loaded: true, loading: false, favorite: false, limit: 128 * 1024, reason: "", blocked: false, estimated: false)
+        check(ChatModelMenu.note(model) == "128K · loaded", "The model menu says each model's context, and which is loaded")
+        let styled = ChatOutputView.styled(CartScript.failing)
+        check(styled.runs.contains { $0.foregroundColor == ChatColumn.removed && String(styled[$0.range].characters).contains("1 failed") }
+              && styled.runs.contains { $0.foregroundColor == ChatColumn.added && String(styled[$0.range].characters) == "11 passed" },
+              "A test runner's counts are coloured in the output")
+    }
+
+    static func chatViewAnswers() {
+        let question = CartScript.question
+        var form = ChatAnswers(question)
+        check(form.ready && form.answers == [["First orders only (Recommended)"]] && ChatAnswers.skipped(question) == [[]],
+              "The recommended choice comes chosen, and Skip answers nothing")
+        let plain = ChatQuestion(parts: [ChatQuestion.Part(text: "Which?", choices: [ChatQuestion.Choice(label: "A"), ChatQuestion.Choice(label: "B")], multiple: false)])
+        check(!ChatAnswers(plain).ready, "With nothing recommended, nothing is chosen and there is nothing to answer")
+        form.choose(0, "Anyone")
+        form.choose(0, "First orders only (Recommended)")
+        check(form.ready && form.answers == [["First orders only (Recommended)"]], "One choice of a question that takes one")
+        form.other[0] = "Only in December"
+        form.write(0)
+        check(form.answers == [["Only in December"]] && !form.picked(0, "First orders only (Recommended)"),
+              "Writing an answer of one's own takes the place of the choice")
+        var many = ChatAnswers(ChatQuestion(parts: [ChatQuestion.Part(text: "Which?", choices: [ChatQuestion.Choice(label: "A"), ChatQuestion.Choice(label: "B")], multiple: true)]))
+        many.choose(0, "B")
+        many.choose(0, "A")
+        many.other[0] = "C"
+        many.write(0)
+        check(many.answers == [["A", "B", "C"]], "A question that takes several keeps the card's order, and one's own words last")
+        many.choose(0, "A")
+        check(many.answers == [["B", "C"]], "Chosen again, a choice goes")
+        check(ChatAnswers.resolved(ChatQuestion(parts: [], resolution: .answered([["Anyone"]]))) == "Answered: Anyone"
+              && ChatAnswers.resolved(ChatQuestion(parts: [], resolution: .answered([[]]))) == "Skipped",
+              "An answered question is one line")
+    }
+
+    static func chatViewMarkdown() {
+        let blocks = ChatMarkdown.blocks("""
+            ## The fix
+            `cartTotal()` now **subtracts** the discount.
+            It rounds to cents.
+
+            - one
+              - two
+            1. first
+            > quoted
+            ```ts
+            const a = 1
+            ```
+            ---
+            """)
+        check(blocks == [.heading(2, "The fix"), .paragraph("`cartTotal()` now **subtracts** the discount.\nIt rounds to cents."),
+                         .bullet("one", depth: 0), .bullet("two", depth: 1), .numbered("1", "first"), .quote("quoted"), .code("const a = 1"), .rule],
+              "The model's Markdown in blocks: a heading, a paragraph, lists, a quote, code and a rule")
+        check(ChatMarkdown.blocks("```\nnot closed") == [.code("not closed")] && ChatMarkdown.blocks("") == [],
+              "A code block that is not closed yet, as it streams, still shows")
+        let inline = ChatMarkdown.inline("Use `npm test` **now**")
+        check(inline.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true && $0.backgroundColor != nil }
+              && String(inline.characters) == "Use npm test now",
+              "Inline code is set apart")
+    }
+
+    /// The composer and the cards through the controller, on an engine that runs no program.
+    static func chatViewController() async throws {
+        let engine = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: CartScript().folder, model: large, session: nil) { _ in engine }
+        conversation.draft = "   "
+        try await conversation.submit()
+        check(await engine.asked.isEmpty && conversation.phase == .resting, "Nothing written, nothing sent and nothing started")
+        conversation.draft = "  Fix the cart total \n"
+        try await conversation.submit()
+        check(await soon { await engine.asked == ["start \(large)", "send Fix the cart total"] } && conversation.draft.isEmpty,
+              "Send starts the harness, sends the message without the white space around it, and empties the field")
+        check(await soon { conversation.status == .working } && conversation.turnBegan != nil, "The turn that runs has a start")
+        conversation.draft = "And the tests"
+        try await conversation.submit()
+        check(await engine.asked.count == 2 && conversation.draft == "And the tests", "While a turn runs, the composer sends nothing and keeps what was written")
+        await engine.say(.thinkingDelta(id: "think", "Hm"))
+        try await Task.sleep(for: .milliseconds(60))
+        await engine.say(.thinking(id: "think", text: "Hm, the total.", summary: nil))
+        check(await soon { conversation.thought["think"] != nil } && (conversation.thought["think"] ?? 0) >= 0.05,
+              "How long the model thought is measured from its first thought to its last")
+        await engine.say(.approval(id: "ask", ChatApproval(tool: nil, kind: .execute, summary: "Run npm test", options: [.once, .session, .always, .deny])))
+        _ = await soon { conversation.pendingApproval != nil }
+        try await conversation.approve("ask", .always)
+        await engine.say(.approval(id: "ask-2", ChatApproval(tool: nil, kind: .execute, summary: "Run rm", options: [.once, .deny])))
+        _ = await soon { conversation.pendingApproval?.id == "ask-2" }
+        try await conversation.deny("ask-2")
+        await engine.say(.question(id: "q", CartScript.question))
+        _ = await soon { conversation.pendingQuestion != nil }
+        var form = ChatAnswers(CartScript.question)
+        form.choose(0, "Anyone")
+        try await conversation.answer("q", form, question: CartScript.question)
+        await engine.say(.question(id: "q-2", CartScript.question))
+        _ = await soon { conversation.pendingQuestion?.id == "q-2" }
+        try await conversation.answer("q-2", nil, question: CartScript.question)
+        check(await engine.asked.suffix(4) == ["respond ask always", "respond ask-2 deny", "answer q", "answer q-2"]
+              && conversation.transcript.item("q")?.content == .question(ChatQuestion(parts: CartScript.question.parts, resolution: .answered([["Anyone"]])))
+              && conversation.transcript.item("q-2")?.content == .question(ChatQuestion(parts: CartScript.question.parts, resolution: .answered([[]]))),
+              "The cards answer through the engine: Allow Always, Deny, a choice, and Skip with nothing")
+        await conversation.stop()
+        let interrupted = await engine.asked.last == "interrupt"
+        check(await soon { conversation.status == .idle } && conversation.turnBegan == nil && interrupted,
+              "Stop ends the turn, and the line under it goes")
+        try await conversation.submit()
+        check(await soon { await engine.asked.last == "send And the tests" } && conversation.draft.isEmpty, "Once the turn is over, what was kept can be sent")
+        check(conversation.efforts.isEmpty, "An engine that says nothing of effort offers none, and the model menu has no Effort")
+        await conversation.end()
+
+        let thinking = FakeChatEngine(efforts: ["low", "medium", "high"])
+        let deep = ChatSessionController(harness: "claude", folder: CartScript().folder, model: large) { _ in thinking }
+        deep.draft = "Plan it"
+        try await deep.submit()
+        _ = await soon { deep.running }
+        try await deep.setEffort("high")
+        let chosen = await thinking.asked.last
+        check(deep.efforts == ["low", "medium", "high"] && deep.effort == "high" && chosen == "effort high",
+              "An engine that offers efforts has the menu's Effort, and the choice goes to it")
+        await deep.end()
+    }
+
+    // MARK: Pictures
+
+    /// A little taller than a chat's usual picture, so that a whole turn shows.
+    static let chatViewSize = CGSize(width: 1040, height: 800)
+
+    /// Pictures of a chat in the Chat view: Claude Code with a group of tool calls, an edit's diff, an approval and the
+    /// composer; the same while it writes; a question; and Codex with its reasoning, a command and its turn's changes.
+    static func renderChatView(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+        let folder = state.projects.first { $0.path.hasSuffix("/coffee-store") }?.path ?? state.projects[0].path
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        state.recent = [large: Speed(generation: 47, prompt: 1180)]
+        // The pictures' window is never key, where a prominent button is grey: drawn as a window in use has it.
+        let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
+            .environment(\.appearsActive, true))
+        func spin(_ done: () -> Bool) {
+            let end = Date().addingTimeInterval(5)
+            while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        let script = CartScript(folder: folder)
+        /// A chat in the Chat view whose engine says `events` after the person's message.
+        func chat(_ harness: String, permission: ChatPermission, message: String, events: [ChatEvent]) -> (OpenChat, ChatSessionController, FakeChatEngine) {
+            let engine = FakeChatEngine(harness: harness)
+            let chat = OpenChat.still(folder: folder, model: large, tool: harness, mode: .resume, phase: .running, title: message)
+            chat.note(session: harness == "codex" ? "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d" : "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
+            terminals.add(chat)
+            let conversation = ChatSessionController(harness: harness, folder: folder, model: large, permission: permission,
+                                                     session: chat.session) { _ in engine }
+            chat.enterChat(conversation, resting: false)
+            conversation.load(nil)
+            Task { try? await conversation.send(message) }
+            spin { conversation.status == .working }
+            Task { for event in events { await engine.say(event) } }
+            spin { conversation.items.count >= 2 }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            return (chat, conversation, engine)
+        }
+
+        let (claude, cart, cartEngine) = chat("claude", permission: .acceptEdits, message: "Find out why and fix it, then run the cart tests.",
+                                              events: script.claude)
+        spin { cart.pendingApproval != nil && cart.usage != nil }
+        cart.thought["think-1"] = 9
+        cart.turnBegan = Date().addingTimeInterval(-41)
+        state.show(claude)
+        let line = state.status(of: claude).map(\.text)
+        check(claude.surface == .chat && claude.running && cart.pendingApproval?.id == "ask-1"
+              && line.contains { $0.hasPrefix("54K of") } && line.contains("47 tok/s") && line.first == large,
+              "A Claude Code chat in the Chat view waits for an approval, and the line under it has the engine's tokens · " + suffix)
+        try render(window, "ChatView-Claude-" + suffix, Self.chatViewSize)
+
+        // The same chat once the command was allowed, and the model writes.
+        Task { try? await cart.approve("ask-1") }
+        spin { cart.pendingApproval == nil }
+        let writing: [ChatEvent] = [.toolFinished(id: "bash-2", output: CartScript.passing, failed: false),
+                                    .textDelta(id: "text-2", "All 12 cart tests pass. The cart now shows **€12.60** with WELCOME20. I’ll check the page once more in the brow")]
+        Task { for event in writing { await cartEngine.say(event) } }
+        spin { cart.transcript.item("text-2") != nil }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        cart.turnBegan = Date().addingTimeInterval(-41)
+        check(ChatProgress.doing(cart.transcript.openTurn) == "Writing" && ChatComposerAction.of(cart.status, draft: "") == .stop,
+              "While the model writes, the line under it says so and the composer offers Stop · " + suffix)
+        try render(window, "ChatView-Writing-" + suffix, Self.chatViewSize)
+        terminals.close(claude)
+
+        let (asking, ask, _) = chat("claude", permission: .ask, message: "Add a check for the discount code.", events: [
+            .toolStarted(id: "grep-1", name: "Grep", kind: .search, title: "WELCOME20"),
+            .toolInput(id: "grep-1", #"{"pattern":"WELCOME20"}"#),
+            .toolFinished(id: "grep-1", output: "src/lib/codes.ts\nsrc/lib/cart.ts\nsrc/lib/cart.test.ts", failed: false),
+            .question(id: "q-1", CartScript.question)])
+        spin { ask.pendingQuestion != nil }
+        ask.turnBegan = Date().addingTimeInterval(-12)
+        state.show(asking)
+        try render(window, "ChatView-Question-" + suffix, Self.chatViewSize)
+        terminals.close(asking)
+
+        let (codex, fix, _) = chat("codex", permission: .auto, message: "Fix the cart total and add a test.", events: script.codex)
+        spin { fix.status == .idle && fix.turns.last?.stop != nil }
+        state.show(codex)
+        check(codex.surface == .chat && fix.turns.last?.diffs.count == 2, "A Codex chat in the Chat view, its turn over · " + suffix)
+        try render(window, "ChatView-Codex-" + suffix, Self.chatViewSize)
+        terminals.close(codex)
+        state.recent = [:]
+        state.select(state.projects[0])
+    }
+}

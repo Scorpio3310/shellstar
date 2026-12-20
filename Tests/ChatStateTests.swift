@@ -29,6 +29,7 @@ extension Tests {
         try await chatStateRestored(root)
         try await chatStateKeptEnded(root)
         try await chatStateRestartWaits(root)
+        try await chatStateMoving(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -597,6 +598,32 @@ extension Tests {
         check(await until(.seconds(8)) { FileManager.default.fileExists(atPath: marker.path) }
               && (try? String(contentsOf: marker, encoding: .utf8)) == "alone\n" && gone(old) && chat.running,
               "Started again in its row, the chat's next program begins only once the one before it has gone: \((try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "none")")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+    }
+
+    /// A second move while the first is still ending what ran waits: it would start a program beside the one that is
+    /// about to start.
+    static func chatStateMoving(_ root: URL) async throws {
+        let (chats, _, _) = watched()
+        let log = ChatStateLog(), engine = FakeChatEngine()
+        chats.chatMode.engine = { _, start in log.starts.append(start); return engine }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in try? await Task.sleep(for: .milliseconds(300)) }
+        chats.chatMode.resume = { _, _ in log.lines.append("resume") }
+        let chat = OpenChat.still(folder: root.appendingPathComponent("moving").path, model: "demo-model", tool: "claude", mode: .resume,
+                                  phase: .running, activity: .idle)
+        chat.note(session: "3c2b1a09-8f7e-4d6c-9b5a-493827160fe2")
+        chats.add(chat)
+        let moving = Task { await chat.switchToChat() }
+        check(await until { chat.surface == .chat && chat.moving }, "The move to the Chat view begins")
+        let back = await chat.switchToTerminal()
+        let moved = await moving.value
+        check(back == .refused("This chat is still moving. Try again in a moment.") && moved == .switched(note: ChatSurface.prefill(chat.harness))
+              && log.lines.isEmpty && chat.surface == .chat,
+              "Moving back while the terminal still ends is refused, and the first move goes through: \(back) \(moved)")
+        check(await until { chat.running } && log.starts.count == 1 && !chat.moving && chat.refusal(to: .terminal) == nil,
+              "One program runs, in the Chat view, and the chat may move again")
         chats.close(chat)
         _ = await until { !chats.busy }
     }

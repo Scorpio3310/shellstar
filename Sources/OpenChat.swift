@@ -460,6 +460,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// What Chat mode needs of the app. `OpenChats` sets it.
     @ObservationIgnored var chatMode = ChatModeHost()
     var surface: ChatSurface { conversation == nil ? .terminal : .chat }
+    /// A move to the other mode is under way: what ran is being ended. Another move waits until it is over
+    /// (see `switchToChat`).
+    @ObservationIgnored var moving = false
 
     /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
     /// with nothing running, until a message is sent; another is about to start its run.

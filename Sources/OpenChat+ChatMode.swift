@@ -8,7 +8,9 @@ extension OpenChat {
 
     /// Why the chat cannot move to `surface` now, in words for the person. Nil when it can.
     func refusal(to surface: ChatSurface) -> String? {
-        ChatSurface.refusal(to: surface, from: self.surface, harness: harness, mode: mode, session: conversationID)
+        // The terminal or the program of the move before is still being ended, and the move would start another.
+        if moving { return "This chat is still moving. Try again in a moment." }
+        return ChatSurface.refusal(to: surface, from: self.surface, harness: harness, mode: mode, session: conversationID)
     }
 
     /// Ends the chat's terminal and goes on with its conversation in the Chat view. The conversation's turns so far
@@ -17,6 +19,8 @@ extension OpenChat {
     func switchToChat() async -> ChatSwitch {
         if let reason = refusal(to: .chat) { return .refused(reason) }
         guard let id = conversationID else { return .refused("The conversation is not known.") }
+        moving = true
+        defer { moving = false }
         let retired = discard(), retire = chatMode.retire
         let ending = Task { @MainActor in if let retire { await retire(retired) } }
         let controller = conversation(id)
@@ -37,6 +41,8 @@ extension OpenChat {
     func switchToTerminal() async -> ChatSwitch {
         if let reason = refusal(to: .terminal) { return .refused(reason) }
         guard let id = conversationID, let controller = leaveChat() else { return .refused("The conversation is not known.") }
+        moving = true
+        defer { moving = false }
         await controller.end()
         chatMode.resume(self, id)
         return .switched(note: ChatSurface.prefill(harness))

@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import SwiftUI
 
 // What fills a chat's context: the estimate and Claude Code's own count, the memory files Claude Code loads, Claude
 // Code's transcript and Codex's rollout as they grow, and the news that has a chat's context read again. Every file
@@ -16,6 +17,11 @@ extension Tests {
         try codexRollout(root)
         try contextSessions(root)
         contextNews(root)
+        contextPanels()
+        try contextFiles(root)
+        try contextStatusItem()
+        try await contextChatMode(root)
+        try contextActions(root)
     }
 
     /// One record a line, compact, as Claude Code and Codex write them.
@@ -190,10 +196,14 @@ extension Tests {
               && first?.categories == [
                 ContextReport.Part(kind: .other, tokens: 5_804, exact: false, includes: [.systemPrompt, .systemTools, .mcpTools, .skills]),
                 ContextReport.Part(kind: .memoryFiles, tokens: 100, exact: false, items: [.init(name: "/p/CLAUDE.md", tokens: 100)]),
-                ContextReport.Part(kind: .messages, tokens: 143, exact: false), ContextReport.Part(kind: .toolResults, tokens: 667, exact: false),
+                // Of the messages' 430 characters the call to Read took 30, the prompt 400, and the reply only thought.
+                ContextReport.Part(kind: .messages, tokens: 143, exact: false, items: [.init(name: "Tool calls", tokens: 10, count: 1),
+                                                                                       .init(name: "User", tokens: 133)]),
+                ContextReport.Part(kind: .toolResults, tokens: 667, exact: false),
                 ContextReport.Part(kind: .freeSpace, tokens: 26_054, exact: true)],
               "Claude Code's total is what its newest request read, the input and the cache. The system prompt and the tools are what the first "
-              + "request took beyond its prompt; the memory files their size; the rest is shared between messages and tool results")
+              + "request took beyond its prompt; the memory files their size; the rest is shared between messages and tool results, and the "
+              + "messages between the tool calls, the replies and the prompts")
 
         // The next read goes on where the last one stopped: a change in what was read before is not seen.
         let size = try fm.attributesOfItem(atPath: url.path)[.size] as! Int
@@ -287,11 +297,13 @@ extension Tests {
         // The first count took 9,600 tokens, 200 of them the reply's reasoning, and the file held 3,227 characters: 807 tokens.
         let first = ContextReading.codex(rollout: url, window: 131_072)
         check(first?.total == 9_600 && first?.window == 258_400 && first?.source == .codexRollout
-              && first?.measuredAt == contextMoment("2026-12-20T09:02:00.000Z")
+              && first?.measuredAt == contextMoment("2026-12-20T09:02:00.000Z") && first?.harnessWindow == true
               && first?.categories == [
                 ContextReport.Part(kind: .other, tokens: 8_793, exact: false, includes: [.systemPrompt, .systemTools, .mcpTools]),
                 ContextReport.Part(kind: .memoryFiles, tokens: 300, exact: false, items: [.init(name: "/Users/a/shop/AGENTS.md", tokens: 300)]),
-                ContextReport.Part(kind: .messages, tokens: 107, exact: false), ContextReport.Part(kind: .toolResults, tokens: 400, exact: false),
+                ContextReport.Part(kind: .messages, tokens: 107, exact: false, items: [.init(name: "Tool calls", tokens: 6, count: 1),
+                                                                                       .init(name: "Assistant", tokens: 1), .init(name: "User", tokens: 100)]),
+                ContextReport.Part(kind: .toolResults, tokens: 400, exact: false),
                 ContextReport.Part(kind: .freeSpace, tokens: 248_800, exact: true)],
               "Codex's total and window are its newest request's own, not the sum over the conversation. AGENTS.md and the messages are "
               + "estimated, and the rest, the system prompt, the tools and the reasoning, is other")
@@ -382,5 +394,367 @@ extension Tests {
         chats.add(waiting)
         waiting.hookReported(HookReport(context: 900))
         check(counted.count == 2, "Nor does a count for a chat that does not run")
+    }
+
+    // MARK: The popover
+
+    /// A Claude Code count as `/context` gives it, for the popover's rows: what the mock of the popover shows.
+    static func contextOwnReport(_ at: Date, folder: String = "/Users/someone/Sites/coffee-store") -> ContextReport {
+        ContextReport.claudeCode([("System prompt", 3_100), ("System tools", 14_600), ("MCP tools", 9_800), ("Memory files", 2_400), ("Skills", 1_100),
+                                  ("Messages", 23_000), ("Free space", 44_072), ("Autocompact buffer", 33_000)],
+                                 window: 131_072, toolResults: 14_200,
+                                 servers: [.init(name: "context7", tokens: 3_900, count: 2), .init(name: "shellstar-browser", tokens: 5_900, count: 14)],
+                                 memory: [.init(name: folder + "/CLAUDE.md", tokens: 1_800), .init(name: home + "/.claude/CLAUDE.md", tokens: 600)],
+                                 at: at)!
+    }
+    /// The estimate from a transcript or a rollout, of the same conversation.
+    static func contextEstimateReport(_ at: Date, codex: Bool = false, total: Int = 54_000, window: Int? = 131_072,
+                                      folder: String = "/Users/someone/Sites/coffee-store") -> ContextReport {
+        let memory: [ContextReport.Item] = codex ? [.init(name: folder + "/AGENTS.md", tokens: 1_200)]
+            : [.init(name: folder + "/CLAUDE.md", tokens: 1_800), .init(name: home + "/.claude/CLAUDE.md", tokens: 600)]
+        return ContextReport.estimate(total: total, window: window, fixed: codex ? 12_900 : 31_000, memory: memory, messages: 35_000, results: 57_000,
+                                      rest: codex ? [.systemPrompt, .systemTools, .mcpTools] : [.systemPrompt, .systemTools, .mcpTools, .skills],
+                                      source: codex ? .codexRollout : .claudeTranscript, at: at,
+                                      talk: ContextReport.Talk(user: 9_600, assistant: 17_000, calls: 8_400, count: 19), harnessWindow: codex)
+    }
+    static func contextFacts(_ tool: String = "claude", window: Int? = 131_072, busy: Bool = false, chatMode: Bool = false, running: Bool = true,
+                             files: Bool = true) -> ContextPanel.Facts {
+        let folder = "/Users/someone/Sites/coffee-store"
+        return ContextPanel.Facts(tool: tool, model: "Qwen4-35B-A3B", engine: "oMLX", engineWindow: window, tokens: 0, folder: folder,
+                                  running: running, chatMode: chatMode, busy: busy,
+                                  memoryFile: files ? folder + "/" + ContextFiles.memoryName(tool) : nil,
+                                  mcpFile: files ? (tool == "codex" ? home + "/.codex/config.toml" : folder + "/.mcp.json") : nil)
+    }
+
+    static func contextPanels() {
+        let at = contextMoment("2026-12-20T13:06:12.000Z"), clock = at.formatted(ContextPanel.clock)
+        // Claude Code's own count: every part exact, the MCP tools by their servers, the memory files by their paths.
+        let own = ContextPanel.make(contextOwnReport(at), contextFacts())
+        check(own.percent == "41%" && own.headline == "54,000 of 131,072 tokens" && !own.crowded && !own.totalTag
+              && own.subtitle == "Claude Code · Qwen4-35B-A3B",
+              "The popover's heading: the share of the window, the tokens of the window, the harness and the model")
+        check(own.rows.map(\.id) == ["systemPrompt", "systemTools", "mcpTools", "memoryFiles", "skills", "messages"]
+              && own.rows.map(\.title) == ["System prompt", "System tools", "MCP tools", "Memory files", "Skills", "Messages"]
+              && own.rows.map(\.tokens) == [3_100, 14_600, 9_800, 2_400, 1_100, 23_000] && own.rows.allSatisfy { $0.exact == true }
+              && own.rows.map { ContextPanel.tokens($0.tokens) } == ["3.1K", "14.6K", "9.8K", "2.4K", "1.1K", "23.0K"]
+              && own.rows.compactMap { $0.share.map(ContextPanel.share) } == ["2.4%", "11.1%", "7.5%", "1.8%", "0.8%", "17.5%"],
+              "A row for each part of Claude Code's count, in the order it fills the context, with its tokens, its share of the window and Exact")
+        check(own.row("mcpTools")?.children.map(\.title) == ["shellstar-browser", "context7"] && own.row("mcpTools")?.children.map(\.detail) == ["14 tools", "2 tools"]
+              && own.row("memoryFiles")?.children.map(\.title) == ["CLAUDE.md", "~/.claude/CLAUDE.md"]
+              && own.row("messages")?.children.map(\.title) == ["Tool results", "Prompts, replies and tool calls"]
+              && own.row("messages")?.children.map(\.tokens) == [14_200, 8_800] && own.allRows.filter { $0.kind == nil }.allSatisfy { $0.exact == nil },
+              "Opened, MCP tools has its servers with their tools, Memory files the files, the project's from the project, and Messages its tool results")
+        check(own.room.map(\.title) == ["Free space", "Auto-compact buffer"] && own.room.map(\.tokens) == [44_072, 33_000]
+              && own.segments.map(\.kind) == [.systemPrompt, .systemTools, .mcpTools, .memoryFiles, .skills, .messages, .freeSpace, .autoCompactBuffer]
+              && own.segments.reduce(0) { $0 + $1.tokens } == 131_072,
+              "Under them the free space and the room kept for compacting, which the bar ends with")
+        check(own.footer == ["Window 131,072 tokens from oMLX; Claude Code agrees.", "Auto-compact at 98,072 (75%) · updated \(clock)"],
+              "The footer: where the window comes from, where compacting starts, and when Claude Code counted")
+
+        // The estimate from Claude Code's transcript: the total is exact, the parts are not.
+        let estimate = ContextPanel.make(contextEstimateReport(at), contextFacts())
+        let messages = estimate.row("messages")
+        check(estimate.rows.map(\.title) == ["System prompt and tools", "Memory files", "Messages"] && estimate.totalTag
+              && estimate.rows.allSatisfy { $0.exact == false } && estimate.room.map(\.title) == ["Free space"] && estimate.room.first?.exact == true
+              && estimate.footer.last == "Only the total is exact; parts are estimated · updated \(clock)",
+              "An estimate: the system prompt and the tools in one row, every part ≈ Estimate, the total and the free space exact")
+        check(messages?.children.map(\.title) == ["Tool results", "Tool calls", "Assistant", "User"] && messages?.children[1].detail == "19 calls"
+              && messages?.children.reduce(0) { $0 + $1.tokens } == messages?.tokens && messages?.tokens == 23_000,
+              "Opened, Messages has the tool results, the tool calls and how many, the model's replies and the person's prompts, which add up to it")
+
+        // Codex: its own window, the engine's agreeing or not, and AGENTS.md.
+        let codex = ContextPanel.make(contextEstimateReport(at, codex: true, total: 61_300), contextFacts("codex"))
+        check(codex.subtitle == "Codex · Qwen4-35B-A3B" && codex.percent == "47%" && codex.totalTag && codex.memory.title == "Open AGENTS.md"
+              && codex.row("memoryFiles")?.children.map(\.title) == ["AGENTS.md"]
+              && codex.footer == ["Window 131,072 tokens from oMLX; Codex agrees.", "Only the total is exact; parts are estimated · updated \(clock)"],
+              "Codex's popover: only the total is exact, its window agrees with the engine's, and its memory file is AGENTS.md")
+        check(ContextPanel.make(contextEstimateReport(at, codex: true), contextFacts("codex", window: 262_144)).footer.first
+              == "Window 131,072 tokens from Codex; oMLX lists 262,144."
+              && ContextPanel.make(contextEstimateReport(at, codex: true), contextFacts("codex", window: nil)).footer.first == "Window 131,072 tokens from Codex."
+              && ContextPanel.make(contextEstimateReport(at), contextFacts(window: 131_072)).footer.first == "Window 131,072 tokens from oMLX.",
+              "A window Codex says that the engine does not list, or lists otherwise, is said as such")
+
+        // Almost full, and a window that is not known.
+        let full = ContextPanel.make(contextEstimateReport(at, total: 111_412), contextFacts())
+        let short = ContextPanel.make(contextEstimateReport(at, total: 111_000), contextFacts())
+        check(full.crowded && full.percent == "85%" && !short.crowded && short.percent == "85%" && ContextReport.Kind.allCases.count == 10,
+              "From 85% of the window on, the popover says that the context is almost full, as the status bar does")
+        let unknown = ContextPanel.make(contextEstimateReport(at, window: nil), contextFacts(window: nil))
+        check(unknown.percent == nil && unknown.headline == "54,000 tokens" && unknown.rows.allSatisfy { $0.share == nil } && unknown.room.isEmpty
+              && unknown.footer.first == "The model's context window is not known." && unknown.fraction == nil
+              && unknown.segments.reduce(0) { $0 + $1.tokens } == 54_000,
+              "Without a window: the tokens alone, no shares, no free space, and the bar over the total")
+
+        // Before a report: the status bar's tokens, and nothing on what fills them.
+        var waiting = contextFacts()
+        waiting.tokens = 20_000
+        let none = ContextPanel.make(nil, waiting)
+        check(none.total == 20_000 && none.rows.isEmpty && none.room.map(\.tokens) == [111_072] && !none.totalTag
+              && none.footer == ["Window 131,072 tokens from oMLX.", "What fills it is read after the next reply"],
+              "A chat whose file has not been read yet shows the status bar's total and the free space")
+        let chat = ContextReport.total(54_000, window: 131_072, harnessWindow: true, at: at)
+        let chatMode = ContextPanel.make(chat, contextFacts(window: nil, chatMode: true))
+        check(chat?.source == .total && chat?.exact == true && chat?.categories == [ContextReport.Part(kind: .freeSpace, tokens: 77_072, exact: true)]
+              && ContextReport.total(0, window: 1_000, at: at) == nil && ContextReport.total(10, window: nil, at: at)?.categories == []
+              && chatMode.rows.isEmpty && chatMode.percent == "41%"
+              && chatMode.footer == ["Window 131,072 tokens from Claude Code.", "The Chat view reports the total alone · updated \(clock)"],
+              "In the Chat view the engine's count is the total alone, and the window the harness said")
+
+        // The buttons.
+        check(own.compact.enabled && own.note == nil && own.compact.help.hasPrefix("Types /compact into the chat")
+              && own.compact.help.hasSuffix("Press Return to send it.")
+              && own.mcp.enabled && own.mcp.title == "MCP Settings…" && own.mcp.help == "Opens .mcp.json, where Claude Code keeps the MCP servers it starts"
+              && own.memory.enabled && own.memory.title == "Open CLAUDE.md"
+              && codex.mcp.help == "Opens ~/.codex/config.toml, where Codex keeps the MCP servers it starts",
+              "Compact, MCP Settings… and Open CLAUDE.md, each saying what it does")
+        let busy = ContextPanel.make(contextOwnReport(at), contextFacts(busy: true))
+        let viewed = ContextPanel.make(contextOwnReport(at), contextFacts(chatMode: true))
+        let ended = ContextPanel.make(contextOwnReport(at), contextFacts(running: false))
+        let bare = ContextPanel.make(contextOwnReport(at), contextFacts(files: false))
+        check(!busy.compact.enabled && busy.note == "Compact works when the chat is idle." && busy.compact.help == busy.note
+              && !viewed.compact.enabled && viewed.note == "Compact works in the chat's terminal."
+              && !ended.compact.enabled && ended.note == "Compact works while the chat runs."
+              && !bare.memory.enabled && bare.memory.help == "This project has no CLAUDE.md" && !bare.mcp.enabled
+              && bare.mcp.help == "Claude Code has no file of MCP servers for this project" && bare.compact.enabled,
+              "Compact waits for an idle chat in its terminal, and a file that is not there cannot be opened")
+        check(ContextPanel.busy(.working) && ContextPanel.busy(.waiting(ChatCall(headline: "Asks", text: "approve")))
+              && !ContextPanel.busy(.done) && !ContextPanel.busy(.idle) && !ContextPanel.busy(nil),
+              "A chat at work, or waiting for the person, is not idle")
+        check(ContextPanel.tokens(980) == "980" && ContextPanel.tokens(1_234_567) == "1.2M" && ContextPanel.percent(0.004) == "<1%"
+              && ContextPanel.percent(0) == "0%" && ContextPanel.share(0.0024) == "0.2%",
+              "Tokens in thousands, and shares as the rows and the heading give them")
+    }
+
+    // MARK: The files the buttons open
+
+    static func contextFiles(_ root: URL) throws {
+        let base = root.appendingPathComponent("context-files"), project = base.appendingPathComponent("shop")
+        let claude = base.appendingPathComponent("claude.json"), codex = base.appendingPathComponent("codex")
+        try fm.createDirectory(at: project.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: codex, withIntermediateDirectories: true)
+        func write(_ url: URL) throws { try "x".write(to: url, atomically: true, encoding: .utf8) }
+        check(ContextFiles.memory("claude", folder: project.path) == nil && ContextFiles.mcp("claude", folder: project.path, claude: claude, codex: codex) == nil
+              && ContextFiles.mcp("codex", folder: project.path, claude: claude, codex: codex) == nil
+              && ContextFiles.mcp("pi", folder: project.path, claude: claude, codex: codex) == nil,
+              "Without the files there is nothing to open")
+        try write(project.appendingPathComponent(".claude/CLAUDE.md"))
+        check(ContextFiles.memory("claude", folder: project.path) == project.appendingPathComponent(".claude/CLAUDE.md").path,
+              "Claude Code's CLAUDE.md may be in the project's .claude folder")
+        try write(project.appendingPathComponent("CLAUDE.md"))
+        try fm.createDirectory(at: project.appendingPathComponent("AGENTS.md"), withIntermediateDirectories: true)
+        check(ContextFiles.memory("claude", folder: project.path) == project.appendingPathComponent("CLAUDE.md").path
+              && ContextFiles.memory("codex", folder: project.path) == nil,
+              "The project's own CLAUDE.md comes first, and a folder by the name is no file")
+        try fm.removeItem(at: project.appendingPathComponent("AGENTS.md"))
+        try write(project.appendingPathComponent("AGENTS.md"))
+        try write(claude)
+        try write(codex.appendingPathComponent("config.toml"))
+        check(ContextFiles.memory("codex", folder: project.path) == project.appendingPathComponent("AGENTS.md").path
+              && ContextFiles.mcp("claude", folder: project.path, claude: claude, codex: codex) == claude.path
+              && ContextFiles.mcp("codex", folder: project.path, claude: claude, codex: codex) == codex.appendingPathComponent("config.toml").path,
+              "Codex's AGENTS.md, Claude Code's own .claude.json, and Codex's config.toml")
+        try write(project.appendingPathComponent(".mcp.json"))
+        check(ContextFiles.mcp("claude", folder: project.path, claude: claude, codex: codex) == project.appendingPathComponent(".mcp.json").path
+              && ContextFiles.claudeFile.path.hasSuffix("/claude-config/.claude.json"),
+              "The project's .mcp.json comes before Claude Code's own file, which is in CLAUDE_CONFIG_DIR when that is set")
+    }
+
+    // MARK: The status bar's item
+
+    static func contextStatusItem() throws {
+        let catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let known = StatusItem.line(launched: large, facts: ChatFacts(model: large, tokens: 256 * 1024), catalog: catalog).first { $0.kind == .context }
+        let full = StatusItem.line(launched: large, facts: ChatFacts(model: large, tokens: 900 * 1024), catalog: catalog).first { $0.kind == .context }
+        let unknown = StatusItem.line(launched: large, facts: ChatFacts(model: "Elsewhere", tokens: 48 * 1024), catalog: catalog).first { $0.kind == .context }
+        check(known?.text == "256K of 1M" && known?.fraction == 0.25 && known?.pressure == .normal && known?.symbol == "text.alignleft"
+              && full?.pressure == .warning && full?.symbol == "exclamationmark.triangle.fill" && (full?.fraction ?? 0) > 0.85
+              && unknown?.text == "48K tokens" && unknown?.fraction == nil,
+              "The context's figure has its share of the window for the small bar, turns orange with a warning from 85%, and without a window "
+              + "says its tokens alone, with no bar")
+    }
+
+    // MARK: Chat mode
+
+    static func contextChatMode(_ root: URL) async throws {
+        let config = Store(root.appendingPathComponent("context-chat-mode"))
+        let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        let engine = FakeChatEngine()
+        state.terminals.chatMode.engine = { _, _ in engine }
+        state.terminals.chatMode.history = { _, _, _ in nil }
+        state.terminals.chatMode.retire = { _ in }
+        let chat = OpenChat.still(folder: root.path, model: "demo-model", tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c40")
+        state.terminals.add(chat)
+        _ = await chat.switchToChat()
+        func until(_ done: () -> Bool) async -> Bool {
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while !done() {
+                if clock.now >= end { return false }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return true
+        }
+        check(await until { chat.running } && chat.conversation != nil && state.chatContext[chat.id] == nil, "A chat in the Chat view, with no count yet")
+        await engine.say(.usage(ChatUsage(input: 100, cachedInput: 53_900, output: 50, context: 54_000, window: 131_072)))
+        check(await until { state.chatContext[chat.id] != nil } && state.chatContext[chat.id]?.total == 54_000
+              && state.chatContext[chat.id]?.window == 131_072 && state.chatContext[chat.id]?.source == .total
+              && state.chatContext[chat.id]?.harnessWindow == true,
+              "In the Chat view the engine's count is the chat's report: the total and the window, and nothing of what fills them")
+        let panel = state.contextPanel(chat)
+        check(panel.percent == "41%" && panel.rows.isEmpty && !panel.compact.enabled && panel.note == "Compact works in the chat's terminal."
+              && panel.footer.first == "Window 131,072 tokens from Claude Code.",
+              "Its popover says the total, the window from the harness, and that Compact is the terminal's")
+        await engine.say(.usage(ChatUsage(context: 60_000, window: 131_072)))
+        check(await until { state.chatContext[chat.id]?.total == 60_000 }, "The next count replaces it")
+        state.terminals.close(chat)
+    }
+
+    // MARK: What the buttons do
+
+    static func contextActions(_ root: URL) throws {
+        let config = Store(root.appendingPathComponent("context-actions"))
+        let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        let project = root.appendingPathComponent("context-actions-shop")
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        try "Rules".write(to: project.appendingPathComponent("CLAUDE.md"), atomically: true, encoding: .utf8)
+        try "{}".write(to: project.appendingPathComponent(".mcp.json"), atomically: true, encoding: .utf8)
+        var opened: [String] = [], opens = true
+        state.openFile = { opened.append($0.path); return opens }
+        let chat = OpenChat.still(folder: project.path, model: "m", tool: "claude", phase: .running, activity: .idle)
+        state.terminals.add(chat)
+        state.openMemoryFile(chat)
+        state.openMCPSettings(chat)
+        check(opened == [project.appendingPathComponent("CLAUDE.md").path, project.appendingPathComponent(".mcp.json").path] && state.notice.isEmpty,
+              "Open CLAUDE.md opens the project's CLAUDE.md, and MCP Settings… its .mcp.json")
+        opens = false
+        state.openMemoryFile(chat)
+        check(state.notice == "Could not open \(shortened(project.appendingPathComponent("CLAUDE.md").path)).", "A file that does not open says so")
+        state.notice = ""
+        try fm.removeItem(at: project.appendingPathComponent("CLAUDE.md"))
+        state.openMemoryFile(chat)
+        check(opened.count == 3 && state.notice == "That file is not there any more." && !state.contextPanel(chat).memory.enabled,
+              "One that has gone since the popover opened is not opened")
+        state.notice = ""
+        let working = OpenChat.still(folder: project.path, model: "m", tool: "claude", phase: .running, activity: .working)
+        let ended = OpenChat.still(folder: project.path, model: "m", tool: "claude", phase: .ended(0))
+        let other = OpenChat.still(folder: project.path, model: "m", tool: "pi", phase: .running, activity: .idle)
+        check(chat.compactContext() && !working.compactContext() && !ended.compactContext()
+              && state.measures(chat) && !state.measures(other) && !state.contextPanel(working).compact.enabled,
+              "Compact types the harness's command into an idle chat's terminal, and not into one at work or one that ended")
+        state.terminals.close(chat)
+    }
+
+    // MARK: Pictures
+
+    /// The model of the pictures: a window of 131,072 tokens, as the mock of the popover has it.
+    nonisolated static let contextList = Data(#"""
+    {"final_ceiling":51539607552,"current_model_memory":20401094656,"models":[
+      {"id":"Qwen4-35B-A3B","model_type":"llm","loaded":true,"max_context_window":131072,"estimated_size":19327352832,"actual_size":20401094656}
+    ]}
+    """#.utf8)
+
+    /// The status bar's context item: as it is, with its popover open, almost full, and with a window that is not known.
+    static func contextStatusBars() -> AnyView {
+        func items(_ context: StatusItem) -> [StatusItem] {
+            [StatusItem(kind: .model, text: "Qwen4-35B-A3B", help: "The model"), StatusItem(kind: .effort, text: "high", help: "Effort"), context,
+             StatusItem(kind: .speed, text: "47 tok/s", help: "Speed"), StatusItem(kind: .cpu, text: "CPU 9%", help: "CPU")]
+        }
+        let panel = ContextPanel.make(contextOwnReport(Date()), contextFacts())
+        let rows: [(String, [StatusItem], ContextStandIn?)] = [
+            ("41% full", items(StatusItem(kind: .context, text: "52K of 128K", help: "Tokens the conversation takes", fraction: 0.41)), nil),
+            ("Popover open", items(StatusItem(kind: .context, text: "52K of 128K", help: "Tokens the conversation takes", fraction: 0.41)),
+             ContextStandIn(card: false)),
+            ("85% or more", items(StatusItem(kind: .context, text: "109K of 128K", help: "Tokens the conversation takes", pressure: .warning,
+                                             fraction: 0.85)), nil),
+            ("Window unknown", items(StatusItem(kind: .context, text: "52K tokens", help: "Tokens the conversation takes")), nil),
+        ]
+        check(rows[2].1[2].symbol == "exclamationmark.triangle.fill" && rows[3].1[2].fraction == nil,
+              "The pictures of the context item: normal, open, almost full with its warning, and without a window or a bar")
+        return AnyView(VStack(alignment: .leading, spacing: 12) {
+            ForEach(rows.indices, id: \.self) { index in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(rows[index].0).font(.caption).foregroundStyle(.secondary)
+                    VStack(spacing: 0) {
+                        Divider()
+                        ChatStatusBar(items: rows[index].1, context: { panel }).environment(\.contextStandIn, rows[index].2)
+                    }
+                    .frame(width: 560).background(.background)
+                    .overlay(Rectangle().strokeBorder(.quaternary))
+                }
+            }
+        }
+        .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
+    }
+
+    /// The popover open over a chat, for Claude Code's own count, for its transcript's estimate, for Codex, and almost full.
+    /// Off screen a popover is not drawn: the status bar draws its content where it would be (`ContextStandIn`).
+    static func renderContext(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+        try render(contextStatusBars(), "ContextStatus-" + suffix, CGSize(width: 600, height: 290))
+        let kept = (state.catalog, state.recent)
+        state.catalog = try Catalog.parse(contextList, tool: "claude", settings: LocalSettings(), defaultID: "Qwen4-35B-A3B")
+        state.recent = ["Qwen4-35B-A3B": Speed(generation: 47, prompt: 1040)]
+        let gigabyte = UInt64(Tests.gigabyte)
+        state.load.run(false)
+        state.load.take(LoadSample(processors: [[0, 0, 0, 0]], gpu: 64, used: 31 * gigabyte, total: 64 * gigabyte))
+        state.load.take(LoadSample(processors: [[9, 0, 91, 0]], gpu: 64, used: 31 * gigabyte, total: 64 * gigabyte))
+        guard let project = state.projects.first(where: { $0.name == "coffee-store" }) else { fatalError("FAILED: The pictures have coffee-store") }
+        // The project's CLAUDE.md, AGENTS.md and .mcp.json, and Codex's config.toml, for buttons that can be used. Only in
+        // the made-up home folder the pictures are drawn in, never a real one.
+        let temporary = [NSTemporaryDirectory(), "/private" + NSTemporaryDirectory(), "/var/folders/", "/private/var/folders/"]
+        let madeUp = temporary.contains { home.hasPrefix($0) } && fm.fileExists(atPath: project.path)
+        let files = [project.path + "/CLAUDE.md", project.path + "/AGENTS.md", project.path + "/.mcp.json", home + "/.codex/config.toml"]
+        if madeUp {
+            try fm.createDirectory(atPath: home + "/.codex", withIntermediateDirectories: true)
+            for file in files { try "x".write(toFile: file, atomically: true, encoding: .utf8) }
+        }
+        defer { if madeUp { for file in files { try? fm.removeItem(atPath: file) } } }
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let at = Calendar.current.date(bySettingHour: 14, minute: 6, second: 12, of: Date()) ?? Date()
+        let working = OpenChat.still(folder: project.path, model: "Qwen4-35B-A3B", phase: .running, title: "Check the cart in the browser",
+                                     activity: .working)
+        let claude = OpenChat.still(folder: project.path, model: "Qwen4-35B-A3B", phase: .running, title: "Explain the checkout flow",
+                                    activity: .idle)
+        let codex = OpenChat.still(folder: project.path, model: "Qwen4-35B-A3B", tool: "codex", phase: .running, title: "Add input validation",
+                                   activity: .idle)
+        for chat in [working, claude, codex] { terminals.add(chat) }
+        state.chatFacts[claude.id] = ChatFacts(model: "Qwen4-35B-A3B", effort: "high", tokens: 54_000)
+        state.chatFacts[codex.id] = ChatFacts(model: "Qwen4-35B-A3B", effort: "high", tokens: 61_300)
+        func window(_ open: Set<String>) -> AnyView {
+            AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
+                .environment(\.contextStandIn, ContextStandIn(open: open)))
+        }
+        func picture(_ chat: OpenChat, _ report: ContextReport, _ name: String, open: Set<String>) throws {
+            state.chatContext[chat.id] = report
+            state.chatFacts[chat.id] = ChatFacts(model: "Qwen4-35B-A3B", effort: "high", tokens: report.total)
+            state.show(chat)
+            try render(window(open), "OpenChat-Context-" + name + "-" + suffix, LauncherLayout.chat)
+        }
+
+        // Claude Code's own count, the MCP tools and the memory files opened, while the chat works: Compact waits.
+        try picture(working, contextOwnReport(at, folder: project.path), "Claude", open: ["mcpTools", "memoryFiles"])
+        let own = state.contextPanel(working)
+        check(own.percent == "41%" && own.subtitle == "Claude Code · Qwen4-35B-A3B" && !own.compact.enabled
+              && own.note == "Compact works when the chat is idle." && (!madeUp || own.memory.enabled && own.mcp.enabled)
+              && own.footer.first == "Window 131,072 tokens from oMLX; Claude Code agrees.",
+              "Over a Claude Code chat at work: its own count, Compact waiting for it, and the project's files · " + suffix)
+        // The estimate from its transcript, idle, with the messages opened.
+        try picture(claude, contextEstimateReport(at, folder: project.path), "Estimate", open: ["messages"])
+        check(state.contextPanel(claude).compact.enabled && state.contextPanel(claude).totalTag, "Idle, Compact can be used · " + suffix)
+        // Almost full.
+        try picture(claude, contextEstimateReport(at, total: 112_400, folder: project.path), "Full", open: [])
+        check(state.contextPanel(claude).crowded, "Almost full, the popover says so · " + suffix)
+        // Codex: only the total is exact.
+        try picture(codex, contextEstimateReport(at, codex: true, total: 61_300, folder: project.path), "Codex", open: ["memoryFiles"])
+        let panel = state.contextPanel(codex)
+        check(panel.memory.title == "Open AGENTS.md" && panel.footer.first == "Window 131,072 tokens from oMLX; Codex agrees."
+              && (!madeUp || panel.mcp.enabled && panel.memory.enabled),
+              "Over a Codex chat: its window agrees with the engine's, and Open AGENTS.md · " + suffix)
+
+        for chat in [working, claude, codex] { terminals.close(chat) }
+        (state.catalog, state.recent) = kept
+        (state.chatFacts, state.chatContext) = ([:], [:])
+        state.select(state.projects[0])
+        check(terminals.chats.isEmpty, "The pictures of the context leave no chat behind · " + suffix)
     }
 }

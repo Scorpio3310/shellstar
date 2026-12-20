@@ -36,7 +36,7 @@ private extension String {
 }
 
 extension Tests {
-    static func chatClaude() throws {
+    static func chatClaude() async throws {
         chatClaudeJSON()
         try chatClaudeLines()
         try chatClaudeRecorded()
@@ -45,6 +45,7 @@ extension Tests {
         try chatClaudeAssembly()
         chatClaudeCuts()
         chatClaudePartialJSON()
+        try await chatClaudeEngine()
     }
 
     // MARK: JSON values

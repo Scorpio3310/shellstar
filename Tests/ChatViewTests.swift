@@ -643,28 +643,39 @@ extension Tests {
 
     /// The column keeps to its end through everything but the person's own scroll.
     private static func chatViewScroll() {
-        let end = ChatScrollEnd(length: 1000, room: 400, reached: true)
+        // A column 1000 points long in 400 of room, at its end.
+        func at(_ length: CGFloat, _ offset: CGFloat, room: CGFloat = 400) -> ChatScrollEnd { ChatScrollEnd(length: length, room: room, offset: offset) }
+        let end = at(1000, 600)
         func follow(_ new: ChatScrollEnd, pinned: Bool = true, scrolling: Bool = false, from old: ChatScrollEnd = end) -> (Bool, Bool) {
             let next = ChatScrollEnd.follow(old, new, pinned: pinned, scrolling: scrolling)
             return (next.pinned, next.scroll)
         }
-        check(follow(ChatScrollEnd(length: 1100, room: 400, reached: false)) == (true, true)
-              && follow(ChatScrollEnd(length: 1000, room: 300, reached: false)) == (true, true),
-              "Words that come in, a card and a narrower window or a taller composer bring the column back to its end")
-        // Two changes, the second before the column was back at its end: the old rule followed only from the end.
-        let behind = ChatScrollEnd(length: 1100, room: 400, reached: false)
-        check(follow(ChatScrollEnd(length: 1250, room: 400, reached: false), from: behind) == (true, true),
+        check(end.exact && end.reached && at(1000, 590).reached && !at(1000, 590).exact && !at(1000, 560).reached,
+              "Near the end is close enough to keep to it; at the end is to the point")
+        check(follow(at(1100, 600)) == (true, true) && follow(at(1000, 600, room: 300)) == (true, true) && follow(at(1000, 700, room: 300)) == (true, false),
+              "Words that come in, a card and a taller composer bring the column back to its end; one that left it there needs nothing")
+        // Two changes, the second before the column was back at its end.
+        let behind = at(1100, 600)
+        check(follow(at(1250, 600), from: behind) == (true, true),
               "A change that comes while the column is still on its way back to its end is followed too")
-        check(follow(ChatScrollEnd(length: 600, room: 400, reached: true), from: ChatScrollEnd(length: 2400, room: 400, reached: true)) == (true, true),
+        check(follow(at(600, 2000), from: at(2400, 2000)) == (true, true),
               "A column that turns out shorter than it guessed, which would leave it past its end with nothing in view, goes back to its end")
-        check(follow(ChatScrollEnd(length: 1000, room: 400, reached: false), scrolling: true) == (false, false)
-              && follow(ChatScrollEnd(length: 1000, room: 400, reached: false)) == (false, false),
-              "The person's own scroll away from the end, with a trackpad or a mouse wheel, lets the column be")
-        check(follow(ChatScrollEnd(length: 1300, room: 400, reached: false), pinned: false, from: behind) == (false, false),
+        // The turn's end in the QA: the last words settled a line longer than the lazy column thought, and the column
+        // stopped a line short, which was near enough to count as its end.
+        check(follow(at(1022, 600), from: at(1022, 580)) == (true, true) && follow(at(1022, 622), from: at(1022, 600)) == (true, false),
+              "A column that came to rest a line short of its end goes the rest of the way, and stops there")
+        // A big resize from narrow to wide: the text takes fewer lines, and the column is shorter.
+        check(follow(at(700, 300, room: 400), from: at(1600, 1200, room: 400)) == (true, false)
+              && follow(at(700, 250, room: 400), from: at(1600, 1200, room: 400)) == (true, true),
+              "After a resize the column follows to its new end")
+        check(follow(at(1000, 500), scrolling: true) == (false, false) && follow(at(1000, 560)) == (false, false)
+              && follow(at(1000, 590)) == (false, false),
+              "The person's own scroll away from the end, with a trackpad or with a mouse wheel's first tick, lets the column be")
+        check(follow(at(1300, 500), pinned: false, from: at(1100, 500)) == (false, false),
               "Scrolled up to read, the column stays where it is as more comes in")
-        check(follow(ChatScrollEnd(length: 1300, room: 400, reached: true), pinned: false, scrolling: true, from: behind) == (true, false)
-              && follow(ChatScrollEnd(length: 1100, room: 400, reached: true), pinned: false, from: behind) == (true, false),
-              "Scrolled back to the end, the column keeps to it again")
+        check(follow(at(1100, 690), pinned: false, scrolling: true, from: at(1100, 500)) == (true, false)
+              && follow(at(1100, 690), pinned: false, from: at(1100, 650)) == (true, true),
+              "Scrolled back near the end, with a trackpad or a wheel, the column keeps to it again and goes the rest of the way")
     }
 
     // MARK: Keys

@@ -70,20 +70,25 @@ struct ChatConversationView: View {
         // read. Scrolled back to the end, it keeps to it again. A new turn brings it back to the end.
         .defaultScrollAnchor(.top, for: .alignment)
         .scrollPosition($position)
-        .onScrollPhaseChange { _, phase in scrolling = [.tracking, .interacting, .decelerating].contains(phase) }
+        .onScrollPhaseChange { before, phase, context in
+            let person: [ScrollPhase] = [.tracking, .interacting, .decelerating]
+            scrolling = person.contains(phase)
+            // The person's scroll has ended: near the end, the column keeps to it again, and goes the rest of the way.
+            guard phase == .idle, person.contains(before) else { return }
+            let end = ChatScrollEnd(context.geometry)
+            pinned = end.reached
+            if pinned, !end.exact { position.scrollTo(edge: .bottom) }
+        }
         .onScrollGeometryChange(for: ChatScrollEnd.self, of: ChatScrollEnd.init) { old, new in
             let next = ChatScrollEnd.follow(old, new, pinned: pinned, scrolling: scrolling)
             pinned = next.pinned
             if next.scroll { position.scrollTo(edge: .bottom) }
         }
-        .onChange(of: conversation.turns.count) {
-            pinned = true
-            position.scrollTo(edge: .bottom)
-        }
-        .onAppear {
-            pinned = true
-            position.scrollTo(edge: .bottom)
-        }
+        .onChange(of: conversation.turns.count) { toEnd() }
+        // At a turn's end the last words settle, the line under them goes and the composer's button changes: the
+        // column goes to its end again once that has been laid out.
+        .onChange(of: conversation.status) { if pinned { toEnd(settled: true) } }
+        .onAppear { toEnd(settled: true) }
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
@@ -113,6 +118,21 @@ struct ChatConversationView: View {
         }
     }
 
+    /// Back to the end, and keeping to it. `settled`: again once what changed has been laid out, as the lazy column
+    /// learns its real length only then.
+    private func toEnd(settled: Bool = false) {
+        pinned = true
+        position.scrollTo(edge: .bottom)
+        guard settled else { return }
+        Task { @MainActor in
+            for wait in [50, 250] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard pinned, !scrolling else { return }
+                position.scrollTo(edge: .bottom)
+            }
+        }
+    }
+
     /// Before the first turn: what the column is for, and that the turns from the harness's records are on their way.
     private var opening: some View {
         VStack(spacing: 8) {
@@ -126,34 +146,48 @@ struct ChatConversationView: View {
 }
 
 /// Where the column is scrolled to, as far as keeping it at its end needs: how long it is with the room under it, how
-/// much of it shows, and whether its end shows.
+/// much of it shows, and how far its end is from the bottom of what shows.
 struct ChatScrollEnd: Equatable {
     var length: CGFloat
     var room: CGFloat
-    var reached: Bool
+    var offset: CGFloat
 
     init(_ geometry: ScrollGeometry) {
         length = geometry.contentSize.height + geometry.contentInsets.bottom
         room = geometry.containerSize.height
-        reached = geometry.contentOffset.y + geometry.containerSize.height >= length - 24
+        offset = geometry.contentOffset.y
     }
-    init(length: CGFloat, room: CGFloat, reached: Bool) {
+    init(length: CGFloat, room: CGFloat, offset: CGFloat) {
         self.length = length
         self.room = room
-        self.reached = reached
+        self.offset = offset
     }
+    /// What of the column is under the bottom of what shows: less than nothing when it is scrolled past its end.
+    var gap: CGFloat { length - (offset + room) }
+    /// Its end shows, or nearly: close enough to keep to it.
+    var reached: Bool { gap <= 24 }
+    /// Its end is at the bottom of what shows, to the point.
+    var exact: Bool { abs(gap) <= 1 || length <= room }
 
-    /// Whether the column keeps to its end after it changed from `old` to `new`, and whether it goes back to its end
-    /// now. Only the person's own scroll decides the first: away from the end, or back to it. Whatever else moves the
-    /// end, such as words that come in, a card that comes or is answered, turns read from the records or a narrower
-    /// window, a column that keeps to its end follows, also when one change came before the column was back at its end,
-    /// and when the lazy column's guess at its own length left it past its end, where nothing shows.
+    /// Whether the column keeps to its end after it changed from `old` to `new`, and whether it goes the rest of the way
+    /// to its end now. Only the person's own scroll lets go of the end: away from it, or back near it, which keeps to it
+    /// again. Whatever else moves the end, such as words that come in, a card that comes or is answered, turns read from
+    /// the records, a narrower or a wider window, or the lazy column learning its real length, a column that keeps to
+    /// its end follows to the point: neither a line short of it nor past it, where nothing shows.
     static func follow(_ old: ChatScrollEnd, _ new: ChatScrollEnd, pinned: Bool, scrolling: Bool) -> (pinned: Bool, scroll: Bool) {
         if scrolling { return (new.reached, false) }
-        if new.length != old.length || new.room != old.room { return (pinned, pinned) }
-        // Moved with nothing changed in size: a scroll the system did not call one, such as a mouse wheel's, or the
-        // column's own way back to its end.
-        return (new.reached, false)
+        let kept: Bool
+        if new.length != old.length || new.room != old.room {
+            kept = pinned
+        } else if new.offset >= old.offset {
+            // Toward the end, with nothing changed in size: the column on its way to its end, or the person's mouse
+            // wheel, which the system does not call a scroll.
+            kept = pinned || new.reached
+        } else {
+            // Away from it: the person's wheel, unless it only came back from past the end.
+            kept = new.exact
+        }
+        return (kept, kept && !new.exact)
     }
 }
 

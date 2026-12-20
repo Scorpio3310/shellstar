@@ -642,9 +642,15 @@ struct ClaudeStreamResult: Sendable, Equatable, Decodable {
     var turns: Int?
     var sessionID: String?
     var stopReason: String?
+    /// What the session has cost so far: Claude Code 2.1.353 adds every turn to it, those of earlier runs of a resumed
+    /// session too.
     var costUSD: Double?
+    /// The turn's tokens: those of all its requests to the model, added up.
     var usage: ClaudeStreamUsage?
+    /// Each model's tokens and cost in the session so far, like `costUSD`.
     var modelUsage: [String: ClaudeStreamModelUsage]
+    /// Each model's tokens and cost since the result before this one (`model_usage_since_last_result`): this turn's.
+    var turnModelUsage: [String: ClaudeStreamModelUsage]?
     var permissionDenials: [ClaudeStreamDenial]
     /// Why the loop stopped: `completed`, `api_error`, and others.
     var terminalReason: String?
@@ -666,6 +672,7 @@ struct ClaudeStreamResult: Sendable, Equatable, Decodable {
         costUSD = fields.double("total_cost_usd")
         usage = fields.value(ClaudeStreamUsage.self, "usage")
         modelUsage = (fields.value([String: Lenient<ClaudeStreamModelUsage>].self, "modelUsage") ?? [:]).compactMapValues(\.value)
+        turnModelUsage = fields.value([String: Lenient<ClaudeStreamModelUsage>].self, "model_usage_since_last_result")?.compactMapValues(\.value)
         permissionDenials = fields.items(ClaudeStreamDenial.self, "permission_denials")
         terminalReason = fields.string("terminal_reason")
         apiErrorStatus = fields.int("api_error_status")

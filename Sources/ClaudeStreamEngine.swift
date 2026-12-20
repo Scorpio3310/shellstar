@@ -124,6 +124,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private var compactions = 0
     /// The person asked for the compaction with /compact.
     private var compactingByHand = false
+    /// What the session had cost at the last result, as Claude Code says it.
+    private var costSoFar: Double?
     /// What the conversation took of the context window at its last request, and the window.
     private var context: Int?
     private var window: Int?
@@ -751,7 +753,7 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         let usage = result.usage
         say(.turnEnded(stop, usage: ChatUsage(input: usage.flatMap(Self.fresh), cachedInput: usage?.cacheRead, output: usage?.output,
-                                               context: context, window: window, cost: result.costUSD)))
+                                               context: context, window: window, cost: cost(of: result))))
         // Nothing of this turn waits any longer.
         asked = [:]
         passed = [:]
@@ -759,6 +761,21 @@ actor ClaudeStreamEngine: ChatEngine {
         retrying = nil
         interrupted = false
         signalled = false
+    }
+
+    /// What the turn cost. `total_cost_usd` is the session's so far, earlier runs of a resumed one included: the turn's
+    /// is what each model cost since the result before (`model_usage_since_last_result`), or, from a Claude Code that does
+    /// not say that, what the total grew by in this run. The first turn of a resumed chat then has none.
+    private func cost(of result: ClaudeStreamResult) -> Double? {
+        defer { if let total = result.costUSD { costSoFar = total } }
+        if let models = result.turnModelUsage {
+            // None at all is a turn no model had a part in, as /context's.
+            let costs = models.values.compactMap(\.costUSD)
+            return models.isEmpty ? 0 : costs.isEmpty ? nil : costs.reduce(0, +)
+        }
+        guard let total = result.costUSD else { return nil }
+        if let before = costSoFar { return total >= before ? total - before : nil }
+        return begun?.resume == nil ? total : nil
     }
 
     /// The program has gone. An end the app did not ask for says why, with what the program said on standard error.

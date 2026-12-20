@@ -851,6 +851,43 @@ extension Tests {
               "Codex's card offers Allow for This Chat and Allow Once, and Allow in All Projects in its menu · " + suffix)
         try render(window, "ChatView-CodexAsks-" + suffix, Self.chatViewSize)
         terminals.close(codexAsks)
+
+        // A Codex chat from the last time the app ran, back in the Chat view: its turns read from what Codex 0.179.0 wrote.
+        let restoredID = "01a29459-8c23-7921-8a89-ef969940d507"
+        let codexHome = fm.temporaryDirectory.appendingPathComponent("shellstar-render-codex-\(suffix)-\(getpid())")
+        let rollout = codexHome.appendingPathComponent("sessions/2026/12/20/rollout-2026-12-20T16-47-06-\(restoredID).jsonl")
+        try? fm.removeItem(at: codexHome)
+        try fm.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/codex-rollout/restored-0.179.0.jsonl"), to: rollout)
+        let reads = terminals.chatMode.history
+        terminals.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, codex: codexHome) }
+        terminals.restore([KeptChat(folder: folder, harness: "codex", model: large, session: restoredID, surface: .chat)])
+        terminals.chatMode.history = reads
+        if let restored = terminals.chats.last, let conversation = restored.conversation {
+            spin { conversation.loaded }
+            state.show(restored)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            check(conversation.turns.count == 7 && ChatPermissionMode.named(conversation.permission, harness: "codex").title == "Ask First",
+                  "A Codex chat restored in the Chat view shows its turns and the mode it was in · " + suffix)
+            try render(window, "ChatView-Restored-" + suffix, Self.chatViewSize)
+            terminals.close(restored)
+        } else {
+            check(false, "A Codex chat restored in the Chat view comes back in it · " + suffix)
+        }
+        try? fm.removeItem(at: codexHome)
+
+        // A Claude Code chat just moved from its terminal: the note over the composer has a ground of its own, and the
+        // conversation's last lines are not under it.
+        let (movedChat, moved, _) = chat("claude", permission: .ask, message: "Say hi, then tell me what the cart page does.", events: [
+            .text(id: "said", "Hi! The cart page lists what you picked, works out the discount and the shipping, and shows the total."),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 400, cachedInput: 12_000, output: 60, context: 12 * 1024, window: 128 * 1024))])
+        spin { moved.status == .idle && !moved.running || moved.transcript.openTurn == nil }
+        moved.note(ChatSurface.prefill(movedChat.harness))
+        state.show(movedChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(moved.notice != nil, "The note about the move shows until the next reply begins · " + suffix)
+        try render(window, "ChatView-Moved-" + suffix, Self.chatViewSize)
+        terminals.close(movedChat)
         state.recent = [:]
         state.select(state.projects[0])
     }

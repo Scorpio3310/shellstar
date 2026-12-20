@@ -558,7 +558,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     private func describe(_ command: CodexAppServer.CommandExecution) {
         let (kind, locations) = Self.sort(command.commandActions)
-        emit(.toolStarted(id: command.id, name: "commandExecution", kind: kind, title: command.command))
+        emit(.toolStarted(id: command.id, name: "commandExecution", kind: kind, title: Self.shown(command.command)))
         emit(.toolInput(id: command.id, Self.text(.object(["command": .string(command.command), "cwd": command.cwd.map { .string($0) } ?? .null]))))
         if !locations.isEmpty { emit(.toolUpdated(id: command.id, ChatToolUpdate(locations: locations))) }
     }
@@ -611,7 +611,7 @@ actor CodexAppServerEngine: ChatEngine {
             let human = asked.kind == "humanCommand"
             let amendment = human ? nil : asked.proposedExecpolicyAmendment.flatMap { $0.isEmpty ? nil : $0 }
             let options: [ChatApproval.Option] = human ? [.once, .deny] : amendment == nil ? [.once, .session, .deny] : [.once, .session, .always, .deny]
-            let command = asked.command ?? ""
+            let command = Self.shown(asked.command ?? "")
             let summary = command.isEmpty ? "Run a command" : asked.kind == "writeStdin" ? "Send input to \(command)" : "Run \(command)"
             let network = asked.networkApprovalContext.map { "It would reach \($0.host) over \($0.protocol)." }
             let detail = [asked.reason, network].compactMap { $0 }.joined(separator: "\n")
@@ -743,6 +743,22 @@ extension CodexAppServerEngine {
         case .failed: .error(turn.error?.message)
         default: .endTurn
         }
+    }
+
+    /// A command as it was written: Codex 0.179.0 runs each in the person's shell and says it so, `/bin/zsh -lc '…'`.
+    /// One that is not just that is left as it is.
+    static func shown(_ command: String) -> String {
+        guard command.hasSuffix("'") else { return command }
+        let quote = "'\\''"
+        for flag in [" -lc '", " -c '"] {
+            guard let range = command.range(of: flag) else { continue }
+            let shell = command[..<range.lowerBound]
+            guard !shell.contains(" "), ["sh", "bash", "zsh"].contains(shell.split(separator: "/").last.map(String.init) ?? "") else { continue }
+            let inner = String(command[range.upperBound ..< command.index(before: command.endIndex)])
+            guard !inner.replacingOccurrences(of: quote, with: "").contains("'") else { return command }
+            return inner.replacingOccurrences(of: quote, with: "'")
+        }
+        return command
     }
 
     /// What a command does, as Codex read it, and the files it reads or searches.

@@ -44,7 +44,7 @@ extension OpenChat {
         moving = true
         defer { moving = false }
         await controller.end()
-        chatMode.resume(self, id)
+        chatMode.resume(self, id, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
         return .switched(note: ChatSurface.prefill(harness))
     }
 

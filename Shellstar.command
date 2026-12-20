@@ -63,6 +63,8 @@ NET_FENCE=(); NET_UNFENCED=0
 QUIET_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
+# The mode and effort a chat had in the app's Chat view, as the harness's words, from the app. Only in its window.
+MOVE_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
 # and from a helper that says nothing of it, Claude Code is the one that is known.
 TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-); TOOL_OPENS=(--resume)
@@ -696,6 +698,21 @@ quiet_words() {  # → QUIET_WORDS
     done <<< "$SHELLSTAR_QUIET_WORDS"
   fi
   unset SHELLSTAR_QUIET_WORDS
+}
+
+# The words that start the harness in the mode and at the effort a chat had in the app's Chat view, one a line, on the
+# same terms as the browser's: a chat that moves to its terminal goes on as it was.
+move_words() {  # → MOVE_WORDS
+  local line
+  MOVE_WORDS=()
+  if ((EMBEDDED)) && [ -n "${SHELLSTAR_MOVE_WORDS:-}" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      if [[ $line == *[[:cntrl:]]* ]]; then MOVE_WORDS=(); break; fi
+      MOVE_WORDS+=("$line")
+    done <<< "$SHELLSTAR_MOVE_WORDS"
+  fi
+  unset SHELLSTAR_MOVE_WORDS
 }
 
 # The words that make the harness speak with the app over pipes, one a line, on the same terms as the browser's:
@@ -1689,7 +1706,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
       RUN_OUT=$(( MODEL_LIMITS[MODEL_INDEX] / 4 )); ((RUN_OUT > 32000)) && RUN_OUT=32000; ((RUN_OUT < 1024)) && RUN_OUT=1024
     fi
     # What follows "--" goes to the harness as it is: first the launcher's own words for going on
-    # with a conversation, then the app's for the browser, its hooks and Quiet, then the folder's.
+    # with a conversation, then the app's for the browser, its hooks, Quiet and the Chat view's mode, then the folder's.
     words=()
     case $mode in
       continue) read -r -a words <<< "$RUN_CONT" ;;
@@ -1703,6 +1720,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")
+    ((${#MOVE_WORDS[@]})) && words+=("${MOVE_WORDS[@]}")
     ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
     # A chat on pipes: the harness's words for that go first, since Codex's app-server is a command of its own.
     if ((${#PIPE_WORDS[@]})); then
@@ -1955,7 +1973,8 @@ resize_window() {
 # when nothing can be started it says why and ends with status 78 (a tool's own failure is never
 # mistaken for that), without waiting for a key. There SHELLSTAR_BROWSER_WORDS, one word a line, tells the
 # harness of the chat's browser (see browser_words), and SHELLSTAR_HOOK_WORDS of its hooks (see hook_words);
-# SHELLSTAR_BLOCK_PROFILE keeps it off the internet (see net_fence), and SHELLSTAR_QUIET_WORDS quiets it (see quiet_words).
+# SHELLSTAR_BLOCK_PROFILE keeps it off the internet (see net_fence), SHELLSTAR_QUIET_WORDS quiets it (see quiet_words),
+# and SHELLSTAR_MOVE_WORDS starts it as it was in the Chat view (see move_words).
 # With SHELLSTAR_EMBEDDED=pipes the chat is all that, and the app speaks with the harness over pipes rather than a
 # terminal: the script reads nothing from them and writes what it says itself to standard error, and the harness starts
 # with SHELLSTAR_PIPE_WORDS (see pipe_words) and gets the pipes.
@@ -1999,6 +2018,7 @@ main() {
   hook_words
   net_fence
   quiet_words
+  move_words
   pipe_words
   browser_opener
   browser_path

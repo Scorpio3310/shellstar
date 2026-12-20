@@ -246,7 +246,7 @@ struct ChatApprovalCard: View {
     private var card: some View {
         let call = self.call, harness = conversation.harness
         let command = ChatToolWords.command(call, harness: harness), purpose = ChatToolWords.purpose(call)
-        let detail = approval.detail.flatMap { $0 == purpose || $0 == command ? nil : $0 }
+        let detail = ChatApprovalWords.detail(approval, apart: [purpose, command])
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: "bell.fill").foregroundStyle(ChatColumn.asking).accessibilityHidden(true)

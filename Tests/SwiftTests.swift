@@ -1235,9 +1235,11 @@ struct Tests {
 
         // Keys that belong to something else: an input method, a focused control, VoiceOver.
         picker.search = ""
-        let field = NSTextView()
-        check(KeyFocus(field) == .text && KeyFocus(NSPopUpButton()) == .control && KeyFocus(NSOutlineView()) == .window
-              && KeyFocus(nil) == .window, "Text fields, controls and lists are told apart")
+        // A search field's text: its editor is inside it while it is being typed in.
+        let field = NSTextView(), searchBox = NSSearchField()
+        searchBox.addSubview(field)
+        check(KeyFocus(field) == .text && KeyFocus(NSTextView()) == .field && KeyFocus(NSPopUpButton()) == .control
+              && KeyFocus(NSOutlineView()) == .window && KeyFocus(nil) == .window, "Search fields, other text fields, controls and lists are told apart")
         field.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         check(KeyFocus(field) == .composing, "Marked text means an input method is composing")
         picker.search = "De"
@@ -5888,7 +5890,7 @@ extension Tests {
 
         picker.show(other)
         _ = terminals.takeFocusRequest()
-        check(KeyFocus(other.view) == .terminal && KeyFocus(NSOutlineView()) == .window && KeyFocus(NSTextView()) == .text, "The terminal is a keyboard focus of its own")
+        check(KeyFocus(other.view) == .terminal && KeyFocus(NSOutlineView()) == .window && KeyFocus(NSTextView()) == .field, "The terminal is a keyboard focus of its own")
         let inner = NSTextView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
         other.view.addSubview(inner)
         check(KeyFocus(inner) == .terminal, "A field inside the terminal, such as its find bar, belongs to the terminal")
@@ -6664,7 +6666,8 @@ extension Tests {
               "The menu lists the open chats as the sidebar does, each with its mark and what it is doing")
         check(MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2810} Tidy the tokens", activity: .working)) == "Working · Tidy the tokens"
               && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} 3 files to rename")) == "Running · 3 files to rename"
-              && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} ")).hasPrefix("Running"),
+              && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} ")).hasPrefix("Running")
+              && MenuBarItem.detail(OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} [think] Say hi")) == "Running · [think] Say hi",
               "What a chat is doing is said without the turning mark Claude Code leads its title with")
         let barAsking = OpenChat.still(folder: quiet.path, model: large, phase: .running, title: "\u{2733} Fix the login redirect loop",
                                        activity: .waiting(ChatCall(headline: "Claude Code asks for permission", text: "Run npm test -- login?")))
@@ -8087,6 +8090,11 @@ extension Tests {
         check(named.allSatisfy { SidebarWords.title($0) == "New chat" } && SidebarWords.title(starting) == "New chat"
               && SidebarMood.of(starting) == .starting && SidebarWords.title(titled) == "Fix the Claude Code hook",
               "A new chat is a New chat while its terminal's title is only its program's name, and starts with the dotted mark")
+        let marked = [("✳ [think] Say hi", "[think] Say hi"), ("\u{2810} (draft) notes", "(draft) notes"), ("· \"Quoted\" words", "\"Quoted\" words"),
+                      ("✳ /init the project", "/init the project"), ("• $5 budget", "$5 budget")]
+        check(marked.allSatisfy { title, shown in
+            SidebarWords.title(OpenChat.still(folder: at("alpha"), model: large, phase: .running, title: title)) == shown
+        }, "The program's mark goes from a title, and the conversation's own first bracket, quote or slash stays")
 
         try await sidebarWorktree(dir, result)
     }

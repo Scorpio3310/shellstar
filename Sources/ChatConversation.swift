@@ -248,7 +248,8 @@ enum ChatApprovalWords {
     /// Where an answer that is remembered is kept, and for how long. Nil for one that is not.
     static func keeps(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind = .execute) -> String? {
         switch (option, harness == "codex") {
-        case (.session, true): "Only this exact command, until this chat ends."
+        // Codex remembers a change's files, and a command as it is written.
+        case (.session, true): kind == .edit ? "Changes to these files, until this chat ends." : "Only this exact command, until this chat ends."
         // Claude Code's for an edit is its own "allow all edits during this session".
         case (.session, false): kind == .edit ? "Every edit, until this chat ends." : "Calls like this one, until this chat ends."
         case (.always, true): "Codex adds a rule for commands that start like this one to ~/.codex/rules/default.rules, which every project and every new chat follows."
@@ -264,6 +265,16 @@ enum ChatApprovalWords {
             keeps(option, harness: harness, kind: approval.kind).map { title(option, harness: harness) + ": " + $0 }
         }
         return words.isEmpty ? nil : words.joined(separator: " ")
+    }
+
+    /// What the card says under its command: the approval's paragraphs, without one that the card shows already, such
+    /// as the command's purpose beside it.
+    static func detail(_ approval: ChatApproval, apart shown: [String?]) -> String? {
+        let paragraphs = (approval.detail ?? "").components(separatedBy: "\n\n").filter { paragraph in
+            let words = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !words.isEmpty && !shown.contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines) == words }
+        }
+        return paragraphs.isEmpty ? nil : paragraphs.joined(separator: "\n\n")
     }
 
     static func headline(_ approval: ChatApproval) -> String {
@@ -399,9 +410,11 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
                     ChatPermissionMode(permission: .auto, title: "Auto", note: "Works in the project, asks to go further", symbol: "checkmark.shield"),
                     ChatPermissionMode(permission: .bypass, title: "Full Access", note: never, symbol: "exclamationmark.shield")]
         }
+        // Claude Code's modes as Shift-Tab goes through them in its terminal, and as `-p` takes them.
         return [ChatPermissionMode(permission: .ask, title: "Ask Before Edits", symbol: "hand.raised"),
                 ChatPermissionMode(permission: .acceptEdits, title: "Accept Edits", symbol: "pencil"),
                 ChatPermissionMode(permission: .plan, title: "Plan Mode", symbol: "list.bullet.clipboard"),
+                ChatPermissionMode(permission: .auto, title: "Auto Mode", note: "Claude Code decides what needs asking", symbol: "checkmark.shield"),
                 ChatPermissionMode(permission: .bypass, title: "Bypass Permissions", note: never, symbol: "exclamationmark.shield")]
     }
 
@@ -409,7 +422,32 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
         // Codex has no mode of its own for Accept Edits: the engine runs it as Auto.
         modes(harness).first { $0.permission == permission }
             ?? (harness == "codex" && permission == .acceptEdits ? modes(harness).first { $0.permission == .auto } : nil)
-            ?? ChatPermissionMode(permission: permission, title: permission.rawValue.capitalized, symbol: "shield")
+            ?? ChatPermissionMode(permission: permission, title: title(permission.rawValue), symbol: "shield")
+    }
+
+    /// A mode the menu has no item for, in words: Claude Code's "dontAsk" is "Don't Ask", and Codex's "on-failure
+    /// workspace-write" is "On Failure, Workspace Write".
+    static func title(_ word: String) -> String {
+        if word == "dontAsk" { return "Don't Ask" }
+        return word.split(separator: " ").map { part in
+            var spaced = ""
+            for character in part {
+                if character.isUppercase, let last = spaced.last, last.isLowercase { spaced.append(" ") }
+                spaced.append(character == "-" || character == "_" ? " " : character)
+            }
+            return spaced.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        }.joined(separator: ", ")
+    }
+}
+
+/// A reasoning effort in words, as the harnesses spell them: "XHigh" for "xhigh", "Max" for "max".
+enum ChatEffort {
+    static func title(_ effort: String) -> String {
+        switch effort.lowercased() {
+        case "xhigh": "XHigh"
+        case "": "Default"
+        default: effort.prefix(1).uppercased() + effort.dropFirst()
+        }
     }
 }
 

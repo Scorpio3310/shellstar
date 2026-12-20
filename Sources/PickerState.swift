@@ -9,8 +9,10 @@ enum Screen { case projects, models, chats, options, worktree }
 enum KeyFocus {
     /// The window or a list.
     case window
-    /// A text field.
+    /// A search field: the sidebar's or a sheet's. Return and the arrow keys act on the list it searches.
     case text
+    /// Any other text field, such as the message under a chat in the Chat view or a card's own words. Its keys are its own.
+    case field
     /// A text field whose input method is still composing.
     case composing
     /// A button, pop-up or other control that acts on Return and the arrow keys itself.
@@ -23,9 +25,14 @@ enum KeyFocus {
         if BrowserPane.keepsKeys(responder) { self = .terminal }
         else if let view = responder as? NSView, sequence(first: view, next: \.superview).contains(where: { $0 is TerminalView }) {
             self = .terminal
-        } else if let text = responder as? NSTextView { self = text.hasMarkedText() ? .composing : .text }
+        } else if let text = responder as? NSTextView { self = text.hasMarkedText() ? .composing : Self.searches(text) ? .text : .field }
         else if responder is NSControl && !(responder is NSTableView) { self = .control }
         else { self = .window }
+    }
+
+    /// Whether the text is a search field's: the field's editor, or a view inside it.
+    @MainActor private static func searches(_ text: NSTextView) -> Bool {
+        text.delegate is NSSearchField || sequence(first: text as NSView, next: \.superview).contains { $0 is NSSearchField }
     }
 }
 
@@ -2126,8 +2133,10 @@ final class PickerState {
     /// `chat` resumes that session. Without it, "resume" opens the harness's own list.
     /// `tool` is the harness to start, when it is not the project's own: an earlier chat goes on in the harness it
     /// ran in. `topic` is what that chat is called, for its row until the harness names its terminal.
-    /// `replacing` names an ended chat in the window that the new one takes the place of.
-    func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", replacing: OpenChat? = nil) {
+    /// `replacing` names an ended chat in the window that the new one takes the place of. `words` go to the harness
+    /// after the launcher's own, for a chat in the window (see `ChatLaunch.moveWordsVariable`).
+    func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", words: [String] = [],
+                replacing: OpenChat? = nil) {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
@@ -2186,7 +2195,7 @@ final class PickerState {
                     // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
                     if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
                     let started = try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
-                                           replacing: replacing, switches: switches, switched: switched)
+                                           words: words, replacing: replacing, switches: switches, switched: switched)
                     // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
                     if switched == nil { self.started(in: project.path) }
                     started.limit = model.limit
@@ -2481,9 +2490,10 @@ final class PickerState {
     /// still runs there is ended first. `switches`: Block Internet and Quiet for the chat.
     @discardableResult
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
-                      replacing: OpenChat?, switches: NetSwitches = NetSwitches(), switched: NetworkRestart? = nil) throws -> OpenChat {
+                      words: [String] = [], replacing: OpenChat?, switches: NetSwitches = NetSwitches(),
+                      switched: NetworkRestart? = nil) throws -> OpenChat {
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, engine: engine,
-                                         switches: switches, setup: setup)
+                                         switches: switches, words: words, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
            terminals.chats.contains(where: { $0 === replacing }) {
@@ -2935,8 +2945,12 @@ final class PickerState {
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
         guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil else { return false }
+        // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
+        // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
+        // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.
+        if focus == .field, screen == .projects, !searching { return false }
         let key = event.charactersIgnoringModifiers?.lowercased()
-        let inSearch = (screen == .models ? modelSearching : screen == .chats ? chatSearching : searching) || focus == .text
+        let inSearch = (screen == .models ? modelSearching : screen == .chats ? chatSearching : searching) || focus == .text || focus == .field
         // A held key repeats. Where its first press was a command here, the repeats are taken and do nothing:
         // no second chat, no second step of Escape. Any other key repeats as usual, so a held Page Down still scrolls.
         let held = event.isARepeat

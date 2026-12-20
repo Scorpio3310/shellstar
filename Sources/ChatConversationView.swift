@@ -43,6 +43,10 @@ struct ChatConversationView: View {
     @Bindable var conversation: ChatSessionController
     /// Opens at the end of the conversation.
     @State private var position = ScrollPosition(edge: .bottom)
+    /// The column keeps to its end, until the person scrolls away from it. See `ChatScrollEnd.follow`.
+    @State private var pinned = true
+    /// The person is scrolling the column now.
+    @State private var scrolling = false
 
     var body: some View {
         let blocks = ChatBlock.of(conversation.turns)
@@ -61,21 +65,37 @@ struct ChatConversationView: View {
             .padding(.horizontal, ChatColumn.margin).padding(.top, 20).padding(.bottom, 12)
             .frame(maxWidth: .infinity)
         }
-        // A short conversation starts at the top; a long one opens at its end, and stays there as it grows and as the
-        // composer under it grows, unless the person has scrolled up to read. A new turn brings it back to the end.
+        // A short conversation starts at the top; a long one opens at its end, and stays there as it grows, as a card
+        // comes and goes, as the window narrows and as the composer under it grows, unless the person has scrolled up to
+        // read. Scrolled back to the end, it keeps to it again. A new turn brings it back to the end.
         .defaultScrollAnchor(.top, for: .alignment)
         .scrollPosition($position)
+        .onScrollPhaseChange { _, phase in scrolling = [.tracking, .interacting, .decelerating].contains(phase) }
         .onScrollGeometryChange(for: ChatScrollEnd.self, of: ChatScrollEnd.init) { old, new in
-            if old.reached, !new.reached, new.length != old.length || new.room != old.room { position.scrollTo(edge: .bottom) }
+            let next = ChatScrollEnd.follow(old, new, pinned: pinned, scrolling: scrolling)
+            pinned = next.pinned
+            if next.scroll { position.scrollTo(edge: .bottom) }
         }
-        .onChange(of: conversation.turns.count) { position.scrollTo(edge: .bottom) }
+        .onChange(of: conversation.turns.count) {
+            pinned = true
+            position.scrollTo(edge: .bottom)
+        }
+        .onAppear {
+            pinned = true
+            position.scrollTo(edge: .bottom)
+        }
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 if let notice = conversation.notice {
+                    // On a ground of its own: the column's last lines pass under it.
                     Label(notice, systemImage: "info.circle")
                         .font(.callout).foregroundStyle(.secondary).lineLimit(3)
-                        .padding(.horizontal, 6)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
                 }
                 ChatComposer(state: state, chat: chat, conversation: conversation)
             }
@@ -116,6 +136,24 @@ struct ChatScrollEnd: Equatable {
         length = geometry.contentSize.height + geometry.contentInsets.bottom
         room = geometry.containerSize.height
         reached = geometry.contentOffset.y + geometry.containerSize.height >= length - 24
+    }
+    init(length: CGFloat, room: CGFloat, reached: Bool) {
+        self.length = length
+        self.room = room
+        self.reached = reached
+    }
+
+    /// Whether the column keeps to its end after it changed from `old` to `new`, and whether it goes back to its end
+    /// now. Only the person's own scroll decides the first: away from the end, or back to it. Whatever else moves the
+    /// end, such as words that come in, a card that comes or is answered, turns read from the records or a narrower
+    /// window, a column that keeps to its end follows, also when one change came before the column was back at its end,
+    /// and when the lazy column's guess at its own length left it past its end, where nothing shows.
+    static func follow(_ old: ChatScrollEnd, _ new: ChatScrollEnd, pinned: Bool, scrolling: Bool) -> (pinned: Bool, scroll: Bool) {
+        if scrolling { return (new.reached, false) }
+        if new.length != old.length || new.room != old.room { return (pinned, pinned) }
+        // Moved with nothing changed in size: a scroll the system did not call one, such as a mouse wheel's, or the
+        // column's own way back to its end.
+        return (new.reached, false)
     }
 }
 

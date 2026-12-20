@@ -123,16 +123,13 @@ struct ChatModelMenu: View {
                 }
             }
             if models.isEmpty { Text("\(state.engine.name) lists no models").foregroundStyle(.secondary) }
-            // As far as the harness takes one here: the engine says which.
+            // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
+            // that one click chooses.
             if !conversation.efforts.isEmpty {
-                Divider()
-                Menu {
+                Section("Effort") {
                     ForEach(conversation.efforts, id: \.self) { effort in
-                        Toggle(effort.capitalized, isOn: Binding(get: { conversation.effort == effort }, set: { if $0 { choose(effort: effort) } }))
+                        Toggle(ChatEffort.title(effort), isOn: Binding(get: { conversation.effort == effort }, set: { if $0 { choose(effort: effort) } }))
                     }
-                } label: {
-                    Text("Effort")
-                    Text(conversation.effort?.capitalized ?? "Default")
                 }
             }
         } label: {

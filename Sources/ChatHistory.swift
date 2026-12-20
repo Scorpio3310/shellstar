@@ -12,9 +12,18 @@ struct ChatHistory: Equatable, Sendable {
     var model: String?
     /// The newest request's tokens, where the records say.
     var usage: ChatUsage?
+    /// The mode the conversation was last in, and the reasoning effort of its newest reply, where the records say: a
+    /// chat that goes on with it in the Chat view goes on in them.
+    var permission: ChatPermission?
+    var effort: String?
 
     /// The most of a file that is read, from its end.
     static let most = 16 << 20
+
+    /// A word from the records that can be taken as a mode or an effort: short, and of letters, digits and dashes.
+    static func plain(_ word: String) -> Bool {
+        !word.isEmpty && word.count <= 32 && word.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }
+    }
 
     /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, or Codex's rollout
     /// where `CodexStore` does. Nil for another harness, or when there is no such conversation.
@@ -26,10 +35,14 @@ struct ChatHistory: Equatable, Sendable {
             guard UUID(uuidString: session) != nil, folder.hasPrefix("/"),
                   let url = LiveSession.transcript(LiveSession.Entry(id: session, folder: folder), in: claude),
                   let read = lines(of: url) else { return nil }
-            return of(ClaudeHistory.events(read.lines, folder: folder, cut: read.cut), harness: harness, folder: folder)
+            var history = of(ClaudeHistory.events(read.lines, folder: folder, cut: read.cut), harness: harness, folder: folder)
+            (history.permission, history.effort) = ClaudeHistory.settings(read.lines)
+            return history
         case "codex":
             guard let url = CodexStore.rollout(of: session, in: codex), let read = lines(of: url) else { return nil }
-            return of(CodexHistory.events(read.lines, cut: read.cut), harness: harness, folder: folder)
+            var history = of(CodexHistory.events(read.lines, cut: read.cut), harness: harness, folder: folder)
+            (history.permission, history.effort) = CodexHistory.settings(read.lines)
+            return history
         default:
             return nil
         }
@@ -71,6 +84,26 @@ enum ClaudeHistory {
         var reader = Reader(folders: [folder], waiting: cut)
         for line in lines { reader.take(line) }
         return reader.end()
+    }
+
+    /// The mode Claude Code was last in, as its own records of it say ("permission-mode", or "mode" in older ones),
+    /// and the effort of the newest reply of the conversation's own.
+    static func settings(_ lines: [Substring]) -> (permission: ChatPermission?, effort: String?) {
+        var permission: ChatPermission?, effort: String?
+        for line in lines.reversed() where permission == nil || effort == nil {
+            if permission == nil, line.contains("\"permission-mode\"") || line.contains("\"type\":\"mode\""),
+               let record = ClaudeStreamJSON.parse(line), let type = record["type"]?.string,
+               let word = (type == "permission-mode" ? record["permissionMode"] : type == "mode" ? record["mode"] : nil)?.string,
+               ChatHistory.plain(word) {
+                permission = ClaudeStreamPermissionMode(rawValue: word).permission
+            } else if effort == nil, line.contains("\"effort\"") || line.contains("\"perTurnEffort\""),
+                      let record = ClaudeStreamJSON.parse(line), record["type"]?.string == "assistant",
+                      record["isSidechain"]?.bool != true,
+                      let word = (record["effort"] ?? record["perTurnEffort"])?.string, ChatHistory.plain(word) {
+                effort = word
+            }
+        }
+        return (permission, effort)
     }
 
     private struct Reader {
@@ -123,7 +156,9 @@ enum ClaudeHistory {
                 return
             }
             guard record["isMeta"]?.bool != true, record["isCompactSummary"]?.bool != true, record["toolUseResult"] == nil,
-                  ["typed", "queued"].contains(record["promptSource"]?.string ?? "typed"),
+                  // What the person typed in the terminal, queued there, or sent from the Chat view, which runs Claude Code as
+                  // its SDK does.
+                  ["typed", "queued", "sdk"].contains(record["promptSource"]?.string ?? "typed"),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else { return }
             let pictured = user.content.contains { if case .image = $0 { true } else { false } }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pictured else { return }
@@ -273,6 +308,18 @@ enum CodexHistory {
         return reader.end()
     }
 
+    /// The approval policy and sandbox of the newest turn, as the mode the app has a name for, and its effort.
+    static func settings(_ lines: [Substring]) -> (permission: ChatPermission?, effort: String?) {
+        for line in lines.reversed() where line.contains("\"turn_context\"") {
+            guard let record = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(line.utf8)),
+                  record["type"]?.string == "turn_context", let payload = record["payload"] else { continue }
+            let policy = CodexAppServerEngine.policy(approval: payload["approval_policy"], sandbox: payload["sandbox_policy"])
+            let effort = payload["effort"]?.string.flatMap { ChatHistory.plain($0) ? $0 : nil }
+            return (policy.map { CodexAppServerEngine.permission($0) }, effort)
+        }
+        return (nil, nil)
+    }
+
     /// Tools that run a command, by Codex's names for them.
     static let commands: Set<String> = ["shell", "local_shell", "container.exec", "exec_command", "shell_command", "unified_exec"]
 
@@ -285,6 +332,8 @@ enum CodexHistory {
         var turn: String?
         /// The open turn has the person's words, or more than those.
         var prompted = false, busy = false
+        /// The open turn's words from the person.
+        var said: String?
         var replied = false
         var turns = 0, made = 0
         /// The tool calls, by their ids, with their names.
@@ -314,10 +363,12 @@ enum CodexHistory {
                 // A turn that only has the person's words so far began with them.
                 if turn == nil || busy { begin(payload["turn_id"]?.string) }
             case "user_message":
-                if turn == nil || prompted || busy { begin(nil) }
-                waiting = false
-                events.append(.user(id: "\(turn ?? "turn")-prompt", ChatUserMessage(text: payload["message"]?.string ?? "")))
-                prompted = true
+                prompt(payload["message"]?.string ?? "")
+            case "item_completed":
+                // Codex 0.179 says the person's words only as a finished item of the turn.
+                guard let item = payload["item"], item["type"]?.string == "UserMessage" else { return }
+                let words = (item["content"]?.array ?? []).compactMap { $0["type"]?.string == "text" ? $0["text"]?.string : nil }
+                prompt(words.joined(separator: "\n"))
             case "task_complete", "turn_complete":
                 close(.endTurn)
             case "turn_aborted":
@@ -342,6 +393,17 @@ enum CodexHistory {
             default:
                 break
             }
+        }
+
+        /// The person's words, which begin a turn unless the open one has nothing yet. A Codex that says them twice, as an
+        /// event and as an item, shows them once.
+        mutating func prompt(_ text: String) {
+            if prompted, !busy, said == text { return }
+            if turn == nil || prompted || busy { begin(nil) }
+            waiting = false
+            events.append(.user(id: "\(turn ?? "turn")-prompt", ChatUserMessage(text: text)))
+            prompted = true
+            said = text
         }
 
         mutating func item(_ payload: CodexAppServer.JSON) {
@@ -428,8 +490,9 @@ enum CodexHistory {
             return words.joined(separator: " ")
         }
 
-        /// What a tool gave back, and whether it failed. Codex keeps a command's result as JSON with its exit code, or
-        /// as text that begins with it.
+        /// What a tool gave back, and whether it failed. Codex keeps a command's result as JSON with its exit code, as
+        /// text that begins with it, or (0.179) as text that says it after the time the command took. A command that
+        /// could not start, as one the person refused, failed.
         static func output(_ value: CodexAppServer.JSON?) -> (String?, Bool) {
             guard let text = value?.string else { return (value.map(CodexAppServerEngine.text), false) }
             if text.hasPrefix("{"), let object = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(text.utf8)),
@@ -437,7 +500,10 @@ enum CodexHistory {
                 return (output, (object["metadata"]?["exit_code"]?.int ?? 0) != 0)
             }
             if let match = text.prefixMatch(of: /Exit code: (-?\d+)/), let code = Int(match.1) { return (text, code != 0) }
-            return (text, false)
+            if let match = text.firstMatch(of: /^Process exited with code (-?\d+)$/.anchorsMatchLineEndings()), let code = Int(match.1) {
+                return (text, code != 0)
+            }
+            return (text, text.hasPrefix("exec_command failed:"))
         }
 
         mutating func begin(_ id: String?) {

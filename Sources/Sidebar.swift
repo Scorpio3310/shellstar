@@ -99,12 +99,22 @@ enum SidebarWords {
     /// leads its title with a mark that turns while it works, and other harnesses with a dot: the row's own mark says
     /// that already.
     @MainActor static func title(_ chat: OpenChat) -> String {
-        for own in [chat.title, chat.topic] where !own.isEmpty && !OpenChat.namesOnly(chat.name, own) {
-            let text = String(own.drop { !($0.isLetter || $0.isNumber) })
-            if !text.isEmpty && !namesProgram(chat, text) { return text }
-        }
+        if let own = own(chat) { return own }
         if chat.mode == .update { return chat.over ? "\(chat.harness.name) update" : "Updating \(chat.harness.name)" }
         return chat.dormant ? "From last time" : chat.mode.label
+    }
+    /// The chat's own title, without its program's mark: nil while it has none, and the row says what kind of chat it is.
+    @MainActor static func own(_ chat: OpenChat) -> String? {
+        for own in [chat.title, chat.topic] where !own.isEmpty && !OpenChat.namesOnly(chat.name, own) {
+            let text = String(own.drop(while: mark))
+            if !text.isEmpty && !namesProgram(chat, text) { return text }
+        }
+        return nil
+    }
+    /// A mark a program leads its title with: a sign, such as Claude Code's turning one, or a dot. A bracket, a quote or a
+    /// slash is the conversation's own first word, as in "[think] Say hi".
+    static func mark(_ character: Character) -> Bool {
+        character.isWhitespace || (character.isSymbol && !character.isCurrencySymbol) || "·•‧∙⋅*".contains(character)
     }
     /// Whether a terminal's title says no more than which program runs in it, as Claude Code's "✳ Claude Code" until the
     /// first message, or a bare "codex". The row names the harness on its right already: until the conversation has a

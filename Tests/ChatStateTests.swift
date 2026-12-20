@@ -33,6 +33,7 @@ extension Tests {
         try await chatStateLateStart(root)
         try await chatStateReplay(root)
         try await chatStateJoined(root)
+        try await chatStateCodexRestored(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -185,7 +186,7 @@ extension Tests {
         await engine.say(.approval(id: "ask-1", ChatApproval(tool: nil, kind: .execute, summary: "Run swift build")))
         check(await until { chat.attention } && SidebarMood.of(chat) == .waiting && badges().last == 1
               && notices().last?.subtitle == "Claude Code asks for permission" && notices().last?.body == "Run swift build"
-              && conversation.pendingApproval?.id == "ask-1",
+              && conversation.pendingApproval?.id == "ask-1" && conversation.notice == note,
               "Waiting for an approval is waiting for you: the row, the Dock's number and a notification say so")
         try await conversation.approve("ask-1")
         check(await until { !chat.attention } && chat.activity == .working && badges().last == 0 && conversation.pendingApproval == nil,
@@ -208,6 +209,7 @@ extension Tests {
         check(await until { chat.stuck != nil } && chat.stuck?.count == 3 && SidebarMood.of(chat) == .stuck
               && notices().last?.subtitle == "Claude Code may be stuck",
               "Notice Stuck Chats sees the engine's tool calls")
+        check(conversation.notice == nil, "The note about the move goes once the reply has begun, before the turn ends")
 
         await engine.say(.text(id: "reply", "Built."), .turnEnded(.endTurn, usage: ChatUsage(context: 2000)))
         check(await until { chat.activity == .done } && SidebarMood.of(chat) == .done && notices().last?.body == "Claude Code is done"
@@ -238,7 +240,7 @@ extension Tests {
         check(draft && conversation.draft == "@a.swift", "What the browser points at goes into the message being written")
 
         let before = notices().count
-        chat.chatMode.resume = { _, id in log.lines.append("resume \(id), \(conversation.running ? "still running" : "after it ended")") }
+        chat.chatMode.resume = { _, id, _ in log.lines.append("resume \(id), \(conversation.running ? "still running" : "after it ended")") }
         let back = await chat.switchToTerminal(), asked = await engine.asked
         check(back == .switched(note: note) && asked.last == "stop" && chat.surface == .terminal && chat.conversation == nil
               && chat.over && chat.stop == nil && SidebarMood.of(chat) == .ended && notices().count == before,
@@ -336,6 +338,12 @@ extension Tests {
         }
         check(history.model == "demo-model" && history.usage?.context == 1060 && history.usage?.input == 30 && history.usage?.cachedInput == 1000,
               "The newest reply's model and tokens come with it")
+        check(history.permission == .auto && history.effort == "xhigh",
+              "And the mode Claude Code was last in, and the effort of the newest reply that was not a helper's")
+        check(ClaudeHistory.settings([#"{"type":"mode","mode":"acceptEdits"}"#, #"{"type":"permission-mode","permissionMode":"bad word"}"#]).permission == .acceptEdits
+              && ClaudeHistory.settings([#"{"type":"user","message":{"role":"user","content":"effort"}}"#]).permission == nil
+              && ClaudeHistory.settings([#"{"type":"user","effort":"high","message":{"role":"user","content":"effort"}}"#]).effort == nil,
+              "A mode that is not one word is not taken, and a record of another kind says nothing of either")
         check(!turns.flatMap(\.items).contains { item in
             if case .assistant(let text) = item.content { return text.text.contains("helper") }
             if case .user(let message) = item.content { return message.text.contains("Caveat") || message.text.contains("<command") || message.text.contains("continued") }
@@ -365,6 +373,8 @@ extension Tests {
         }
         let records: [[String: Any]] = [
             ["type": "summary", "summary": "Fix the greeting", "leafUuid": "a-6"],
+            // Claude Code's mode, in an older record's shape and then in the newer one's.
+            ["type": "mode", "mode": "default"],
             ["type": "user", "uuid": "u-1", "sessionId": id, "isSidechain": false, "message": ["role": "user", "content": "Fix the greeting"]],
             ["type": "assistant", "uuid": "a-1", "message": reply("msg_1", [["type": "thinking", "thinking": "It says hi.", "signature": "x"]])],
             ["type": "assistant", "uuid": "a-2", "message": reply("msg_1", [["type": "text", "text": "I'll read it."]])],
@@ -378,14 +388,16 @@ extension Tests {
             ["type": "assistant", "uuid": "a-5", "message": reply("msg_3", [["type": "tool_use", "id": "toolu_3", "name": "TodoWrite",
                                                                               "input": ["todos": [["content": "Fix the greeting", "status": "completed"]]]]])],
             ["type": "user", "uuid": "r-3", "message": result("toolu_3", "Todos have been modified."), "toolUseResult": ["newTodos": []]],
-            ["type": "assistant", "uuid": "a-6", "message": reply("msg_4", [["type": "text", "text": "It says hello now."]],
+            ["type": "assistant", "uuid": "a-6", "effort": "xhigh", "message": reply("msg_4", [["type": "text", "text": "It says hello now."]],
                                                                   usage: ["input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 20, "output_tokens": 30])],
-            ["type": "assistant", "uuid": "side-1", "isSidechain": true, "message": reply("msg_side", [["type": "text", "text": "A helper's own words"]])],
+            ["type": "assistant", "uuid": "side-1", "isSidechain": true, "effort": "low", "message": reply("msg_side", [["type": "text", "text": "A helper's own words"]])],
+            ["type": "permission-mode", "permissionMode": "auto", "sessionId": id],
             ["type": "user", "uuid": "meta-1", "isMeta": true, "message": ["role": "user", "content": "Caveat: the messages below were made by local commands."]],
             ["type": "user", "uuid": "cmd-1", "message": ["role": "user", "content": "<command-name>/compact</command-name>"]],
             ["type": "system", "subtype": "compact_boundary", "uuid": "c-1", "compactMetadata": ["trigger": "manual", "preTokens": 1060]],
             ["type": "user", "uuid": "sum-1", "isCompactSummary": true, "message": ["role": "user", "content": "This session is being continued."]],
-            ["type": "user", "uuid": "u-2", "message": ["role": "user", "content": [["type": "text", "text": "Run the tests"]]]],
+            // Sent from the Chat view, which runs Claude Code as its SDK does.
+            ["type": "user", "uuid": "u-2", "promptSource": "sdk", "message": ["role": "user", "content": [["type": "text", "text": "Run the tests"]]]],
             ["type": "assistant", "uuid": "a-7", "message": reply("msg_5", [["type": "tool_use", "id": "toolu_4", "name": "Bash", "input": ["command": "swift test"]]])],
             ["type": "user", "uuid": "r-4", "message": result("toolu_4", "[Request interrupted by user for tool use]", error: true)],
             ["type": "user", "uuid": "i-1", "message": ["role": "user", "content": [["type": "text", "text": "[Request interrupted by user for tool use]"]]]],
@@ -481,6 +493,61 @@ extension Tests {
         return (home, id, file)
     }
 
+    /// A Codex chat that was in Chat mode when the app last quit, read from what Codex 0.179.0 wrote (recorded in a VM,
+    /// scrubbed to /Users/someone, Codex's own instructions left out): the person's words are in its finished items only.
+    static func chatStateCodexRestored(_ root: URL) async throws {
+        let home = root.appendingPathComponent("codex-restored"), id = "01a29459-8c23-7921-8a89-ef969940d507"
+        let folder = "/Users/someone/projects/webshop"
+        let file = home.appendingPathComponent("sessions/2026/12/20/rollout-2026-12-20T16-47-06-\(id).jsonl")
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/codex-rollout/restored-0.179.0.jsonl"), to: file)
+        let words = ["Hello from the terminal [think]", "Make a file [cmd touch made.txt]", "Another file [cmd touch denied.txt]",
+                     "Chat file [cmd touch chat.txt]", "Same again [cmd touch chat.txt]", "Update the notes [patches notes.txt added.txt]",
+                     "A long story please [slow]"]
+        guard let history = ChatHistory.read(harness: "codex", folder: folder, session: id, codex: home) else {
+            check(false, "Codex 0.179.0's rollout reads back")
+            return
+        }
+        let turns = history.turns
+        let said = turns.map { turn in turn.items.compactMap { if case .user(let message) = $0.content { message.text } else { nil } } }
+        check(said == words.map { [$0] }, "Each turn has the person's words once, from Codex 0.179.0's finished items: \(said)")
+        check(turns.first?.id == "01a29459-c2e5-7ee1-a883-056e71374988" && turns.last?.stop == .cancelled
+              && turns.dropLast().allSatisfy { $0.stop == .endTurn }, "Each turn under Codex's id for it; the long story was stopped")
+        check(turns[0].items.map(\.content).contains(.assistant(ChatText(text: "Hi! I thought about it first.", streaming: false)))
+              && !said.joined().contains { $0.contains("AGENTS.md") || $0.contains("<environment_context>") || $0.contains("<turn_aborted>") },
+              "The replies are there, and nothing Codex added to the person's words")
+        if case .tool(let made) = turns[1].items.first(where: { if case .tool = $0.content { true } else { false } })?.content,
+           case .tool(let denied) = turns[2].items.first(where: { if case .tool = $0.content { true } else { false } })?.content {
+            check(made.title == "touch made.txt" && made.status == .done && denied.title == "touch denied.txt" && denied.status == .failed,
+                  "A command that ran is done, and one the person refused failed")
+        } else {
+            check(false, "Codex 0.179.0's commands read back as commands")
+        }
+        check(history.model == "demo-model" && history.usage?.window == 124_518, "The model and the window come with it")
+        check(history.permission == .ask && history.effort == nil,
+              "The newest turn's approval policy and sandbox are the mode the chat goes on in: Ask First, as the person chose in the Chat view")
+
+        let (chats, _, _) = watched()
+        let engine = FakeChatEngine(harness: "codex"), started = ChatStateLog()
+        chats.chatMode.engine = { _, start in
+            started.starts.append(start)
+            return engine
+        }
+        chats.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, codex: home) }
+        chats.restore([KeptChat(folder: folder, harness: "codex", model: "demo-model", session: id, surface: .chat)])
+        guard let chat = chats.chats.first, let conversation = chat.conversation else { check(false, "A Codex chat in Chat mode comes back in it"); return }
+        check(await until { conversation.loaded } && conversation.turns.count == words.count && started.starts.isEmpty && chat.dormant,
+              "Restored, it shows the turns from its rollout before anything runs: \(conversation.turns.count) turns")
+        check(ChatPermissionMode.named(conversation.permission, harness: "codex").title == "Ask First",
+              "Its mode menu says the mode its last turn ran in, not Codex's default")
+        if case .user(_, let first) = ChatBlock.of(conversation.turns).first {
+            check(first.text == words[0], "The column begins with the person's first message")
+        } else {
+            check(false, "The column begins with the person's first message")
+        }
+        chats.close(chat)
+    }
+
     /// A chat that was in Chat mode when the app last quit shows its history again, and starts its harness only when a
     /// message is sent.
     static func chatStateRestored(_ root: URL) async throws {
@@ -503,9 +570,10 @@ extension Tests {
               && conversation.chatDiff.map(\.path) == [project + "/Sources/hello.swift"],
               "The line under it and the Changes pane have what the transcript says")
         try await conversation.send("Add a test")
-        check(await until { chat.activity == .working } && log.starts == [ChatStart(folder: project, model: "demo-model", permission: .ask, resume: id)]
+        check(await until { chat.activity == .working }
+              && log.starts == [ChatStart(folder: project, model: "demo-model", permission: .auto, resume: id, effort: "xhigh")]
               && !chat.dormant && chat.running && conversation.turns.map(\.id) == ["u-1", "u-2", "u-3", "turn-1"],
-              "The harness starts when a message is sent, on the same conversation, after the turns from before")
+              "The harness starts when a message is sent, on the same conversation, after the turns from before, in the mode and at the effort the transcript says")
         chats.close(chat)
         check(await until { await engine.asked.last == "stop" } && chats.chats.count == 1, "Closing it ends its program")
     }

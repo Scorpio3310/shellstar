@@ -12,10 +12,11 @@ extension PickerState {
             guard let self else { throw ChatEngineError.notRunning }
             return try self.chatEngine(for: chat)
         }
-        host.resume = { [weak self] chat, id in
+        host.resume = { [weak self] chat, id, words in
             // A chat closed while its program ended is not opened again.
             guard let self, self.terminals.chats.contains(where: { $0 === chat }), self.adopt(chat) else { return }
-            self.launch("resume", chat: id, tool: chat.tool, replacing: chat)
+            // The row keeps the conversation's title until the terminal gives it one of its own.
+            self.launch("resume", chat: id, tool: chat.tool, topic: SidebarWords.own(chat) ?? "", words: words, replacing: chat)
         }
         return host
     }

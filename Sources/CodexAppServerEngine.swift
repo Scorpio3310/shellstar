@@ -1,0 +1,818 @@
+import Foundation
+
+/// Codex in the Chat view: `codex app-server`, the person's own Codex without its terminal, driven with the messages of
+/// `CodexAppServer` and told in the app's own words (`ChatEvent`).
+///
+/// The program starts as a chat in the window starts Codex, on pipes (see `ChatLaunch.piped(_:)`): the launcher runs
+/// `launch codex --model <id> -- app-server …`, so Codex gets the same `-c` words as a terminal chat on the same engine,
+/// the provider among them, and a thread started here can be resumed in the terminal and the other way round. The
+/// launch is a new chat's: a thread is resumed with `thread/resume`, by its id, not with the launcher's resume words.
+///
+/// A chat goes like this. `start` sends `initialize` and `initialized`, then `thread/start` or `thread/resume`, and
+/// keeps the thread's id. `send` starts a turn with `turn/start`, which carries the model and the permission that were
+/// set since the last one. The server's notifications become events as they come, and its requests for approvals wait
+/// in the transcript until `respond` answers them. A request the engine does not know is refused at once, so that the
+/// server does not wait. `interrupt` sends `turn/interrupt`, and `stop` ends the program, after it has cancelled what
+/// still waits for an answer.
+actor CodexAppServerEngine: ChatEngine {
+    /// The engine's way to its program: what it says, how a message goes to it, and how it is ended. `pipe(_:)` makes
+    /// one of a `ChatPipe`; the checks make one of a script that plays a recorded session.
+    struct Connection: Sendable {
+        var output: AsyncStream<ChatPipe.Output>
+        /// Sends one message, a line without its break. False once the program takes no more.
+        var send: @Sendable (Data) -> Bool
+        /// Ends the program and what it started, once what was sent before has gone out.
+        var stop: @Sendable () async -> Void
+
+        static func pipe(_ pipe: ChatPipe) -> Connection {
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() })
+        }
+    }
+
+    /// What the commands of a thread may do: when Codex asks, and what its sandbox lets them touch.
+    struct Policy: Equatable, Sendable {
+        var approval: CodexAppServer.ApprovalPolicy
+        var sandbox: CodexAppServer.SandboxMode
+    }
+
+    /// The harness's words for a chat on pipes, which the launcher puts first after "--": Codex's own subcommand.
+    static let words = ["app-server"]
+    /// The name the app gives itself in `initialize`, which Codex keeps as the originator of the threads it starts.
+    static let client = "shellstar"
+    /// How many of the last lines of standard error the notice of a program that ended in an error shows.
+    static let errorLines = 20
+
+    /// Each permission mode as Codex's approval policy and sandbox, the first of a pair the one that a pair reads back
+    /// as. A mode that is not here is written "<approval> <sandbox>" in Codex's words, such as "never read-only".
+    static let policies: [(permission: ChatPermission, policy: Policy)] = [
+        // Codex's own default: edits and commands in the project without asking, and a question to go further.
+        (.auto, Policy(approval: .onRequest, sandbox: .workspaceWrite)),
+        // Codex asks before every command it does not know to be safe, and before every change of a file.
+        (.ask, Policy(approval: .untrusted, sandbox: .workspaceWrite)),
+        // Codex has no mode that changes files without asking and asks for every command: this is the nearest.
+        (.acceptEdits, Policy(approval: .onRequest, sandbox: .workspaceWrite)),
+        // Codex's Read Only: it reads, and asks before it changes anything.
+        (.plan, Policy(approval: .onRequest, sandbox: .readOnly)),
+        // Codex's Full Access, for the app's setting that never asks.
+        (.bypass, Policy(approval: .never, sandbox: .dangerFullAccess)),
+    ]
+
+    nonisolated let harness = "codex"
+    nonisolated let events: AsyncStream<ChatEvent>
+    private let continuation: AsyncStream<ChatEvent>.Continuation
+    private let connect: @Sendable (ChatStart, [String]) throws -> Connection
+    /// What the ids of the person's messages begin with. Each engine has its own, so that a chat that goes on in a new
+    /// program does not give a message the id of an earlier one.
+    private let tag: String
+
+    private var connection: Connection?
+    private var reader: Task<Void, Never>?
+    private var correlator = CodexAppServer.Correlator()
+    /// The app's requests that something waits on, by their ids.
+    private var waiters: [CodexAppServer.RequestID: CheckedContinuation<CodexAppServer.Reply, any Error>] = [:]
+    private var thread: String?
+    private var folder = ""
+    private var permission = ChatPermission.ask
+    /// What the next `turn/start` changes. Codex keeps both for the turns after it.
+    private var nextModel: String?
+    private var nextPolicy: Policy?
+    /// The turn that runs, once the server has named it.
+    private var turn: String?
+    /// The person's message whose turn the server has not named yet.
+    private var sending: (id: String, message: ChatUserMessage)?
+    private var messages = 0
+    /// The app's ids of its messages, and the server's items of them: both are in the transcript already.
+    private var sent: Set<String> = [], own: Set<String> = []
+    /// Turns of the app's whose message the server has not said back yet.
+    private var unsaid: Set<String> = []
+    /// The person stopped a turn that the server had not named yet.
+    private var interruptOnStart = false
+    /// How often the open turn's requests were tried again.
+    private var retries = 0
+    private var approvals: [String: Asked] = [:]
+    /// Every approval id given out, so that none is used twice.
+    private var given: Set<String> = []
+    private var asking = 0
+    /// What came of each reasoning item in pieces, until the item is whole.
+    private var reasoning: [String: Thought] = [:]
+    /// The files of each file change that has started, for its approval's summary.
+    private var files: [String: [String]] = [:]
+    /// The last lines of standard error.
+    private var errors: [String] = []
+    private var stopping = false, ended = false
+    /// Why the program ended, when it ended in an error.
+    private var reason: String?
+
+    /// A request of the server's that waits for the person.
+    private struct Asked {
+        enum Kind: Equatable {
+            /// The words of the rule Codex proposes for commands like it, when it proposes one.
+            case command(amendment: [String]?)
+            case fileChange
+        }
+        let request: CodexAppServer.RequestID
+        let kind: Kind
+        /// The item it is about.
+        let tool: String
+        let turn: String
+        let options: [ChatApproval.Option]
+        /// The order it was asked in.
+        let number: Int
+    }
+
+    private struct Thought {
+        var text = ""
+        var part: Int?
+        var summaryPart: Int?
+    }
+
+    /// `connect` starts the program with the harness's words, `words`, for the chat that `start` describes.
+    /// `messages` is what the ids of the person's messages begin with: one of the engine's own unless it is given.
+    init(messages: String? = nil, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
+        self.connect = connect
+        tag = messages ?? "message-" + UUID().uuidString.prefix(8).lowercased()
+        (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
+    }
+
+    /// A chat in the window. `launch` makes the chat's launch for Codex as a new chat in the window is made, which the
+    /// program then starts on pipes with `words`.
+    init(launch: @escaping @Sendable (ChatStart) throws -> ChatLaunch) {
+        self.init(connect: { start, words in .pipe(try ChatPipe.start(launch(start).piped(words))) })
+    }
+
+    // MARK: Commands
+
+    func start(_ start: ChatStart) async throws {
+        guard connection == nil, !ended else { throw ChatEngineError.refused("This chat has started already.") }
+        guard let policy = Self.policy(start.permission) else {
+            throw ChatEngineError.unsupported("run in the permission mode “\(start.permission.rawValue)”")
+        }
+        folder = start.folder
+        permission = start.permission
+        let connection: Connection
+        do { connection = try connect(start, Self.words) } catch {
+            finish(error: Self.describe(error))
+            throw error
+        }
+        self.connection = connection
+        let output = connection.output
+        reader = Task { for await piece in output { take(piece) } }
+        do {
+            let hello = try await request(.initialize(.init(clientInfo: .init(name: Self.client, title: appName, version: version),
+                                                            capabilities: .init(experimentalApi: false))))
+            if case .failed(let error) = hello { throw ChatEngineError.refused(error.message) }
+            guard write(try CodexAppServer.line(.initialized)) else { throw ChatEngineError.notRunning }
+            let reply: CodexAppServer.Reply
+            if let id = start.resume {
+                // By its id and the chat's permission: the model and the provider stay the ones saved with the thread,
+                // as `codex resume` keeps them.
+                reply = try await request(.threadResume(.init(threadId: id, approvalPolicy: policy.approval, sandbox: policy.sandbox)))
+            } else {
+                // The provider is the launcher's `-c model_provider`, as in the terminal. The model goes here: Codex
+                // takes `-m` only for its terminal, not for the app server.
+                reply = try await request(.threadStart(.init(model: start.model.isEmpty ? nil : start.model, cwd: start.folder,
+                                                             approvalPolicy: policy.approval, sandbox: policy.sandbox)))
+            }
+            // The thread opened where its response was read.
+            switch reply {
+            case .threadStart, .threadResume: break
+            case .failed(let error): throw ChatEngineError.refused(error.message)
+            default: throw ChatEngineError.refused("Codex did not say which conversation it opened.")
+            }
+            if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
+        } catch {
+            // Why, before the program goes: its end is then no longer news.
+            stopping = true
+            finish(error: Self.describe(error))
+            await connection.stop()
+            throw error
+        }
+    }
+
+    func send(_ message: ChatUserMessage) async throws {
+        guard connection != nil, !ended, let thread else { throw ChatEngineError.notRunning }
+        messages += 1
+        let id = "\(tag)-\(messages)"
+        let model = nextModel, policy = nextPolicy
+        nextModel = nil
+        nextPolicy = nil
+        sent.insert(id)
+        sending = (id, message)
+        func undo() {
+            if sending?.id == id {
+                sending = nil
+                interruptOnStart = false
+            }
+            if nextModel == nil { nextModel = model }
+            if nextPolicy == nil { nextPolicy = policy }
+        }
+        let reply: CodexAppServer.Reply
+        do {
+            reply = try await request(.turnStart(.init(threadId: thread, input: Self.input(message), model: model,
+                                                       approvalPolicy: policy?.approval, sandboxPolicy: policy.map { .init($0.sandbox) },
+                                                       clientUserMessageId: id)))
+        } catch {
+            undo()
+            throw error
+        }
+        // The turn the response names is open already: the response was read in its place among the server's lines.
+        if case .failed(let error) = reply {
+            undo()
+            throw ChatEngineError.refused(error.message)
+        }
+    }
+
+    func interrupt() async {
+        guard connection != nil, !ended else { return }
+        cancelApprovals()
+        if turn != nil { sendInterrupt() } else if sending != nil { interruptOnStart = true }
+    }
+
+    func respond(to approval: String, with option: ChatApproval.Option) async throws {
+        guard let asked = approvals[approval] else { throw ChatEngineError.unknown(approval) }
+        guard asked.options.contains(option) else {
+            throw ChatEngineError.unsupported(option == .always ? "allow this from now on" : option == .session
+                                              ? "allow this for the rest of the chat" : "answer this way")
+        }
+        let line: Data
+        switch asked.kind {
+        case .command(let amendment):
+            let decision: CodexAppServer.CommandDecision = switch option {
+            case .once: .accept
+            case .session: .acceptForSession
+            case .always: .acceptWithExecpolicyAmendment(amendment ?? [])
+            case .deny: .decline
+            }
+            line = try CodexAppServer.answer(asked.request, command: decision)
+        case .fileChange:
+            let decision: CodexAppServer.FileChangeDecision = option == .deny ? .decline : option == .session ? .acceptForSession : .accept
+            line = try CodexAppServer.answer(asked.request, fileChange: decision)
+        }
+        guard write(line) else { throw ChatEngineError.notRunning }
+        approvals[approval] = nil
+        emit(.approvalResolved(id: approval, .chosen(option)))
+        if option != .deny { emit(.toolUpdated(id: asked.tool, ChatToolUpdate(status: .running))) }
+    }
+
+    /// Codex's questions come as a request the engine refuses, so none waits for an answer.
+    func answer(_ question: String, with answers: [[String]]) async throws {
+        throw ChatEngineError.unknown(question)
+    }
+
+    /// From the next turn on: `turn/start` carries it, and Codex keeps it for the turns after.
+    func setModel(_ model: String) async throws {
+        guard connection != nil, !ended else { throw ChatEngineError.notRunning }
+        nextModel = model
+        emit(.session(id: nil, model: model, permission: nil))
+    }
+
+    /// From the next turn on, as the model.
+    func setPermission(_ permission: ChatPermission) async throws {
+        guard connection != nil, !ended else { throw ChatEngineError.notRunning }
+        guard let policy = Self.policy(permission) else {
+            throw ChatEngineError.unsupported("run in the permission mode “\(permission.rawValue)”")
+        }
+        nextPolicy = policy
+        self.permission = permission
+        emit(.session(id: nil, model: nil, permission: permission))
+    }
+
+    func stop() async {
+        guard !ended else { return }
+        guard let connection else { return finish(error: nil) }
+        stopping = true
+        cancelApprovals()
+        await connection.stop()
+        finish(error: nil)
+    }
+
+    // MARK: Requests
+
+    /// Sends a request and waits for its response, which comes in its place among the server's lines.
+    private func request(_ request: CodexAppServer.ClientRequest) async throws -> CodexAppServer.Reply {
+        guard let connection, !ended else { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
+        let (id, line) = try correlator.send(request)
+        return try await withCheckedThrowingContinuation { waiter in
+            waiters[id] = waiter
+            if !connection.send(Self.message(line)) {
+                waiters[id] = nil
+                waiter.resume(throwing: ChatEngineError.notRunning)
+            }
+        }
+    }
+
+    /// Writes a line that waits for nothing: a notification, an answer, an interrupt.
+    @discardableResult private func write(_ line: Data) -> Bool {
+        guard let connection, !ended else { return false }
+        return connection.send(Self.message(line))
+    }
+
+    private func sendInterrupt() {
+        guard let thread, let turn, let (_, line) = try? correlator.send(.turnInterrupt(.init(threadId: thread, turnId: turn))) else { return }
+        write(line)
+    }
+
+    /// Answers every approval that waits with `cancel`, which stops its turn, in the order they were asked.
+    private func cancelApprovals() {
+        for (id, asked) in approvals.sorted(by: { $0.value.number < $1.value.number }) {
+            let line = asked.kind == .fileChange ? try? CodexAppServer.answer(asked.request, fileChange: .cancel)
+                : try? CodexAppServer.answer(asked.request, command: .cancel)
+            if let line { write(line) }
+            emit(.approvalResolved(id: id, .cancelled))
+        }
+        approvals = [:]
+    }
+
+    // MARK: What the program says
+
+    private func take(_ piece: ChatPipe.Output) {
+        guard !ended else { return }
+        switch piece {
+        case .line(let data): read(CodexAppServer.read(data))
+        // Only a person reads these, and only when the program ends in an error.
+        case .errorLine(let text):
+            errors.append(text)
+            if errors.count > Self.errorLines { errors.removeFirst() }
+        case .overlong: break
+        case .ended(let status): exited(status)
+        }
+    }
+
+    private func read(_ incoming: CodexAppServer.Incoming) {
+        switch incoming {
+        case .unreadable: break
+        case .response, .failure:
+            guard let settled = correlator.settle(incoming) else { return }
+            // A thread or a turn opens here, before the lines that come after its response, whatever waits for it.
+            switch settled.reply {
+            case .threadStart(let opened), .threadResume(let opened): open(opened)
+            case .turnStart(let started): open(turn: started.turn.id)
+            default: break
+            }
+            waiters.removeValue(forKey: settled.id)?.resume(returning: settled.reply)
+        case .notification(let notification): notify(notification)
+        case .request(let id, let request): asked(id, request)
+        }
+    }
+
+    private func notify(_ notification: CodexAppServer.ServerNotification) {
+        switch notification {
+        case .turnStarted(let event):
+            guard ours(event.threadId) else { return }
+            open(turn: event.turn.id)
+        case .turnCompleted(let event):
+            guard ours(event.threadId) else { return }
+            close(event.turn)
+        case .itemStarted(let event):
+            guard ours(event.threadId) else { return }
+            join(event.turnId)
+            started(event.item, turn: event.turnId)
+        case .itemCompleted(let event):
+            guard ours(event.threadId) else { return }
+            join(event.turnId)
+            finished(event.item, turn: event.turnId)
+        case .agentMessageDelta(let delta), .planDelta(let delta):
+            guard ours(delta.threadId) else { return }
+            join(delta.turnId)
+            emit(.textDelta(id: delta.itemId, delta.delta))
+        case .reasoningSummaryTextDelta(let delta):
+            guard ours(delta.threadId) else { return }
+            join(delta.turnId)
+            think(delta, summary: true)
+        case .reasoningTextDelta(let delta):
+            guard ours(delta.threadId) else { return }
+            join(delta.turnId)
+            think(delta, summary: false)
+        case .commandOutputDelta(let delta):
+            guard ours(delta.threadId) else { return }
+            emit(.toolOutputDelta(id: delta.itemId, delta.delta))
+        case .fileChangePatchUpdated(let event):
+            guard ours(event.threadId) else { return }
+            files[event.itemId] = event.changes.map(\.path)
+            emit(.toolUpdated(id: event.itemId, ChatToolUpdate(title: title(event.changes.map(\.path)), diffs: Self.diffs(event.changes),
+                                                              locations: event.changes.map { ChatLocation(path: $0.path) })))
+        case .mcpToolCallProgress(let event):
+            guard ours(event.threadId) else { return }
+            emit(.toolOutputDelta(id: event.itemId, event.message + "\n"))
+        case .turnPlanUpdated(let event):
+            guard ours(event.threadId) else { return }
+            join(event.turnId)
+            emit(.plan(id: "plan:" + event.turnId, Self.todos(event.plan)))
+        case .turnDiffUpdated(let event):
+            guard ours(event.threadId) else { return }
+            emit(.turnDiff(DiffModel.parse(event.diff)))
+        case .tokenUsageUpdated(let event):
+            guard ours(event.threadId) else { return }
+            emit(.usage(Self.usage(event.tokenUsage)))
+        case .serverRequestResolved(let event):
+            // Answered elsewhere, or no longer asked, as when its turn was stopped.
+            guard let (id, _) = approvals.first(where: { $0.value.request == event.requestId }) else { return }
+            approvals[id] = nil
+            emit(.approvalResolved(id: id, .cancelled))
+        case .error(let event):
+            guard ours(event.threadId) else { return }
+            failed(event)
+        case .warning(let warning):
+            guard warning.threadId.map(ours) ?? true else { return }
+            emit(.notice(id: nil, ChatNote(level: .warning, text: warning.message)))
+        // The thread's own state follows from its turns and approvals, and the reasoning's parts from their deltas.
+        case .threadStarted, .threadStatusChanged, .reasoningSummaryPartAdded, .unknown: break
+        }
+    }
+
+    /// Whether a notification is about this chat's thread. A subagent's thread has its own, which the Chat view does not
+    /// show yet.
+    private func ours(_ id: String) -> Bool { thread == nil || thread == id }
+
+    /// The engine's own message waits for its turn, and something of that turn came before the turn was named.
+    private func join(_ id: String) {
+        if turn != id, sending != nil { open(turn: id) }
+    }
+
+    private func open(turn id: String) {
+        guard turn != id else { return }
+        turn = id
+        retries = 0
+        emit(.turnStarted(id: id))
+        if let waiting = sending {
+            sending = nil
+            unsaid.insert(id)
+            emit(.user(id: waiting.id, waiting.message))
+        }
+        if interruptOnStart {
+            interruptOnStart = false
+            sendInterrupt()
+        }
+    }
+
+    private func close(_ ended: CodexAppServer.Turn) {
+        guard turn == nil || turn == ended.id else { return }
+        // Codex no longer waits for what it asked in the turn.
+        for (id, asked) in approvals where asked.turn == ended.id { approvals[id] = nil }
+        unsaid.remove(ended.id)
+        turn = nil
+        emit(.turnEnded(Self.stop(ended), usage: nil))
+    }
+
+    /// The thread as `thread/start` or `thread/resume` opened it, and the turns it has had.
+    private func open(_ opened: CodexAppServer.ThreadOpened) {
+        thread = opened.thread.id
+        let now = Self.policy(approval: opened.approvalPolicy, sandbox: opened.sandbox).map { Self.permission($0, asked: permission) }
+        if let now { permission = now }
+        emit(.session(id: opened.thread.id, model: opened.model ?? opened.thread.model, permission: now))
+        for earlier in opened.thread.turns ?? [] {
+            emit(.turnStarted(id: earlier.id))
+            for item in earlier.items ?? [] { finished(item, turn: earlier.id) }
+            emit(.turnEnded(Self.stop(earlier), usage: nil))
+        }
+    }
+
+    // MARK: Items
+
+    private func started(_ item: CodexAppServer.ThreadItem, turn: String) {
+        switch item {
+        case .userMessage(let message): user(message, turn: turn)
+        case .commandExecution(let command):
+            describe(command)
+            if command.status == .inProgress { emit(.toolUpdated(id: command.id, ChatToolUpdate(status: .running))) }
+        case .fileChange(let change): changed(change, whole: false)
+        case .mcpToolCall(let call): called(call, whole: false)
+        case .webSearch(let search): searched(search, whole: false)
+        case .contextCompaction(let id): emit(.compaction(id: id, ChatCompaction(automatic: true, done: false)))
+        // Their words come in pieces, and whole at the end.
+        case .agentMessage, .reasoning, .plan: break
+        // Review modes, subagents, pictures and the like are not shown yet.
+        case .unknown: break
+        }
+    }
+
+    /// An item whole, which replaces what its pieces added up to. Each describes itself again, so that one whose start
+    /// did not come, as in the turns of a resumed thread, is complete.
+    private func finished(_ item: CodexAppServer.ThreadItem, turn: String) {
+        switch item {
+        case .userMessage(let message): user(message, turn: turn)
+        case .agentMessage(let message):
+            if !message.text.isEmpty { emit(.text(id: message.id, message.text)) }
+        case .plan(let plan):
+            if !plan.text.isEmpty { emit(.text(id: plan.id, plan.text)) }
+        case .reasoning(let whole):
+            let came = reasoning.removeValue(forKey: whole.id)
+            let content = whole.content ?? [], parts = whole.summary ?? []
+            let text = content.isEmpty ? came?.text ?? "" : content.joined(separator: "\n\n")
+            let summary = parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+            guard came != nil || !text.isEmpty || summary != nil else { return }
+            emit(.thinking(id: whole.id, text: text, summary: summary))
+        case .commandExecution(let command):
+            describe(command)
+            let failed = command.status != .completed || (command.exitCode ?? 0) != 0
+            emit(.toolFinished(id: command.id, output: command.aggregatedOutput, failed: failed))
+        case .fileChange(let change): changed(change, whole: true)
+        case .mcpToolCall(let call): called(call, whole: true)
+        case .webSearch(let search): searched(search, whole: true)
+        case .contextCompaction(let id): emit(.compaction(id: id, ChatCompaction(automatic: true, done: true)))
+        case .unknown: break
+        }
+    }
+
+    /// The person's message as the server says it back. The app's own is in the transcript already, as it was sent.
+    private func user(_ message: CodexAppServer.UserMessage, turn: String) {
+        if let client = message.clientId, sent.contains(client) {
+            own.insert(message.id)
+            unsaid.remove(turn)
+            return
+        }
+        if own.contains(message.id) { return }
+        // A server that does not say the app's id back: the first message of the app's turn is the app's.
+        if unsaid.remove(turn) != nil {
+            own.insert(message.id)
+            return
+        }
+        emit(.user(id: message.id, Self.message(message)))
+    }
+
+    private func think(_ delta: CodexAppServer.ReasoningDelta, summary: Bool) {
+        var thought = reasoning[delta.itemId] ?? Thought()
+        var piece = delta.delta
+        // A new part of the summary, or of the reasoning, is a paragraph of its own.
+        if summary {
+            if let part = thought.summaryPart, let index = delta.summaryIndex, index != part { piece = "\n\n" + piece }
+            thought.summaryPart = delta.summaryIndex ?? thought.summaryPart
+            emit(.thinkingSummaryDelta(id: delta.itemId, piece))
+        } else {
+            if let part = thought.part, let index = delta.contentIndex, index != part { piece = "\n\n" + piece }
+            thought.part = delta.contentIndex ?? thought.part
+            thought.text += piece
+            emit(.thinkingDelta(id: delta.itemId, piece))
+        }
+        reasoning[delta.itemId] = thought
+    }
+
+    private func describe(_ command: CodexAppServer.CommandExecution) {
+        let (kind, locations) = Self.sort(command.commandActions)
+        emit(.toolStarted(id: command.id, name: "commandExecution", kind: kind, title: command.command))
+        emit(.toolInput(id: command.id, Self.text(.object(["command": .string(command.command), "cwd": command.cwd.map { .string($0) } ?? .null]))))
+        if !locations.isEmpty { emit(.toolUpdated(id: command.id, ChatToolUpdate(locations: locations))) }
+    }
+
+    private func changed(_ change: CodexAppServer.FileChange, whole: Bool) {
+        let paths = change.changes.map(\.path)
+        files[change.id] = whole ? nil : paths
+        emit(.toolStarted(id: change.id, name: "fileChange", kind: .edit, title: title(paths)))
+        let input: [CodexAppServer.JSON] = change.changes.map { .object(["path": .string($0.path), "kind": .string($0.kind.type)]) }
+        emit(.toolInput(id: change.id, Self.text(.object(["changes": .array(input)]))))
+        var update = ChatToolUpdate(diffs: Self.diffs(change.changes), locations: paths.map { ChatLocation(path: $0) })
+        if !whole && change.status == .inProgress { update.status = .running }
+        emit(.toolUpdated(id: change.id, update))
+        if whole { emit(.toolFinished(id: change.id, output: nil, failed: change.status != .completed)) }
+    }
+
+    private func called(_ call: CodexAppServer.McpToolCall, whole: Bool) {
+        emit(.toolStarted(id: call.id, name: call.tool, kind: .other, title: "\(call.server): \(call.tool)"))
+        emit(.toolInput(id: call.id, Self.text(call.arguments ?? .object([:]))))
+        guard whole else {
+            if call.status == .inProgress { emit(.toolUpdated(id: call.id, ChatToolUpdate(status: .running))) }
+            return
+        }
+        let failed = call.status != .completed || call.error != nil || call.result?["isError"]?.bool == true
+        emit(.toolFinished(id: call.id, output: Self.output(of: call), failed: failed))
+    }
+
+    private func searched(_ search: CodexAppServer.WebSearch, whole: Bool) {
+        emit(.toolStarted(id: search.id, name: "webSearch", kind: .fetch, title: search.query))
+        emit(.toolInput(id: search.id, Self.text(.object(["query": .string(search.query)]))))
+        emit(whole ? .toolFinished(id: search.id, output: nil, failed: false) : .toolUpdated(id: search.id, ChatToolUpdate(status: .running)))
+    }
+
+    private func failed(_ event: CodexAppServer.ErrorEvent) {
+        var text = event.error.message
+        if let more = event.error.additionalDetails, !more.isEmpty { text += "\n" + more }
+        guard event.willRetry else { return emit(.notice(id: nil, ChatNote(level: .error, text: text))) }
+        retries += 1
+        let said = Self.attempt(in: event.error.message)
+        emit(.notice(id: nil, ChatNote(level: .warning, text: text,
+                                       retry: ChatNote.Retry(attempt: said?.attempt ?? retries, attempts: said?.attempts))))
+    }
+
+    // MARK: The server's requests
+
+    private func asked(_ id: CodexAppServer.RequestID, _ request: CodexAppServer.ServerRequest) {
+        switch request {
+        case .commandApproval(let asked):
+            // A command the person typed takes only accept, decline and cancel.
+            let human = asked.kind == "humanCommand"
+            let amendment = human ? nil : asked.proposedExecpolicyAmendment.flatMap { $0.isEmpty ? nil : $0 }
+            let options: [ChatApproval.Option] = human ? [.once, .deny] : amendment == nil ? [.once, .session, .deny] : [.once, .session, .always, .deny]
+            let command = asked.command ?? ""
+            let summary = command.isEmpty ? "Run a command" : asked.kind == "writeStdin" ? "Send input to \(command)" : "Run \(command)"
+            let network = asked.networkApprovalContext.map { "It would reach \($0.host) over \($0.protocol)." }
+            let detail = [asked.reason, network].compactMap { $0 }.joined(separator: "\n")
+            wait(id, .command(amendment: amendment), tool: asked.itemId, turn: asked.turnId, approval: asked.approvalId,
+                 ChatApproval(tool: asked.itemId, kind: .execute, summary: summary, detail: detail.isEmpty ? nil : detail, options: options))
+        case .fileChangeApproval(let asked):
+            let paths = files[asked.itemId] ?? []
+            let detail = asked.reason ?? asked.grantRoot.map { "It asks to write in \(name($0)) for the rest of the chat." }
+            wait(id, .fileChange, tool: asked.itemId, turn: asked.turnId, approval: nil,
+                 ChatApproval(tool: asked.itemId, kind: .edit, summary: paths.isEmpty ? "Change files" : "Edit \(title(paths))",
+                              detail: detail, options: [.once, .session, .deny]))
+        case .unknown(let method, _):
+            if let line = try? CodexAppServer.refuse(id, message: "\(appName) does not answer \(method).") { write(line) }
+        }
+    }
+
+    private func wait(_ request: CodexAppServer.RequestID, _ kind: Asked.Kind, tool: String, turn: String, approval: String?, _ shown: ChatApproval) {
+        // A command asked about again, outside the sandbox, has an approval id of its own.
+        var id = "approval:" + tool + (approval.map { ":" + $0 } ?? "")
+        if given.contains(id) { id += ":" + request.description }
+        given.insert(id)
+        asking += 1
+        approvals[id] = Asked(request: request, kind: kind, tool: tool, turn: turn, options: shown.options, number: asking)
+        emit(.toolUpdated(id: tool, ChatToolUpdate(status: .pending)))
+        emit(.approval(id: id, shown))
+    }
+
+    // MARK: The end
+
+    private func exited(_ status: Int32) {
+        guard !stopping, status != 0 else { return finish(error: nil) }
+        if !errors.isEmpty { emit(.notice(id: nil, ChatNote(level: .error, text: errors.joined(separator: "\n")))) }
+        finish(error: status > 128 ? "Codex was ended by signal \(status - 128)." : "Codex ended with exit status \(status).")
+    }
+
+    private func finish(error: String?) {
+        guard !ended else { return }
+        ended = true
+        reason = error
+        _ = correlator.abandon()
+        let failure = error.map(ChatEngineError.refused) ?? ChatEngineError.notRunning
+        for waiter in waiters.values { waiter.resume(throwing: failure) }
+        waiters = [:]
+        approvals = [:]
+        sending = nil
+        interruptOnStart = false
+        turn = nil
+        emit(.ended(error: error))
+        continuation.finish()
+    }
+
+    private func emit(_ event: ChatEvent) { continuation.yield(event) }
+
+    // MARK: Words
+
+    /// A path inside the project as the project names it.
+    private func name(_ path: String) -> String {
+        let base = folder.hasSuffix("/") ? folder : folder + "/"
+        return folder.isEmpty || !path.hasPrefix(base) ? path : String(path.dropFirst(base.count))
+    }
+    /// The files of a change, in a line.
+    private func title(_ paths: [String]) -> String {
+        let names = paths.map(name)
+        return names.count <= 3 ? names.joined(separator: ", ") : names.prefix(2).joined(separator: ", ") + " and \(names.count - 2) more"
+    }
+}
+
+// MARK: Codex's words in the app's
+
+extension CodexAppServerEngine {
+    /// The policy of a permission mode, or nil for one that is not Codex's.
+    static func policy(_ permission: ChatPermission) -> Policy? {
+        if let known = policies.first(where: { $0.permission == permission }) { return known.policy }
+        let words = permission.rawValue.split(separator: " ").map(String.init)
+        guard words.count == 2 else { return nil }
+        let policy = Policy(approval: .init(rawValue: words[0]), sandbox: .init(rawValue: words[1]))
+        guard [.untrusted, .onRequest, .never].contains(policy.approval),
+              [.readOnly, .workspaceWrite, .dangerFullAccess].contains(policy.sandbox) else { return nil }
+        return policy
+    }
+
+    /// The permission mode of a policy: `asked` when that is the mode the policy came from.
+    static func permission(_ policy: Policy, asked: ChatPermission? = nil) -> ChatPermission {
+        if let asked, Self.policy(asked) == policy { return asked }
+        return policies.first { $0.policy == policy }?.permission
+            ?? ChatPermission(rawValue: policy.approval.rawValue + " " + policy.sandbox.rawValue)
+    }
+
+    /// The policy that a thread's response says, or nil when it says one of finer rules or a sandbox the app has no
+    /// word for.
+    static func policy(approval: CodexAppServer.JSON?, sandbox: CodexAppServer.JSON?) -> Policy? {
+        guard let word = approval?.string, let type = sandbox?["type"]?.string ?? sandbox?.string else { return nil }
+        let mode: CodexAppServer.SandboxMode
+        switch type {
+        case "readOnly", "read-only": mode = .readOnly
+        case "workspaceWrite", "workspace-write": mode = .workspaceWrite
+        case "dangerFullAccess", "danger-full-access": mode = .dangerFullAccess
+        default: return nil
+        }
+        return Policy(approval: .init(rawValue: word), sandbox: mode)
+    }
+
+    /// The person's message as Codex takes it. A picture goes as itself, any other file by its path, for Codex to read.
+    static func input(_ message: ChatUserMessage) -> [CodexAppServer.UserInput] {
+        var input: [CodexAppServer.UserInput] = message.text.isEmpty ? [] : [.text(message.text)]
+        for attachment in message.attachments {
+            input.append(attachment.kind == .image ? .localImage(path: attachment.path) : .text(attachment.path))
+        }
+        return input
+    }
+
+    /// A message the server says, as the person's.
+    static func message(_ item: CodexAppServer.UserMessage) -> ChatUserMessage {
+        ChatUserMessage(text: item.text, attachments: item.content.compactMap { part in
+            if case .localImage(let path) = part { return ChatAttachment(path: path, kind: .image) }
+            return nil
+        })
+    }
+
+    /// How a turn ended. One still in progress, among a resumed thread's turns, never will.
+    static func stop(_ turn: CodexAppServer.Turn) -> ChatTurn.Stop {
+        switch turn.status {
+        case .interrupted, .inProgress: .cancelled
+        case .failed: .error(turn.error?.message)
+        default: .endTurn
+        }
+    }
+
+    /// What a command does, as Codex read it, and the files it reads or searches.
+    static func sort(_ actions: CodexAppServer.JSON?) -> (ChatToolCall.Kind, [ChatLocation]) {
+        let list = actions?.array ?? []
+        let types = list.compactMap { $0["type"]?.string }
+        var locations: [ChatLocation] = []
+        for path in list.compactMap({ $0["path"]?.string }) where !locations.contains(where: { $0.path == path }) {
+            locations.append(ChatLocation(path: path))
+        }
+        if !types.isEmpty && types.allSatisfy({ $0 == "read" }) { return (.read, locations) }
+        if !types.isEmpty && types.allSatisfy({ $0 == "search" || $0 == "listFiles" }) { return (.search, locations) }
+        return (.execute, locations)
+    }
+
+    /// Each file of a change as a diff. Codex gives an update as a unified diff, and a file it adds or deletes as the
+    /// file's text.
+    static func diffs(_ changes: [CodexAppServer.FileUpdate]) -> [DiffModel] {
+        changes.map { change in
+            let text = change.diff
+            let unified = text.hasPrefix("@@ ") || text.hasPrefix("--- ") || text.hasPrefix("diff --git ")
+            var model: DiffModel
+            switch change.kind.type {
+            case "add" where !unified:
+                model = DiffModel.writing(text, path: change.path)
+            case "delete" where !unified:
+                model = DiffModel.writing("", path: change.path, previous: text)
+            default:
+                model = DiffModel.parse(text, path: change.path).first ?? DiffModel(path: change.path)
+            }
+            model.path = change.path
+            model.created = change.kind.type == "add"
+            model.deleted = change.kind.type == "delete"
+            if let moved = change.kind.movePath, moved != change.path {
+                model.oldPath = change.path
+                model.path = moved
+            }
+            return model
+        }
+    }
+
+    static func todos(_ steps: [CodexAppServer.PlanUpdated.Step]) -> [ChatTodo] {
+        steps.map { step in
+            ChatTodo(text: step.step, status: step.status == "completed" ? .done : step.status == "inProgress" ? .active : .pending)
+        }
+    }
+
+    /// The newest request's tokens. What the conversation takes of the window is all of that request, prompt and
+    /// reply, as the app reads it from Codex's own files for a chat in the terminal.
+    static func usage(_ usage: CodexAppServer.TokenUsage) -> ChatUsage {
+        let last = usage.last
+        return ChatUsage(input: max(0, last.inputTokens - last.cachedInputTokens), cachedInput: last.cachedInputTokens,
+                         output: last.outputTokens, context: last.totalTokens > 0 ? last.totalTokens : last.inputTokens + last.outputTokens,
+                         window: usage.modelContextWindow)
+    }
+
+    /// What an MCP tool gave back: its text, else its structured content, else its error.
+    static func output(of call: CodexAppServer.McpToolCall) -> String? {
+        if let error = call.error { return error.message }
+        guard let result = call.result else { return nil }
+        let texts = (result["content"]?.array ?? []).compactMap { part in part["type"]?.string == "text" ? part["text"]?.string : nil }
+        if !texts.isEmpty { return texts.joined(separator: "\n") }
+        if let structured = result["structuredContent"], structured != .null { return text(structured) }
+        return result["content"].map(text)
+    }
+
+    /// The try and the tries of a retry, where the server's words count them: "retrying 2/5 in 400ms".
+    static func attempt(in text: String) -> (attempt: Int, attempts: Int)? {
+        guard let match = text.firstMatch(of: /(\d+)\/(\d+)/), let attempt = Int(match.1), let attempts = Int(match.2),
+              attempt > 0, attempts >= attempt else { return nil }
+        return (attempt, attempts)
+    }
+
+    /// A JSON value as text, as a tool call's input is kept.
+    static func text(_ value: CodexAppServer.JSON) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    /// A line as one message, without its break, as `ChatPipe.send` takes it.
+    static func message(_ line: Data) -> Data { line.last == 0x0A ? Data(line.dropLast()) : line }
+
+    static func describe(_ error: any Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+}

@@ -743,7 +743,7 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "checksetup" { try await checkSetup(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
-        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try chatCodex(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
@@ -1520,7 +1520,7 @@ struct Tests {
         try await network(temp)
         try await checkSetup(temp)
         try await chatModel(temp)
-        try chatCodex()
+        try await chatCodex()
     }
 
     // MARK: Which version a harness is, and its update

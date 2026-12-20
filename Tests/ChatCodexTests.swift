@@ -45,8 +45,9 @@ private func unknown(_ notifications: [CodexAppServer.ServerNotification]) -> [S
 }
 
 extension Tests {
-    /// The Chat view's wire to Codex: `codex app-server` over stdio. SHELLSTAR_TEST_ONLY=chatcodex runs these alone.
-    static func chatCodex() throws {
+    /// The Chat view's wire to Codex, `codex app-server` over stdio, and the engine that speaks it.
+    /// SHELLSTAR_TEST_ONLY=chatcodex runs these alone.
+    static func chatCodex() async throws {
         chatCodexLines()
         try chatCodexWire()
         try chatCodexSession()
@@ -55,6 +56,7 @@ extension Tests {
         try chatCodexInterrupt()
         try chatCodexResume()
         try chatCodexUnknown()
+        try await chatCodexEngine()
     }
 
     // MARK: Lines

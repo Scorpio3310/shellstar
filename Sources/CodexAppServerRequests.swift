@@ -84,6 +84,24 @@ extension CodexAppServer {
         static let dangerFullAccess = Self(rawValue: "danger-full-access")
     }
 
+    /// What the commands of a turn may touch, as `turn/start` takes it: an object rather than the word of
+    /// `SandboxMode` that a thread starts with. Its other members (`networkAccess`, `writableRoots` and the like) are
+    /// left to the server's defaults.
+    struct SandboxPolicy: Encodable, Equatable, Sendable {
+        /// `readOnly`, `workspaceWrite`, `dangerFullAccess` or `externalSandbox`.
+        var type: String
+        init(type: String) { self.type = type }
+
+        /// The policy of a sandbox mode.
+        init(_ mode: SandboxMode) {
+            switch mode {
+            case .readOnly: type = "readOnly"
+            case .dangerFullAccess: type = "dangerFullAccess"
+            default: type = "workspaceWrite"
+            }
+        }
+    }
+
     // MARK: Params
 
     struct InitializeParams: Encodable, Sendable {
@@ -168,12 +186,16 @@ extension CodexAppServer {
         /// How the model's reasoning is summed up: `auto`, `concise`, `detailed` or `none`.
         var summary: String?
         var cwd: String?
+        /// Another approval policy for this turn and the turns after it.
         var approvalPolicy: ApprovalPolicy?
+        /// Another sandbox for this turn and the turns after it.
+        var sandboxPolicy: SandboxPolicy?
         /// The app's own id for the message, which the user message item of the turn carries back as `clientId`.
         var clientUserMessageId: String?
 
         init(threadId: String, input: [UserInput], model: String? = nil, effort: String? = nil, summary: String? = nil,
-             cwd: String? = nil, approvalPolicy: ApprovalPolicy? = nil, clientUserMessageId: String? = nil) {
+             cwd: String? = nil, approvalPolicy: ApprovalPolicy? = nil, sandboxPolicy: SandboxPolicy? = nil,
+             clientUserMessageId: String? = nil) {
             self.threadId = threadId
             self.input = input
             self.model = model
@@ -181,6 +203,7 @@ extension CodexAppServer {
             self.summary = summary
             self.cwd = cwd
             self.approvalPolicy = approvalPolicy
+            self.sandboxPolicy = sandboxPolicy
             self.clientUserMessageId = clientUserMessageId
         }
     }

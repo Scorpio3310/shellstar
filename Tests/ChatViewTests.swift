@@ -122,6 +122,7 @@ extension Tests {
         try await chatViewMenu(root)
         try await chatViewKeys(root)
         chatViewScroll()
+        chatViewDiffWidth()
         try await chatViewMove(root)
     }
 
@@ -223,6 +224,25 @@ extension Tests {
               && ChatToolWords.verb(call("cmd-1", codex)) == "Ran" && ChatToolWords.verb(call("fc-1", codex)) == "Edited"
               && ChatToolWords.verb(call("bash-1")) == "Bash",
               "Codex's commands say they ran, and how they exited; Claude Code's tools go by their own names")
+        var made = ChatTranscript(session: ChatSession(harness: "codex", folder: "/p", model: large, permission: .ask))
+        for (id, created, deleted) in [("add", true, false), ("delete", false, true), ("mixed", true, false), ("mixed", false, false)] {
+            made.apply(.toolStarted(id: id, name: "fileChange", kind: .edit, title: "draft.txt"))
+            var diff = DiffModel(path: "/p/" + id + ".txt")
+            diff.created = created
+            diff.deleted = deleted
+            var diffs: [DiffModel] = []
+            if case .tool(let call)? = made.item(id)?.content { diffs = call.diffs }
+            made.apply(.toolUpdated(id: id, ChatToolUpdate(status: .pending, diffs: diffs + [diff])))
+        }
+        let asked = ChatApproval(tool: "add", kind: .edit, summary: "Edit draft.txt", options: [.once, .deny])
+        check(ChatToolWords.verb(call("add", made)) == "Add" && ChatToolWords.verb(call("delete", made)) == "Delete" && ChatToolWords.verb(call("mixed", made)) == "Edit"
+              && ChatApprovalWords.summary(asked, call: call("add", made)) == "Add draft.txt"
+              && ChatApprovalWords.summary(asked, call: call("mixed", made)) == "Edit draft.txt",
+              "A change that only makes a file asks to add it, one that only deletes asks to delete, as Codex's own terminal words them")
+        made.apply(.toolFinished(id: "add", output: nil, failed: false))
+        made.apply(.toolFinished(id: "delete", output: nil, failed: true))
+        check(ChatToolWords.verb(call("add", made)) == "Added" && ChatToolWords.verb(call("delete", made)) == "Delete",
+              "Made, it says it added the file; refused or failed, what it would have done")
         check(ChatToolWords.title(call("read-1"), folder: CartScript().folder) == "src/lib/cart.ts"
               && ChatToolWords.command(call("bash-2")) == "npm test -- cart" && ChatToolWords.purpose(call("bash-2")) == "Run the cart tests",
               "A path is shown within the project, and a command with what it is for")
@@ -643,28 +663,52 @@ extension Tests {
 
     /// The column keeps to its end through everything but the person's own scroll.
     private static func chatViewScroll() {
-        let end = ChatScrollEnd(length: 1000, room: 400, reached: true)
+        // A column 1000 points long in 400 of room, at its end.
+        func at(_ length: CGFloat, _ offset: CGFloat, room: CGFloat = 400) -> ChatScrollEnd { ChatScrollEnd(length: length, room: room, offset: offset) }
+        let end = at(1000, 600)
         func follow(_ new: ChatScrollEnd, pinned: Bool = true, scrolling: Bool = false, from old: ChatScrollEnd = end) -> (Bool, Bool) {
             let next = ChatScrollEnd.follow(old, new, pinned: pinned, scrolling: scrolling)
             return (next.pinned, next.scroll)
         }
-        check(follow(ChatScrollEnd(length: 1100, room: 400, reached: false)) == (true, true)
-              && follow(ChatScrollEnd(length: 1000, room: 300, reached: false)) == (true, true),
-              "Words that come in, a card and a narrower window or a taller composer bring the column back to its end")
-        // Two changes, the second before the column was back at its end: the old rule followed only from the end.
-        let behind = ChatScrollEnd(length: 1100, room: 400, reached: false)
-        check(follow(ChatScrollEnd(length: 1250, room: 400, reached: false), from: behind) == (true, true),
+        check(end.exact && end.reached && at(1000, 590).reached && !at(1000, 590).exact && !at(1000, 560).reached,
+              "Near the end is close enough to keep to it; at the end is to the point")
+        check(follow(at(1100, 600)) == (true, true) && follow(at(1000, 600, room: 300)) == (true, true) && follow(at(1000, 700, room: 300)) == (true, false),
+              "Words that come in, a card and a taller composer bring the column back to its end; one that left it there needs nothing")
+        // Two changes, the second before the column was back at its end.
+        let behind = at(1100, 600)
+        check(follow(at(1250, 600), from: behind) == (true, true),
               "A change that comes while the column is still on its way back to its end is followed too")
-        check(follow(ChatScrollEnd(length: 600, room: 400, reached: true), from: ChatScrollEnd(length: 2400, room: 400, reached: true)) == (true, true),
+        check(follow(at(600, 2000), from: at(2400, 2000)) == (true, true),
               "A column that turns out shorter than it guessed, which would leave it past its end with nothing in view, goes back to its end")
-        check(follow(ChatScrollEnd(length: 1000, room: 400, reached: false), scrolling: true) == (false, false)
-              && follow(ChatScrollEnd(length: 1000, room: 400, reached: false)) == (false, false),
-              "The person's own scroll away from the end, with a trackpad or a mouse wheel, lets the column be")
-        check(follow(ChatScrollEnd(length: 1300, room: 400, reached: false), pinned: false, from: behind) == (false, false),
+        // The turn's end in the QA: the last words settled a line longer than the lazy column thought, and the column
+        // stopped a line short, which was near enough to count as its end.
+        check(follow(at(1022, 600), from: at(1022, 580)) == (true, true) && follow(at(1022, 622), from: at(1022, 600)) == (true, false),
+              "A column that came to rest a line short of its end goes the rest of the way, and stops there")
+        // A big resize from narrow to wide: the text takes fewer lines, and the column is shorter.
+        check(follow(at(700, 300, room: 400), from: at(1600, 1200, room: 400)) == (true, false)
+              && follow(at(700, 250, room: 400), from: at(1600, 1200, room: 400)) == (true, true),
+              "After a resize the column follows to its new end")
+        check(follow(at(1000, 500), scrolling: true) == (false, false) && follow(at(1000, 560)) == (false, false)
+              && follow(at(1000, 590)) == (false, false),
+              "The person's own scroll away from the end, with a trackpad or with a mouse wheel's first tick, lets the column be")
+        check(follow(at(1300, 500), pinned: false, from: at(1100, 500)) == (false, false),
               "Scrolled up to read, the column stays where it is as more comes in")
-        check(follow(ChatScrollEnd(length: 1300, room: 400, reached: true), pinned: false, scrolling: true, from: behind) == (true, false)
-              && follow(ChatScrollEnd(length: 1100, room: 400, reached: true), pinned: false, from: behind) == (true, false),
-              "Scrolled back to the end, the column keeps to it again")
+        check(follow(at(1100, 690), pinned: false, scrolling: true, from: at(1100, 500)) == (true, false)
+              && follow(at(1100, 690), pinned: false, from: at(1100, 650)) == (true, true),
+              "Scrolled back near the end, with a trackpad or a wheel, the column keeps to it again and goes the rest of the way")
+    }
+
+    /// A diff with a line longer than the column is as wide as the column, as the cards around it are: the line is cut.
+    private static func chatViewDiffWidth() {
+        let long = "export function cartTotal(subtotal: number, shipping: number, code?: string): number { return subtotal + shipping; }"
+        let diff = DiffModel(path: "/p/src/cart.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [
+            DiffModel.Line(kind: .context, text: "import { discounts } from \"./discounts\";"),
+            DiffModel.Line(kind: .context, text: ""),
+            DiffModel.Line(kind: .removed, text: long),
+            DiffModel.Line(kind: .added, text: long + " // and more"),
+        ])])
+        let fit = NSHostingController(rootView: ChatDiffView(diff: diff)).sizeThatFits(in: CGSize(width: 320, height: 2000))
+        check(fit.width <= 320, "A diff's long line is cut at the column's edge, and the box is no wider than the column: \(fit.width)")
     }
 
     // MARK: Keys
@@ -685,7 +729,8 @@ extension Tests {
         let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
         chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
         terminals.add(chat)
-        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in FakeChatEngine() }
+        let fake = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in fake }
         chat.enterChat(conversation, resting: true)
         conversation.load(nil)
         state.show(chat)
@@ -738,6 +783,52 @@ extension Tests {
         state.searching = true
         check(state.key(key("\u{1B}", 53), focus: typing) && state.search.isEmpty, "Escape in the sidebar's search clears it")
         state.searching = false
+
+        // The composer's own keys, typed into it: Shift-Return and Option-Return start a new line and Return sends.
+        func press(_ event: NSEvent) async {
+            window.makeFirstResponder(field)
+            window.sendEvent(event)
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        func asked() async -> [String] { await fake.asked.filter { $0.hasPrefix("send") || $0 == "interrupt" } }
+        conversation.draft = "Fix it"
+        try? await Task.sleep(for: .milliseconds(150))
+        await press(key("\r", 36, .shift))
+        await press(key("\r", 36, .option))
+        var sent = await asked()
+        check(conversation.draft == "Fix it\n\n" && sent.isEmpty,
+              "Shift-Return and Option-Return start a new line, and send nothing: \(conversation.draft.debugDescription) \(sent)")
+        await press(key("\r", 36))
+        let going = await soon { await asked() == ["send Fix it"] && conversation.status == .working }
+        sent = await asked()
+        check(going && conversation.draft.isEmpty, "Return sends: \(sent)")
+        // While the turn runs, Return queues the message for its end, and Escape stops the turn, as in the terminals.
+        conversation.draft = "And the tests"
+        try? await Task.sleep(for: .milliseconds(150))
+        await press(key("\r", 36))
+        sent = await asked()
+        check(conversation.queued.map(\.text) == ["And the tests"] && conversation.draft.isEmpty && sent == ["send Fix it"],
+              "Return while the turn runs queues the message, and the field is empty for the next: \(conversation.queued.map(\.text))")
+        await press(key("\u{1B}", 53))
+        let stopped = await soon { await asked().last == "interrupt" && conversation.status == .idle }
+        check(stopped && conversation.queued.isEmpty && conversation.draft == "And the tests",
+              "Escape stops the turn, as ⌘. does, and the queued message comes back to the field instead of going")
+        await press(key("\u{1B}", 53))
+        sent = await asked()
+        check(sent.filter { $0 == "interrupt" }.count == 1 && conversation.draft == "And the tests", "Escape with no turn running does nothing")
+        await press(key("\r", 36))
+        _ = await soon { conversation.status == .working }
+        conversation.draft = "One"
+        conversation.queue()
+        conversation.draft = "Two"
+        conversation.queue()
+        conversation.draft = "Three"
+        conversation.queue()
+        if let second = conversation.queued.dropFirst().first { conversation.unqueue(second.id) }
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        let together = await soon { await asked().last == "send One\n\nThree" }
+        sent = await asked()
+        check(together && conversation.queued.isEmpty, "At the turn's end what was queued goes as one message, without what was taken back: \(sent)")
         window.contentView = nil
         terminals.close(chat)
     }
@@ -799,11 +890,16 @@ extension Tests {
                                     .textDelta(id: "text-2", "All 12 cart tests pass. The cart now shows **€12.60** with WELCOME20. I’ll check the page once more in the brow")]
         Task { for event in writing { await cartEngine.say(event) } }
         spin { cart.transcript.item("text-2") != nil }
+        // What the person wrote meanwhile waits for the turn's end.
+        cart.draft = "Then check it on a phone-sized window too."
+        cart.queue()
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         cart.turnBegan = Date().addingTimeInterval(-41)
         check(ChatProgress.doing(cart.transcript.openTurn) == "Writing" && ChatComposerAction.of(cart.status, draft: "") == .stop,
               "While the model writes, the line under it says so and the composer offers Stop · " + suffix)
         try render(window, "ChatView-Writing-" + suffix, Self.chatViewSize)
+        cart.unqueue()
+        cart.draft = ""
         terminals.close(claude)
 
         let (asking, ask, _) = chat("claude", permission: .ask, message: "Add a check for the discount code.", events: [

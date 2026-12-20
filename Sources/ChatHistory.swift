@@ -86,24 +86,34 @@ enum ClaudeHistory {
         return reader.end()
     }
 
-    /// The mode Claude Code was last in, as its own records of it say ("permission-mode", or "mode" in older ones),
-    /// and the effort of the newest reply of the conversation's own.
+    /// The mode Claude Code was last in: as the person's newest message says it ran, or else as its own records of the
+    /// mode say ("permission-mode", or "mode" in older ones); and the effort of the newest reply of the conversation's
+    /// own.
     static func settings(_ lines: [Substring]) -> (permission: ChatPermission?, effort: String?) {
-        var permission: ChatPermission?, effort: String?
-        for line in lines.reversed() where permission == nil || effort == nil {
-            if permission == nil, line.contains("\"permission-mode\"") || line.contains("\"type\":\"mode\""),
-               let record = ClaudeStreamJSON.parse(line), let type = record["type"]?.string,
-               let word = (type == "permission-mode" ? record["permissionMode"] : type == "mode" ? record["mode"] : nil)?.string,
-               ChatHistory.plain(word) {
-                permission = ClaudeStreamPermissionMode(rawValue: word).permission
-            } else if effort == nil, line.contains("\"effort\"") || line.contains("\"perTurnEffort\""),
-                      let record = ClaudeStreamJSON.parse(line), record["type"]?.string == "assistant",
-                      record["isSidechain"]?.bool != true,
-                      let word = (record["effort"] ?? record["perTurnEffort"])?.string, ChatHistory.plain(word) {
-                effort = word
+        var asked: ChatPermission?, recorded: ChatPermission?, effort: String?
+        for line in lines.reversed() where asked == nil || effort == nil {
+            guard line.contains("\"permissionMode\"") || line.contains("\"type\":\"mode\"") || line.contains("\"effort\"")
+                    || line.contains("\"perTurnEffort\""), let record = ClaudeStreamJSON.parse(line), let type = record["type"]?.string
+            else { continue }
+            func mode(_ value: ClaudeStreamJSON?) -> ChatPermission? {
+                value?.string.flatMap { ChatHistory.plain($0) ? ClaudeStreamPermissionMode(rawValue: $0).permission : nil }
+            }
+            switch type {
+            // The person's own message says the mode its turn ran in. Claude Code 2.1.353 also keeps writing a
+            // permission-mode record of its own, which can say another (auto), so the message's mode counts first.
+            case "user" where asked == nil && record["isSidechain"]?.bool != true:
+                asked = mode(record["permissionMode"])
+            case "permission-mode" where recorded == nil:
+                recorded = mode(record["permissionMode"])
+            case "mode" where recorded == nil:
+                recorded = mode(record["mode"])
+            case "assistant" where effort == nil && record["isSidechain"]?.bool != true:
+                effort = (record["effort"] ?? record["perTurnEffort"])?.string.flatMap { ChatHistory.plain($0) ? $0 : nil }
+            default:
+                break
             }
         }
-        return (permission, effort)
+        return (asked ?? recorded, effort)
     }
 
     private struct Reader {
@@ -372,6 +382,11 @@ enum CodexHistory {
         var turns = 0, made = 0
         /// The tool calls, by their ids, with their names.
         var calls: [String: String] = [:]
+        /// The calls that Codex described as finished items, as the app-server does: what went back to the model of
+        /// them says no more.
+        var described: Set<String> = []
+        /// The project's folder, for the names of the files a change makes.
+        var folder = ""
 
         init(waiting: Bool) { self.waiting = waiting }
 
@@ -379,8 +394,12 @@ enum CodexHistory {
             guard let record = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(line.utf8)),
                   let type = record["type"]?.string, let payload = record["payload"] else { return }
             switch type {
-            case "session_meta": if let id = payload["id"]?.string { session = id }
-            case "turn_context": if let named = payload["model"]?.string, !named.isEmpty { model = named }
+            case "session_meta":
+                if let id = payload["id"]?.string { session = id }
+                if let cwd = payload["cwd"]?.string { folder = cwd }
+            case "turn_context":
+                if let named = payload["model"]?.string, !named.isEmpty { model = named }
+                if let cwd = payload["cwd"]?.string { folder = cwd }
             case "event_msg": event(payload)
             case "response_item": if !waiting, turn != nil { item(payload) }
             case "compacted":
@@ -399,10 +418,17 @@ enum CodexHistory {
             case "user_message":
                 prompt(payload["message"]?.string ?? "")
             case "item_completed":
-                // Codex 0.179 says the person's words only as a finished item of the turn.
-                guard let item = payload["item"], item["type"]?.string == "UserMessage" else { return }
-                let words = (item["content"]?.array ?? []).compactMap { $0["type"]?.string == "text" ? $0["text"]?.string : nil }
-                prompt(words.joined(separator: "\n"))
+                // Codex 0.179 says the person's words only as a finished item of the turn, and its commands and changes
+                // as the app-server does, with what each did.
+                guard let item = payload["item"] else { return }
+                switch item["type"]?.string {
+                case "UserMessage":
+                    let words = (item["content"]?.array ?? []).compactMap { $0["type"]?.string == "text" ? $0["text"]?.string : nil }
+                    prompt(words.joined(separator: "\n"))
+                case "CommandExecution": if !waiting, turn != nil { ran(item) }
+                case "FileChange": if !waiting, turn != nil { changed(item) }
+                default: break
+                }
             case "task_complete", "turn_complete":
                 close(.endTurn)
             case "turn_aborted":
@@ -418,11 +444,11 @@ enum CodexHistory {
                 made += 1
                 events.append(.notice(id: "error-\(made)", ChatNote(level: .error, text: words)))
             case "exec_command_end":
-                guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
+                guard let id = payload["call_id"]?.string, calls[id] != nil, !described.contains(id) else { return }
                 let output = payload["aggregated_output"]?.string ?? payload["stdout"]?.string
                 events.append(.toolFinished(id: id, output: output, failed: (payload["exit_code"]?.int ?? 0) != 0))
             case "patch_apply_end":
-                guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
+                guard let id = payload["call_id"]?.string, calls[id] != nil, !described.contains(id) else { return }
                 events.append(.toolFinished(id: id, output: payload["stdout"]?.string, failed: payload["success"]?.bool == false))
             default:
                 break
@@ -467,7 +493,7 @@ enum CodexHistory {
                 let action = payload["action"] ?? .object([:])
                 call(payload["call_id"]?.string ?? payload["id"]?.string, name: "local_shell", input: action)
             case "function_call_output", "custom_tool_call_output":
-                guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
+                guard let id = payload["call_id"]?.string, calls[id] != nil, !described.contains(id) else { return }
                 let (output, failed) = Self.output(payload["output"])
                 events.append(.toolFinished(id: id, output: output, failed: failed))
             case "web_search_call":
@@ -480,6 +506,70 @@ enum CodexHistory {
                 break
             }
             if payload["type"]?.string != "message" { replied = false }
+        }
+
+        /// A command as Codex finished it: what it read the command as (a read, a search, a list of files, or a command
+        /// to run), what it printed, and whether it ran, as the app-server's item says it live.
+        mutating func ran(_ item: CodexAppServer.JSON) {
+            guard let id = item["id"]?.string else { return }
+            busy = true
+            replied = false
+            let command = Self.command(item["command"])
+            // The rollout spells Codex's reading of the command in its own words; the app-server in camelCase.
+            let actions = (item["parsed_cmd"]?.array ?? []).map { action -> CodexAppServer.JSON in
+                guard case .object(var fields) = action, fields["type"]?.string == "list_files" else { return action }
+                fields["type"] = .string("listFiles")
+                return .object(fields)
+            }
+            let (kind, locations) = CodexAppServerEngine.sort(.array(actions))
+            if calls[id] == nil { calls[id] = "exec_command" }
+            described.insert(id)
+            events.append(.toolStarted(id: id, name: "commandExecution", kind: kind, title: command))
+            let cwd = item["cwd"]?.string.map { $0.hasPrefix("file://") ? URL(string: $0)?.path ?? $0 : $0 }
+            events.append(.toolInput(id: id, CodexAppServerEngine.text(.object(["command": .string(command), "cwd": cwd.map { .string($0) } ?? .null]))))
+            if !locations.isEmpty { events.append(.toolUpdated(id: id, ChatToolUpdate(locations: locations))) }
+            let status = item["status"]?.string
+            if status == "declined" { denied(id, kind: .execute, summary: command.isEmpty ? "Run a command" : "Run \(command)") }
+            let output = item["aggregated_output"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            events.append(.toolFinished(id: id, output: output, failed: status != "completed" || (item["exit_code"]?.int ?? 0) != 0))
+        }
+
+        /// A change to files as Codex finished it: each file's diff, as the app-server's item has them live, and whether
+        /// it was made.
+        mutating func changed(_ item: CodexAppServer.JSON) {
+            guard let id = item["id"]?.string else { return }
+            busy = true
+            replied = false
+            var changes: [String: CodexAppServer.JSON] = [:]
+            if case .object(let files)? = item["changes"] { changes = files }
+            let updates = changes.sorted { $0.key < $1.key }.map { path, change in
+                CodexAppServer.FileUpdate(path: path, kind: .init(type: change["type"]?.string ?? "update", movePath: change["move_path"]?.string),
+                                          diff: change["unified_diff"]?.string ?? change["content"]?.string ?? "")
+            }
+            let paths = updates.map(\.path), names = title(paths)
+            if calls[id] == nil { calls[id] = "apply_patch" }
+            described.insert(id)
+            events.append(.toolStarted(id: id, name: "fileChange", kind: .edit, title: names))
+            let input: [CodexAppServer.JSON] = updates.map { .object(["path": .string($0.path), "kind": .string($0.kind.type)]) }
+            events.append(.toolInput(id: id, CodexAppServerEngine.text(.object(["changes": .array(input)]))))
+            events.append(.toolUpdated(id: id, ChatToolUpdate(diffs: CodexAppServerEngine.diffs(updates), locations: paths.map { ChatLocation(path: $0) })))
+            let status = item["status"]?.string
+            if status == "declined" { denied(id, kind: .edit, summary: paths.isEmpty ? "Change files" : "Edit \(names)") }
+            events.append(.toolFinished(id: id, output: nil, failed: status != "completed"))
+        }
+
+        /// The person refused the call: as the line an answered approval leaves live, "Denied: …".
+        mutating func denied(_ id: String, kind: ChatToolCall.Kind, summary: String) {
+            let asked = id + "-approval"
+            events.append(.approval(id: asked, ChatApproval(tool: id, kind: kind, summary: summary, options: [.once, .deny])))
+            events.append(.approvalResolved(id: asked, .chosen(.deny)))
+        }
+
+        /// The files of a change in a line, named from the project's folder, as the app-server's are.
+        func title(_ paths: [String]) -> String {
+            let base = folder.hasSuffix("/") ? folder : folder + "/"
+            let names = paths.map { folder.isEmpty || !$0.hasPrefix(base) ? $0 : String($0.dropFirst(base.count)) }
+            return names.count <= 3 ? names.joined(separator: ", ") : names.prefix(2).joined(separator: ", ") + " and \(names.count - 2) more"
         }
 
         /// A tool call: a command, a patch, the plan, or another tool, as the app-server shows each.

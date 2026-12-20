@@ -178,16 +178,31 @@ enum ChatToolWords {
     static func verb(_ call: ChatToolCall) -> String {
         if let first = call.name.first, first.isUppercase { return call.name }
         // One that waits to be allowed has not started.
-        if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : "Edit" }
+        if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
         let done = call.status != .pending && call.status != .running
         switch call.kind {
         case .execute: return done ? "Ran" : "Running"
-        case .edit: return done ? "Edited" : "Editing"
+        case .edit:
+            // A change that only makes files, or only deletes them, says so, as Codex's own terminal does; one that was
+            // refused or failed was not made.
+            if call.status == .failed { return change(call) }
+            switch change(call) {
+            case "Add": return done ? "Added" : "Adding"
+            case "Delete": return done ? "Deleted" : "Deleting"
+            default: return done ? "Edited" : "Editing"
+            }
         case .read: return "Read"
         case .search: return done ? "Searched" : "Searching"
         case .fetch: return done ? "Fetched" : "Fetching"
         case .other: return call.name.isEmpty ? "Tool" : call.name
         }
+    }
+
+    /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
+    static func change(_ call: ChatToolCall) -> String {
+        if !call.diffs.isEmpty, call.diffs.allSatisfy(\.created) { return "Add" }
+        if !call.diffs.isEmpty, call.diffs.allSatisfy(\.deleted) { return "Delete" }
+        return "Edit"
     }
 
     /// What it was about, with the project's folder left off a path in it.
@@ -275,6 +290,14 @@ enum ChatApprovalWords {
             return !words.isEmpty && !shown.contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines) == words }
         }
         return paragraphs.isEmpty ? nil : paragraphs.joined(separator: "\n\n")
+    }
+
+    /// What the call asked to do, in a line: the harness's words, with a change that only makes or deletes files said
+    /// as such ("Add draft.txt", where Codex says it would edit it).
+    static func summary(_ approval: ChatApproval, call: ChatToolCall?) -> String {
+        guard approval.kind == .edit, approval.summary.hasPrefix("Edit "), let call, call.kind == .edit else { return approval.summary }
+        let word = ChatToolWords.change(call)
+        return word == "Edit" ? approval.summary : word + approval.summary.dropFirst(4)
     }
 
     static func headline(_ approval: ChatApproval) -> String {
@@ -375,6 +398,13 @@ struct ChatAnswers: Equatable, Sendable {
         case nil: return "Waiting"
         }
     }
+}
+
+/// A message the person sent while a turn ran. It goes once the turn has ended.
+struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
+    let id = UUID()
+    var text: String
+    var attachments: [ChatAttachment] = []
 }
 
 /// The button at the end of the composer: Send while nothing runs, Stop while a turn does.
@@ -525,16 +555,59 @@ struct ChatDiffLine: Equatable, Identifiable {
 extension ChatSessionController {
     /// Sends what the person wrote, and empties the field. Nothing happens while a turn runs or with nothing to send.
     /// What could not be sent goes back into the field.
-    func submit(attachments: [ChatAttachment] = []) async throws {
+    func submit() async throws {
         guard ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .send else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
+        attachments = []
         do {
-            try await send(text, attachments: attachments)
+            try await send(text, attachments: files)
         } catch {
             if draft.isEmpty { draft = text }
+            if attachments.isEmpty { attachments = files }
             throw error
         }
+    }
+
+    /// Return in the composer: sends the message, and while a turn runs queues it for when the turn has ended, as
+    /// Claude Code and Codex do in their terminals.
+    func enter() async throws {
+        if ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop { queue() } else { try await submit() }
+    }
+
+    /// Keeps the message for when the turn that runs has ended. Nothing to send keeps nothing.
+    func queue() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty else { return }
+        queued.append(ChatQueuedMessage(text: text, attachments: attachments))
+        draft = ""
+        attachments = []
+    }
+    /// Takes a queued message back: it is not sent.
+    func unqueue(_ id: UUID) { queued.removeAll { $0.id == id } }
+
+    /// A turn has ended. The queued messages go then as one, as the terminals send them; a turn the person stopped,
+    /// or that the program's end cut short, gives them back to the composer instead, to be sent again or not.
+    func turnOver(_ stop: ChatTurn.Stop) {
+        guard !queued.isEmpty else { return }
+        guard stop != .cancelled else { return unqueue() }
+        let waiting = queued
+        queued = []
+        let text = waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        Task {
+            do { try await send(text, attachments: waiting.flatMap(\.attachments)) } catch {
+                queued = waiting + queued
+                unqueue()
+            }
+        }
+    }
+    /// Gives every queued message back to the composer, before what it holds now.
+    func unqueue() {
+        guard !queued.isEmpty else { return }
+        let words = queued.map(\.text) + [draft.trimmingCharacters(in: .whitespacesAndNewlines)]
+        draft = words.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        attachments = queued.flatMap(\.attachments) + attachments.filter { file in !queued.contains { $0.attachments.contains(file) } }
+        queued = []
     }
 
     /// The person's answer on a question's card. Skip answers nothing.

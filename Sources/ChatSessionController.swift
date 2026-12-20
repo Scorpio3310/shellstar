@@ -59,6 +59,10 @@ final class ChatSessionController {
     private(set) var notice: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
     var draft = ""
+    /// The files to send with it.
+    var attachments: [ChatAttachment] = []
+    /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`).
+    var queued: [ChatQueuedMessage] = []
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
     private(set) var efforts: [String] = []
     private(set) var effort: String?
@@ -321,9 +325,10 @@ final class ChatSessionController {
             started(run)
         case .usage(let usage):
             report(usage, request: true)
-        case .turnEnded(_, let usage):
+        case .turnEnded(let stop, let usage):
             if let usage { report(usage, request: false) }
             if !replaying, notice != nil { notice = nil }
+            if !replaying { turnOver(stop) }
         case .ended:
             over(run)
             return
@@ -387,6 +392,7 @@ final class ChatSessionController {
         listening = nil
         turnBegan = nil
         phase = .ended(error: error)
+        unqueue()
         heard(.ended(error: error))
     }
 

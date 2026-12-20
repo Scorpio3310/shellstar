@@ -1,0 +1,70 @@
+import Foundation
+
+/// Moving a chat between its terminal and the Chat view (see `ChatSurface`). Each move ends the program that runs, as
+/// closing the chat does, and then goes on with the same conversation in the other mode, by its id.
+extension OpenChat {
+    /// The conversation's id, as far as the chat knows it in either mode.
+    var conversationID: String? { conversation?.session ?? session }
+
+    /// Why the chat cannot move to `surface` now, in words for the person. Nil when it can.
+    func refusal(to surface: ChatSurface) -> String? {
+        ChatSurface.refusal(to: surface, from: self.surface, harness: harness, mode: mode, session: conversationID)
+    }
+
+    /// Ends the chat's terminal and goes on with its conversation in the Chat view. The conversation's turns so far
+    /// are read from the harness's records once the terminal's programs have gone, and the harness then starts again
+    /// on it, resumed by its id.
+    func switchToChat() async -> ChatSwitch {
+        if let reason = refusal(to: .chat) { return .refused(reason) }
+        guard let id = conversationID else { return .refused("The conversation is not known.") }
+        let retired = discard(), retire = chatMode.retire
+        let ending = Task { @MainActor in if let retire { await retire(retired) } }
+        let controller = conversation(id)
+        // Two programs on one conversation lose each other's messages: the next one waits for the terminal's to go.
+        controller.hold(until: ending)
+        let note = ChatSurface.prefill(harness)
+        controller.note(note)
+        enterChat(controller, resting: false)
+        await ending.value
+        await readHistory(into: controller)
+        // The chat may have been closed meanwhile, or moved back.
+        guard conversation === controller else { return .refused("The chat was closed before it could move.") }
+        controller.begin()
+        return .switched(note: note)
+    }
+
+    /// Ends the chat's program in the Chat view and goes on with its conversation in a new terminal in the same row.
+    func switchToTerminal() async -> ChatSwitch {
+        if let reason = refusal(to: .terminal) { return .refused(reason) }
+        guard let id = conversationID, let controller = leaveChat() else { return .refused("The conversation is not known.") }
+        await controller.end()
+        chatMode.resume(self, id)
+        return .switched(note: ChatSurface.prefill(harness))
+    }
+
+    /// A chat from the last time the app ran that was in Chat mode: its turns show, read from the harness's records,
+    /// and nothing runs until a message is sent.
+    func restInChat() {
+        guard conversation == nil, ChatSurface.offered(tool), mode != .update, let id = session else { return }
+        let controller = conversation(id)
+        enterChat(controller, resting: true)
+        Task { await readHistory(into: controller) }
+    }
+
+    /// A controller for the conversation, whose engines the app makes.
+    private func conversation(_ id: String?) -> ChatSessionController {
+        ChatSessionController(harness: tool, folder: folder, model: model, session: id) { [weak self] start in
+            guard let self else { throw ChatEngineError.notRunning }
+            return try self.chatMode.engine(self, start)
+        }
+    }
+
+    /// Reads the conversation's turns away from the main actor and shows them, unless the chat has left Chat mode since.
+    private func readHistory(into controller: ChatSessionController) async {
+        guard let id = controller.session else { controller.load(nil); return }
+        let read = chatMode.history, harness = tool, place = folder
+        let history = await Task.detached { read(harness, place, id) }.value
+        guard conversation === controller else { return }
+        controller.load(history)
+    }
+}

@@ -65,6 +65,8 @@ struct KeptChat: Codable, Equatable, Sendable {
     var model: String
     /// The conversation, by its harness's own name for it. Nil when that is not known.
     var session: String?
+    /// Where the chat showed its conversation. Nil is its terminal, as for a chat kept before there was a Chat view.
+    var surface: ChatSurface? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -77,6 +79,7 @@ struct KeptChat: Codable, Equatable, Sendable {
         folder.hasPrefix("/") && printable(folder) && Harness.valid(harness)
             && (model.isEmpty || printable(model) && !model.hasPrefix("-")) && model.count <= 300
             && (session.map(KeptChat.named) ?? true)
+            && (surface != .chat || ChatSurface.offered(harness) && session != nil)
     }
 }
 

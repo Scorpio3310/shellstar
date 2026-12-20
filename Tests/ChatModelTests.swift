@@ -3,14 +3,17 @@ import Synchronization
 
 /// An engine that runs no program: it says what a chat would, from what it is asked, and what a check gives it.
 actor FakeChatEngine: ChatEngine {
-    nonisolated let harness = "claude"
+    nonisolated let harness: String
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation
     /// What it was asked, in order, in a word or two each.
     private(set) var asked: [String] = []
     private var running = false, turns = 0
 
-    init() { (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
+    init(harness: String = "claude") {
+        self.harness = harness
+        (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
+    }
 
     func start(_ start: ChatStart) async throws {
         asked.append("start \(start.model)")
@@ -99,6 +102,7 @@ extension Tests {
         try await chatEngine()
         try await chatPipes(root)
         try await chatLaunch(root)
+        try await chatState(root)
     }
 
     private static func transcript() -> ChatTranscript {

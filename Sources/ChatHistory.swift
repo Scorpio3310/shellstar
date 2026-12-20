@@ -1,0 +1,548 @@
+import Foundation
+
+/// A conversation's turns as its harness keeps them, read without starting the harness: what a chat in Chat mode shows
+/// after the app started again, until the next message starts the harness. The records are turned into the events a run
+/// gives (`ChatEvent`), and a `ChatTranscript` adds those up, so that a turn read back looks as it did while it ran.
+///
+/// The files are the harnesses' own and are only read. Of a long conversation the newest part is read, from its first
+/// prompt on. Nothing of what is read leaves the app.
+struct ChatHistory: Equatable, Sendable {
+    var turns: [ChatTurn]
+    /// The model of the newest reply, where the records say.
+    var model: String?
+    /// The newest request's tokens, where the records say.
+    var usage: ChatUsage?
+
+    /// The most of a file that is read, from its end.
+    static let most = 16 << 20
+
+    /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, or Codex's rollout
+    /// where `CodexStore` does. Nil for another harness, or when there is no such conversation.
+    static func read(harness: String, folder: String, session: String, claude: URL = Sessions.root,
+                     codex: URL = CodexStore.root) -> ChatHistory? {
+        guard KeptChat.named(session) else { return nil }
+        switch harness {
+        case "claude":
+            guard UUID(uuidString: session) != nil, folder.hasPrefix("/"),
+                  let url = LiveSession.transcript(LiveSession.Entry(id: session, folder: folder), in: claude),
+                  let read = lines(of: url) else { return nil }
+            return of(ClaudeHistory.events(read.lines, folder: folder, cut: read.cut), harness: harness, folder: folder)
+        case "codex":
+            guard let url = CodexStore.rollout(of: session, in: codex), let read = lines(of: url) else { return nil }
+            return of(CodexHistory.events(read.lines, cut: read.cut), harness: harness, folder: folder)
+        default:
+            return nil
+        }
+    }
+
+    /// Events added up as a run's are.
+    static func of(_ events: [ChatEvent], harness: String, folder: String) -> ChatHistory {
+        var transcript = ChatTranscript(session: ChatSession(harness: harness, folder: folder, model: "", permission: .ask))
+        for event in events { transcript.apply(event) }
+        let model = transcript.session.model
+        return ChatHistory(turns: transcript.turns, model: model.isEmpty ? nil : model, usage: transcript.usage)
+    }
+
+    /// A file's lines: the newest `most` bytes of it. `cut` says that the file is longer, and its first line read is
+    /// then left out, as it is likely a piece of one.
+    static func lines(of url: URL) -> (lines: [Substring], cut: Bool)? {
+        // A regular file only: a pipe or a device in its place would keep the read waiting.
+        var info = stat()
+        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0,
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let size = UInt64(info.st_size), start = size > UInt64(most) ? size - UInt64(most) : 0
+        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.read(upToCount: most) else { return nil }
+        var lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
+        if start > 0, !lines.isEmpty { lines.removeFirst() }
+        return (lines, start > 0)
+    }
+}
+
+// MARK: Claude Code
+
+/// Claude Code's transcript of a conversation, `~/.claude/projects/<folder>/<id>.jsonl`, as the events the stream gives
+/// (see `ClaudeStreamEngine`). A record is one block of a reply, a prompt, a tool's result, or one of Claude Code's own: a
+/// title, a snapshot of files, a note. Of these only the conversation's own messages count, as for the list of earlier
+/// chats (`Sessions.prompt`): helpers' turns, Claude Code's own notes and slash commands are left out. The transcript
+/// names its records in camelCase where the stream uses snake_case.
+enum ClaudeHistory {
+    static func events(_ lines: [Substring], folder: String, cut: Bool = false) -> [ChatEvent] {
+        var reader = Reader(folders: [folder], waiting: cut)
+        for line in lines { reader.take(line) }
+        return reader.end()
+    }
+
+    private struct Reader {
+        let folders: [String]
+        /// Of a file that was cut, nothing counts before the first prompt.
+        var waiting: Bool
+        var events: [ChatEvent] = []
+        var session: String?
+        var model: String?
+        /// A turn is open.
+        var open = false
+        /// The open turn's newest record is a reply's words, so it ended as a turn does.
+        var replied = false
+        /// The blocks of each reply so far, which name the next block as the stream does.
+        var blocks: [String: Int] = [:]
+        /// The tool calls, by their ids, with their names and inputs.
+        var calls: [String: (name: String, input: ClaudeStreamJSON)] = [:]
+
+        init(folders: [String], waiting: Bool) {
+            self.folders = folders
+            self.waiting = waiting
+        }
+
+        mutating func take(_ line: Substring) {
+            guard line.contains("\"type\":"), let record = ClaudeStreamJSON.parse(line), let type = record["type"]?.string else { return }
+            if session == nil, let id = record["sessionId"]?.string { session = id }
+            // A helper's turn is its own: the main conversation has its call and its result.
+            guard record["isSidechain"]?.bool != true else { return }
+            switch type {
+            case "user": user(record, line)
+            case "assistant": assistant(record, line)
+            case "system": system(record)
+            default: break
+            }
+        }
+
+        mutating func user(_ record: ClaudeStreamJSON, _ line: Substring) {
+            guard case .user(let user)? = ClaudeStreamMessage.decode(line: line) else { return }
+            let results = user.toolResults
+            if !results.isEmpty {
+                guard !waiting else { return }
+                // What the tool did is in the record beside its result, when the record has one result alone.
+                for result in results { finish(result, made: results.count == 1 ? record["toolUseResult"] : nil) }
+                replied = false
+                return
+            }
+            let text = user.text
+            if text.hasPrefix("[Request interrupted by user") {
+                close(.cancelled)
+                return
+            }
+            guard record["isMeta"]?.bool != true, record["isCompactSummary"]?.bool != true, record["toolUseResult"] == nil,
+                  ["typed", "queued"].contains(record["promptSource"]?.string ?? "typed"),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else { return }
+            let pictured = user.content.contains { if case .image = $0 { true } else { false } }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pictured else { return }
+            close(replied ? .endTurn : .cancelled)
+            waiting = false
+            let id = user.uuid ?? "prompt-\(events.count)"
+            events.append(.turnStarted(id: id))
+            events.append(.user(id: id, ChatUserMessage(text: text)))
+            open = true
+        }
+
+        mutating func assistant(_ record: ClaudeStreamJSON, _ line: Substring) {
+            guard !waiting, case .assistant(let message)? = ClaudeStreamMessage.decode(line: line) else { return }
+            if message.synthetic {
+                // Claude Code's own record in place of a reply: the model's server refused, or could not be reached.
+                let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+                if let reason = object.flatMap(TurnError.reason(of:)), open {
+                    close(.error(reason))
+                } else {
+                    let text = message.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
+                    if !text.isEmpty { events.append(.notice(id: message.uuid, ChatNote(level: .info, text: text))) }
+                }
+                return
+            }
+            if let named = message.model, !named.isEmpty, !named.hasPrefix("<") { model = named }
+            let key = message.messageID.isEmpty ? (message.uuid ?? "reply-\(events.count)") : message.messageID
+            for block in message.content {
+                func next() -> String {
+                    let count = blocks[key, default: 0]
+                    blocks[key] = count + 1
+                    return "\(key)#\(count)"
+                }
+                switch block {
+                case .text(let text):
+                    events.append(.text(id: next(), text))
+                    replied = true
+                case .thinking(let text, _): events.append(.thinking(id: next(), text: text, summary: nil))
+                case .redactedThinking: events.append(.thinking(id: next(), text: "", summary: nil))
+                case .toolUse(let call):
+                    use(call)
+                    replied = false
+                case .unknown(let type, let raw): served(type, raw)
+                case .toolResult, .image: break
+                }
+            }
+            if let usage = message.usage, let prompt = usage.prompt {
+                let fresh = usage.input == nil && usage.cacheWrite == nil ? nil : (usage.input ?? 0) + (usage.cacheWrite ?? 0)
+                events.append(.usage(ChatUsage(input: fresh, cachedInput: usage.cacheRead, output: usage.output,
+                                               context: prompt + (usage.output ?? 0))))
+            }
+        }
+
+        mutating func system(_ record: ClaudeStreamJSON) {
+            guard !waiting, record["subtype"]?.string == "compact_boundary" else { return }
+            let meta = record["compactMetadata"]
+            events.append(.compaction(id: record["uuid"]?.string ?? "compaction-\(events.count)",
+                                      ChatCompaction(automatic: meta?["trigger"]?.string == "auto", before: meta?["preTokens"]?.int, done: true)))
+        }
+
+        /// A tool call, shown as the stream shows it: the plan for TodoWrite, a question for AskUserQuestion, else a call
+        /// with its title, its input and what an edit changes.
+        mutating func use(_ call: ClaudeStreamToolUse) {
+            guard !call.id.isEmpty, calls[call.id] == nil else { return }
+            calls[call.id] = (call.name, call.input)
+            switch call.name {
+            case "TodoWrite":
+                events.append(.plan(id: call.id, ClaudeStreamTools.todos(call.input)))
+            case "AskUserQuestion":
+                let parts = (call.input["questions"]?.array ?? []).compactMap(ClaudeStreamQuestion.init).map(ClaudeStreamTools.part)
+                if !parts.isEmpty { events.append(.question(id: call.id, ChatQuestion(parts: parts))) }
+            default:
+                let title = ClaudeStreamTools.title(call.name, input: call.input, within: folders)
+                events.append(.toolStarted(id: call.id, name: call.name, kind: ClaudeStreamTools.kind(call.name), title: title))
+                events.append(.toolInput(id: call.id, call.input.text))
+                let diffs = ClaudeStreamTools.diffs(call.name, input: call.input)
+                let places = ClaudeStreamTools.locations(call.name, input: call.input)
+                if !diffs.isEmpty || !places.isEmpty {
+                    events.append(.toolUpdated(id: call.id, ChatToolUpdate(diffs: diffs.isEmpty ? nil : diffs, locations: places.isEmpty ? nil : places)))
+                }
+            }
+        }
+
+        /// A tool's result. The change an edit made, as Claude Code kept it, replaces the one read from its input.
+        mutating func finish(_ result: ClaudeStreamToolResult, made: ClaudeStreamJSON?) {
+            let id = result.toolUseID
+            guard let call = calls[id] else { return }
+            switch call.name {
+            case "TodoWrite":
+                return
+            case "AskUserQuestion":
+                events.append(.questionResolved(id: id, result.isError ? .cancelled : .answered(Self.answers(call.input, made))))
+                return
+            default:
+                break
+            }
+            if let made, let patch = ClaudeStreamFilePatch(made) {
+                let line = patch.hunks.first.map { max($0.newStart, 1) }
+                events.append(.toolUpdated(id: id, ChatToolUpdate(diffs: ClaudeStreamTools.diffs(patch, result: made),
+                                                                  locations: [ChatLocation(path: patch.filePath, line: line)])))
+            }
+            events.append(.toolFinished(id: id, output: result.text, failed: result.isError))
+        }
+
+        /// The result of a tool the API runs itself, such as web search, which comes in the reply beside its call.
+        mutating func served(_ type: String, _ raw: ClaudeStreamJSON) {
+            guard type.hasSuffix("_tool_result"), let id = raw["tool_use_id"]?.string, calls[id] != nil else { return }
+            events.append(.toolFinished(id: id, output: nil, failed: false))
+        }
+
+        /// The answers to AskUserQuestion's parts, as its result keeps them: by each part's question.
+        static func answers(_ input: ClaudeStreamJSON, _ made: ClaudeStreamJSON?) -> [[String]] {
+            guard let given = made?["answers"]?.object else { return [] }
+            return (input["questions"]?.array ?? []).map { part in
+                guard let question = part["question"]?.string, let answer = given[question]?.string else { return [] }
+                return [answer]
+            }
+        }
+
+        /// Ends the open turn.
+        mutating func close(_ stop: ChatTurn.Stop) {
+            guard open else { return }
+            events.append(.turnEnded(stop, usage: nil))
+            open = false
+            replied = false
+        }
+
+        /// The events, with what the conversation is first. A turn the file leaves open ended there: as a turn does when
+        /// its reply came, and else as one that was stopped.
+        mutating func end() -> [ChatEvent] {
+            close(replied ? .endTurn : .cancelled)
+            return [.session(id: session, model: model, permission: nil)] + events
+        }
+    }
+}
+
+// MARK: Codex
+
+/// Codex's rollout of a conversation, `~/.codex/sessions/<y>/<m>/<d>/rollout-<time>-<id>.jsonl`, as the events its
+/// app-server gives (see `CodexAppServerEngine`). Each line wraps one record in `type` and `payload`: the conversation's
+/// start (`session_meta`), a turn's settings (`turn_context`), what went to and came from the model (`response_item`),
+/// and what Codex showed the person (`event_msg`). The person's words are taken from what Codex showed, which leaves out
+/// what it adds to the prompt itself; the replies, the reasoning and the tool calls from what came from the model.
+enum CodexHistory {
+    static func events(_ lines: [Substring], cut: Bool = false) -> [ChatEvent] {
+        var reader = Reader(waiting: cut)
+        for line in lines { reader.take(line) }
+        return reader.end()
+    }
+
+    /// Tools that run a command, by Codex's names for them.
+    static let commands: Set<String> = ["shell", "local_shell", "container.exec", "exec_command", "shell_command", "unified_exec"]
+
+    private struct Reader {
+        var waiting: Bool
+        var events: [ChatEvent] = []
+        var session: String?
+        var model: String?
+        /// The open turn, by its id.
+        var turn: String?
+        /// The open turn has the person's words, or more than those.
+        var prompted = false, busy = false
+        var replied = false
+        var turns = 0, made = 0
+        /// The tool calls, by their ids, with their names.
+        var calls: [String: String] = [:]
+
+        init(waiting: Bool) { self.waiting = waiting }
+
+        mutating func take(_ line: Substring) {
+            guard let record = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(line.utf8)),
+                  let type = record["type"]?.string, let payload = record["payload"] else { return }
+            switch type {
+            case "session_meta": if let id = payload["id"]?.string { session = id }
+            case "turn_context": if let named = payload["model"]?.string, !named.isEmpty { model = named }
+            case "event_msg": event(payload)
+            case "response_item": if !waiting, turn != nil { item(payload) }
+            case "compacted":
+                guard !waiting else { return }
+                made += 1
+                events.append(.compaction(id: "compaction-\(made)", ChatCompaction(automatic: turn != nil, done: true)))
+            default: break
+            }
+        }
+
+        mutating func event(_ payload: CodexAppServer.JSON) {
+            switch payload["type"]?.string {
+            case "task_started", "turn_started":
+                // A turn that only has the person's words so far began with them.
+                if turn == nil || busy { begin(payload["turn_id"]?.string) }
+            case "user_message":
+                if turn == nil || prompted || busy { begin(nil) }
+                waiting = false
+                events.append(.user(id: "\(turn ?? "turn")-prompt", ChatUserMessage(text: payload["message"]?.string ?? "")))
+                prompted = true
+            case "task_complete", "turn_complete":
+                close(.endTurn)
+            case "turn_aborted":
+                close(payload["reason"]?.string == "interrupted" ? .cancelled : .error(payload["reason"]?.string))
+            case "token_count":
+                guard !waiting, let info = payload["info"], let last = info["last_token_usage"] else { return }
+                let input = last["input_tokens"]?.int ?? 0, cached = last["cached_input_tokens"]?.int ?? 0
+                let output = last["output_tokens"]?.int ?? 0, total = last["total_tokens"]?.int ?? 0
+                events.append(.usage(ChatUsage(input: max(0, input - cached), cachedInput: cached, output: output,
+                                               context: total > 0 ? total : input + output, window: info["model_context_window"]?.int)))
+            case "error":
+                guard !waiting, let words = payload["message"]?.string, !words.isEmpty else { return }
+                made += 1
+                events.append(.notice(id: "error-\(made)", ChatNote(level: .error, text: words)))
+            case "exec_command_end":
+                guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
+                let output = payload["aggregated_output"]?.string ?? payload["stdout"]?.string
+                events.append(.toolFinished(id: id, output: output, failed: (payload["exit_code"]?.int ?? 0) != 0))
+            case "patch_apply_end":
+                guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
+                events.append(.toolFinished(id: id, output: payload["stdout"]?.string, failed: payload["success"]?.bool == false))
+            default:
+                break
+            }
+        }
+
+        mutating func item(_ payload: CodexAppServer.JSON) {
+            // What went to the model in the person's name holds what Codex added to their words: their words come from
+            // what Codex showed them.
+            if payload["type"]?.string == "message", payload["role"]?.string != "assistant" { return }
+            busy = true
+            switch payload["type"]?.string {
+            case "message":
+                let text = (payload["content"]?.array ?? []).compactMap { $0["type"]?.string == "output_text" ? $0["text"]?.string : nil }
+                    .joined(separator: "\n")
+                guard !text.isEmpty else { return }
+                events.append(.text(id: payload["id"]?.string ?? next("reply"), text))
+                replied = true
+            case "reasoning":
+                let summary = (payload["summary"]?.array ?? []).compactMap { $0["text"]?.string }.joined(separator: "\n\n")
+                let text = (payload["content"]?.array ?? []).compactMap { $0["text"]?.string }.joined(separator: "\n\n")
+                guard !summary.isEmpty || !text.isEmpty else { return }
+                events.append(.thinking(id: payload["id"]?.string ?? next("reasoning"), text: text, summary: summary.isEmpty ? nil : summary))
+            case "function_call":
+                let input = payload["arguments"]?.string.flatMap { try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data($0.utf8)) }
+                call(payload["call_id"]?.string, name: payload["name"]?.string ?? "", input: input ?? .object([:]))
+            case "custom_tool_call":
+                let name = payload["name"]?.string ?? ""
+                call(payload["call_id"]?.string, name: name, input: .object(["input": payload["input"] ?? .string("")]))
+            case "local_shell_call":
+                let action = payload["action"] ?? .object([:])
+                call(payload["call_id"]?.string ?? payload["id"]?.string, name: "local_shell", input: action)
+            case "function_call_output", "custom_tool_call_output":
+                guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
+                let (output, failed) = Self.output(payload["output"])
+                events.append(.toolFinished(id: id, output: output, failed: failed))
+            case "web_search_call":
+                let id = payload["id"]?.string ?? next("search")
+                let query = payload["action"]?["query"]?.string ?? ""
+                events.append(.toolStarted(id: id, name: "webSearch", kind: .search, title: query.isEmpty ? "Web search" : query))
+                events.append(.toolInput(id: id, CodexAppServerEngine.text(.object(["query": .string(query)]))))
+                events.append(.toolFinished(id: id, output: nil, failed: payload["status"]?.string == "failed"))
+            default:
+                break
+            }
+            if payload["type"]?.string != "message" { replied = false }
+        }
+
+        /// A tool call: a command, a patch, the plan, or another tool, as the app-server shows each.
+        mutating func call(_ given: String?, name: String, input: CodexAppServer.JSON) {
+            let id = given ?? next("call")
+            guard calls[id] == nil else { return }
+            calls[id] = name
+            if name == "update_plan" {
+                let todos = (input["plan"]?.array ?? []).compactMap { step -> ChatTodo? in
+                    guard let text = step["step"]?.string else { return nil }
+                    let status = step["status"]?.string
+                    return ChatTodo(text: text, status: status == "completed" ? .done : status == "in_progress" ? .active : .pending)
+                }
+                events.append(.plan(id: id, todos))
+                return
+            }
+            if name == "apply_patch" {
+                let diffs = CodexHistory.patch(input["input"]?.string ?? input["patch"]?.string ?? "")
+                let paths = diffs.map(\.path)
+                events.append(.toolStarted(id: id, name: "fileChange", kind: .edit, title: paths.count == 1 ? paths[0] : "\(paths.count) files"))
+                events.append(.toolInput(id: id, CodexAppServerEngine.text(.object(["changes": .array(paths.map { .string($0) })]))))
+                if !diffs.isEmpty { events.append(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs, locations: paths.map { ChatLocation(path: $0) }))) }
+                return
+            }
+            if CodexHistory.commands.contains(name) {
+                let command = Self.command(input["command"] ?? input["cmd"])
+                events.append(.toolStarted(id: id, name: "commandExecution", kind: .execute, title: command))
+                events.append(.toolInput(id: id, CodexAppServerEngine.text(.object(["command": .string(command), "cwd": input["workdir"] ?? .null]))))
+                return
+            }
+            events.append(.toolStarted(id: id, name: name, kind: .other, title: name))
+            events.append(.toolInput(id: id, CodexAppServerEngine.text(input)))
+        }
+
+        /// A command as one line. Codex runs most through a shell, as `bash -lc "<the command>"`: the command is shown.
+        static func command(_ value: CodexAppServer.JSON?) -> String {
+            if let text = value?.string { return text }
+            let words = (value?.array ?? []).compactMap(\.string)
+            if words.count == 3, ["bash", "zsh", "sh", "/bin/bash", "/bin/zsh", "/bin/sh"].contains(words[0]), ["-lc", "-c"].contains(words[1]) {
+                return words[2]
+            }
+            return words.joined(separator: " ")
+        }
+
+        /// What a tool gave back, and whether it failed. Codex keeps a command's result as JSON with its exit code, or
+        /// as text that begins with it.
+        static func output(_ value: CodexAppServer.JSON?) -> (String?, Bool) {
+            guard let text = value?.string else { return (value.map(CodexAppServerEngine.text), false) }
+            if text.hasPrefix("{"), let object = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(text.utf8)),
+               let output = object["output"]?.string {
+                return (output, (object["metadata"]?["exit_code"]?.int ?? 0) != 0)
+            }
+            if let match = text.prefixMatch(of: /Exit code: (-?\d+)/), let code = Int(match.1) { return (text, code != 0) }
+            return (text, false)
+        }
+
+        mutating func begin(_ id: String?) {
+            close(replied ? .endTurn : .cancelled)
+            turns += 1
+            let id = id ?? "turn-\(turns)"
+            turn = id
+            prompted = false
+            busy = false
+            replied = false
+            events.append(.turnStarted(id: id))
+        }
+
+        mutating func close(_ stop: ChatTurn.Stop) {
+            guard turn != nil else { return }
+            events.append(.turnEnded(stop, usage: nil))
+            turn = nil
+            replied = false
+        }
+
+        mutating func next(_ kind: String) -> String {
+            made += 1
+            return "\(turn ?? "turn")-\(kind)-\(made)"
+        }
+
+        mutating func end() -> [ChatEvent] {
+            close(replied ? .endTurn : .cancelled)
+            return [.session(id: session, model: model, permission: nil)] + events
+        }
+    }
+
+    /// The change a patch of Codex's `apply_patch` makes, file by file. A patch names each file by the change to it
+    /// (`*** Add File:`, `*** Update File:`, `*** Delete File:`, and after an update `*** Move to:`), then gives its
+    /// lines as a unified diff does, in hunks that `@@` begins, without their line numbers.
+    static func patch(_ text: String) -> [DiffModel] {
+        var models: [DiffModel] = []
+        var current: DiffModel?, hunk: DiffModel.Hunk?
+        func hunkDone() {
+            if let made = hunk, !made.lines.isEmpty { current?.hunks.append(made) }
+            hunk = nil
+        }
+        func fileDone() {
+            hunkDone()
+            if let current { models.append(current) }
+            current = nil
+        }
+        for piece in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = piece.hasSuffix("\r") ? String(piece.dropLast()) : String(piece)
+            if let path = Self.after("*** Add File: ", line) {
+                fileDone()
+                current = DiffModel(path: path, created: true)
+                hunk = DiffModel.Hunk(oldStart: 0, newStart: 1, lines: [])
+            } else if let path = Self.after("*** Update File: ", line) {
+                fileDone()
+                current = DiffModel(path: path, numbered: false)
+            } else if let path = Self.after("*** Delete File: ", line) {
+                fileDone()
+                models.append(DiffModel(path: path, deleted: true))
+            } else if let path = Self.after("*** Move to: ", line), var moved = current {
+                moved.oldPath = moved.path
+                moved.path = path
+                current = moved
+            } else if line.hasPrefix("*** ") {
+                // Begin Patch, End Patch, End of File.
+                if line.hasPrefix("*** End Patch") { fileDone() }
+            } else if line.hasPrefix("@@") {
+                guard current != nil else { continue }
+                hunkDone()
+                hunk = DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [])
+            } else if current != nil {
+                if hunk == nil { hunk = DiffModel.Hunk(oldStart: 1, newStart: 1, lines: []) }
+                let kind: DiffModel.Line.Kind = line.hasPrefix("+") ? .added : line.hasPrefix("-") ? .removed : .context
+                hunk?.lines.append(DiffModel.Line(kind: kind, text: line.isEmpty ? "" : String(line.dropFirst())))
+            }
+        }
+        fileDone()
+        return models
+    }
+
+    private static func after(_ prefix: String, _ line: String) -> String? {
+        guard line.hasPrefix(prefix) else { return nil }
+        let rest = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? nil : rest
+    }
+}
+
+extension CodexStore {
+    /// A conversation's file, by the conversation's id: where Codex's list of threads says it is, or else the file in
+    /// its sessions folder whose name ends in the id.
+    static func rollout(of session: String, in root: URL = CodexStore.root) -> URL? {
+        guard UUID(uuidString: session) != nil else { return nil }
+        if let url = database(in: root) {
+            let paths: [String]? = Usage.consult(url) { database in
+                guard Histories.columns(of: "threads", in: database).isSuperset(of: ["id", "rollout_path"]) else { return nil }
+                return Histories.rows(database, "SELECT rollout_path FROM threads WHERE id = ?1", [session]) { Histories.text($0, 0) }
+            }
+            if let found = paths?.first.flatMap({ rollout($0, in: root) }), fm.fileExists(atPath: found.path) { return found }
+        }
+        let ending = "-" + session.lowercased() + ".jsonl"
+        let sessions = root.appendingPathComponent("sessions", isDirectory: true)
+        guard let walk = fm.enumerator(at: sessions, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return nil }
+        for case let url as URL in walk {
+            let name = url.lastPathComponent.lowercased()
+            if name.hasPrefix("rollout-"), name.hasSuffix(ending) { return url }
+        }
+        return nil
+    }
+}

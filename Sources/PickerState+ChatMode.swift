@@ -1,0 +1,54 @@
+import Foundation
+
+/// Chat mode for the chats in the window (see `ChatSurface`): the engines their conversations run on, and the terminal
+/// they go back to.
+extension PickerState {
+    /// What a chat in Chat mode needs of the app. Its engines start the harness as a chat in the window does, through the
+    /// launcher script with the chat's engine and network switches. Going back to the terminal is Resume, by the
+    /// conversation's id, in the same row.
+    func chatModeHost() -> ChatModeHost {
+        var host = ChatModeHost()
+        host.engine = { [weak self] chat, _ in
+            guard let self else { throw ChatEngineError.notRunning }
+            return try self.chatEngine(for: chat)
+        }
+        host.resume = { [weak self] chat, id in
+            // A chat closed while its program ended is not opened again.
+            guard let self, self.terminals.chats.contains(where: { $0 === chat }), self.adopt(chat) else { return }
+            self.launch("resume", chat: id, tool: chat.tool, replacing: chat)
+        }
+        return host
+    }
+
+    /// Moves a chat to the other mode. The notice line says why it did not, or what to know now that it did.
+    func move(_ chat: OpenChat, to surface: ChatSurface) async {
+        let outcome = surface == .chat ? await chat.switchToChat() : await chat.switchToTerminal()
+        switch outcome {
+        case .refused(let reason): notice = reason
+        case .switched(let note): if let note { notice = note }
+        }
+    }
+
+    /// A new engine for a run of the chat's conversation. In Chat mode the engine's own events say what the hooks say
+    /// for a chat in its terminal, and the chat has no shell by which the hooks, the browser's helper or a proxy of its
+    /// own would know it, so none of them is set up. Block Internet and Quiet hold as they do in the terminal.
+    private func chatEngine(for chat: OpenChat) throws -> any ChatEngine {
+        let runs = chat.engine ?? engine, switches = network.switches(of: chat.id)
+        var own = self.setup
+        own.hooks = { nil }
+        own.browser = { nil }
+        own.network = { nil }
+        let setup = own
+        switch chat.tool {
+        case "claude":
+            return ClaudeStreamEngine(launch: { try ClaudeStreamEngine.launch($0, engine: runs, switches: switches, setup: setup) })
+        case "codex":
+            // Codex goes on with a conversation through its app-server, which the engine asks, not on its command line.
+            return CodexAppServerEngine(launch: {
+                try ChatLaunch.make(mode: .new, path: $0.folder, model: $0.model, tool: "codex", engine: runs, switches: switches, setup: setup)
+            })
+        default:
+            throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view")
+        }
+    }
+}

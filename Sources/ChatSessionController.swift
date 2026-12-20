@@ -1,0 +1,394 @@
+import CryptoKit
+import Foundation
+
+/// A chat in Chat mode: what the Chat view shows of its conversation, and what it can ask of it. One to a chat, for as
+/// long as the chat is in Chat mode (see `ChatSurface`).
+///
+/// It owns the run's engine, a new one for each run, and adds up what the engine says in a `ChatTranscript`. The turns
+/// from before the run come first: read from the harness's own records (`ChatHistory`), or left by an earlier run. A
+/// chat from the last time the app ran shows those without starting anything, and its harness starts with the next
+/// message. Codex says a conversation's past turns again as it goes on with it, and those then take the place of the
+/// ones read from its records.
+///
+/// It tells its chat how the run goes in the terms of a chat in its terminal (`Update`): what the program does, why a
+/// turn stopped, its tokens and its tool calls, as a harness's hooks would say them.
+@MainActor @Observable
+final class ChatSessionController {
+    enum Phase: Equatable {
+        /// No program runs: the turns from before show, and the harness starts with the next message.
+        case resting
+        case starting
+        case running
+        /// The program has gone. The error says why, when it went by itself.
+        case ended(error: String?)
+    }
+    /// What the chat hears of the run.
+    enum Update: Equatable {
+        /// A program is about to start.
+        case starting
+        /// It runs, and has said so.
+        case started
+        /// The conversation's id, as the program says it.
+        case session(String)
+        /// What it does now, in the terms of a chat in its terminal, and why a turn that stopped did.
+        case activity(ChatActivity, reason: String?)
+        /// Tokens and a tool call's end, as a harness's hooks report them, with the model's context window where known.
+        case report(HookReport, window: Int?)
+        /// It has gone. An error says why, when it went by itself.
+        case ended(error: String?)
+    }
+
+    /// The harness, by the app's id for it.
+    let harness: String
+    let folder: String
+    /// The model the next run starts on, and the one the program says it runs on.
+    private(set) var model: String
+    /// How far the harness may go without asking.
+    private(set) var permission: ChatPermission
+    /// The conversation, by the harness's id for it. Nil until a new one has one.
+    private(set) var session: String?
+    private(set) var phase = Phase.resting
+    /// The turns from before this run.
+    private(set) var earlier: [ChatTurn] = []
+    /// This run's.
+    private(set) var transcript: ChatTranscript
+    /// The harness's records have been read, or there was nothing to read.
+    private(set) var loaded = false
+    /// A line for the person over the conversation, such as what a move from the terminal costs. It goes once the
+    /// turn after it has ended.
+    private(set) var notice: String?
+    /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
+    var draft = ""
+
+    /// The chat that this controller is for listens here.
+    @ObservationIgnored var heard: (Update) -> Void = { _ in }
+    @ObservationIgnored private let make: @MainActor (ChatStart) throws -> any ChatEngine
+    @ObservationIgnored private var engine: (any ChatEngine)?
+    /// Whether the run's program has started: true once it has, false when it could not.
+    @ObservationIgnored private var starting: Task<Bool, Never>?
+    @ObservationIgnored private var listening: Task<Void, Never>?
+    /// What has to be over before a program may start: the chat's terminal and what it ran, which wrote to the same
+    /// conversation. Two programs on one conversation lose each other's messages.
+    @ObservationIgnored private var hold: Task<Void, Never>?
+    @ObservationIgnored private var runs = 0
+    @ObservationIgnored private var state = ChatRunState()
+    /// Codex is saying the conversation's past turns again, which the chat has heard of already.
+    @ObservationIgnored private var replaying = false
+    /// When the engine last said anything.
+    @ObservationIgnored private var heardAt = ContinuousClock.now
+    /// The ended runs' newest tokens, or the records'.
+    @ObservationIgnored private var before: ChatUsage?
+    @ObservationIgnored private var stopping = false
+    /// The run's key for the fingerprints of its tool calls (see `HookStep`). It is never kept.
+    @ObservationIgnored private var key = SymmetricKey(size: .bits256)
+
+    init(harness: String, folder: String, model: String, permission: ChatPermission? = nil, session: String? = nil,
+         make: @escaping @MainActor (ChatStart) throws -> any ChatEngine) {
+        self.harness = harness
+        self.folder = folder
+        self.model = model
+        let permission = permission ?? Self.standard(harness)
+        self.permission = permission
+        self.session = session
+        self.make = make
+        transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
+    }
+
+    /// How far a harness goes without asking until the person says otherwise: as each does in its terminal.
+    static func standard(_ harness: String) -> ChatPermission { harness == "codex" ? .auto : .ask }
+
+    // MARK: What the Chat view shows
+
+    /// Every turn of the conversation, the ones from before first. Each has an id of its own in the chat.
+    var turns: [ChatTurn] { Self.joined(earlier, transcript.turns) }
+    var items: [ChatItem] { turns.flatMap(\.items) }
+    var status: ChatSession.Status {
+        switch phase {
+        case .resting: .idle
+        case .ended(let error): .ended(error: error)
+        case .starting, .running: transcript.session.status
+        }
+    }
+    var running: Bool { phase == .running }
+    var pendingApproval: (id: String, approval: ChatApproval)? { transcript.pendingApproval }
+    var pendingQuestion: (id: String, question: ChatQuestion)? { transcript.pendingQuestion }
+    /// The newest request's tokens.
+    var usage: ChatUsage? { transcript.usage ?? before }
+    /// The model's newest plan.
+    var plan: [ChatTodo]? {
+        for turn in turns.reversed() {
+            for item in turn.items.reversed() where item.parent == nil { if case .plan(let todos) = item.content { return todos } }
+        }
+        return nil
+    }
+    /// What the line under the chat says of the conversation, as it reads it from the records for a chat in its terminal.
+    var facts: ChatFacts? {
+        guard let usage else { return nil }
+        return ChatFacts(model: transcript.session.model, tokens: usage.context ?? 0)
+    }
+    /// The turns that changed files, oldest first, with what each changed.
+    var changes: [ChatChanges] {
+        turns.compactMap { turn in
+            let files = ChatChanges.of(turn)
+            return files.isEmpty ? nil : ChatChanges(turn: turn.id, files: files)
+        }
+    }
+    /// What the newest turn changed: "This turn" in the Changes pane.
+    var turnDiff: [DiffModel] { turns.last.map(ChatChanges.of) ?? [] }
+    /// What the whole chat changed, file by file: "Whole chat".
+    var chatDiff: [DiffModel] { ChatChanges.merged(turns.flatMap(ChatChanges.of)) }
+
+    // MARK: What the Chat view asks
+
+    /// Shows the turns read from the harness's records, before any run. A run that has begun meanwhile has its own
+    /// turns, which the records may hold too, and they are left as they are.
+    func load(_ history: ChatHistory?) {
+        defer { loaded = true }
+        guard runs == 0, let history else { return }
+        earlier = history.turns
+        before = history.usage
+    }
+    /// Says `text` over the conversation until the next turn has ended.
+    func note(_ text: String?) { notice = text }
+    /// The next program waits for `task`.
+    func hold(until task: Task<Void, Never>) { hold = task }
+
+    /// Starts the harness on the conversation, resumed by its id when it has one. Nothing happens while a run is on.
+    func begin() {
+        guard engine == nil else { return }
+        runs += 1
+        let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: session)
+        // An ended run's turns stay, before the next run's.
+        if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
+        if let usage = transcript.usage { before = usage }
+        transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
+        state = ChatRunState()
+        replaying = harness == "codex" && session != nil
+        stopping = false
+        heardAt = ContinuousClock.now
+        key = SymmetricKey(size: .bits256)
+        phase = .starting
+        heard(.starting)
+        let made: any ChatEngine
+        do { made = try make(start) } catch { failed(error, run: run); return }
+        engine = made
+        let events = made.events, hold = hold
+        listening = Task { [weak self] in
+            for await event in events { self?.take(event, run: run) }
+            self?.over(run)
+        }
+        starting = Task { [weak self] in
+            await hold?.value
+            do {
+                try await made.start(start)
+                return true
+            } catch {
+                self?.failed(error, run: run)
+                return false
+            }
+        }
+    }
+
+    /// Sends the person's message. A chat with nothing running starts its harness first.
+    func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        if engine == nil { begin() }
+        guard let engine, let starting else { throw ChatEngineError.notRunning }
+        guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
+        // Codex says the past turns all at once as it starts. They are heard out before the message goes, and what it
+        // says from then on is this run's own.
+        if replaying { await settled() }
+        replaying = false
+        try await engine.send(ChatUserMessage(text: text, attachments: attachments))
+    }
+    /// Stops the turn that runs. The program stays, for the next message.
+    func stop() async { await engine?.interrupt() }
+    func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }
+    func deny(_ id: String) async throws { try await live().respond(to: id, with: .deny) }
+    func answer(_ id: String, with answers: [[String]]) async throws { try await live().answer(id, with: answers) }
+    /// The model, for the program that runs and for the next one.
+    func setModel(_ next: String) async throws {
+        if let engine { try await engine.setModel(next) }
+        model = next
+    }
+    /// How far the harness may go without asking, for the program that runs and for the next one.
+    func setPermission(_ next: ChatPermission) async throws {
+        if let engine { try await engine.setPermission(next) }
+        permission = next
+    }
+    /// Ends the program and everything it started, and returns once it has gone. The turns stay.
+    func end() async {
+        guard let engine else { return }
+        stopping = true
+        let listening = listening
+        await engine.stop()
+        // The program has gone. What it said last is on its way, and a stream that never ends keeps nobody waiting.
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await listening?.value }
+            group.addTask { try? await Task.sleep(for: .seconds(5)) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// Returns once the engine has said nothing for a moment, or after a second.
+    private func settled() async {
+        let clock = ContinuousClock(), limit = clock.now + .seconds(1)
+        while clock.now < limit, clock.now - heardAt < .milliseconds(50) { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    private func live() throws -> any ChatEngine {
+        guard let engine, phase == .running else { throw ChatEngineError.notRunning }
+        return engine
+    }
+
+    // MARK: What the engine says
+
+    private func take(_ event: ChatEvent, run: Int) {
+        guard run == runs else { return }
+        heardAt = ContinuousClock.now
+        // Codex goes on with a conversation by saying its turns again: they replace the ones read from its records.
+        if replaying, case .turnStarted = event, !earlier.isEmpty { earlier = [] }
+        transcript.apply(event)
+        switch event {
+        case .session(let id, let named, let mode):
+            if let id, KeptChat.named(id), id != session {
+                session = id
+                heard(.session(id))
+            }
+            if let named, !named.isEmpty { model = named }
+            if let mode { permission = mode }
+            if phase == .starting {
+                phase = .running
+                heard(.started)
+            }
+        case .usage(let usage):
+            report(usage, request: true)
+        case .turnEnded(_, let usage):
+            if let usage { report(usage, request: false) }
+            if !replaying, notice != nil { notice = nil }
+        case .ended:
+            over(run)
+            return
+        default:
+            break
+        }
+        step(event)
+        guard !replaying, let said = state.next(transcript) else { return }
+        heard(.activity(said.activity, reason: said.reason))
+    }
+
+    /// The program has gone: it said so, or its stream ended.
+    private func over(_ run: Int) {
+        guard run == runs else { return }
+        if case .ended = phase { return }
+        var error: String?
+        if case .ended(let said) = transcript.session.status { error = said }
+        if stopping { error = nil }
+        engine = nil
+        starting = nil
+        listening = nil
+        phase = .ended(error: error)
+        heard(.ended(error: error))
+    }
+
+    /// The program could not be made or started. Whatever it still says is of a run that is over.
+    private func failed(_ error: any Error, run: Int) {
+        guard run == runs else { return }
+        // The engine has said why already, as it went.
+        if case .ended = phase { return }
+        let words = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let dropped = engine
+        runs += 1
+        engine = nil
+        starting = nil
+        listening = nil
+        transcript.apply(.ended(error: words))
+        phase = .ended(error: words)
+        heard(.ended(error: words))
+        if let dropped { Task { await dropped.stop() } }
+    }
+
+    /// A request's tokens are added up over the chat; a turn's say only how full the context is.
+    private func report(_ usage: ChatUsage, request: Bool) {
+        guard !replaying else { return }
+        let read = usage.input.map { $0 + (usage.cachedInput ?? 0) } ?? usage.cachedInput
+        let report = HookReport(context: usage.context, input: request ? read : nil, output: request ? usage.output : nil)
+        guard !report.empty else { return }
+        heard(.report(report, window: usage.window))
+    }
+
+    /// The end of a tool call, in fingerprints, for Notice Stuck Chats: as a harness's hook says it after the tool ran.
+    /// A call that the person stopped did not fail, and is left out.
+    private func step(_ event: ChatEvent) {
+        guard !replaying else { return }
+        switch event {
+        case .child(_, let inner):
+            step(inner)
+        case .toolFinished(let id, let output, let failed):
+            if failed, output?.hasPrefix("[Request interrupted by user") == true { return }
+            guard case .tool(let call)? = transcript.item(id)?.content,
+                  let step = HookEvents.step(name: call.name, input: call.input, failed: failed, error: failed ? output : nil, key: key)
+            else { return }
+            heard(.report(HookReport(step: step), window: nil))
+        default:
+            break
+        }
+    }
+
+    /// `next` after `before`, a turn whose id is taken renamed, so that each turn of the chat has an id of its own.
+    static func joined(_ before: [ChatTurn], _ next: [ChatTurn]) -> [ChatTurn] {
+        guard !before.isEmpty else { return next }
+        var taken = Set(before.map(\.id)), all = before
+        for turn in next {
+            var id = turn.id, number = 2
+            while taken.contains(id) {
+                id = "\(turn.id)-\(number)"
+                number += 1
+            }
+            taken.insert(id)
+            all.append(id == turn.id ? turn : ChatTurn(id: id, items: turn.items, stop: turn.stop, usage: turn.usage, diffs: turn.diffs))
+        }
+        return all
+    }
+}
+
+/// The files one turn changed, for the Chat view's Changes pane.
+struct ChatChanges: Equatable, Sendable {
+    /// The turn, by its id.
+    var turn: String
+    /// What it did to each file, in the order it first changed them.
+    var files: [DiffModel]
+
+    /// What a turn changed: the whole of it where the harness says so (Codex does), else what each edit that was made
+    /// changed. An edit that was refused or stopped changed nothing.
+    static func of(_ turn: ChatTurn) -> [DiffModel] {
+        if !turn.diffs.isEmpty { return merged(turn.diffs) }
+        var diffs: [DiffModel] = []
+        for item in turn.items { if case .tool(let call) = item.content, call.status == .done { diffs += call.diffs } }
+        return merged(diffs)
+    }
+    /// Changes put together by file, a file's hunks one after another as they were made. A file that moved goes by
+    /// its new name.
+    static func merged(_ diffs: [DiffModel]) -> [DiffModel] {
+        var files: [DiffModel] = [], places: [String: Int] = [:]
+        for diff in diffs {
+            guard let index = places[diff.path] ?? diff.oldPath.flatMap({ places[$0] }) else {
+                places[diff.path] = files.count
+                files.append(diff)
+                continue
+            }
+            var file = files[index]
+            file.hunks += diff.hunks
+            file.numbered = file.numbered && diff.numbered
+            file.binary = file.binary || diff.binary
+            file.deleted = diff.deleted
+            if diff.path != file.path {
+                file.oldPath = file.oldPath ?? file.path
+                file.path = diff.path
+                places[diff.path] = index
+            }
+            files[index] = file
+        }
+        return files
+    }
+}

@@ -86,24 +86,34 @@ enum ClaudeHistory {
         return reader.end()
     }
 
-    /// The mode Claude Code was last in, as its own records of it say ("permission-mode", or "mode" in older ones),
-    /// and the effort of the newest reply of the conversation's own.
+    /// The mode Claude Code was last in: as the person's newest message says it ran, or else as its own records of the
+    /// mode say ("permission-mode", or "mode" in older ones); and the effort of the newest reply of the conversation's
+    /// own.
     static func settings(_ lines: [Substring]) -> (permission: ChatPermission?, effort: String?) {
-        var permission: ChatPermission?, effort: String?
-        for line in lines.reversed() where permission == nil || effort == nil {
-            if permission == nil, line.contains("\"permission-mode\"") || line.contains("\"type\":\"mode\""),
-               let record = ClaudeStreamJSON.parse(line), let type = record["type"]?.string,
-               let word = (type == "permission-mode" ? record["permissionMode"] : type == "mode" ? record["mode"] : nil)?.string,
-               ChatHistory.plain(word) {
-                permission = ClaudeStreamPermissionMode(rawValue: word).permission
-            } else if effort == nil, line.contains("\"effort\"") || line.contains("\"perTurnEffort\""),
-                      let record = ClaudeStreamJSON.parse(line), record["type"]?.string == "assistant",
-                      record["isSidechain"]?.bool != true,
-                      let word = (record["effort"] ?? record["perTurnEffort"])?.string, ChatHistory.plain(word) {
-                effort = word
+        var asked: ChatPermission?, recorded: ChatPermission?, effort: String?
+        for line in lines.reversed() where asked == nil || effort == nil {
+            guard line.contains("\"permissionMode\"") || line.contains("\"type\":\"mode\"") || line.contains("\"effort\"")
+                    || line.contains("\"perTurnEffort\""), let record = ClaudeStreamJSON.parse(line), let type = record["type"]?.string
+            else { continue }
+            func mode(_ value: ClaudeStreamJSON?) -> ChatPermission? {
+                value?.string.flatMap { ChatHistory.plain($0) ? ClaudeStreamPermissionMode(rawValue: $0).permission : nil }
+            }
+            switch type {
+            // The person's own message says the mode its turn ran in. Claude Code 2.1.353 also keeps writing a
+            // permission-mode record of its own, which can say another (auto), so the message's mode counts first.
+            case "user" where asked == nil && record["isSidechain"]?.bool != true:
+                asked = mode(record["permissionMode"])
+            case "permission-mode" where recorded == nil:
+                recorded = mode(record["permissionMode"])
+            case "mode" where recorded == nil:
+                recorded = mode(record["mode"])
+            case "assistant" where effort == nil && record["isSidechain"]?.bool != true:
+                effort = (record["effort"] ?? record["perTurnEffort"])?.string.flatMap { ChatHistory.plain($0) ? $0 : nil }
+            default:
+                break
             }
         }
-        return (permission, effort)
+        return (asked ?? recorded, effort)
     }
 
     private struct Reader {

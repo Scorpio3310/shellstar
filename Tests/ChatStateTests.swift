@@ -338,12 +338,17 @@ extension Tests {
         }
         check(history.model == "demo-model" && history.usage?.context == 1060 && history.usage?.input == 30 && history.usage?.cachedInput == 1000,
               "The newest reply's model and tokens come with it")
-        check(history.permission == .auto && history.effort == "xhigh",
-              "And the mode Claude Code was last in, and the effort of the newest reply that was not a helper's")
+        check(history.permission == .ask && history.effort == "xhigh",
+              "And the mode the person's newest message ran in, over Claude Code's own record of it, and the effort of the newest reply that was not a helper's")
         check(ClaudeHistory.settings([#"{"type":"mode","mode":"acceptEdits"}"#, #"{"type":"permission-mode","permissionMode":"bad word"}"#]).permission == .acceptEdits
               && ClaudeHistory.settings([#"{"type":"user","message":{"role":"user","content":"effort"}}"#]).permission == nil
               && ClaudeHistory.settings([#"{"type":"user","effort":"high","message":{"role":"user","content":"effort"}}"#]).effort == nil,
               "A mode that is not one word is not taken, and a record of another kind says nothing of either")
+        check(ClaudeHistory.settings([#"{"type":"user","permissionMode":"plan","message":{"role":"user","content":"a"}}"#,
+                                      #"{"type":"permission-mode","permissionMode":"auto"}"#,
+                                      #"{"type":"user","isSidechain":true,"permissionMode":"bypassPermissions","message":{"role":"user","content":"b"}}"#]).permission == .plan
+              && ClaudeHistory.settings([#"{"type":"user","message":{"role":"user","content":"a"}}"#, #"{"type":"permission-mode","permissionMode":"auto"}"#]).permission == .auto,
+              "The person's newest message says the mode, not a helper's or Claude Code's own record; without one, the record does")
         check(!turns.flatMap(\.items).contains { item in
             if case .assistant(let text) = item.content { return text.text.contains("helper") }
             if case .user(let message) = item.content { return message.text.contains("Caveat") || message.text.contains("<command") || message.text.contains("continued") }
@@ -375,7 +380,7 @@ extension Tests {
             ["type": "summary", "summary": "Fix the greeting", "leafUuid": "a-6"],
             // Claude Code's mode, in an older record's shape and then in the newer one's.
             ["type": "mode", "mode": "default"],
-            ["type": "user", "uuid": "u-1", "sessionId": id, "isSidechain": false, "message": ["role": "user", "content": "Fix the greeting"]],
+            ["type": "user", "uuid": "u-1", "sessionId": id, "isSidechain": false, "permissionMode": "acceptEdits", "message": ["role": "user", "content": "Fix the greeting"]],
             ["type": "assistant", "uuid": "a-1", "message": reply("msg_1", [["type": "thinking", "thinking": "It says hi.", "signature": "x"]])],
             ["type": "assistant", "uuid": "a-2", "message": reply("msg_1", [["type": "text", "text": "I'll read it."]])],
             ["type": "assistant", "uuid": "a-3", "message": reply("msg_1", [["type": "tool_use", "id": "toolu_1", "name": "Read", "input": ["file_path": file]]])],
@@ -396,8 +401,9 @@ extension Tests {
             ["type": "user", "uuid": "cmd-1", "message": ["role": "user", "content": "<command-name>/compact</command-name>"]],
             ["type": "system", "subtype": "compact_boundary", "uuid": "c-1", "compactMetadata": ["trigger": "manual", "preTokens": 1060]],
             ["type": "user", "uuid": "sum-1", "isCompactSummary": true, "message": ["role": "user", "content": "This session is being continued."]],
-            // Sent from the Chat view, which runs Claude Code as its SDK does.
-            ["type": "user", "uuid": "u-2", "promptSource": "sdk", "message": ["role": "user", "content": [["type": "text", "text": "Run the tests"]]]],
+            // Sent from the Chat view, which runs Claude Code as its SDK does, in the mode it ran in: Claude Code 2.1.353
+            // wrote its permission-mode record above as auto all the same.
+            ["type": "user", "uuid": "u-2", "promptSource": "sdk", "permissionMode": "default", "message": ["role": "user", "content": [["type": "text", "text": "Run the tests"]]]],
             ["type": "assistant", "uuid": "a-7", "message": reply("msg_5", [["type": "tool_use", "id": "toolu_4", "name": "Bash", "input": ["command": "swift test"]]])],
             ["type": "user", "uuid": "r-4", "message": result("toolu_4", "[Request interrupted by user for tool use]", error: true)],
             ["type": "user", "uuid": "i-1", "message": ["role": "user", "content": [["type": "text", "text": "[Request interrupted by user for tool use]"]]]],
@@ -598,7 +604,7 @@ extension Tests {
               "The line under it and the Changes pane have what the transcript says")
         try await conversation.send("Add a test")
         check(await until { chat.activity == .working }
-              && log.starts == [ChatStart(folder: project, model: "demo-model", permission: .auto, resume: id, effort: "xhigh")]
+              && log.starts == [ChatStart(folder: project, model: "demo-model", permission: .ask, resume: id, effort: "xhigh")]
               && !chat.dormant && chat.running && conversation.turns.map(\.id) == ["u-1", "u-2", "u-3", "turn-1"],
               "The harness starts when a message is sent, on the same conversation, after the turns from before, in the mode and at the effort the transcript says")
         chats.close(chat)

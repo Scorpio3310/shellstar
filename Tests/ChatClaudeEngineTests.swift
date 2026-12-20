@@ -255,6 +255,17 @@ extension Tests {
         } else {
             check(false, "Leaving plan mode is asked with the plan")
         }
+        // As Claude Code 2.1.353 asked for a command that writes a file in the project (recorded, permission.jsonl).
+        func blocked(_ path: String) -> String? {
+            let line = #"{"type":"control_request","request_id":"b1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"echo hello > bash-out.txt","description":"Write a greeting to a file"},"description":"Write a greeting to a file","permission_suggestions":[],"blocked_path":"\#(path)","tool_use_id":"t2"}}"#
+            guard case .controlRequest(let request)? = ClaudeStreamMessage.decode(line: line), case .canUseTool(let permission) = request.request else { return "?" }
+            return ClaudeStreamTools.describe(permission, within: [project]).detail
+        }
+        check(blocked(project + "/bash-out.txt") == "Write a greeting to a file" && blocked(project) == "Write a greeting to a file",
+              "A path Claude Code names in the project is not said to be outside it")
+        check(blocked("/Users/person/project-two/out.txt") == "Write a greeting to a file\n\nIt is outside the project: /Users/person/project-two/out.txt"
+              && blocked("/tmp/out.txt")?.hasSuffix("It is outside the project: /tmp/out.txt") == true,
+              "One outside the project's folder is, even when its name begins as the folder's does")
         check(ClaudeStreamTools.plain("\u{1B}[31mError:\u{1B}[0m \u{1B}]0;title\u{07}bad\u{0}thing  ") == "Error: badthing"
               && ClaudeStreamTools.plain(String(repeating: "x", count: 900)).count == 500,
               "A line of standard error loses a terminal's escapes and control characters, and is cut when it is long")

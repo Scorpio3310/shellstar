@@ -944,7 +944,11 @@ enum ClaudeStreamTools {
         if let command = input["command"]?.string, command.contains("\n") || command.count > 200 { more.append(command) }
         if let text = permission.description ?? input["description"]?.string, !text.isEmpty { more.append(text) }
         if let reason = permission.decisionReason, !reason.isEmpty { more.append(reason) }
-        if let path = permission.blockedPath, !path.isEmpty { more.append("It is outside the project: \(path)") }
+        // Claude Code names the path a call would touch also when it is in the project, where it says nothing more.
+        if let path = permission.blockedPath, !path.isEmpty,
+           !folders.contains(where: { !$0.isEmpty && (path == $0 || path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/")) }) {
+            more.append("It is outside the project: \(path)")
+        }
         return (summary, more.isEmpty ? nil : more.joined(separator: "\n\n"))
     }
 

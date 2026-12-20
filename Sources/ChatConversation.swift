@@ -248,7 +248,8 @@ enum ChatApprovalWords {
     /// Where an answer that is remembered is kept, and for how long. Nil for one that is not.
     static func keeps(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind = .execute) -> String? {
         switch (option, harness == "codex") {
-        case (.session, true): "Only this exact command, until this chat ends."
+        // Codex remembers a change's files, and a command as it is written.
+        case (.session, true): kind == .edit ? "Changes to these files, until this chat ends." : "Only this exact command, until this chat ends."
         // Claude Code's for an edit is its own "allow all edits during this session".
         case (.session, false): kind == .edit ? "Every edit, until this chat ends." : "Calls like this one, until this chat ends."
         case (.always, true): "Codex adds a rule for commands that start like this one to ~/.codex/rules/default.rules, which every project and every new chat follows."
@@ -264,6 +265,16 @@ enum ChatApprovalWords {
             keeps(option, harness: harness, kind: approval.kind).map { title(option, harness: harness) + ": " + $0 }
         }
         return words.isEmpty ? nil : words.joined(separator: " ")
+    }
+
+    /// What the card says under its command: the approval's paragraphs, without one that the card shows already, such
+    /// as the command's purpose beside it.
+    static func detail(_ approval: ChatApproval, apart shown: [String?]) -> String? {
+        let paragraphs = (approval.detail ?? "").components(separatedBy: "\n\n").filter { paragraph in
+            let words = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !words.isEmpty && !shown.contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines) == words }
+        }
+        return paragraphs.isEmpty ? nil : paragraphs.joined(separator: "\n\n")
     }
 
     static func headline(_ approval: ChatApproval) -> String {

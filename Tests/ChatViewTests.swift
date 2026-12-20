@@ -244,6 +244,15 @@ extension Tests {
               && ChatApprovalWords.note(session, harness: "codex") == "Allow for This Chat: Only this exact command, until this chat ends."
               && ChatApprovalWords.note(ChatApproval(tool: nil, kind: .execute, summary: "", options: [.once, .deny]), harness: "claude") == nil,
               "The card has the answers the engine gives, three as well as four, and says how long one that is remembered lasts")
+        let patch = ChatApproval(tool: nil, kind: .edit, summary: "Edit added.txt, notes.txt", options: [.once, .session, .deny])
+        check(ChatApprovalWords.note(patch, harness: "codex") == "Allow for This Chat: Changes to these files, until this chat ends.",
+              "Codex's card for a change says that it remembers the files, not a command")
+        let described = ChatApproval(tool: nil, kind: .execute, summary: "Run ./test.sh",
+                                     detail: "Write a greeting to a file\n\nThis command requires approval", options: [.once, .deny])
+        check(ChatApprovalWords.detail(described, apart: ["Write a greeting to a file", "./test.sh"]) == "This command requires approval"
+              && ChatApprovalWords.detail(described, apart: [nil, nil]) == described.detail
+              && ChatApprovalWords.detail(ChatApproval(tool: nil, kind: .execute, summary: "Run ls", detail: "List it", options: [.once]), apart: ["List it", nil]) == nil,
+              "Under the command, the card says what it does not show beside it already: Claude Code's purpose is said once")
         check(ChatApprovalWords.title(.always, harness: "claude") == "Allow in This Project"
               && ChatApprovalWords.note(both, harness: "claude")?.contains("this project’s .claude/settings.local.json") == true
               && ChatApprovalWords.title(.always, harness: "codex") == "Allow in All Projects"

@@ -89,7 +89,7 @@ struct ChatConversationView: View {
         }
         .background(ChatColumn.page)
         .dropDestination(for: URL.self) { urls, _ in
-            chat.drop(urls)
+            _ = chat.drop(urls)
         }
     }
 
@@ -251,6 +251,10 @@ struct ChatNoteView: View {
     let note: ChatNote
 
     var body: some View {
+        if note.level == .info, note.text.contains("\n") { ChatReportView(text: note.text) } else { line }
+    }
+
+    private var line: some View {
         Label {
             Text(words).textSelection(.enabled)
         } icon: {
@@ -264,6 +268,35 @@ struct ChatNoteView: View {
         guard let retry = note.retry else { return note.text }
         let attempt = retry.attempts.map { "attempt \(retry.attempt) of \($0)" } ?? "attempt \(retry.attempt)"
         return note.text + " (" + attempt + ")"
+    }
+}
+
+/// What the harness says of itself rather than as the model, such as Claude Code's answer to /context or /cost: a quiet
+/// block in the flow. Markdown is shown as Markdown, its tables as tables; other words keep their columns.
+struct ChatReportView: View {
+    let text: String
+
+    var body: some View {
+        Group {
+            if Self.markdown(text) {
+                ChatMarkdownView(text: text, compact: true)
+            } else {
+                Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ChatColumn.line))
+    }
+
+    /// Words with a heading or a table in them are Markdown.
+    static func markdown(_ text: String) -> Bool {
+        text.components(separatedBy: "\n").contains { line in
+            let line = line.trimmingCharacters(in: .whitespaces)
+            return line.hasPrefix("#") || line.hasPrefix("|")
+        }
     }
 }
 
@@ -295,16 +328,38 @@ enum ChatMarkdown {
         case quote(String)
         case code(String)
         case rule
+        /// A table: its header's cells, and each row's.
+        case table([String], [[String]])
     }
 
     static func blocks(_ text: String) -> [Block] {
-        var blocks: [Block] = [], paragraph: [String] = [], code: [String]?, fence = ""
+        var blocks: [Block] = [], paragraph: [String] = [], code: [String]?, fence = "", table: [String] = []
         func flush() {
             if !paragraph.isEmpty { blocks.append(.paragraph(paragraph.joined(separator: "\n"))) }
             paragraph = []
         }
+        // Lines that start with a bar are a table when the second is the line under its header; else they are words.
+        func cells(_ line: String) -> [String] {
+            var inner = Substring(line)
+            if inner.hasPrefix("|") { inner = inner.dropFirst() }
+            if inner.hasSuffix("|") { inner = inner.dropLast() }
+            return inner.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        func closeTable() {
+            defer { table = [] }
+            guard !table.isEmpty else { return }
+            if table.count >= 2, table[1].allSatisfy({ "|-: ".contains($0) }), table[1].contains("-") {
+                blocks.append(.table(cells(table[0]), table.dropFirst(2).map(cells)))
+            } else {
+                paragraph.append(contentsOf: table); flush()
+            }
+        }
         for raw in text.components(separatedBy: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
+            if code == nil, line.hasPrefix("|") {
+                flush(); table.append(line); continue
+            }
+            closeTable()
             if var open = code {
                 if line.hasPrefix(fence) && line.drop(while: { $0 == fence.first }).isEmpty {
                     blocks.append(.code(open.joined(separator: "\n"))); code = nil
@@ -334,6 +389,7 @@ enum ChatMarkdown {
             }
             paragraph.append(line)
         }
+        closeTable()
         if let open = code { blocks.append(.code(open.joined(separator: "\n"))) }
         flush()
         return blocks
@@ -356,6 +412,8 @@ struct ChatMarkdownView: View {
     let text: String
     var streaming = false
     var secondary = false
+    /// Headings a step smaller, as in a report inside the column.
+    var compact = false
 
     var body: some View {
         let blocks = ChatMarkdown.blocks(text)
@@ -380,7 +438,8 @@ struct ChatMarkdownView: View {
                 Text(ChatMarkdown.inline(words))
             }
         case .heading(let level, let words):
-            Text(ChatMarkdown.inline(words)).font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
+            Text(ChatMarkdown.inline(words))
+                .font(compact ? (level <= 2 ? .headline : .subheadline.bold()) : level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                 .padding(.top, 4)
         case .bullet(let words, let depth):
             HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -405,6 +464,45 @@ struct ChatMarkdownView: View {
             .background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         case .rule:
             Divider()
+        case .table(let header, let rows):
+            ChatTableView(header: header, rows: rows)
+        }
+    }
+}
+
+/// A Markdown table: its header in bold over a line, and columns of figures at the right.
+struct ChatTableView: View {
+    let header: [String]
+    let rows: [[String]]
+
+    var body: some View {
+        let columns = max(header.count, rows.map(\.count).max() ?? 0)
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 3) {
+            GridRow {
+                ForEach(0 ..< columns, id: \.self) { column in
+                    Text(ChatMarkdown.inline(cell(header, column))).fontWeight(.semibold)
+                        .gridColumnAlignment(Self.figures(rows, column) ? .trailing : .leading)
+                }
+            }
+            Divider().gridCellUnsizedAxes(.horizontal)
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                GridRow {
+                    ForEach(0 ..< columns, id: \.self) { column in
+                        Text(ChatMarkdown.inline(cell(row, column))).monospacedDigit()
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func cell(_ row: [String], _ column: Int) -> String { column < row.count ? row[column] : "" }
+
+    /// A column whose cells are all figures: "1.9k", "~480", "0.2%", "$0.07".
+    static func figures(_ rows: [[String]], _ column: Int) -> Bool {
+        let cells = rows.compactMap { column < $0.count ? $0[column] : nil }.filter { !$0.isEmpty }
+        return !cells.isEmpty && cells.allSatisfy { cell in
+            cell.trimmingCharacters(in: CharacterSet(charactersIn: "~$%<>≈ ")).first?.isNumber == true
         }
     }
 }

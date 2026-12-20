@@ -244,14 +244,16 @@ struct ChatApprovalCard: View {
     }
 
     private var card: some View {
-        let call = self.call, command = ChatToolWords.command(call), purpose = ChatToolWords.purpose(call)
+        let call = self.call, harness = conversation.harness
+        let command = ChatToolWords.command(call, harness: harness), purpose = ChatToolWords.purpose(call)
         let detail = approval.detail.flatMap { $0 == purpose || $0 == command ? nil : $0 }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: "bell.fill").foregroundStyle(ChatColumn.asking).accessibilityHidden(true)
                 Text(ChatApprovalWords.headline(approval)).fontWeight(.semibold)
                 Spacer(minLength: 8)
-                if let name = call?.name, !name.isEmpty { Text(ChatToolWords.verb(call!)).font(.callout).foregroundStyle(.secondary) }
+                // The tool by its own name, as Claude Code's are; Codex's are said in the headline.
+                if let name = call?.name, name.first?.isUppercase == true { Text(name).font(.callout).foregroundStyle(.secondary) }
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(command.map { "$ " + $0 } ?? ChatToolWords.short(approval.summary, folder: conversation.folder))
@@ -267,16 +269,27 @@ struct ChatApprovalCard: View {
                 Text(ChatToolWords.short(detail, folder: conversation.folder)).font(.callout).foregroundStyle(.secondary)
                     .lineLimit(6).textSelection(.enabled)
             }
+            // Where an answer that is remembered is kept.
+            if let note = ChatApprovalWords.note(approval, harness: harness) {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 8) {
                 if approval.options.contains(.deny) {
-                    Button(ChatApprovalWords.title(.deny)) { answer(.deny) }
+                    Button(ChatApprovalWords.title(.deny, harness: harness)) { answer(.deny) }
                         .keyboardShortcut(.cancelAction)
                 }
                 Spacer(minLength: 8)
-                let more = ChatApprovalWords.more(approval, harness: conversation.harness)
+                let more = ChatApprovalWords.more(approval, harness: harness)
                 if !more.isEmpty {
                     Menu {
-                        ForEach(more, id: \.self) { option in Button(ChatApprovalWords.title(option)) { answer(option) } }
+                        ForEach(more, id: \.self) { option in
+                            Button {
+                                answer(option)
+                            } label: {
+                                Text(ChatApprovalWords.title(option, harness: harness))
+                                if let keeps = ChatApprovalWords.keeps(option, harness: harness, kind: approval.kind) { Text(keeps) }
+                            }
+                        }
                     } label: {
                         Image(systemName: "ellipsis")
                     }
@@ -284,12 +297,13 @@ struct ChatApprovalCard: View {
                     .help("More answers")
                     .accessibilityLabel("More answers")
                 }
-                ForEach(ChatApprovalWords.allowing(approval, harness: conversation.harness), id: \.self) { option in
+                ForEach(ChatApprovalWords.allowing(approval, harness: harness), id: \.self) { option in
+                    let help = ChatApprovalWords.keeps(option, harness: harness, kind: approval.kind) ?? "Only this time"
                     if option == .once {
-                        Button(ChatApprovalWords.title(option)) { answer(option) }
-                            .buttonStyle(.borderedProminent)
+                        Button(ChatApprovalWords.title(option, harness: harness)) { answer(option) }
+                            .buttonStyle(.borderedProminent).help(help)
                     } else {
-                        Button(ChatApprovalWords.title(option)) { answer(option) }
+                        Button(ChatApprovalWords.title(option, harness: harness)) { answer(option) }.help(help)
                     }
                 }
             }
@@ -303,7 +317,7 @@ struct ChatApprovalCard: View {
     private var answered: some View {
         let allowed = approval.resolution.map { if case .chosen(let option) = $0 { option != .deny } else { false } } ?? false
         return Label {
-            Text(ChatApprovalWords.resolved(approval) + ": " + ChatToolWords.short(approval.summary, folder: conversation.folder))
+            Text(ChatApprovalWords.resolved(approval, harness: conversation.harness) + ": " + ChatToolWords.short(approval.summary, folder: conversation.folder))
                 .lineLimit(1).truncationMode(.middle)
         } icon: {
             Image(systemName: allowed ? "checkmark.circle" : "xmark.circle")

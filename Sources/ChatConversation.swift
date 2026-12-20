@@ -177,6 +177,8 @@ enum ChatToolWords {
     /// Claude Code's own name for the tool, or what Codex's call did.
     static func verb(_ call: ChatToolCall) -> String {
         if let first = call.name.first, first.isUppercase { return call.name }
+        // One that waits to be allowed has not started.
+        if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : "Edit" }
         let done = call.status != .pending && call.status != .running
         switch call.kind {
         case .execute: return done ? "Ran" : "Running"
@@ -214,9 +216,12 @@ enum ChatToolWords {
         !call.output.isEmpty || !call.diffs.isEmpty
     }
 
-    /// The command of a call that runs one, as its input says it.
-    static func command(_ call: ChatToolCall?) -> String? {
-        guard let call, let arguments = call.arguments else { return nil }
+    /// The command of a call that runs one, as its input says it. Codex's input has it inside the shell that runs it
+    /// (`/bin/zsh -lc '…'`), and its title as it was written, which is what is shown.
+    static func command(_ call: ChatToolCall?, harness: String = "claude") -> String? {
+        guard let call else { return nil }
+        if harness == "codex", call.kind == .execute, !call.title.isEmpty { return call.title }
+        guard let arguments = call.arguments else { return nil }
         return (arguments["command"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     }
     /// What the model said a call is for, where its input says (Claude Code's Bash does).
@@ -226,15 +231,39 @@ enum ChatToolWords {
     }
 }
 
-/// The words of an approval card and of its answers.
+/// The words of an approval card and of its answers. What is remembered says where: Claude Code keeps an always-rule
+/// in the project's `.claude/settings.local.json`; Codex's for this chat is that exact command until the chat ends, and
+/// its always-rule a rule for commands that start like this one in `~/.codex/rules/default.rules`, which every project
+/// and every new chat follows.
 enum ChatApprovalWords {
-    static func title(_ option: ChatApproval.Option) -> String {
+    static func title(_ option: ChatApproval.Option, harness: String) -> String {
         switch option {
         case .once: "Allow Once"
         case .session: "Allow for This Chat"
-        case .always: "Allow Always"
+        case .always: harness == "codex" ? "Allow in All Projects" : "Allow in This Project"
         case .deny: "Deny"
         }
+    }
+
+    /// Where an answer that is remembered is kept, and for how long. Nil for one that is not.
+    static func keeps(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind = .execute) -> String? {
+        switch (option, harness == "codex") {
+        case (.session, true): "Only this exact command, until this chat ends."
+        // Claude Code's for an edit is its own "allow all edits during this session".
+        case (.session, false): kind == .edit ? "Every edit, until this chat ends." : "Calls like this one, until this chat ends."
+        case (.always, true): "Codex adds a rule for commands that start like this one to ~/.codex/rules/default.rules, which every project and every new chat follows."
+        case (.always, false): "Claude Code keeps a rule for calls like this one in this project’s .claude/settings.local.json."
+        default: nil
+        }
+    }
+
+    /// The line under the card's command: where the answers on the card that are remembered are kept.
+    static func note(_ approval: ChatApproval, harness: String) -> String? {
+        let remembered = allowing(approval, harness: harness).filter { $0 != .once }
+        let words = remembered.compactMap { option in
+            keeps(option, harness: harness, kind: approval.kind).map { title(option, harness: harness) + ": " + $0 }
+        }
+        return words.isEmpty ? nil : words.joined(separator: " ")
     }
 
     static func headline(_ approval: ChatApproval) -> String {
@@ -262,11 +291,11 @@ enum ChatApprovalWords {
     }
 
     /// One line for an approval that has been answered.
-    static func resolved(_ approval: ChatApproval) -> String {
+    static func resolved(_ approval: ChatApproval, harness: String) -> String {
         switch approval.resolution {
         case .chosen(.once): "Allowed once"
         case .chosen(.session): "Allowed for this chat"
-        case .chosen(.always): "Always allowed"
+        case .chosen(.always): harness == "codex" ? "Allowed in all projects" : "Allowed in this project"
         case .chosen(.deny): "Denied"
         case .cancelled: "Not answered"
         case nil: "Waiting"
@@ -366,6 +395,7 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
     static func modes(_ harness: String) -> [ChatPermissionMode] {
         if harness == "codex" {
             return [ChatPermissionMode(permission: .plan, title: "Read Only", note: "Asks before it changes anything", symbol: "eye"),
+                    ChatPermissionMode(permission: .ask, title: "Ask First", note: "Asks before each change and each command not known to be safe", symbol: "hand.raised"),
                     ChatPermissionMode(permission: .auto, title: "Auto", note: "Works in the project, asks to go further", symbol: "checkmark.shield"),
                     ChatPermissionMode(permission: .bypass, title: "Full Access", note: never, symbol: "exclamationmark.shield")]
         }
@@ -376,8 +406,10 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
     }
 
     static func named(_ permission: ChatPermission, harness: String) -> ChatPermissionMode {
+        // Codex has no mode of its own for Accept Edits: the engine runs it as Auto.
         modes(harness).first { $0.permission == permission }
-            ?? ChatPermissionMode(permission: permission, title: permission == .auto ? "Auto" : permission.rawValue, symbol: "shield")
+            ?? (harness == "codex" && permission == .acceptEdits ? modes(harness).first { $0.permission == .auto } : nil)
+            ?? ChatPermissionMode(permission: permission, title: permission.rawValue.capitalized, symbol: "shield")
     }
 }
 

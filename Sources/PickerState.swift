@@ -245,7 +245,7 @@ final class PickerState {
         }
         // Switching Block Internet or Quiet starts the chat again with them.
         network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
-        terminals.chatMode = chatModeHost()
+        terminals.chatMode = countingContext(chatModeHost())
     }
     var projects: [Project] = [] {
         // A first start asks GitHub nothing before the welcome screen, which shows that choice, has been left.
@@ -514,6 +514,14 @@ final class PickerState {
     var chatContext: [OpenChat.ID: ContextReport] = [:]
     /// Opens a file in the app that opens its kind, for the context popover's buttons. The checks hand in their own.
     @ObservationIgnored var openFile: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    /// Asks a chat's engine in the Chat view what fills the context, by Claude Code's own count: nil for an engine that
+    /// cannot say. The checks hand in their own.
+    @ObservationIgnored var askContext: @Sendable (any ChatEngine) async throws -> ClaudeStreamContextUsage? = { engine in
+        guard let claude = engine as? ClaudeStreamEngine else { return nil }
+        return try await claude.contextUsage()
+    }
+    /// The engines of the Claude Code chats in the Chat view, which are asked for that count (see `countingContext`).
+    @ObservationIgnored var contextCounters: [OpenChat.ID: ContextCounter] = [:]
     /// The chats whose context is being read, and those of them that had news while it was.
     @ObservationIgnored private var measuringContext: Set<OpenChat.ID> = []
     @ObservationIgnored private var contextAgain: Set<OpenChat.ID> = []
@@ -985,10 +993,11 @@ final class PickerState {
     /// away from the main thread, and news that comes while it is read has it read once more after.
     func measureContext(_ chat: OpenChat) {
         guard measures(chat), !chat.over, chat.mode != .update else { return }
-        // In the Chat view the harness's engine says the total and the window itself, and nothing of what fills them.
-        if let conversation = chat.conversation {
-            let usage = conversation.usage
-            let found = ContextReport.total(usage?.context ?? 0, window: usage?.window ?? chat.limit, harnessWindow: usage?.window != nil, at: Date())
+        // In the Chat view the harness's engine says the total and the window itself. Claude Code says what fills them
+        // as well when it is asked, between turns; during a turn, and for Codex, the total stands alone.
+        if chat.conversation != nil {
+            if countsContext(chat) { return }
+            let found = chatModeTotal(chat)
             if chatContext[chat.id]?.total != found?.total || chatContext[chat.id]?.window != found?.window { chatContext[chat.id] = found }
             return
         }
@@ -2452,6 +2461,7 @@ final class PickerState {
            terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
             chatContext[replacing.id] = nil
+            contextCounters[replacing.id] = nil
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)
@@ -2602,6 +2612,7 @@ final class PickerState {
         if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil
         chatContext[chat.id] = nil
+        contextCounters[chat.id] = nil
         startWarnings[chat.id] = nil
         if closeRequest == chat.id { closeRequest = nil }
     }

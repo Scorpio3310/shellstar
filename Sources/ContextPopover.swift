@@ -175,10 +175,18 @@ extension ContextPanel {
         }
         switch report?.source {
         case .claudeTranscript?, .codexRollout?: second.append("Only the total is exact; parts are estimated")
-        case .total?: second.append(chat.chatMode ? "The Chat view reports the total alone" : "What fills it is read after the next reply")
+        case .total?:
+            // In the Chat view Claude Code says what fills it when it is asked between turns (see `countingContext`).
+            second.append(!chat.chatMode ? "What fills it is read after the next reply"
+                          : chat.tool == "claude" ? "Claude Code says what fills it between turns" : "The Chat view reports the total alone")
         case .claudeCode?, nil: break
         }
-        if let at = report?.measuredAt, at > .distantPast { second.append("updated " + at.formatted(clock)) }
+        let time = report.flatMap { $0.measuredAt > .distantPast ? $0.measuredAt.formatted(clock) : nil }
+        if report?.source == .claudeCode {
+            second.append("counted by \(harness.name)" + (time.map { " at \($0)" } ?? ""))
+        } else if let time {
+            second.append("updated " + time)
+        }
         if !second.isEmpty { footer.append(second.joined(separator: " · ")) }
 
         // The buttons, and why Compact cannot be used now.

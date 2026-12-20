@@ -45,8 +45,9 @@ struct ContextReport: Equatable, Sendable {
         /// The other kinds this part holds, where they could not be told apart: an estimate's rest holds the system
         /// prompt, the tools and the skills together.
         var includes: [Kind] = []
-        /// What it is made of, where that is known: the memory files by their paths and the MCP tools by their servers,
-        /// largest first, and the messages as the tool calls, the model's replies and the person's prompts, in that order.
+        /// What it is made of, where that is known: the memory files by their paths, the MCP tools by their servers and
+        /// the skills by their names, largest first, and the messages as the tool calls, the model's replies and the
+        /// person's prompts, in that order.
         var items: [Item] = []
     }
     struct Item: Equatable, Sendable {
@@ -59,7 +60,8 @@ struct ContextReport: Equatable, Sendable {
     static let toolCalls = "Tool calls", assistant = "Assistant", user = "User"
     /// Where the figures come from.
     enum Source: Sendable {
-        /// Claude Code's own count, as `/context` gives it. Every part is exact.
+        /// Claude Code's own count, as `/context` gives it: in the Chat view its answer to `get_context_usage`. Every
+        /// part is exact.
         case claudeCode
         /// Claude Code's transcript. The total is Claude Code's own count; the parts are estimates.
         case claudeTranscript
@@ -151,9 +153,6 @@ extension ContextReport {
     /// were tool results, where the count says it. `window` is Claude Code's, else the free space and the buffer added
     /// to what is used. `servers` are the MCP tools by their servers and `memory` the memory files by their paths, where
     /// the count lists them. Nil when nothing is used.
-    ///
-    /// This is the way in for an exact breakdown. Whether a running chat's `/context` can be read without its terminal
-    /// is being tried in the VM; until something reads it, a chat's report is its transcript's estimate.
     static func claudeCode(_ counted: [(name: String, tokens: Int)], window: Int? = nil, toolResults: Int? = nil,
                            servers: [Item] = [], memory: [Item] = [], at: Date) -> ContextReport? {
         var tokens: [Kind: Int] = [:]
@@ -173,6 +172,57 @@ extension ContextReport {
                                       items: (listed[$0.key] ?? []).filter { $0.tokens > 0 }.sorted { $0.tokens > $1.tokens }) }
         let whole = window ?? (kept ? tokens.values.reduce(0, +) : nil)
         return ContextReport(total: total, window: whole, harnessWindow: whole != nil, categories: arranged(parts),
+                             source: .claudeCode, measuredAt: at)
+    }
+    /// Claude Code's own count in the Chat view: its answer to the `get_context_usage` request, the parts /context shows.
+    /// Every part is exact. The answer's parts leave the messages out, and its total with them: the messages are the
+    /// sum of their breakdown (tool results, tool calls, the model's replies and the person's prompts, without what
+    /// Claude Code adds to them itself), and the total is the answer's and theirs together, as /context says it. Should
+    /// a newer Claude Code count the messages among its parts, those are taken as they are. The tools whose definitions
+    /// wait until they are looked for take nothing of the context and are left out. What is free is the window less the
+    /// total and the buffer kept for compacting. Nil when nothing is used.
+    static func claudeCode(_ usage: ClaudeStreamContextUsage, at: Date) -> ContextReport? {
+        let talk = usage.messages
+        let counted = usage.parts.filter { kind(claude: $0.id) == .messages }.reduce(0) { $0 + max(0, $1.tokens) }
+        let conversation = counted > 0 ? counted : talk?.total ?? 0
+        let total = usage.total + (counted > 0 ? 0 : conversation)
+        guard total > 0 else { return nil }
+        let window = usage.window > 0 ? usage.window : nil
+        // The MCP tools by their servers: the server a tool names, else the one its name holds (`mcp__server__tool`).
+        var servers: [String: Item] = [:]
+        for tool in usage.mcpTools {
+            let named = tool.name.components(separatedBy: "__")
+            let server = tool.source ?? (named.count > 2 && named[0] == "mcp" ? named[1] : "MCP")
+            var item = servers[server] ?? Item(name: server, tokens: 0, count: 0)
+            item.tokens += tool.tokens
+            item.count = (item.count ?? 0) + 1
+            servers[server] = item
+        }
+        let listed: [Kind: [Item]] = [
+            .mcpTools: Array(servers.values),
+            .memoryFiles: usage.memoryFiles.map { Item(name: $0.name, tokens: $0.tokens) },
+            .skills: usage.skills.map { Item(name: $0.name, tokens: $0.tokens) },
+        ]
+        var tokens: [Kind: Int] = [:]
+        for part in usage.parts where part.tokens > 0 && part.kind != "deferred" {
+            guard let kind = kind(claude: part.id), ![.messages, .toolResults, .freeSpace].contains(kind) else { continue }
+            tokens[kind, default: 0] += part.tokens
+        }
+        var parts = tokens.map { Part(kind: $0.key, tokens: $0.value, exact: true,
+                                      items: (listed[$0.key] ?? []).filter { $0.tokens > 0 }.sorted { $0.tokens > $1.tokens }) }
+        // The messages: their tool results apart, and the rest as the tool calls, the replies and the prompts.
+        let results = min(talk?.toolResults ?? 0, conversation), rest = conversation - results
+        var items: [Item] = []
+        if let talk {
+            let calls = min(talk.toolCalls, rest), assistant = min(talk.assistant, rest - calls)
+            items = [Item(name: toolCalls, tokens: calls), Item(name: Self.assistant, tokens: assistant),
+                     Item(name: user, tokens: rest - calls - assistant)].filter { $0.tokens > 0 }
+        }
+        parts += [Part(kind: .messages, tokens: rest, exact: true, items: items), Part(kind: .toolResults, tokens: results, exact: true)]
+        if let window {
+            parts.append(Part(kind: .freeSpace, tokens: max(0, window - total - (tokens[.autoCompactBuffer] ?? 0)), exact: true))
+        }
+        return ContextReport(total: total, window: window, harnessWindow: window != nil, categories: arranged(parts),
                              source: .claudeCode, measuredAt: at)
     }
     /// A category of Claude Code's count, by its name or its id. Nil for one that is not in the context: the tools whose

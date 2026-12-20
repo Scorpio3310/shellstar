@@ -835,6 +835,34 @@ struct ClaudeStreamPermission: Sendable, Equatable, Decodable {
     }
 }
 
+/// A model of `initialize`'s answer: an alias such as `opus` or `default`, the model it stands for, and the reasoning
+/// efforts it takes.
+struct ClaudeStreamModel: Sendable, Equatable {
+    var value: String
+    var resolved: String?
+    var supportsEffort: Bool
+    /// Least first, such as low, medium, high, xhigh and max.
+    var levels: [String]
+
+    init(value: String, resolved: String? = nil, supportsEffort: Bool, levels: [String]) {
+        (self.value, self.resolved, self.supportsEffort, self.levels) = (value, resolved, supportsEffort, levels)
+    }
+
+    init?(_ json: ClaudeStreamJSON) {
+        guard let value = json["value"]?.string else { return nil }
+        self.init(value: value, resolved: json["resolvedModel"]?.string, supportsEffort: json["supportsEffort"]?.bool ?? false,
+                  levels: json["supportedEffortLevels"]?.array?.compactMap(\.string) ?? [])
+    }
+
+    /// The model of these that `name` is: by its alias, by the model it stands for, then by that without the window's
+    /// "[1m]". A name none of them is, is the default's.
+    static func find(_ name: String, in models: [ClaudeStreamModel]) -> ClaudeStreamModel? {
+        func bare(_ text: String) -> String { text.hasSuffix("[1m]") ? String(text.dropLast(4)) : text }
+        return models.first { $0.value == name } ?? models.first { $0.resolved == name }
+            ?? models.first { $0.resolved.map(bare) == bare(name) } ?? models.first { $0.value == "default" }
+    }
+}
+
 /// One of AskUserQuestion's questions.
 struct ClaudeStreamQuestion: Sendable, Equatable {
     struct Option: Sendable, Equatable {

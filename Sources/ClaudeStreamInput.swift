@@ -27,6 +27,10 @@ enum ClaudeStreamControl: Sendable, Equatable {
     case setPermissionMode(ClaudeStreamPermissionMode)
     /// What fills the context window, by Claude Code's own count: the parts /context shows (see ClaudeStreamContextUsage).
     case contextUsage
+    /// The reasoning effort for the next requests to the model, one of the model's `supportedEffortLevels` in
+    /// `initialize`'s answer, as `--effort` sets it at the start (the `apply_flag_settings` request). Nil goes back to
+    /// the default. Claude Code answers success to a level it does not have as well, and keeps the one before.
+    case effort(String?)
 }
 
 /// The app's answer to a can_use_tool request.
@@ -51,11 +55,31 @@ extension ClaudeStreamPermission {
         return .deny(message: words.isEmpty ? "Permission to use \(toolName) has been denied." : message, interrupt: interrupt)
     }
 
+    /// What Claude Code's own answer says for a question the person skipped, with the annotation `unanswered: skipped`.
+    static let skipped = "[No preference]"
+
     /// Answers AskUserQuestion: for each question's text the labels the person chose, or the words they typed. Several
-    /// labels go as one text, joined with ", ", which the docs allow for a question with more than one choice.
+    /// labels go as one text, joined with ", ", which the docs allow for a question with more than one choice. A
+    /// question with nothing, or none in `answers`, is skipped as Claude Code skips one: "[No preference]" and the
+    /// annotation `unanswered: skipped`. The model reads "The user skipped question 2; a skip is not a yes." then, and
+    /// "The user did not answer the questions." when all are skipped; an empty answer alone would read as no question.
     func answer(_ answers: [String: [String]]) -> ClaudeStreamPermissionAnswer {
         var input = input.object ?? [:]
-        input["answers"] = .object(answers.mapValues { .string($0.joined(separator: ", ")) })
+        var said: [String: ClaudeStreamJSON] = [:], notes = input["annotations"]?.object ?? [:]
+        let asked = questions.map(\.question)
+        for question in asked + answers.keys.filter({ !asked.contains($0) }).sorted() {
+            let words = (answers[question] ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if words.isEmpty {
+                said[question] = .string(Self.skipped)
+                var note = notes[question]?.object ?? [:]
+                note["unanswered"] = .string("skipped")
+                notes[question] = .object(note)
+            } else {
+                said[question] = .string(words.joined(separator: ", "))
+            }
+        }
+        input["answers"] = .object(said)
+        if !notes.isEmpty { input["annotations"] = .object(notes) }
         return .allow(input: .object(input), remember: [])
     }
 }
@@ -99,6 +123,7 @@ enum ClaudeStreamInput: Sendable, Equatable {
             case .setModel(let model): ["subtype": .string("set_model"), "model": model.map { .string($0) } ?? .null]
             case .setPermissionMode(let mode): ["subtype": .string("set_permission_mode"), "mode": .string(mode.rawValue)]
             case .contextUsage: ["subtype": .string("get_context_usage")]
+            case .effort(let level): ["subtype": .string("apply_flag_settings"), "settings": .object(["effortLevel": level.map { .string($0) } ?? .null])]
             }
             return .object(["type": .string("control_request"), "request_id": .string(id), "request": .object(request)])
         case .permission(let id, let answer):

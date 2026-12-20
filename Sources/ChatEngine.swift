@@ -8,6 +8,8 @@ struct ChatStart: Equatable, Sendable {
     var permission: ChatPermission
     /// The conversation to go on with, by the harness's id for it. Nil begins a new one.
     var resume: String?
+    /// The reasoning effort to begin with, one the engine offered before. Nil leaves it to the harness.
+    var effort: String? = nil
 }
 
 enum ChatEngineError: LocalizedError, Equatable {
@@ -46,11 +48,13 @@ protocol ChatEngine: AnyObject, Sendable {
     /// Stops the turn that runs. The engine says how it ended, with `ChatTurn.Stop.cancelled`.
     func interrupt() async
     func respond(to approval: String, with option: ChatApproval.Option) async throws
-    /// `answers` follow the question's parts, one list for each.
+    /// `answers` follow the question's parts, one list for each. An empty list skips its part, and so does a part with
+    /// no list: all of them empty skip the question.
     func answer(_ question: String, with answers: [[String]]) async throws
     func setModel(_ model: String) async throws
     func setPermission(_ permission: ChatPermission) async throws
     /// The reasoning efforts the model takes here, in the harness's own words, least first. Empty when it takes none.
+    /// It can change when the program has started (`ChatEvent.session`) and when the model changes.
     var efforts: [String] { get }
     /// The reasoning effort for the next turns, one of `efforts`.
     func setEffort(_ effort: String) async throws

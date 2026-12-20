@@ -1,7 +1,7 @@
 Recorded from Claude Code 2.1.353 (`claude -p --input-format stream-json --output-format stream-json --verbose
 --include-partial-messages --replay-user-messages --permission-prompt-tool stdio`) in a macOS VM, against a canned
 Anthropic Messages API server (fake-anthropic.js, which answers by a keyword in the prompt: `[bash …]`, `[write …]`,
-`[edit …]`, `[ask]`, `[todo]`, `[think]`, `[slow]`). The driver answered as the engine answers. Each line is prefixed:
+`[edit …]`, `[ask]`, `[ask multi]`, `[ask two]`, `[todo]`, `[think]`, `[slow]`). The driver answered as the engine answers. Each line is prefixed:
 "> " what the app wrote, "< " what Claude Code wrote on standard output, "! " on standard error, "^C" Ctrl+C to the
 program's group, "= N" the program ended with status N, "# " a note. Home folders, the host's name and temporary
 folders are scrubbed to /Users/someone, Someones-Mac and xx/yyyy; the project is /Users/someone/project.
@@ -14,6 +14,9 @@ folders are scrubbed to /Users/someone, Someones-Mac and xx/yyyy; the project is
 - controls: set_permission_mode acceptEdits, an Edit and a command that writes a file, get_context_usage.
 - mention: @-mentions, which Claude Code expands itself (the model got the files' text as system reminders).
 - bypass: bypassPermissions without --allow-dangerously-skip-permissions.
+- ask: AskUserQuestion answered as the engine answers it: a choice, several, the person's own words, a skip, one of two
+  skipped, both skipped, and a stop at the question. ask-shapes: other shapes of an answer, to see what the model reads.
+- effort: --effort low at the start, then the apply_flag_settings request with effortLevel medium and max.
 
 What the recordings settled, for the engine:
 - Nothing comes before the first message but the answer to `initialize`. `system/init` comes with every turn, after
@@ -31,5 +34,16 @@ What the recordings settled, for the engine:
   "The user doesn't want to proceed with this tool use. …". `setMode` suggestions sent back switch the session's mode.
 - The `get_context_usage` request answers Claude Code's parts of the context without a turn; its `categories` leave the
   messages out, which `messageBreakdown` counts.
+- AskUserQuestion comes as can_use_tool. Its answer is an allow whose input has `answers`, the question's text to the
+  labels or the words, several joined with ", ". The model reads "Your questions have been answered: …" for labels and
+  "The user answered: … Read the answers carefully …" for words that are no label or with `annotations` notes. A skip
+  is "[No preference]" with `annotations[question].unanswered` "skipped": "The user did not answer the questions." for
+  all, "The user skipped question 2; a skip is not a yes." for one of two. An empty answer reads as a skip alone, but of
+  two it is passed over as if there were no such question. A denial is an error with its message, not a skip.
+- `initialize` names the models (`models`: alias, `resolvedModel`, `supportsEffort`, `supportedEffortLevels` low,
+  medium, high, xhigh, max), a local model's too. The request's `output_config.effort` is the level of `--effort` and
+  then of `apply_flag_settings` `{settings:{effortLevel}}`, which Claude Code answers success without a body; it
+  answers success to a level it does not have too, and keeps the one before, and null goes back to the default.
+  set_max_thinking_tokens answers success and changes nothing in the request.
 - TodoWrite is not among the tools in -p (2.1.353): the model's call of it fails with "No such tool available", and the
   engine shows no plan for it.

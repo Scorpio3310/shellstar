@@ -274,6 +274,23 @@ extension Tests {
         } else {
             check(false, "The answers go under each question's text, with the questions sent back as they came")
         }
+        // A skip as Claude Code's own: an empty answer alone would read as no question at all when another is answered.
+        let skipped = ClaudeStreamJSON.object(["unanswered": .string("skipped")])
+        if case .allow(let input, _)? = question?.1.answer(["Which format?": ["Summary"], "Which parts?": []]),
+           case .allow(let none, _)? = question?.1.answer([:]) {
+            check(input["answers"] == .object(["Which format?": .string("Summary"), "Which parts?": .string("[No preference]")])
+                  && input["annotations"] == .object(["Which parts?": skipped])
+                  && none["answers"] == .object(["Which format?": .string("[No preference]"), "Which parts?": .string("[No preference]")])
+                  && none["annotations"] == .object(["Which format?": skipped, "Which parts?": skipped]),
+                  "A question with no answer, or none given, is skipped: \"[No preference]\" with the annotation unanswered: skipped")
+        } else {
+            check(false, "A question with no answer, or none given, is skipped: \"[No preference]\" with the annotation unanswered: skipped")
+        }
+        check(ClaudeStreamInput.control(requestID: "e1", .effort("max")).line
+                == #"{"request":{"settings":{"effortLevel":"max"},"subtype":"apply_flag_settings"},"request_id":"e1","type":"control_request"}"#.line
+              && ClaudeStreamInput.control(requestID: "e2", .effort(nil)).line
+                == #"{"request":{"settings":{"effortLevel":null},"subtype":"apply_flag_settings"},"request_id":"e2","type":"control_request"}"#.line,
+              "The effort changes with apply_flag_settings, as --effort sets it, and null goes back to the default")
         let lines = [ClaudeStreamInput.user(ClaudeStreamPrompt(text: "a\nb\r\nc\u{2028}")), .refusal(requestID: "x", error: "two\nlines")].map(\.line)
         check(lines.allSatisfy { $0.last == 0x0a && !$0.dropLast().contains(0x0a) && !$0.contains(0x0d) },
               "Each line ends with one newline and has none inside")

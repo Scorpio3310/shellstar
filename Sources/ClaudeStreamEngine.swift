@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // Claude Code in the Chat view. The launcher script starts it as it starts a terminal chat, `omlx-cli launch claude
 // --model X -- …` with `--resume <id>` for a chat that goes on, only on pipes and with the stream-json options first
@@ -73,6 +74,10 @@ actor ClaudeStreamEngine: ChatEngine {
     private var requestIDs = ClaudeStreamRequestIDs()
     /// The app's requests that wait for Claude Code's answer, by their ids.
     private var controls: [String: Control] = [:]
+    /// The models `initialize` named, with the efforts each takes.
+    private var models: [ClaudeStreamModel] = []
+    /// The efforts of the model the chat uses, which `efforts` says outside the actor.
+    private let levels = Mutex<[String]>([])
     private enum Control {
         case initialize
         case interrupt(turn: String?)
@@ -160,6 +165,7 @@ actor ClaudeStreamEngine: ChatEngine {
                      "--permission-mode", mode.rawValue]
         // Claude Code takes the mode that never asks only when it is allowed to.
         if mode == .bypassPermissions { words.append("--allow-dangerously-skip-permissions") }
+        if let effort = start.effort, !effort.isEmpty { words += ["--effort", effort] }
         return words
     }
 
@@ -263,7 +269,25 @@ actor ClaudeStreamEngine: ChatEngine {
     func setModel(_ model: String) async throws {
         _ = try await request(.setModel(model))
         self.model = model
+        offer(model)
         say(.session(id: nil, model: model, permission: nil))
+    }
+
+    /// The efforts `initialize` says the model takes: Claude Code's levels, low to max, for its own models and for any
+    /// other name, a local model's too, whose server is then sent `output_config.effort` and may do with it what it
+    /// will. None until Claude Code has answered `initialize`, and none for a model it says takes no effort.
+    nonisolated var efforts: [String] { levels.withLock { $0 } }
+
+    /// From the next request to the model on (the `apply_flag_settings` request, which `--effort` is at the start).
+    func setEffort(_ effort: String) async throws {
+        guard efforts.contains(effort) else { throw ChatEngineError.unsupported("think at “\(effort)” with this model") }
+        _ = try await request(.effort(effort))
+    }
+
+    /// Makes `efforts` the model's, as `initialize` named it.
+    private func offer(_ model: String?) {
+        let found = ClaudeStreamModel.find(model ?? "", in: models)
+        levels.withLock { $0 = found.map { $0.supportsEffort ? $0.levels : [] } ?? [] }
     }
 
     func setPermission(_ permission: ChatPermission) async throws {
@@ -396,6 +420,7 @@ actor ClaudeStreamEngine: ChatEngine {
         case .initialized(let start):
             session = start.sessionID.isEmpty ? session : start.sessionID
             model = start.model.isEmpty ? model : start.model
+            if !models.isEmpty { offer(model) }
             cwd = start.cwd.isEmpty ? cwd : start.cwd
             say(.session(id: session, model: model, permission: start.permissionMode?.permission))
         case .retry(let retry):
@@ -722,8 +747,10 @@ actor ClaudeStreamEngine: ChatEngine {
     private func take(_ response: ClaudeStreamControlResponse) {
         guard let control = controls.removeValue(forKey: response.requestID) else { return }
         switch (control, response.outcome) {
-        case (.initialize, .success):
+        case (.initialize, .success(let answer)):
             // The first thing the program says: it is there, and waits for a message.
+            models = answer?["models"]?.array?.compactMap(ClaudeStreamModel.init) ?? []
+            offer(model ?? begun?.model)
             say(.session(id: begun?.resume, model: nil, permission: nil))
         case (.initialize, .error(let words)):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not take the chat's first request: \(words)")))

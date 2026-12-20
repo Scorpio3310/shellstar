@@ -215,6 +215,7 @@ private extension ChatTranscript {
 private struct Replay {
     var recording: ClaudeRecording
     var log: RecordedLog
+    var engine: ClaudeStreamEngine
     /// What `get_context_usage` answered, each time the app asked.
     var usages: [ClaudeStreamContextUsage] = []
     /// The app's lines the engine did not write, because the person could not have done what the app did then.
@@ -228,13 +229,13 @@ private struct Replay {
 /// person did then: sends the message, answers the approval or the question, stops the turn, changes the model or the
 /// mode, asks what fills the context. An interrupt while nothing runs is passed over: the Chat view has no Stop then,
 /// and the engine sends none. Ends with `stop` unless the program ended by itself.
-private func replayed(_ name: String, permission: ChatPermission = .ask, resume: String? = nil, grace: Duration = .seconds(5),
-                      stopping: Bool = true) async throws -> Replay {
+private func replayed(_ name: String, permission: ChatPermission = .ask, resume: String? = nil, effort: String? = nil,
+                      grace: Duration = .seconds(5), stopping: Bool = true) async throws -> Replay {
     let recording = ClaudeRecording(try ClaudeRecording.steps(name))
     let engine = ClaudeStreamEngine(patience: .seconds(5), grace: grace) { start, words in recording.connect(start, words) }
-    var replay = Replay(recording: recording, log: RecordedLog(engine))
+    var replay = Replay(recording: recording, log: RecordedLog(engine), engine: engine)
     let log = replay.log
-    try await engine.start(ChatStart(folder: recordedProject, model: "demo-model", permission: permission, resume: resume))
+    try await engine.start(ChatStart(folder: recordedProject, model: "demo-model", permission: permission, resume: resume, effort: effort))
     var rounds = 0
     while let step = recording.waiting, rounds < 400 {
         rounds += 1
@@ -260,6 +261,7 @@ private func replayed(_ name: String, permission: ChatPermission = .ask, resume:
             case "set_permission_mode":
                 try await engine.setPermission(ClaudeStreamPermissionMode(rawValue: request?["mode"]?.string ?? "").permission)
             case "get_context_usage": replay.usages.append(try await engine.contextUsage())
+            case "apply_flag_settings": try await engine.setEffort(request?["settings"]?["effortLevel"]?.string ?? "")
             case let other: throw ChatEngineError.unsupported("replay a \(other ?? "") request")
             }
         case "control_response":
@@ -267,9 +269,14 @@ private func replayed(_ name: String, permission: ChatPermission = .ask, resume:
             if answer?["behavior"]?.string == "deny" {
                 if answer?["interrupt"]?.bool == true { await engine.interrupt() } else { try await engine.respond(to: id, with: .deny) }
             } else if let answers = answer?["updatedInput"]?["answers"]?.object {
+                // As the question card answers: the labels chosen, several for a question that takes more than one, or
+                // nothing for a question skipped.
                 let questions = answer?["updatedInput"]?["questions"]?.array ?? []
+                let notes = answer?["updatedInput"]?["annotations"]
                 try await engine.answer(id, with: questions.map { question in
-                    (answers[question["question"]?.string ?? ""]?.string).map { [$0] } ?? []
+                    let text = question["question"]?.string ?? ""
+                    guard notes?[text]?["unanswered"]?.string != "skipped", let said = answers[text]?.string, !said.isEmpty else { return [] }
+                    return question["multiSelect"]?.bool == true ? said.components(separatedBy: ", ") : [said]
                 })
             } else if let remembered = answer?["updatedPermissions"]?.array, !remembered.isEmpty {
                 let session = remembered.allSatisfy { $0["destination"]?.string == "session" }
@@ -311,6 +318,71 @@ extension Tests {
         try await chatClaudeRecordedResume()
         try await chatClaudeRecordedModes()
         try await chatClaudeRecordedMentions()
+        try await chatClaudeRecordedQuestions()
+        try await chatClaudeRecordedEffort()
+    }
+
+    /// AskUserQuestion answered as the question card answers it: a choice, several, words of the person's own, a skip,
+    /// one question of two skipped, both skipped, and a question the person stops the turn at.
+    static func chatClaudeRecordedQuestions() async throws {
+        let replay = try await replayed("ask")
+        let chat = replay.chat
+        check(replay.mismatches.isEmpty && replay.done, "The engine answers questions as the app did in the recording: \(replay.mismatches.prefix(2))")
+        let questions = chat.recordedItems.compactMap { if case .question(let question) = $0.content { question } else { nil } }
+        check(questions.map(\.resolution) == [.answered([["Violet"]]), .answered([["Lint", "Tests"]]), .answered([["Teal, with a darker border"]]),
+                                               .answered([[]]), .answered([["Coral"], []]), .answered([[], []]), .cancelled],
+              "Each question is resolved as it was answered, and the one the turn stopped at is cancelled: \(questions.map(\.resolution))")
+        check(questions[1].parts.first?.multiple == true && questions[4].parts.count == 2,
+              "A question that takes several choices says so, and two asked together are two parts")
+        // The canned model says back the tool result it was sent: Claude Code's words for each answer.
+        let said = chat.recordedTexts
+        check(said.contains { $0.contains("The user did not answer the questions.") }
+              && said.contains { $0.contains("=\"Coral\"") && $0.contains("The user skipped question 2; a skip is not a yes.") }
+              && said.contains { $0.contains("\"Which checks should run?\"=\"Lint, Tests\"") },
+              "Claude Code tells the model of a skip, and of one question skipped of two, and the choices joined: \(said.filter { $0.hasPrefix("You answered") })")
+        check(chat.turns.count == 8 && chat.turns[6].stop == .cancelled && chat.turns.last?.stop == .endTurn,
+              "The turn stopped at its question is cancelled, and the chat goes on: \(chat.turns.map(\.stop))")
+
+        // What Claude Code makes of other shapes of an answer, which the engine does not send (ask-shapes.jsonl).
+        let shapes = try String(contentsOfFile: "Tests/Fixtures/claude-stream/recorded/ask-shapes.jsonl", encoding: .utf8)
+            .split(separator: "\n").filter { $0.hasPrefix("# the model was sent") }.map(String.init)
+        check(shapes.count == 13 && shapes[3].hasSuffix("\"The user did not answer the questions.\"")
+              && shapes[9].contains("=\\\"Coral\\\"") && !shapes[9].contains("skipped") && shapes[8].contains("The user skipped question 2"),
+              "An empty answer skips a question asked alone, but of two it is lost, and only \"[No preference]\" with the annotation is a skip: \(shapes.count)")
+    }
+
+    /// The effort at the start (--effort) and changed while the program runs (apply_flag_settings), from the levels
+    /// initialize says the model takes.
+    static func chatClaudeRecordedEffort() async throws {
+        let start = ChatStart(folder: recordedProject, model: "demo-model", permission: .ask, effort: "low")
+        check(Array(ClaudeStreamEngine.words(start).suffix(2)) == ["--effort", "low"]
+              && !ClaudeStreamEngine.words(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask)).contains("--effort"),
+              "A chat begun with an effort starts Claude Code with --effort, and one without leaves it to Claude Code")
+        let recorded = try String(contentsOfFile: "Tests/Fixtures/claude-stream/recorded/effort.jsonl", encoding: .utf8)
+        check(recorded.contains("--permission-mode default --model demo-model --effort low")
+              && recorded.contains("# effortLevel max: the request carried output_config {\"effort\":\"max\"}"),
+              "The recording began with --effort low, and each request to the model carried the effort set")
+        let replay = try await replayed("effort", effort: "low")
+        check(replay.mismatches.isEmpty && replay.done, "The engine changes the effort as the app did in the recording: \(replay.mismatches.prefix(2))")
+        check(replay.engine.efforts == ["low", "medium", "high", "xhigh", "max"],
+              "The efforts are the levels initialize says the model takes: \(replay.engine.efforts)")
+        do {
+            try await replay.engine.setEffort("turbo")
+            check(false, "A level the model does not take is refused, which Claude Code would answer success to and pass over")
+        } catch {
+            check(error as? ChatEngineError == .unsupported("think at “turbo” with this model"),
+                  "A level the model does not take is refused, which Claude Code would answer success to and pass over")
+        }
+        let none = ClaudeStreamEngine(patience: .seconds(1)) { _, _ in throw ChatEngineError.notRunning }
+        check(none.efforts.isEmpty, "Before Claude Code has answered initialize, the engine offers no efforts")
+
+        let models = [ClaudeStreamModel(value: "default", resolved: "demo-model[1m]", supportsEffort: true, levels: ["low", "high"]),
+                      ClaudeStreamModel(value: "opus", resolved: "demo-model", supportsEffort: true, levels: ["low", "medium", "high"]),
+                      ClaudeStreamModel(value: "haiku", resolved: "small-model", supportsEffort: false, levels: [])]
+        check(ClaudeStreamModel.find("opus", in: models)?.value == "opus" && ClaudeStreamModel.find("demo-model", in: models)?.value == "opus"
+              && ClaudeStreamModel.find("small-model[1m]", in: models)?.value == "haiku" && ClaudeStreamModel.find("other", in: models)?.value == "default"
+              && ClaudeStreamModel.find("other", in: []) == nil,
+              "A model is found by its alias, the model it stands for, that without [1m], and the default's otherwise")
     }
 
     /// A session of plain turns: thinking, the model changed, /context, /cost and /compact as messages.

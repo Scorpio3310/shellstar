@@ -688,8 +688,9 @@ actor ClaudeStreamEngine: ChatEngine {
             item(.question(id: id, ChatQuestion(parts: questions.map(ClaudeStreamTools.part))), parent: parent)
             return
         }
-        // Claude Code says which rules would allow calls like this one. Without them there is nothing to remember.
-        let options: [ChatApproval.Option] = permission.suggestions.isEmpty ? [.once, .deny] : [.once, .session, .always, .deny]
+        // Claude Code says which rules would allow calls like this one. Without them there is nothing to remember, and a
+        // mode alone is for this session only (see `ClaudeStreamTools.remembered`).
+        let options: [ChatApproval.Option] = [.once] + ClaudeStreamTools.rememberable(permission.suggestions) + [.deny]
         asked[id] = Asked(permission: permission, parent: parent, question: false, options: options)
         if let toolID = permission.toolUseID, let tool, !tool.hidden, !tool.finished {
             item(.toolUpdated(id: toolID, ChatToolUpdate(status: .pending)), parent: parent)
@@ -970,8 +971,17 @@ enum ClaudeStreamTools {
     /// The rules a request suggests, to be remembered for this session or from now on. From now on they go where Claude
     /// Code suggests, which is the project's local settings unless it says another file; a suggestion for the session
     /// alone goes there too.
+    ///
+    /// A suggestion of a mode (`setMode`, acceptEdits for an edit and beside a command's rules) is another answer than
+    /// the rules: allowed with them, it switched Claude Code 2.1.353 to that mode for the rest of the session, so that
+    /// nothing was asked any more. It is sent only when it is all there is, as Claude Code's own "allow all edits during
+    /// this session", and never from now on: saved, it became the project's `defaultMode`, which the app's own
+    /// `--permission-mode` overrides at every start, so that it did nothing for the app's chats and changed the person's
+    /// terminal ones.
     static func remembered(_ suggestions: [ClaudeStreamJSON], always: Bool) -> [ClaudeStreamJSON] {
-        suggestions.map { suggestion in
+        let rules = suggestions.filter { !isMode($0) }
+        let chosen = always || !rules.isEmpty ? rules : suggestions
+        return chosen.map { suggestion in
             guard var fields = suggestion.object else { return suggestion }
             if !always {
                 fields["destination"] = .string("session")
@@ -981,6 +991,14 @@ enum ClaudeStreamTools {
             return .object(fields)
         }
     }
+
+    /// How a request that suggests these may be remembered, besides once and deny.
+    static func rememberable(_ suggestions: [ClaudeStreamJSON]) -> [ChatApproval.Option] {
+        if suggestions.isEmpty { return [] }
+        return suggestions.allSatisfy(isMode) ? [.session] : [.session, .always]
+    }
+
+    private static func isMode(_ suggestion: ClaudeStreamJSON) -> Bool { suggestion["type"]?.string == "setMode" }
 
     /// A request that is tried again, said for the person.
     static func note(_ retry: ClaudeStreamRetry) -> ChatNote {

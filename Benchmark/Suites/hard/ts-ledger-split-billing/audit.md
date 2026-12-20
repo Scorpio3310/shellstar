@@ -1,6 +1,6 @@
 # Audit: ts-ledger-split-billing
 
-Reviewed by: (pending)
+Reviewed by: an independent reviewer who did not write the task, 2026-12-20: each hidden test checked against the ticket, the keep tests against what was there before, and the self-check run. Fixed after the review: the ticket now says the methods are methods of their classes, as the test that watches them needs.
 
 The repo is the ledger base unchanged. `InvoiceService` (`src/invoices/service.ts`, 258 lines) reads invoices and
 works out their amounts, makes and edits drafts, and issues, voids, writes off and settles them; its private

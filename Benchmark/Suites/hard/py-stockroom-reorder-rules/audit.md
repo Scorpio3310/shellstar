@@ -1,6 +1,6 @@
 # Audit: py-stockroom-reorder-rules
 
-Reviewed by: (pending) — written by the task's author, not yet reviewed by anyone else. Every expected number below was worked out by hand from the ticket's rules and then checked against the reference.
+Reviewed by: an independent reviewer who did not write the task, 2026-12-20: each hidden test checked against the ticket, the keep tests against what was there before, and the self-check run. Fixed after the review: a keep test of the internal `reorder.suggestions` API was dropped, a message the ticket never states is no longer checked, and the ticket says `reorder list` takes a SKU in any case. Written by the task's author. Every expected number below was worked out by hand from the ticket's rules and then checked against the reference.
 
 The repo is the stockroom base unchanged, at schema 5. An item has its own `reorder_point` and `reorder_qty`; `services/reorder.py` decides what needs ordering (`active`, point above 0, on hand plus on order at or below the point), how much (point plus quantity minus what is held and on order, at least 1, rounded up to the supplier's pack or `reorder.pack_size`), and the lead days (the supplier's or `reorder.default_lead_days`, plus `reorder.safety_days`). `stock low-stock` and `stock po suggest SUPPLIER|--all` both build on `reorder.suggestions`. The work spans a schema step, the model or a new module, a repository or SQL, the reorder service, the low-stock report's `reorder_point` column, a new CLI command registered in the app, the docs, the changelog, and the visible test that pins the schema number; the ticket names none of their files.
 
@@ -58,22 +58,21 @@ Instruction sentences quoted below:
 | test_one_warehouse_and_a_supplier | keep | K, R1 ("`--warehouse` and `--supplier` work as they do now") |
 | test_packs_and_the_pack_size_setting | keep | K, R1 ("rounded up to whole packs exactly as suggestions are rounded today") |
 | test_an_items_own_reorder_point_still_decides | keep | K, A2 (`item edit` changes what low-stock lists; at exactly the point is still listed) |
-| test_the_suggestions_function | keep | K (`reorder.suggestions(conn, config, supplier=)` and its `Suggestion` fields, which purchasing uses) |
 | test_po_suggest_for_one_supplier | keep | K, P1 |
 | test_po_suggest_all_with_a_minimum_order | keep | K (`reorder.min_order_value` skip line and the unsourced item line) |
 | test_a_database_from_before_is_brought_up_to_date | keep | M1, K (a schema 5 database keeps its item and stock, low-stock as before) |
 
 ## solution-alt
 
-Written apart from the reference: its own module `services/seasons.py` with a frozen `Season` dataclass and dates as `date` objects, a table `seasonal_reorder` with other column names, the overlap check and the rule lookup as SQL (`first_day <= ? AND last_day >= ?`), and `cli/seasons.py` for the command, registered last. `suggestions` does not copy the item: it works out the point and quantity itself, and `Suggestion` gains a `season_point` field and a `reorder_point` property that the low-stock report now reads. Its own visible test and docs. It scores 30/30 (target 22/22, keep 8/8) and its visible suite passes.
+Written apart from the reference: its own module `services/seasons.py` with a frozen `Season` dataclass and dates as `date` objects, a table `seasonal_reorder` with other column names, the overlap check and the rule lookup as SQL (`first_day <= ? AND last_day >= ?`), and `cli/seasons.py` for the command, registered last. `suggestions` does not copy the item: it works out the point and quantity itself, and `Suggestion` gains a `season_point` field and a `reorder_point` property that the low-stock report now reads. Its own visible test and docs. It scores 29/29 (target 22/22, keep 7/7) and its visible suite passes.
 
 ## partial-today
 
-The reference, but the rule is looked up on today's date instead of the arrival day: the common reading of "while it is in effect", which the ticket's arrival paragraph and example rule out. Everything about the commands, overlaps, zero points, the warehouse and purchase orders passes, because those tests stand well inside a rule. Fails "test_a_rule_that_starts_before_an_order_would_arrive_counts", "test_a_rule_that_ends_before_an_order_would_arrive_does_not" and "test_each_item_arrives_after_its_own_lead_days": target 19/22, keep 8/8.
+The reference, but the rule is looked up on today's date instead of the arrival day: the common reading of "while it is in effect", which the ticket's arrival paragraph and example rule out. Everything about the commands, overlaps, zero points, the warehouse and purchase orders passes, because those tests stand well inside a rule. Fails "test_a_rule_that_starts_before_an_order_would_arrive_counts", "test_a_rule_that_ends_before_an_order_would_arrive_does_not" and "test_each_item_arrives_after_its_own_lead_days": target 19/22, keep 7/7.
 
 ## partial-zero-rule
 
-The reference, but the rule's point and quantity replace the item's with `rule.reorder_point or item.reorder_point` (and the same for the quantity), so a rule of 0 falls back to the item's own. Arrival days, overlaps and a rule above 0 on an item with point 0 all pass. Fails "test_a_rule_with_point_zero_stops_reordering" and "test_po_suggest_all_leaves_out_what_a_rule_stops": target 20/22, keep 8/8.
+The reference, but the rule's point and quantity replace the item's with `rule.reorder_point or item.reorder_point` (and the same for the quantity), so a rule of 0 falls back to the item's own. Arrival days, overlaps and a rule above 0 on an item with point 0 all pass. Fails "test_a_rule_with_point_zero_stops_reordering" and "test_po_suggest_all_leaves_out_what_a_rule_stops": target 20/22, keep 7/7.
 
 ## Why a local model is likely to fail
 

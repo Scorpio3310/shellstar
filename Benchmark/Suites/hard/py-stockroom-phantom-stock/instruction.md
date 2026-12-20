@@ -27,7 +27,7 @@ What we need:
 - Shipping, moving and sending a transfer never take more of an item than its bin holds. On the stockroom above, `stock ship GLUE-PU 20 --from MAIN/A-02` is refused with `stock: not enough GLUE-PU in MAIN/A-02: 10 on hand, 20 requested`, exits with status 2 and changes nothing.
 - Each item's lots are its own, whatever else is in the bin. Receiving, shipping, moving, counting or adjusting an item, and sending or receiving a transfer of it, changes what the bins hold of that item's lots and nothing of any other item's, also where another item in the same bin has a lot with the same number. Where a lot runs out in a bin, the other items' lots stay there.
 - What the bins hold of an item's lots always adds up to what they hold of the item, and `stock check` finds nothing wrong. So after the two receipts above, `stock lot list` shows 10 GLUE-PU and 24 SEAL-W of lot 2609 in A-02, and each can be shipped from its own 2609: picking first expiry first out goes by the item's own lots and their dates.
-- `stock expiring` and the stocktake sheet show what each item really holds of each lot, with its value.
+- `stock expiring` shows what each item really holds of each lot, with its value, and the stocktake sheet the count each item should have of each lot.
 - Everything else about lots, shipping and moving stays as it is, for items that track lots and for those that don't.
 
 Run the tests with `python3 -m unittest`.

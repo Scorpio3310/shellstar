@@ -1,6 +1,6 @@
 # Audit: py-stockroom-phantom-stock
 
-Reviewed by: author self-review, 2026-12-20 (not yet an independent review). Checked each test against the ticket, ran every stage's hidden tests and the visible suite (342 tests, green on repo, solution, solution-alt and both partials), and reproduced the ticket's output on the repo.
+Reviewed by: an independent reviewer who did not write the task, 2026-12-20: each hidden test checked against the ticket, the keep tests against what was there before, and the self-check run. Fixed after the review: the stocktake sheet's wording in the ticket. The author had checked each test against the ticket, ran every stage's hidden tests and the visible suite (342 tests, green on repo, solution, solution-alt and both partials), and reproduced the ticket's output on the repo.
 
 The repo is the stockroom base with `repo.patch`, which rewrites `repo/lots.change` as a speed-up ("changes the
 bin's lot level in place, in one statement", says the CHANGELOG): an `UPDATE lot_stock SET qty = qty + ?` when the

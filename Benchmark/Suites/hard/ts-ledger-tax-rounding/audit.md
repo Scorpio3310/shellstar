@@ -1,6 +1,6 @@
 # Audit: ts-ledger-tax-rounding
 
-Reviewed by: (pending)
+Reviewed by: an independent reviewer who did not write the task, 2026-12-20: each hidden test checked against the ticket, the keep tests against what was there before, and the self-check run. Fixed after the review: the API reference test checks for `tax_rounding` only, not a format the ticket never asks for.
 
 The repo is the full ledger base with one addition: `docs/rounding.md`, finance's rounding rules, which
 describe today's per-line tax and, in a last section marked "agreed, not built yet (LED-418)", tax per

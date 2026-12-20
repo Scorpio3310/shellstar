@@ -33,6 +33,6 @@ What we need:
 - Scans made at the same instant (to the second) by different handhelds are booked in the order of the handhelds' codes: H1's before H2's.
 - Each movement is stamped, in UTC, with the time its scan counts as made, and has `SCAN <handheld>#<number>` as its reference, so `stock movements` and `stock history` list the scans in the order they were booked.
 - A scan that can't be booked at its place in that order (say, a pick from a bin before anything was put in it) is a problem of its file and line, and nothing of the import is booked, even where the order of the files would have worked.
-- Everything else stays as it is: the import is all or nothing; every problem is listed as `stock: FILE:LINE: message`, by the files in the order they were given and then by line; a scan number that appears twice in one import is refused; `--dry-run` books nothing; and the command says `booked 6 scans from 2 files`.
+- Everything else stays as it is: the import is all or nothing; every problem is listed as `stock: FILE:LINE: message`, by the files in the order they were given and then by line; a scan number that appears twice in one import is refused as it is today, naming where it first appears; `--dry-run` books nothing; and the command says `booked 6 scans from 2 files`.
 
 Run the tests with `python3 -m unittest`.

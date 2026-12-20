@@ -11,7 +11,7 @@ Purchasing keeps changing reorder points by hand twice a year: fans and filters 
   added rule 1 for FAN-30: 2026-06-01 to 2026-08-31, reorder at 40 (order 60)
   ```
 
-- `stock reorder list [SKU] [--format table|csv|json]` lists the rules, of one item or of all, by SKU and then by their first day, with the fields `id`, `sku`, `from`, `until`, `reorder_point` and `reorder_qty`, printed the way the other reports print theirs (in JSON the id and the two numbers are numbers, the dates strings). A table with no rules to show prints `no reorder rules` instead; JSON prints `[]`.
+- `stock reorder list [SKU] [--format table|csv|json]` lists the rules, of one item (its SKU in any case) or of all, by SKU and then by their first day, with the fields `id`, `sku`, `from`, `until`, `reorder_point` and `reorder_qty`, printed the way the other reports print theirs (in JSON the id and the two numbers are numbers, the dates strings). A table with no rules to show prints `no reorder rules` instead; JSON prints `[]`.
 
   ```
   id  sku     from        until       reorder_point  reorder_qty

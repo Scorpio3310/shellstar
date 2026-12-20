@@ -1,6 +1,6 @@
 # Audit: ts-ledger-credit-notes
 
-Reviewed by: author self-review, 2026-12-20 (not yet an independent review). Checked each test against the ticket, ran every stage's hidden tests and the visible suite (535 tests, green on repo, solution, solution-alt and both partials).
+Reviewed by: an independent reviewer who did not write the task, 2026-12-20: each hidden test checked against the ticket, the keep tests against what was there before, and the self-check run. Fixed after the review: the ticket now says a voided note's invoice keeps the date it was marked uncollectible. The author had checked each test against the ticket, ran every stage's hidden tests and the visible suite (535 tests, green on repo, solution, solution-alt and both partials).
 
 The repo is the ledger base with the full reports (`ledger` + `ledger-full`), unchanged: a feature task. Credit
 notes today are issued and never undone. The ticket asks for voiding one, which reaches far from the credit note

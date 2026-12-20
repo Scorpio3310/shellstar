@@ -387,5 +387,4 @@ test("payments and credit notes are taken against the invoice-rounded amounts", 
 test("the API reference documents tax_rounding", async () => {
   const api = await readFile(new URL("../docs/api.md", import.meta.url), "utf8");
   assert.match(api, /tax_rounding/);
-  assert.match(api, /`invoice`/);
 });

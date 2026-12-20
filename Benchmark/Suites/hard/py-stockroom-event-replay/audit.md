@@ -1,6 +1,6 @@
 # Audit: py-stockroom-event-replay
 
-Reviewed by: author self-review, 2026-12-20 (not yet an independent review). Checked each test against the ticket, ran every stage's hidden tests and the visible suite (348 tests, green on repo, solution, solution-alt and both partials), reproduced the ticket's output on the repo, and checked on 200,000 random cases that the two ways of ordering (sort by each handheld's running latest time, and a merge of the handhelds' streams by their next scan's time) give the same order.
+Reviewed by: an independent reviewer who did not write the task, 2026-12-20: each hidden test checked against the ticket, the keep tests against what was there before, and the self-check run. Fixed after the review: the ticket now says a repeated scan number is refused as today, naming where it first appears. The author had checked each test against the ticket, ran every stage's hidden tests and the visible suite (348 tests, green on repo, solution, solution-alt and both partials), reproduced the ticket's output on the repo, and checked on 200,000 random cases that the two ways of ordering (sort by each handheld's running latest time, and a merge of the handhelds' streams by their next scan's time) give the same order.
 
 The repo is the stockroom base with `repo.patch`, which adds `stock import scans FILE...` (the handhelds'
 end-of-shift JSON Lines files, each scan booked as a receipt, shipment, move or count, stamped with the scan's

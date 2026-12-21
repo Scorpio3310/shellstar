@@ -206,6 +206,17 @@ extension Tests {
         check(value(ompConfig, "startup", "checkUpdate") as? Bool == false && value(ompConfig, "startup", "setupWizard") as? Bool == false
               && value(ompConfig, "update", "auto") as? Bool == false && value(ompConfig, "marketplace", "autoUpdate") as? String == "off",
               "Its settings for the run look for no updates, install none, and skip the setup wizard")
+        // A conversation that the Chat view goes on with ran on other models before, which Oh My Pi's ACP server wants
+        // registered as it opens it ("Could not restore model shellstar/big"). In the terminal it asks instead.
+        let earlier = [Recipe.ompEarlierVariable: #"["qwen3-0.6b","big","gone"]"#]
+        func registered(_ words: [String]) throws -> [String] {
+            let run = try plan(["omp", "--model", "qwen3-0.6b", "--"] + words, environment: values.merging(earlier) { $1 })
+            let object = (run.environment[Recipe.ompVariable]?.data(using: .utf8)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            return (object?["models"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        }
+        let going = try registered(["--mode", "acp"]), typed = try registered(["--continue"])
+        check(going == ["qwen3-0.6b", "big", "gone"] && typed == ["qwen3-0.6b"],
+              "Oh My Pi in the Chat view has the models the conversation ran on before, also one the engine no longer lists: \(going) \(typed)")
         // In the Chat view no tool runs on a policy of a settings file: a cloned project's `.omp/config.yml` with
         // `tools.approval: {bash: allow}` or a `bash.patterns` allow rule would run commands without asking.
         let ompChatFile = folder.appendingPathComponent(Recipe.ompChatConfigFile)

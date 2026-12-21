@@ -78,6 +78,18 @@ enum AcpHarness {
                 + "\(chosen)\(said). Shellstar doesn’t send your message to a model other than the one you chose, which may not run on this Mac.",
             advice: "Choose another model for the chat, or open the conversation in \(name)’s terminal and change its model there, then send the message again.")
     }
+    /// Why a conversation can't be gone on with that ran before on a model the agent can't start now, as a cloud
+    /// provider's without its key: Goose and Oh My Pi start that one as they load it, before it can be put on the chat's.
+    /// In their terminals it goes on with the chat's model. Nil for words that say something else.
+    static func earlierRefused(_ harness: String, _ words: String) -> ChatSetupProblem? {
+        guard let said = words.firstMatch(of: /^(?:Failed to get provider while loading ACP session: (?<why>.+)|(?<model>Could not restore model .+))/),
+              let why = said.output.why ?? said.output.model else { return nil }
+        let name = Harness.named(harness).name
+        return ChatSetupProblem(
+            title: "\(name) can’t open this conversation",
+            words: "It ran before on a model that \(name) can’t start now: \(why.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))).",
+            advice: "Open the conversation in \(name)’s terminal and send a message there. It goes on with this chat’s model, and opens here after that.")
+    }
     /// What a chat says once of an agent that doesn't say which model it runs.
     static func modelUnsaid(_ harness: String) -> String {
         "\(Harness.named(harness).name) doesn’t say which model it runs, so Shellstar can’t confirm that it is the one this chat shows."
@@ -382,7 +394,15 @@ enum AcpHarness {
     /// configuration the launch has already, with the app's browser in it, keeps the rest. One that the app cannot
     /// read stops the chat from starting, as OpenCode would then not ask. The person's shell files run after this:
     /// the same configuration, in a variable of the app's, lets the helper make it again over what they set.
-    static func environment(_ harness: String, existing: [String: String], folder: String) throws -> [String: String] {
+    ///
+    /// Oh My Pi goes on with a conversation only where every model it ran on is still there ("Could not restore model"),
+    /// and its recipe registers the chat's alone: the ones that `session` ran on before are named for the recipe.
+    static func environment(_ harness: String, existing: [String: String], folder: String, session: String? = nil,
+                            places: AcpHistory.Places = AcpHistory.Places()) throws -> [String: String] {
+        if harness == "omp", let session {
+            let models = AcpHistory.ompModels(session, folder: folder, in: places.omp)
+            return models.isEmpty ? [:] : [Recipe.ompEarlierVariable: try Recipe.text(models)]
+        }
         guard harness == "opencode" else { return [:] }
         let variable = BrowserWiring.opencodeVariable
         guard let config = OpenCodeRules.config(existing: existing[variable], files: OpenCodeRules.files(folder: folder, environment: existing))

@@ -4,16 +4,36 @@ extension AcpHistory {
     /// Oh My Pi's conversation: a JSONL file in its working folder's own folder (`PiStore.omp`), named by the time it
     /// began and its id, `<time>_<id>.jsonl`, looked for in the chat's folder first and then in any.
     static func omp(_ session: String, folder: String?, in root: URL) -> [ChatEvent]? {
+        ompFile(session, folder: folder, in: root).flatMap(ChatHistory.lines).map { pi($0.lines, harness: "omp") }
+    }
+
+    /// The engine's models that a conversation of Oh My Pi's ran on, in the order they came: each change of the model
+    /// is a record ("shellstar/<model>"), and each reply says its own.
+    static func ompModels(_ session: String, folder: String?, in root: URL) -> [String] {
+        let own = Recipe.provider + "/"
+        var models: [String] = []
+        for line in ompFile(session, folder: folder, in: root).flatMap(ChatHistory.lines)?.lines ?? [] {
+            guard line.contains("\"model\""), let record = object(line) else { continue }
+            var model: String?
+            if record["type"] as? String == "model_change", let said = record["model"] as? String, said.hasPrefix(own) {
+                model = String(said.dropFirst(own.count))
+            } else if let message = record["message"] as? [String: Any], message["provider"] as? String == Recipe.provider {
+                model = message["model"] as? String
+            }
+            if let model, !model.isEmpty, !models.contains(model) { models.append(model) }
+        }
+        return models
+    }
+
+    private static func ompFile(_ session: String, folder: String?, in root: URL) -> URL? {
         guard UUID(uuidString: session) != nil else { return nil }
         var places = (folder.map(Histories.spellings) ?? []).map { PiStore.omp.folderName($0) }
         for other in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where !places.contains(other) { places.append(other) }
         let ending = "_" + session + ".jsonl"
-        let file = places.lazy.compactMap { place -> URL? in
+        return places.lazy.compactMap { place -> URL? in
             let inside = root.appendingPathComponent(place, isDirectory: true)
             return Histories.entries(in: inside) { $0.hasSuffix(ending) }.first?.url
         }.first
-        guard let file, let read = ChatHistory.lines(of: file) else { return nil }
-        return pi(read.lines, harness: "omp")
     }
 
     /// Pi's records, which Oh My Pi keeps as Pi does: a "message" record for each message of the conversation, the

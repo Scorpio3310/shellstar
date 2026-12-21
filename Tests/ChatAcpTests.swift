@@ -394,6 +394,10 @@ extension Tests {
         try await acpAfterStop()
         try await acpAsksAnother()
         try await acpOwnTurns()
+        try await acpBackgroundTasks()
+        try await acpEarlierModel()
+        try acpEarlierModels()
+        try await acpEmptySession()
         try await acpWithdrawn()
     }
 

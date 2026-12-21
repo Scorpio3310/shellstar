@@ -74,6 +74,9 @@ enum Recipe {
     /// Oh My Pi resolves the provider's key itself: a name is a variable that holds it, and a leading "!" a command that
     /// it runs with the shell, which in a chat in the window asks the app.
     static let ompFile = "omp-provider.js", ompVariable = "SHELLSTAR_OMP_PROVIDER"
+    /// The models that a conversation the Chat view goes on with ran on before, a JSON array of their ids, which the app
+    /// names (`AcpHarness.environment`): Oh My Pi's ACP server opens a conversation only where its model is registered.
+    static let ompEarlierVariable = "SHELLSTAR_OMP_EARLIER"
     static let ompExtension = #"""
         // Shellstar's provider for one Oh My Pi run: the engine the chat was started on, as SHELLSTAR_OMP_PROVIDER
         // describes it. Nothing is written to Oh My Pi's own settings. The key is the name of the variable that holds
@@ -238,7 +241,10 @@ enum Recipe {
             return EngineRun.Plan(program: "pi", arguments: ["-e", file.path, "--model", provider + "/" + model] + launch.words,
                                   environment: values, removed: asking ? [keyVariable] : [])
         case "omp":
-            return try omp(launch, target: target, context: context, folder: folder, environment: environment, profile: chosen)
+            return try omp(launch, target: target, context: context, folder: folder, environment: environment, profile: chosen) { id in
+                let limit = models.first { $0.id == id }?.limit
+                return piModel(profile(id, limit: limit), context: limit)
+            }
         case "vibe":
             return try vibe(launch, target: target, context: context, environment: environment, profile: chosen)
         case "goose":
@@ -362,18 +368,22 @@ enum Recipe {
     }
 
     /// Oh My Pi, which learns of a provider from its models.yml or from an extension, as Pi does. The extension is the
-    /// app's, and what it registers comes in a variable, so Oh My Pi's own files stay as they are.
-    static func omp(_ launch: EngineRun.Launch, target: Target, context: Int?, folder: URL,
-                    environment: [String: String], profile: ModelProfile? = nil) throws -> EngineRun.Plan {
+    /// app's, and what it registers comes in a variable, so Oh My Pi's own files stay as they are. Beside the chat's model
+    /// it registers those the conversation ran on before (`ompEarlierVariable`), as `describe` has them, and no other: Oh My
+    /// Pi may pick one of its models by itself for small tasks, which a local engine would have to load.
+    static func omp(_ launch: EngineRun.Launch, target: Target, context: Int?, folder: URL, environment: [String: String],
+                    profile: ModelProfile? = nil, describe: (String) -> [String: Any] = { piModel(ModelProfile(id: $0), context: nil) }) throws -> EngineRun.Plan {
         let model = launch.model
         let chat = ompChat(launch.words)
         let file = folder.appendingPathComponent(ompFile), config = folder.appendingPathComponent(chat ? ompChatConfigFile : ompConfigFile)
         try write(Data(ompExtension.utf8), to: file)
         try write(Data(try text(chat ? ompChatConfig : ompConfig).utf8), to: config)
         let entry = piModel(profile ?? ModelProfile(id: model, context: context), context: context)
+        let named = environment[ompEarlierVariable].flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
+        let earlier = chat ? named.filter { $0 != model }.map(describe) : []
         let asking = asks(target, environment: environment)
         let described: [String: Any] = ["baseUrl": target.openAI, "api": "openai-completions",
-                                        "apiKey": asking ? "!" + keyCommand : keyVariable, "models": [entry]]
+                                        "apiKey": asking ? "!" + keyCommand : keyVariable, "models": [entry] + earlier]
         var values = [ompVariable: try text(described)]
         if !asking { values[keyVariable] = target.key.isEmpty ? noKey : target.key }
         return EngineRun.Plan(program: "omp", arguments: ["-e", file.path, "--config", config.path, "--model", provider + "/" + model]
@@ -472,6 +482,11 @@ enum Recipe {
             // The app says when a newer one is out and updates it when asked, not in the middle of a chat.
             settings = setting(settings, ["general", "enableAutoUpdate"], false)
             settings = setting(settings, ["privacy", "usageStatisticsEnabled"], false)
+            // A model by the same name in the person's own settings would be run where they say, on another server than the
+            // chat's, in place of the variables above. System settings win over them: here OpenAI's list has none of that name.
+            var providers = settings["modelProviders"] as? [String: Any] ?? [:]
+            providers["openai"] = (providers["openai"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != model }
+            settings["modelProviders"] = providers
             if [HookWire.helperVariable, HookWire.socketVariable].allSatisfy({ environment[$0]?.hasPrefix("/") == true }) {
                 var hooks = settings["hooks"] as? [String: Any] ?? [:]
                 for event in qwenEvents {
@@ -482,11 +497,6 @@ enum Recipe {
                 settings["hooks"] = hooks
             }
             let data = try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
-            // A model by the same name in the person's own settings would be run where they say, on another server than the
-            // chat's, in place of the variables above. System settings win over them: here OpenAI's list has none of that name.
-            var providers = settings["modelProviders"] as? [String: Any] ?? [:]
-            providers["openai"] = (providers["openai"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != model }
-            settings["modelProviders"] = providers
             let file = folder.appendingPathComponent("qwen-settings-\(digest(String(decoding: data, as: UTF8.self))).json")
             try write(data, to: file)
             values[qwenSettingsVariable] = file.path

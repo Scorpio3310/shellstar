@@ -191,7 +191,7 @@ final class PickerState {
     let store: Store
     private let handoff: @MainActor ([String]) async throws -> Void
     private let chatSource: @Sendable (String) -> [Chat]
-    private let fetch: @Sendable (any Engine, String) async -> Catalog
+    let fetch: @Sendable (any Engine, String) async -> Catalog
     private let services: Services
     /// The engine of each kind, as the settings folder describes it. The checks hand in engines of their own.
     private let engines: @Sendable (EngineKind, Store) -> any Engine

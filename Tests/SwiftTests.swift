@@ -897,6 +897,9 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "acp" { try await acp(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "acp-live" { try await acpLive(); return }
+        // SHELLSTAR_TEST_ONLY=pi runs the checks of the Chat view's Pi engine alone; pi-live is its check in the VM.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "pi" { try await chatPi(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "pi-live" { try await piLive(); return }
         // SHELLSTAR_TEST_ONLY=chatcommands runs the checks of the composer's / menu alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcommands" { try await chatCommands(temp); return }
         // SHELLSTAR_TEST_ONLY=attach runs the checks of what goes with a message in the Chat view alone.
@@ -1683,6 +1686,7 @@ struct Tests {
         try await chatCodex()
         try await chatCommands(temp)
         try await acp()
+        try await chatPi(temp)
         try await chatAttachments(temp)
     }
 

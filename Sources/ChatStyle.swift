@@ -58,3 +58,31 @@ extension View {
         modifier(ChatLifted(radius: radius, edge: edge))
     }
 }
+
+/// The sizes of the Chat view's text, in one place: what is said, what was done, and figures and hints. Steps and hints
+/// are smaller than the words, so that the eye finds the answer between them. The conversation and the composer grow and
+/// shrink together, with the terminal's text: ⌘+, ⌘− and ⌘0, and the size in Settings, are of both views of a chat.
+struct ChatType: Equatable, Sendable {
+    /// The size of what is said: the model's words, the person's bubbles, and the composer's field, which becomes one.
+    var words: CGFloat = 14
+    /// A step, a card's text, a message that waits.
+    var step: CGFloat { max(10, words - 2) }
+    var code: CGFloat { max(10, words - 2) }
+    /// Figures, times and hints.
+    var meta: CGFloat { max(9, words - 3) }
+
+    static let standard = ChatType()
+    /// A line of what is said is this many times its size.
+    static let leading: CGFloat = 1.45
+
+    /// The sizes that go with a terminal's text of `points`: the standard ones with the terminal's standard size, and a
+    /// point more or less for each of the terminal's.
+    static func beside(terminal points: Int) -> ChatType {
+        ChatType(words: standard.words + CGFloat(TerminalFont.clamped(points) - TerminalFont.standard))
+    }
+}
+
+extension EnvironmentValues {
+    /// The sizes the Chat view is drawn at (`ChatType.beside`).
+    @Entry var chatType = ChatType.standard
+}

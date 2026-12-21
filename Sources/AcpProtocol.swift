@@ -219,11 +219,15 @@ enum Acp {
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 
-    /// The diffs among a tool call's content blocks. A file that had no text before is a new one.
-    static func diffs(_ content: AcpJSON?) -> [DiffModel] {
+    /// The diffs among a tool call's content blocks. A diff without old text says the file is new, unless it was
+    /// there as the call began; `existed` says whether a file was, nil where that is not known. Empty old text is a file
+    /// that was there and empty, unless it was known not to be there.
+    static func diffs(_ content: AcpJSON?, existed: (String) -> Bool? = { _ in nil }) -> [DiffModel] {
         (content?.array ?? []).compactMap { block in
             guard block["type"]?.string == "diff", let path = block["path"]?.string, let new = block["newText"]?.string else { return nil }
-            guard let old = block["oldText"]?.string, !old.isEmpty else { return DiffModel.writing(new, path: path) }
+            let there = existed(path)
+            guard let old = block["oldText"]?.string else { return DiffModel.writing(new, path: path, existed: there == true ? true : false) }
+            if old.isEmpty { return DiffModel.writing(new, path: path, previous: there == false ? nil : "") }
             return DiffModel.replacing(old, with: new, path: path)
         }
     }

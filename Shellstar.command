@@ -66,6 +66,8 @@ QUIET_WORDS=()
 INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
+# The folder of the stand-in for an ACP agent omlx-cli has no word for (acp_stand_in), while it is there.
+ACP_STAND_IN=""
 # The mode and effort a chat had in the app's Chat view, as the harness's words, from the app. Only in its window.
 MOVE_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
@@ -1195,6 +1197,7 @@ cleanup() {
   if ((!EMBEDDED)); then set_title ""; elif ((RUN_STAMP == 0)); then set_title "Could not start"; fi
   # A session cut off by a closed window or a kill still counts, by the same rule as any other.
   record_run 1
+  drop_stand_in
 }
 
 quit() {
@@ -1795,6 +1798,7 @@ embedded_chat() {  # DIR ARGS… — does not return
     exit 78
   fi
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
+  acp_stand_in "$TOOL"
   TOOL_RUNS=1
   if ((PIPED)); then embedded_tool "$@" <&3 >&4 3<&- 4>&- &
   else embedded_tool "$@" <&0 &
@@ -1809,7 +1813,6 @@ embedded_chat() {  # DIR ARGS… — does not return
 # Runs beside the script, in a subshell of its own, and becomes the tool.
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
-  acp_stand_in "$TOOL"
   network_proxy
   exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}"
 }
@@ -1819,7 +1822,8 @@ embedded_tool() {  # DIR ARGS…
 # word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last: then omlx-cli finds, first on the
 # PATH, a stand-in that starts the agent instead, with what omlx-cli set up for the terminal program (Vibe's variables,
 # Hermes Agent's config.yaml). Called any other way, as for its version, it is the program itself. The stand-in takes
-# its folder off the PATH and away as the agent starts, so nothing the agent runs meets it.
+# its folder off the PATH and away as the agent starts, so nothing the agent runs meets it. The script makes the folder
+# before the tool runs beside it, and takes it away as it ends (drop_stand_in), for an agent that never started.
 # A chat in the Chat view of a harness that speaks ACP gets the folder's own words for the harness (Launch Options) only
 # where its agent takes them. Goose's and OpenCode's agents are commands of their own with a few options, and Mistral
 # Vibe's and Hermes Agent's take none. Copilot CLI, Qwen Code and Oh My Pi are their terminal programs, which take all
@@ -1883,10 +1887,15 @@ acp_stand_in() {  # TOOL
     *) return 0 ;;
   esac
   dir=$(mktemp -d "${TMPDIR:-/tmp}/shellstar-acp.XXXXXX") || return 0
+  ACP_STAND_IN=$dir
   printf '%s\n' '#!/bin/zsh -f' \
     'here=${0:h}; path=(${path:#$here})' \
     "if [ \"\${@[-1]:-}\" = acp ]; then rm -rf -- \"\$here\"; exec $agent; fi" \
     "exec $1 \"\$@\"" > "$dir/$1" && chmod 700 "$dir/$1" && export PATH="$dir:$PATH"
+}
+drop_stand_in() {
+  [[ $ACP_STAND_IN == */shellstar-acp.* ]] && rm -rf -- "$ACP_STAND_IN"
+  ACP_STAND_IN=""
 }
 
 # The tool gets the signal the script got, and a second to finish. Then it is killed: the script

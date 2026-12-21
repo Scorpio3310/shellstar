@@ -351,6 +351,8 @@ extension Tests {
         acpWriters()
         try acpHistories()
         try acpListed()
+        try await acpOverwrites()
+        try acpStandInFolder()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
     }

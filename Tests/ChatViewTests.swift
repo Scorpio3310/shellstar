@@ -201,12 +201,12 @@ extension Tests {
     }
 
     static func chatViewWords() {
-        let claude = OpenChat.still(folder: "/p", model: large, tool: "claude", phase: .running), pi = OpenChat.still(folder: "/p", model: large, tool: "pi", phase: .running)
+        let claude = OpenChat.still(folder: "/p", model: large, tool: "claude", phase: .running), other = OpenChat.still(folder: "/p", model: large, tool: "openclaw", phase: .running)
         check(ChatSurfacePicker.fit(claude, room: 520) == .words && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.width) == .words
               && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.width - 1) == .symbols
               && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.compactWidth) == .symbols
               && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.compactWidth - 1) == nil && ChatSurfacePicker.fit(claude, room: nil) == nil
-              && ChatSurfacePicker.fit(pi, room: 520) == nil,
+              && ChatSurfacePicker.fit(other, room: 520) == nil,
               "Chat | Terminal is in words in a wide toolbar, in symbols in a narrower one, and gone where there is no room for it, or for a harness without a Chat view")
         let chat = cartTranscript(CartScript().claude)
         func call(_ id: String, _ transcript: ChatTranscript = chat) -> ChatToolCall {
@@ -508,10 +508,10 @@ extension Tests {
         let terminals = state.terminals
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         check(!state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "Without a chat shown there is nothing to move")
-        let pi = OpenChat.still(folder: folder, model: large, tool: "pi", phase: .running)
-        pi.note(session: "5c4b3a29-1807-4f6e-9d5c-4b3a29180f7e")
-        terminals.add(pi)
-        state.show(pi)
+        let openclaw = OpenChat.still(folder: folder, model: large, tool: "openclaw", phase: .running)
+        openclaw.note(session: "5c4b3a29-1807-4f6e-9d5c-4b3a29180f7e")
+        terminals.add(openclaw)
+        state.show(openclaw)
         check(!state.enabled(.chatView), "A chat of a harness without a Chat view has nowhere to move")
         let fresh = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running)
         terminals.add(fresh)
@@ -549,7 +549,7 @@ extension Tests {
         state.perform(.chatView)
         check(await soon { chat.surface == .terminal && moves.resumed == [id] } && state.title(.chatView) == "Show in Chat View",
               "Show in Terminal moves it back, and the same conversation goes on in a terminal")
-        for open in [pi, fresh, chat, other] { terminals.close(open) }
+        for open in [openclaw, fresh, chat, other] { terminals.close(open) }
     }
 
     // MARK: Moves
@@ -564,8 +564,11 @@ extension Tests {
         check(ChatSurface.terminalWords("codex", permission: .plan, effort: "high")
                 == ["-a", "on-request", "-s", "read-only", "-c", #"model_reasoning_effort="high""#]
               && ChatSurface.terminalWords("codex", permission: .bypass, effort: nil) == ["-a", "never", "-s", "danger-full-access"]
-              && ChatSurface.terminalWords("pi", permission: .auto, effort: "high").isEmpty,
-              "Codex's terminal takes the mode as its options and the effort as a setting, and a harness without a Chat view gets none")
+              && ChatSurface.terminalWords("openclaw", permission: .auto, effort: "high").isEmpty
+              && ChatSurface.terminalWords("pi", permission: .bypass, effort: "high") == ["--thinking", "high"]
+              && ChatSurface.terminalWords("pi", permission: .ask, effort: "a b").isEmpty,
+              "Codex's terminal takes the mode as its options and the effort as a setting, Pi's the effort alone, and a harness "
+              + "without a Chat view gets none")
         // What `codex --help` 0.179.0 lists for -a and -s. It refuses "untrusted" as it starts: "approval_policy = "untrusted"
         // is no longer supported".
         let approvals: Set<String> = ["on-request", "never"], sandboxes: Set<String> = ["read-only", "workspace-write", "danger-full-access"]
@@ -881,8 +884,9 @@ extension Tests {
         }
         let script = CartScript(folder: folder)
         /// A chat in the Chat view whose engine says `events` after the person's message.
-        func chat(_ harness: String, permission: ChatPermission, message: String, events: [ChatEvent]) -> (OpenChat, ChatSessionController, FakeChatEngine) {
-            let engine = FakeChatEngine(harness: harness)
+        func chat(_ harness: String, permission: ChatPermission, message: String, events: [ChatEvent],
+                  modes: [ChatModeOption] = []) -> (OpenChat, ChatSessionController, FakeChatEngine) {
+            let engine = FakeChatEngine(harness: harness, modes: modes)
             let chat = OpenChat.still(folder: folder, model: large, tool: harness, mode: .resume, phase: .running, title: message)
             chat.note(session: harness == "codex" ? "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d" : "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
             terminals.add(chat)
@@ -990,6 +994,23 @@ extension Tests {
               "Codex's card offers Allow for This Chat and Allow Once, and Allow in All Projects in its menu · " + suffix)
         try render(window, "ChatView-CodexAsks-" + suffix, Self.chatViewSize)
         terminals.close(codexAsks)
+
+        // Pi asks through the app's extension for it, with that one's choices, in its modes (PiRpcEngine, PiChat).
+        let (piAsking, piAsks, _) = chat("pi", permission: .ask, message: "Run the cart tests, then fix what fails.", events: [
+            .toolStarted(id: "pi-bash-1", name: "bash", kind: .execute, title: "npm test -- cart"),
+            .toolInput(id: "pi-bash-1", #"{"command":"npm test -- cart"}"#),
+            .usage(ChatUsage(input: 4_100, cachedInput: 0, output: 70, context: 14 * 1024, window: 128 * 1024)),
+            .approval(id: "approval:pi-bash-1", ChatApproval(tool: "pi-bash-1", kind: .execute, summary: "Run npm test -- cart",
+                                                             detail: "npm test -- cart", options: ChatApprovalChoice.options(PiChat.choices),
+                                                             choices: PiChat.choices))], modes: PiChat.modes)
+        spin { piAsks.pendingApproval != nil && piAsks.usage != nil }
+        piAsks.turnBegan = Date().addingTimeInterval(-6)
+        state.show(piAsking)
+        check(piAsking.surface == .chat && piAsks.permissionMode.title == "Ask First" && piAsks.permissionModes.map(\.title) == PiChat.modes.map(\.name)
+              && state.status(of: piAsking).contains { $0.text.hasPrefix("14K of ") },
+              "A Pi chat in the Chat view asks before a command, in Pi's modes from the app's extension · " + suffix)
+        try render(window, "ChatView-PiAsks-" + suffix, Self.chatViewSize)
+        terminals.close(piAsking)
 
         // A Codex chat from the last time the app ran, back in the Chat view: its turns read from what Codex 0.179.0 wrote.
         let restoredID = "01a29459-8c23-7921-8a89-ef969940d507"

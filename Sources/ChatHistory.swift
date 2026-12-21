@@ -25,10 +25,11 @@ struct ChatHistory: Equatable, Sendable {
         !word.isEmpty && word.count <= 32 && word.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }
     }
 
-    /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, or Codex's rollout
-    /// where `CodexStore` does. Nil for another harness, or when there is no such conversation.
+    /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, Codex's rollout
+    /// where `CodexStore` does, or Pi's file of it where `PiStore` does. Nil for another harness, or when there is no
+    /// such conversation.
     static func read(harness: String, folder: String, session: String, claude: URL = Sessions.root,
-                     codex: URL = CodexStore.root) -> ChatHistory? {
+                     codex: URL = CodexStore.root, pi: URL? = nil) -> ChatHistory? {
         guard KeptChat.named(session) else { return nil }
         switch harness {
         case "claude":
@@ -42,6 +43,14 @@ struct ChatHistory: Equatable, Sendable {
             guard let url = CodexStore.rollout(of: session, in: codex), let read = lines(of: url) else { return nil }
             var history = of(CodexHistory.events(read.lines, cut: read.cut), harness: harness, folder: folder)
             (history.permission, history.effort) = CodexHistory.settings(read.lines)
+            return history
+        case "pi":
+            guard folder.hasPrefix("/"), let url = PiStore.pi.file(of: session, folder: folder, in: pi), let read = lines(of: url) else { return nil }
+            let said = PiHistory.events(read.lines, folder: folder)
+            var history = of(said.events, harness: harness, folder: folder)
+            history.usage = history.usage ?? said.usage
+            history.model = said.model
+            history.effort = said.effort
             return history
         default:
             return nil

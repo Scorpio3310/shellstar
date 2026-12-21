@@ -183,13 +183,16 @@ extension ChatSessionController {
     func rename(_ name: String) async throws {
         let words = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
-        // Claude Code and Codex keep the name with the conversation; for the others it is the chat's row's alone.
-        if harness == "claude" || harness == "codex" {
+        // Claude Code, Codex and Pi keep the name with the conversation; for the others it is the chat's row's alone.
+        if harness == "claude" || harness == "codex" || harness == "pi" {
             let engine = try await ready()
             if let claude = engine as? ClaudeStreamEngine {
                 _ = try await claude.control("rename_session", ["title": .string(words)])
             } else if let codex = engine as? CodexAppServerEngine {
                 try await codex.rename(words)
+                return
+            } else if let pi = engine as? PiRpcEngine {
+                try await pi.rename(words)
                 return
             }
         }

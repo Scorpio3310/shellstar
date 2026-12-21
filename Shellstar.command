@@ -1736,7 +1736,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
                   if ((${#words[@]})) && [[ ${words[${#words[@]}-1]} == *= ]]; then words[${#words[@]}-1]+=$session; else words+=("$session"); fi
                 fi ;;
     esac
-    # An ACP agent on pipes gets of the folder's words only those it takes.
+    # An ACP agent, or Pi in its RPC mode, on pipes gets of the folder's words only those it takes.
     ((${#PIPE_WORDS[@]})) && acp_folder_words "$TOOL"
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
@@ -1823,7 +1823,9 @@ embedded_tool() {  # DIR ARGS…
 # A chat in the Chat view of a harness that speaks ACP gets the folder's own words for the harness (Launch Options) only
 # where its agent takes them. Goose's and OpenCode's agents are commands of their own with a few options, and Mistral
 # Vibe's and Hermes Agent's take none. Copilot CLI, Qwen Code and Oh My Pi are their terminal programs, which take all
-# but the words that would make them something else: a prompt, a conversation to go on with, another mode. A word that
+# but the words that would make them something else: a prompt, a conversation to go on with, another mode. So is Pi,
+# whose Chat view speaks its RPC mode (PiRpcEngine), and which is also something else with its help, version, list
+# of models or export. A word that
 # does not begin with "-" goes with the option before it. The words left out go to the app on standard error after
 # "shellstar-left-out:", for the Chat view to say (AcpEngine.leftOutMark). "NAME=" in a list takes a value. Goose's
 # agent has no word for the folder's instructions either (its terminal's --system): those are left out as well, and
@@ -1844,6 +1846,7 @@ acp_folder_words() {  # TOOL → POST_WORDS, INSTRUCTION_WORDS
     copilot)     never=" -p= --prompt= -i= --interactive= --resume= --continue --acp --stdio --output-format= " ;;
     qwen)        never=" -p= --prompt= -i= --prompt-interactive= -c --continue -r= --resume= --acp --experimental-acp -o= --output-format= --input-format= " ;;
     omp)         never=" --mode= -p --print -r= --resume= -c --continue --session= --approval-mode= " ;;
+    pi)          never=" --mode= -p --print -r --resume -c --continue --session= --session-id= --fork= --no-session --export= --list-models -h --help -v --version " ;;
     *) return 0 ;;
   esac
   while ((i < n)); do

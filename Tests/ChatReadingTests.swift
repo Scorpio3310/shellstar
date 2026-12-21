@@ -160,6 +160,92 @@ extension Tests {
         check(own() == ["ask-x"], "An answer whose call the column does not have keeps a line")
     }
 
+    /// A change of `lines` lines, a third of them new and one wider than any card.
+    static func readingChange(_ lines: Int, path: String = "/someone/cart/src/report.ts") -> DiffModel {
+        DiffModel(path: path, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: (1 ... lines).map { line in
+            let kind: DiffModel.Line.Kind = line % 3 == 0 ? .added : line % 7 == 0 ? .removed : .context
+            return DiffModel.Line(kind: kind, text: line == lines / 2 ? "  const wide = [" + String(repeating: "\"a long line\", ", count: 40) + "\"its end\"];"
+                                  : "  const row\(line) = totals.map((total) => total * \(line));")
+        })])
+    }
+
+    /// The card of a change, in a conversation that waits for its answer once `ready` says so.
+    @MainActor static func readingCard(_ diffs: [DiffModel], state: PickerState, input: String = "{}") -> (card: AnyView, engine: FakeChatEngine, ready: () -> Bool) {
+        let engine = FakeChatEngine(), approval = ChatApproval(tool: "c", kind: .edit, summary: "Edit " + diffs[0].path, options: [.once, .session, .deny])
+        let conversation = ChatSessionController(harness: "claude", folder: "/someone/cart", model: "m") { _ in engine }
+        Task {
+            try await conversation.send("Go")
+            await engine.say(.toolStarted(id: "c", name: "Edit", kind: .edit, title: diffs[0].path), .toolInput(id: "c", input),
+                             .toolUpdated(id: "c", ChatToolUpdate(diffs: diffs)), .approval(id: "a", approval))
+        }
+        return (AnyView(ChatApprovalCard(state: state, conversation: conversation, id: "a", approval: approval)), engine,
+                { conversation.transcript.pendingApproval != nil })
+    }
+
+    /// The card that asks holds all of what it asks about, and then nothing beside it says it again.
+    @MainActor static func chatReadingCard(_ temp: URL) async throws {
+        func column(_ name: String, _ kind: ChatToolCall.Kind, _ input: String, diffs: [DiffModel] = []) -> [String] {
+            var chat = readingTranscript()
+            chat.call("before", .read, "/p/a.ts")
+            chat.apply(.toolStarted(id: "x", name: name, kind: kind, title: "x"))
+            chat.apply(.toolInput(id: "x", input))
+            if !diffs.isEmpty { chat.apply(.toolUpdated(id: "x", ChatToolUpdate(diffs: diffs))) }
+            chat.apply(.approval(id: "ask", ChatApproval(tool: "x", kind: kind, summary: "x", options: [.once, .deny])))
+            return ChatBlock.of(chat.turns).flatMap { if case .tools(let items) = $0 { items.map(\.id) } else { [$0.id] } }
+        }
+        let alone = ["u", "before", "ask"], beside = ["u", "before", "x", "ask"]
+        check(column("Bash", .execute, #"{"command":"rm -rf build","description":"Clean","timeout":5000}"#) == alone
+              && column("Edit", .edit, "{}", diffs: [readingChange(600)]) == alone, "A command or a change that waits is said once, by its card")
+        var binary = readingChange(3)
+        binary.binary = true
+        check(column("shell", .execute, #"{"command":"make","env":{"PATH":"/tmp"}}"#) == beside && column("Fetch", .fetch, "{}") == beside
+              && column("Edit", .edit, "{}") == beside && column("Edit", .edit, "{}", diffs: [readingChange(3), binary]) == beside
+              && column("Edit", .edit, "{}", diffs: [readingChange(ChatApprovalWords.most + 1)]) == beside,
+              "What the card can't show whole keeps its line, which opens to all of it")
+        func said(_ name: String, _ input: String, _ diff: DiffModel) -> String? {
+            var call = ChatToolCall(name: name, kind: .edit, title: "", input: input, inputState: .whole)
+            call.diffs = [diff]
+            return ChatToolWords.circumstances(call, harness: "claude", folder: "/p")
+        }
+        check(said("Edit", #"{"replace_all":true}"#, readingChange(3)) == "Changes every place that has the old text."
+              && said("Edit", "{}", readingChange(3)) == nil
+              && said("Write", "{}", DiffModel(path: "/p/a", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [.init(kind: .added, text: "a")])]))
+                == "Writes the whole file, over what it holds now.", "The card says what a change does beyond its lines")
+
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(temp.appendingPathComponent("reading-card")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        /// How tall the card is, how far its lines go, and after how many ⌘↩ the change is allowed, at which place in them.
+        func pressed(_ diffs: [DiffModel], most: Int) async throws -> (height: CGFloat, lines: CGFloat, count: Int, end: CGFloat) {
+            let (card, engine, ready) = readingCard(diffs, state: state)
+            for _ in 0 ..< 2_000 where !ready() { try await Task.sleep(for: .milliseconds(5)) }
+            let host = NSHostingView(rootView: card.frame(width: 640).fixedSize(horizontal: false, vertical: true))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(200))
+            func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
+            let scroll = find(host), height = host.fittingSize.height
+            for count in 1 ... most {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                             isARepeat: false, keyCode: 36)!
+                let end = scroll.map { $0.contentView.bounds.maxY } ?? 0
+                _ = host.performKeyEquivalent(with: event)
+                try await Task.sleep(for: .milliseconds(260))
+                if await engine.asked.contains("respond a once") { return (height, scroll?.documentView?.frame.height ?? 0, count, end) }
+            }
+            return (height, scroll?.documentView?.frame.height ?? 0, 0, 0)
+        }
+        let short = try await pressed([readingChange(6)], most: 3), long = try await pressed([readingChange(600)], most: 60)
+        print("       a change of 6 lines: \(short); of 600: \(long)")
+        check(short.count == 1 && short.lines == 0, "A short change is whole in its card, and allowed at once")
+        check(long.height < 480 && long.lines > 600 * 14, "One of 600 lines scrolls in the card, with its buttons in view: \(Int(long.height)) points for \(Int(long.lines))")
+        check(long.count > 20 && long.end >= long.lines - 3, "⌘↩ goes through all of it, and allows it only at its end: \(long.count) presses, at \(Int(long.end))")
+    }
+
     /// A turn that a person's message began, to be filled.
     static func readingTranscript(_ harness: String = "claude") -> ChatTranscript {
         var chat = ChatTranscript(session: ChatSession(harness: harness, folder: "/p", model: large, permission: .ask))

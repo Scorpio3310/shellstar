@@ -373,32 +373,47 @@ struct ChatDiffView: View {
     /// The lines, each ending `end` in from the right of its ground.
     private func rows(_ lines: [ChatDiffLine], end: CGFloat = 10) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(lines) { row in
-                if let line = row.line {
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        // Without the file's numbers there is no column for them. An empty one, in selectable text,
-                        // hung below the line's baseline and made every row 28 points tall instead of 17.
-                        if diff.numbered {
-                            Text(row.number.map(String.init) ?? "").foregroundStyle(ChatInk.number)
-                                .frame(width: 34 + max(0, (type.code - 12) * 2.5), alignment: .trailing).padding(.trailing, 8)
-                        }
-                        Text(line.kind == .added ? "+" : line.kind == .removed ? "−" : " ")
-                            .foregroundStyle(line.kind == .added ? ChatColumn.added : line.kind == .removed ? ChatColumn.removed : .secondary)
-                            .frame(width: 14, alignment: .leading)
-                        // An empty line is as tall as the others.
-                        Text(ChatSyntax.line(line.text.isEmpty ? " " : ChatMarks.shown(line.text), path: diff.path)).lineLimit(1).fixedSize()
-                            .padding(.trailing, end)
-                    }
-                    .padding(.leading, diff.numbered ? 0 : 12)
-                    .padding(.vertical, 1.5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    // A colour given as a background takes the box's round corners, line for line: a shape is square.
-                    .background { Rectangle().fill(line.kind == .added ? ChatColumn.addedGround : line.kind == .removed ? ChatColumn.removedGround : .clear) }
-                } else {
-                    Text("⋯").foregroundStyle(ChatInk.number).padding(.leading, diff.numbered ? 30 : 12).padding(.vertical, 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(lines) { ChatDiffRow(row: $0, path: diff.path, numbered: diff.numbered, end: end) }
+        }
+    }
+}
+
+/// A line of a diff on its ground, with its number where the numbers are the file's. `wraps`: it goes on in the next line
+/// where it is longer than the box, for a box that has to show all of it.
+struct ChatDiffRow: View {
+    let row: ChatDiffLine
+    let path: String
+    let numbered: Bool
+    var wraps = false
+    /// How far it ends from the right of its ground.
+    var end: CGFloat = 10
+    @Environment(\.chatType) private var type
+
+    var body: some View {
+        if let line = row.line {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                // Without the file's numbers there is no column for them. An empty one, in selectable text, hung below the
+                // line's baseline and made every row 28 points tall instead of 17.
+                if numbered {
+                    Text(row.number.map(String.init) ?? "").foregroundStyle(ChatInk.number)
+                        .frame(width: 34 + max(0, (type.code - 12) * 2.5), alignment: .trailing).padding(.trailing, 8)
                 }
+                Text(line.kind == .added ? "+" : line.kind == .removed ? "−" : " ")
+                    .foregroundStyle(line.kind == .added ? ChatColumn.added : line.kind == .removed ? ChatColumn.removed : .secondary)
+                    .frame(width: 14, alignment: .leading)
+                // An empty line is as tall as the others.
+                Text(ChatSyntax.line(line.text.isEmpty ? " " : ChatMarks.shown(line.text), path: path))
+                    .lineLimit(wraps ? nil : 1).fixedSize(horizontal: !wraps, vertical: true)
+                    .padding(.trailing, end)
             }
+            .padding(.leading, numbered ? 0 : 12)
+            .padding(.vertical, 1.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // A colour given as a background takes the box's round corners, line for line: a shape is square.
+            .background { Rectangle().fill(line.kind == .added ? ChatColumn.addedGround : line.kind == .removed ? ChatColumn.removedGround : .clear) }
+        } else {
+            Text("⋯").foregroundStyle(ChatInk.number).padding(.leading, numbered ? 30 : 12).padding(.vertical, 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -523,12 +538,14 @@ struct ChatApprovalCard: View {
 
     private var card: some View {
         let call = self.call, harness = conversation.harness
-        let command = ChatToolWords.command(call, harness: harness), purpose = ChatToolWords.purpose(call)
-        let detail = ChatApprovalWords.detail(approval, apart: [purpose, command])
+        let change = ChatApprovalWords.change(call, of: approval)
+        let command = change == nil ? ChatToolWords.command(call, harness: harness) : nil, purpose = ChatToolWords.purpose(call)
+        let detail = ChatApprovalWords.detail(approval, apart: [change == nil ? purpose : nil, command])
             .map { ChatMarks.shown(ChatToolWords.short($0, folder: conversation.folder)) }
         let answers = ChatApprovalWords.answers(approval, harness: harness, command: command)
-        let asked = ChatMarks.shown(command.map { "$ " + $0 }
-                                    ?? ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder))
+        let written = change.map(ChatDiffLine.whole) ?? command.map { "$ " + $0 }
+            ?? ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder)
+        let asked = ChatMarks.shown(written)
         // The first part whose end has not been in view, which ⌘↩ goes on in.
         let unseen: Part? = seen[.command] != asked ? .command : detail != nil && seen[.detail] != detail ? .detail : nil
         // Only the first card that waits takes the keys, and Esc is find's while its bar is up. What the composer holds
@@ -536,24 +553,28 @@ struct ChatApprovalCard: View {
         let keys = conversation.transcript.pendingApproval?.id == id
         let note = conversation.answering?.id == id ? conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         return ChatAskingCard(symbol: "bell.fill", title: ChatApprovalWords.headline(approval), byline: conversation.asker(of: id)) {
-            ChatApprovalText(text: asked, limit: 172, pages: pages[.command] ?? 0, seen: { seen[.command] = $0 }) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(asked)
-                        .font(command == nil ? type.stepFont : type.codeFont).textSelection(.enabled)
-                    Spacer(minLength: 8)
-                    if let purpose {
-                        Text(ChatMarks.shown(purpose)).font(type.metaFont).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+            if let change {
+                ChatCardChange(diffs: change, text: asked, folder: conversation.folder, pages: pages[.command] ?? 0, seen: { seen[.command] = $0 })
+            } else {
+                ChatApprovalText(text: asked, limit: 172, pages: pages[.command] ?? 0, seen: { seen[.command] = $0 }) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(asked)
+                            .font(command == nil ? type.stepFont : type.codeFont).textSelection(.enabled)
+                        Spacer(minLength: 8)
+                        if let purpose {
+                            Text(ChatMarks.shown(purpose)).font(type.metaFont).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+                        }
                     }
+                    .padding(.horizontal, 10).padding(.vertical, 8)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8)
+                .modifier(ChatCardInset())
             }
-            .modifier(ChatCardInset())
             if let detail {
                 ChatApprovalText(text: detail, limit: 120, pages: pages[.detail] ?? 0, seen: { seen[.detail] = $0 }) {
                     Text(detail).font(type.stepFont).foregroundStyle(ChatInk.secondary).textSelection(.enabled)
                 }
             }
-            ForEach(notes(call, command: command, answers: answers, marks: asked == unmarked(call, command: command) ? nil : ChatMarks.note(asked)), id: \.self) { note in
+            ForEach(notes(call, command: command, answers: answers, marks: asked == written ? nil : ChatMarks.note(asked)), id: \.self) { note in
                 Text(note).font(type.metaFont).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         } leading: {
@@ -577,9 +598,6 @@ struct ChatApprovalCard: View {
          ChatApprovalWords.ruled(approval, answers: answers, harness: conversation.harness),
          ChatApprovalWords.withheld(approval, harness: conversation.harness, command: command) ? ChatApprovalWords.withheldWords : nil]
             .compactMap { $0 }
-    }
-    private func unmarked(_ call: ChatToolCall?, command: String?) -> String {
-        command.map { "$ " + $0 } ?? ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder)
     }
 
     /// Deny, with what the composer holds as what to do instead. With a note written it is what the card is for: it
@@ -672,12 +690,74 @@ struct ChatApprovalCard: View {
     }
 }
 
+/// The change a card asks about, whole: every line of every file, wrapped instead of cut, under the name of its file. A
+/// long one scrolls in its box, with the card's buttons in view under it.
+private struct ChatCardChange: View {
+    let diffs: [DiffModel]
+    /// What `seen` is told once its end has been in view.
+    let text: String
+    let folder: String
+    var pages = 0
+    let seen: (String) -> Void
+    @Environment(\.chatType) private var type
+
+    /// A file's name, or one of its lines.
+    private struct Row: Identifiable {
+        var id: Int
+        var diff: DiffModel
+        var line: ChatDiffLine?
+    }
+    private var rows: [Row] {
+        var rows: [Row] = []
+        for diff in diffs {
+            if diffs.count > 1 { rows.append(Row(id: rows.count, diff: diff)) }
+            for line in ChatDiffLine.lines(diff, limit: .max).lines { rows.append(Row(id: rows.count, diff: diff, line: line)) }
+        }
+        return rows
+    }
+
+    var body: some View {
+        let rows = rows
+        VStack(spacing: 0) {
+            // The one file's name stays over the lines as they scroll.
+            if diffs.count == 1 { header(diffs[0]) }
+            ChatApprovalText(text: text, limit: 320, long: rows.count > 30, pages: pages, seen: seen) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows) { row in
+                        if let line = row.line {
+                            ChatDiffRow(row: line, path: row.diff.path, numbered: row.diff.numbered, wraps: true)
+                        } else {
+                            header(row.diff)
+                        }
+                    }
+                }
+                .padding(.vertical, 5)
+            }
+        }
+        .font(type.outputFont)
+        .textSelection(.enabled)
+        .chatInset()
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous))
+    }
+
+    private func header(_ diff: DiffModel) -> some View {
+        ChatWellHeader {
+            Text(ChatMarks.shown(ChatToolWords.short(diff.path, folder: folder)))
+                .font(.system(size: type.meta, design: .monospaced)).lineLimit(2).truncationMode(.middle)
+        } trailing: {
+            ChatCounts(added: diff.added, removed: diff.removed).padding(.trailing, 8)
+        }
+    }
+}
+
 /// What an approval is about, whole: as tall as it is up to `limit`, and in a box that scrolls when it is taller, with a
 /// button over its lower edge while there is more below. `seen` is told the text once its end has been in view, at once
 /// for one that fits.
 private struct ChatApprovalText<Content: View>: View {
     let text: String
     let limit: CGFloat
+    /// It is taller than `limit` for sure: it is not laid out whole to find out.
+    var long = false
     /// Counted up to go a page on.
     var pages = 0
     let seen: (String) -> Void
@@ -693,30 +773,37 @@ private struct ChatApprovalText<Content: View>: View {
 
     var body: some View {
         ChatCapped(limit: limit) {
-            ViewThatFits(in: .vertical) {
-                content().fixedSize(horizontal: false, vertical: true)
-                    .onChange(of: text, initial: true) { seen(text) }
-                ScrollView {
-                    content().frame(maxWidth: .infinity, alignment: .leading)
+            if long {
+                scrolled
+            } else {
+                ViewThatFits(in: .vertical) {
+                    content().fixedSize(horizontal: false, vertical: true)
+                        .onChange(of: text, initial: true) { seen(text) }
+                    scrolled
                 }
-                .scrollPosition($place)
-                .scrollBounceBehavior(.basedOnSize)
-                .onScrollGeometryChange(for: Shown.self) {
-                    Shown(offset: $0.contentOffset.y, height: $0.containerSize.height, content: $0.contentSize.height)
-                } action: { _, now in
-                    shown = now
-                    if now.ended { seen(text) }
-                }
-                .onChange(of: pages) { page() }
-                .overlay(alignment: .bottomTrailing) {
-                    if !shown.ended {
-                        Button(action: page) { Label("More", systemImage: "arrow.down") }
-                            .buttonStyle(.bordered).controlSize(.small).buttonBorderShape(.capsule).background(ChatColumn.page, in: .capsule)
-                            .padding(6)
-                            .help("Show the next lines")
-                            .accessibilityLabel("Show the next lines")
-                    }
-                }
+            }
+        }
+    }
+    private var scrolled: some View {
+        ScrollView {
+            content().frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollPosition($place)
+        .scrollBounceBehavior(.basedOnSize)
+        .onScrollGeometryChange(for: Shown.self) {
+            Shown(offset: $0.contentOffset.y, height: $0.containerSize.height, content: $0.contentSize.height)
+        } action: { _, now in
+            shown = now
+            if now.ended { seen(text) }
+        }
+        .onChange(of: pages) { page() }
+        .overlay(alignment: .bottomTrailing) {
+            if !shown.ended {
+                Button(action: page) { Label("More", systemImage: "arrow.down") }
+                    .buttonStyle(.bordered).controlSize(.small).buttonBorderShape(.capsule).background(ChatColumn.page, in: .capsule)
+                    .padding(6)
+                    .help("Show the next lines")
+                    .accessibilityLabel("Show the next lines")
             }
         }
     }

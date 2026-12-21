@@ -124,6 +124,12 @@ enum ChatBlock: Identifiable, Equatable {
             answers[call, default: []].append(item)
             told.insert(item.id)
         }
+        // A call whose card shows all of it has no line while it waits: the card says it.
+        for item in turn.items where item.parent == nil {
+            guard case .approval(let approval) = item.content, approval.pending, approval.plan == nil, let tool = approval.tool, calls.contains(tool),
+                  case .tool(let call)? = turn.items.last(where: { $0.id == tool })?.content, ChatApprovalWords.shows(call, of: approval) else { continue }
+            told.insert(tool)
+        }
         for item in turn.items where !told.contains(item.id) {
             if item.parent != nil {
                 // A subagent's approval or question is the person's to answer, in the column: its card names the agent.
@@ -548,6 +554,11 @@ enum ChatToolWords {
         }
         if arguments["dangerouslyDisableSandbox"] as? Bool == true { said.append("Runs outside \(ChatApprovalWords.name(harness))’s sandbox.") }
         if arguments["run_in_background"] as? Bool == true { said.append("Keeps running in the background.") }
+        // An edit's diff has one place, and none of what a file holds that is written whole.
+        if call?.kind == .edit, arguments["replace_all"] as? Bool == true { said.append("Changes every place that has the old text.") }
+        if let diffs = call?.diffs, diffs.contains(where: \.overwritten) || call?.name == "Write" && diffs.contains(where: { !$0.created && $0.removed == 0 }) {
+            said.append("Writes the whole file, over what it holds now.")
+        }
         return said.isEmpty ? nil : said.joined(separator: " ")
     }
 }
@@ -658,6 +669,27 @@ enum ChatApprovalWords {
         guard approval.kind == .edit, approval.summary.hasPrefix("Edit "), let call, call.kind == .edit else { return approval.summary }
         let word = ChatToolWords.change(call)
         return word == "Edit" ? approval.summary : word + approval.summary.dropFirst(4)
+    }
+
+    /// The files' changes that a card asks about, where it can show them whole. Nil for a file that is not text, for a
+    /// change nobody told the lines of, and for more lines than a card takes.
+    static func change(_ call: ChatToolCall?, of approval: ChatApproval) -> [DiffModel]? {
+        guard approval.kind == .edit, let call, call.kind == .edit, !call.diffs.isEmpty,
+              call.diffs.allSatisfy({ !$0.binary && !$0.hunks.isEmpty }),
+              call.diffs.reduce(0, { $0 + $1.hunks.reduce(0) { $0 + $1.lines.count } }) <= most else { return nil }
+        return call.diffs
+    }
+    /// The most lines of a change that a card shows.
+    static let most = 5_000
+    /// What the input of a command's call may have for the card to show all of it: the command itself, what
+    /// `ChatToolWords.circumstances` and `purpose` say, and how long it may take.
+    private static let said: Set<String> = ["command", "description", "cwd", "dangerouslyDisableSandbox", "run_in_background", "timeout"]
+    /// Whether the card shows all of the call it asks about: then the call has no line beside it.
+    static func shows(_ call: ChatToolCall, of approval: ChatApproval) -> Bool {
+        if approval.kind == .execute, call.kind == .execute, ChatToolWords.command(call) != nil, let input = call.arguments {
+            return said.isSuperset(of: input.keys)
+        }
+        return change(call, of: approval) != nil
     }
 
     /// What an answered approval leaves on its call's line. Allowed once is what the line says by having run; an answer
@@ -1080,6 +1112,9 @@ struct ChatDiffLine: Equatable, Identifiable {
         }
         return (lines, max(0, total - lines.filter { $0.line != nil }.count))
     }
+
+    /// All that a card shows of a change, as text: each file's path and its lines.
+    static func whole(_ diffs: [DiffModel]) -> String { diffs.map { $0.path + "\n" + text($0) }.joined(separator: "\n") }
 
     /// The change as text, each line behind its sign and the parts under "@@" as `diff -u` has them: what Copy copies.
     static func text(_ diff: DiffModel) -> String {

@@ -1,0 +1,8 @@
+[
+  {"ask": "GET /v1/models", "code": 503, "answer": "{\"error\":{\"message\":\"Loading model\",\"type\":\"unavailable_error\",\"code\":503}}"},
+  {"ask": "GET /props", "code": 503, "answer": "{\"error\":{\"message\":\"Loading model\",\"type\":\"unavailable_error\",\"code\":503}}"},
+  {"ask": "POST /v1/messages", "body": [], "code": 503, "answer": "{\"error\":{\"message\":\"Loading model\",\"type\":\"unavailable_error\",\"code\":503}}"},
+  {"ask": "POST /v1/responses", "body": [], "code": 503, "answer": "{\"error\":{\"message\":\"Loading model\",\"type\":\"unavailable_error\",\"code\":503}}"},
+  {"ask": "POST /v1/chat/completions", "body": [], "code": 503, "answer": "{\"error\":{\"message\":\"Loading model\",\"type\":\"unavailable_error\",\"code\":503}}"},
+  {"ask": "POST /v1/nothing-here", "body": [], "code": 503, "answer": "{\"error\":{\"message\":\"Loading model\",\"type\":\"unavailable_error\",\"code\":503}}"}
+]

@@ -213,11 +213,17 @@ struct ProjectDetail: View {
                     modelChoice
                     // A model with less context than the harness needs to start is said here, and the chat still starts.
                     ContextShortNote(state: state)
-                    launchOptions
-                    InstructionsRow(state: state)
                     ModelNeed(state: state)
                 } header: {
                     projectIdentity(project)
+                }
+                // The second card: what each chat is given and how it is kept. Each row stands alone, so feature 9 can
+                // leave one out for a chat without a project.
+                Section {
+                    InstructionsRow(state: state)
+                    FenceRow(state: state)
+                    // Check After Each Turn — feature f-check adds its row here. Keep this seam for it.
+                    launchOptions
                 }
                 recentChats
             }

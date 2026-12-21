@@ -107,6 +107,10 @@ protocol ChatEngine: AnyObject, Sendable {
     /// that came after, and the next message goes on from there. With `files`, where `rewinding` has `.files`, the
     /// project's files are put back as they were before it too. Only while no turn runs.
     func rewind(before message: String, turn: String, files: Bool) async throws
+    /// Puts the person's message into the turn that runs, without stopping it: Send Now on a queued message. True when
+    /// it went (the engine shows it as it shows a message sent); false when the harness can't take one mid-turn, or no
+    /// turn runs, and the caller sends it its own way.
+    func steer(_ message: ChatUserMessage) async throws -> Bool
 }
 
 extension ChatEngine {
@@ -153,6 +157,8 @@ extension ChatEngine {
     func rewind(before message: String, turn: String, files: Bool) async throws {
         throw ChatEngineError.unsupported("go back to an earlier message")
     }
+    /// An engine that says nothing of it takes no message mid-turn: Send Now stops the turn and sends it after.
+    func steer(_ message: ChatUserMessage) async throws -> Bool { false }
 }
 
 /// What a harness can take back of a conversation: the person's messages and what came after them, and the changes

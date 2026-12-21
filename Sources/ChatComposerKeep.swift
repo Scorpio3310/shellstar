@@ -19,8 +19,9 @@ extension ChatSessionController {
         queued.insert(message, at: min(max(place, 0), queued.count))
     }
 
-    /// Sends a queued message now: the turn that runs is stopped, and the message goes as the next one, alone. The
-    /// others wait for the end of its turn.
+    /// Sends a queued message now. While a turn runs it goes into that turn where the harness takes one mid-turn
+    /// (`ChatEngine.steer`: Codex's `turn/steer`, Claude Code's own queue); elsewhere the turn is stopped, and the
+    /// message goes as the next one, alone. The others wait for the end of the turn.
     func sendNow(_ id: UUID) async throws {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
         let message = queued.remove(at: index)
@@ -30,6 +31,16 @@ extension ChatSessionController {
                 throw error
             }
             return
+        }
+        if let engine = runningEngine {
+            do {
+                if try await engine.steer(ChatUserMessage(text: message.text, attachments: Self.seen(message.attachments, by: sight))) {
+                    return
+                }
+            } catch {
+                queued.insert(message, at: 0)
+                throw error
+            }
         }
         jumping = message
         await stop()

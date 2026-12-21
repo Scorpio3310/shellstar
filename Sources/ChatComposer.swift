@@ -83,25 +83,32 @@ struct ChatComposer: View {
                     return .handled
                 }
                 // The arrows choose in the `/` menu. Up in an empty field brings back the last message, to change it.
+                // The keys read the lists as they are when pressed (`self.menu`), not as this body drew them.
                 .onKeyPress(.upArrow, phases: [.down, .repeat]) { _ in
-                    if let count = menu?.rows.count ?? mentions?.rows.count {
+                    if let count = self.menu?.rows.count ?? self.mentions?.rows.count {
                         chosen = ChatComposerKeys.moved(chosen, by: -1, count: count)
                         return .handled
                     }
-                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty, !ChatComposerKeys.composing(),
-                          let last = conversation.lastMessage else { return .ignored }
+                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty, !ChatComposerKeys.composing() else { return .ignored }
+                    // Up in an empty field writes the last message again (Edit, where the harness can go back to
+                    // before it); elsewhere it brings back its words, to send as a new message.
+                    if let last = conversation.messages.last, conversation.editable(last.item.id) {
+                        conversation.edit(last.item.id)
+                        return .handled
+                    }
+                    guard let last = conversation.lastMessage else { return .ignored }
                     conversation.draft = last
                     return .handled
                 }
                 .onKeyPress(.downArrow, phases: [.down, .repeat]) { _ in
-                    guard let count = menu?.rows.count ?? mentions?.rows.count else { return .ignored }
+                    guard let count = self.menu?.rows.count ?? self.mentions?.rows.count else { return .ignored }
                     chosen = ChatComposerKeys.moved(chosen, by: 1, count: count)
                     return .handled
                 }
                 // Tab puts the chosen command's name in the field, for the words that follow it.
                 .onKeyPress(.tab, phases: .down) { _ in
-                    if let file = mentions.flatMap({ row(chosen, of: $0) }) { mention(file); return .handled }
-                    guard let row = menu.flatMap({ row(chosen, of: $0) }) else { return .ignored }
+                    if let file = self.mentions.flatMap({ row(chosen, of: $0) }) { mention(file); return .handled }
+                    guard let row = self.menu.flatMap({ row(chosen, of: $0) }) else { return .ignored }
                     insert(row.command)
                     return .handled
                 }
@@ -109,7 +116,9 @@ struct ChatComposer: View {
                 // and as ⌘. does here.
                 .onKeyPress(.escape, phases: .down) { _ in
                     if panel != nil { panel = nil; return .handled }
-                    if menu != nil || mentions != nil { closedAt = conversation.draft; return .handled }
+                    if self.menu != nil || self.mentions != nil { closedAt = conversation.draft; return .handled }
+                    // A message written again is left as it was, as the banner's Cancel leaves it.
+                    if conversation.editing != nil { conversation.cancelEdit(); return .handled }
                     guard ChatComposerAction.of(conversation.status, draft: "") == .stop, !ChatComposerKeys.composing() else { return .ignored }
                     chat.interrupt()
                     return .handled
@@ -126,7 +135,7 @@ struct ChatComposer: View {
                 Button("Add Files…", systemImage: "plus") { attach() }
                     .labelStyle(.iconOnly)
                     .help("Add files or pictures to the message")
-                ChatModelMenu(state: state, conversation: conversation)
+                ChatModelMenu(state: state, chat: chat, conversation: conversation)
                 if conversation.capabilities.modes { ChatModeMenu(state: state, conversation: conversation) }
                 Spacer(minLength: 4)
                 if action == .stop {
@@ -194,6 +203,10 @@ struct ChatComposer: View {
         .onChange(of: mentions?.query) { before, now in
             chosen = 0
             if before == nil, now != nil { readFiles() }
+        }
+        // Edit on a message of the person's puts it here: the field takes the keys.
+        .onChange(of: conversation.editing?.message) { _, now in
+            if now != nil { focused = true }
         }
         .onChange(of: conversation.draft) { _, now in
             if closedAt != nil, closedAt != now { closedAt = nil }
@@ -432,40 +445,54 @@ enum ChatComposerKeys {
 /// that names its own models (an ACP agent's `ChatEngine.models`) has those of them that run on the engine.
 struct ChatModelMenu: View {
     let state: PickerState
+    let chat: OpenChat
     let conversation: ChatSessionController
 
     var body: some View {
         let current = conversation.model, models = Self.models(state, conversation)
+        let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
+        let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
         Menu {
             Section(state.engine.name) {
                 ForEach(models) { model in
-                    Toggle(isOn: Binding(get: { model.id == current }, set: { if $0 { choose(model.id) } })) {
-                        Text(model.id)
-                        Text(Self.note(model, conversation))
-                    }
+                    item(model, chosen: model.id == current)
                 }
             }
             if models.isEmpty { Text("\(state.engine.name) lists no models").foregroundStyle(.secondary) }
             // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
             // that one click chooses.
-            if conversation.capabilities.effort, !conversation.efforts.isEmpty {
-                Section("Effort") {
-                    ForEach(conversation.efforts, id: \.self) { effort in
-                        Toggle(ChatEffort.title(effort), isOn: Binding(get: { conversation.effort == effort }, set: { if $0 { choose(effort: effort) } }))
-                    }
-                }
-            }
+            if conversation.capabilities.effort, !conversation.efforts.isEmpty { efforts }
         } label: {
-            ChatMenuLabel(title: current.isEmpty ? "Model" : current, symbol: "cube")
+            ChatMenuLabel(title: current.isEmpty ? "Model" : current, symbol: "cube", badges: badges)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .fixedSize()
         .disabled(fixed)
         .help(fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message")
         .accessibilityLabel("Model")
-        .accessibilityValue(current)
+        .accessibilityValue(said)
+    }
+
+    private var efforts: some View {
+        Section("Effort") {
+            ForEach(conversation.efforts, id: \.self) { effort in
+                Toggle(ChatEffort.title(effort), isOn: Binding(get: { conversation.effort == effort }, set: { if $0 { choose(effort: effort) } }))
+            }
+        }
+    }
+
+    /// A model in the menu. A menu item draws symbols in its title, not under it: the badges go after the name, the
+    /// window with the rest of what is said of the model.
+    private func item(_ model: Model, chosen: Bool) -> some View {
+        let badges: [ModelProfile.Badge] = ModelProfile.of(model.id, in: state.catalog).badges
+        let title: Text = ChatModelBadges.title(model.id, badges)
+        let note: String = Self.note(model, conversation)
+        return Toggle(isOn: Binding(get: { chosen }, set: { if $0 { choose(model.id) } })) {
+            title
+            Text(note)
+        }
     }
 
     /// The engine's models the chat can have: all of them, or those the harness offers when it names its own.
@@ -540,16 +567,58 @@ struct ChatModeMenu: View {
 struct ChatMenuLabel: View {
     let title: String
     let symbol: String
+    /// What the model can do, after its name (`ModelProfile.badges`).
+    var badges: [ModelProfile.Badge] = []
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: symbol).imageScale(.small)
             Text(title).lineLimit(1)
+            if !badges.isEmpty { ChatModelBadges(badges: badges) }
             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
         }
         .font(.callout).foregroundStyle(.secondary)
         .padding(.horizontal, 6).frame(height: 24)
         .contentShape(Rectangle())
+    }
+}
+
+/// A model's badges (`ModelProfile.badges`): eye, eye with a slash, brain and hammer, then its window ("32K"), each
+/// saying what it means when the pointer rests on it.
+struct ChatModelBadges: View {
+    let badges: [ModelProfile.Badge]
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(badges) { badge in
+                Group {
+                    if let symbol = badge.symbol {
+                        Image(systemName: symbol).font(.system(size: 10, weight: .medium))
+                    } else {
+                        Text(badge.text).font(.system(size: 10, weight: .medium)).monospacedDigit()
+                            .padding(.horizontal, 3).frame(height: 14)
+                            .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    }
+                }
+                .help(badge.help)
+                .accessibilityLabel(badge.text)
+            }
+        }
+        .foregroundStyle(.tertiary)
+        .fixedSize()
+    }
+
+    /// A menu item's title: the name, then the badges' symbols, which a menu draws in the title's own colour. With
+    /// `window`, the window too, for a menu that says nothing else of the model.
+    static func title(_ name: String, _ badges: [ModelProfile.Badge], window: Bool = false) -> Text {
+        var marks: Text?
+        for badge in badges {
+            let mark: Text
+            if let symbol = badge.symbol { mark = Text(Image(systemName: symbol)) } else if window { mark = Text(verbatim: badge.text) } else { continue }
+            marks = marks.map { Text("\($0) \(mark)") } ?? mark
+        }
+        guard let marks else { return Text(verbatim: name) }
+        return Text("\(Text(verbatim: name))  \(marks)")
     }
 }
 

@@ -274,6 +274,30 @@ actor CodexAppServerEngine: ChatEngine {
         }
     }
 
+    /// `turn/steer`: the message joins the turn that runs, which goes on with it. Codex says it back as a user message
+    /// item with the app's id (`clientId`), and refuses a turn that is a review or a compaction, or one that has ended:
+    /// false then, for the caller to send it its own way.
+    func steer(_ message: ChatUserMessage) async throws -> Bool {
+        guard connection != nil, !ended, let thread else { throw ChatEngineError.notRunning }
+        guard let turn, sending.isEmpty else { return false }
+        messages += 1
+        let id = "\(tag)-\(messages)"
+        sent.insert(id)
+        let reply: CodexAppServer.Reply
+        do {
+            reply = try await request(.turnSteer(.init(threadId: thread, expectedTurnId: turn, input: Self.input(message), clientUserMessageId: id)))
+        } catch {
+            sent.remove(id)
+            throw error
+        }
+        if case .failed = reply {
+            sent.remove(id)
+            return false
+        }
+        emit(.user(id: id, message))
+        return true
+    }
+
     func interrupt() async {
         guard connection != nil, !ended else { return }
         cancelApprovals()

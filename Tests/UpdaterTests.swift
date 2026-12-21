@@ -236,6 +236,12 @@ extension Tests {
         check(AppVersion.aboutPanel("1.0.0-beta.1")[.applicationVersion] as? String == "1.0.0 beta 1"
               && AppVersion.aboutPanel("1.0.1")[.applicationVersion] as? String == "1.0.1",
               "About Shellstar says the version as Settings does: 1.0.0 beta 1, not 1.0.0-beta.1")
+        let credits = AppVersion.aboutPanel("1.0.0")[.credits] as? NSAttributedString
+        let swiftTerm = credits.flatMap { text in text.string.range(of: "SwiftTerm").map { NSRange($0, in: text.string) } }
+        check(credits?.string == AppVersion.creditLines.joined(separator: "\n") && credits?.string.contains("under the MIT License") == true
+              && credits?.string.contains("trademarks of their owners. Shellstar is not affiliated with them.") == true
+              && swiftTerm.flatMap { credits?.attribute(.link, at: $0.location, effectiveRange: nil) as? URL }?.host == "github.com",
+              "Its credits name SwiftTerm and its licence, with a link to it, and whose the harnesses' and engines' names are")
         check(HarnessVersion.newer("1.1", than: "1.0.9") && HarnessVersion.newer("1.0.0.1", than: "1.0") && !HarnessVersion.newer("1.0.1-rc", than: "1.0.0")
               && HarnessVersion.plain("2.1") && !HarnessVersion.plain("1.0.0-beta.1"),
               "A harness's version is still compared as before, apart from the app's own")

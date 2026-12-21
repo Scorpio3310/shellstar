@@ -73,8 +73,29 @@ struct AppVersion: Comparable, Hashable, Sendable, CustomStringConvertible {
     /// A version as the window, Settings and a notification say it: "1.0.0 beta 1" for 1.0.0-beta.1. A final version,
     /// and anything that is no version, as it is written.
     static func words(_ text: String) -> String { AppVersion(text)?.words ?? text }
-    /// What About Shellstar shows as the version: the words, beside the build number that AppKit adds itself.
-    static func aboutPanel(_ text: String) -> [NSApplication.AboutPanelOptionKey: Any] { [.applicationVersion: words(text)] }
+    /// What About Shellstar shows as the version: the words, beside the build number that AppKit adds itself; and under
+    /// them the credits.
+    static func aboutPanel(_ text: String) -> [NSApplication.AboutPanelOptionKey: Any] {
+        [.applicationVersion: words(text), .credits: credits]
+    }
+    /// The About panel's credits: what the app includes, under its licence, and whose the names it uses are.
+    static let creditLines = [
+        "Includes SwiftTerm by Miguel de Icaza and others, under the MIT License, whose text comes with the app.",
+        "Claude Code, Codex and the other harness and engine names are trademarks of their owners. "
+            + "\(appName) is not affiliated with them.",
+    ]
+    static var credits: NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.paragraphSpacing = 6
+        let text = NSMutableAttributedString(string: creditLines.joined(separator: "\n"), attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style,
+        ])
+        if let range = text.string.range(of: "SwiftTerm") {
+            text.addAttribute(.link, value: URL(string: "https://github.com/migueldeicaza/SwiftTerm")!, range: NSRange(range, in: text.string))
+        }
+        return text
+    }
 }
 
 /// What `app-update.json` keeps. See `Store.appUpdate`.

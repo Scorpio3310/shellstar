@@ -306,6 +306,12 @@ struct ChatComposer: View {
     /// Moves the chat to its terminal and types a command there, for the person to send: one only the terminal has.
     /// The terminal's program takes a moment to start, and the line waits for it.
     static func typeInTerminal(_ line: String, state: PickerState, chat: OpenChat) async {
+        // The move would stop the reply that is being written. The command waits in the field.
+        if chat.replying, let conversation = chat.conversation {
+            if conversation.draft.isEmpty { conversation.draft = line }
+            state.notice = "This command works only in \(chat.harness.name)'s terminal, and moving there would stop the reply. Send it once the reply has ended."
+            return
+        }
         await state.move(chat, to: .terminal)
         let clock = ContinuousClock(), end = clock.now + .seconds(20)
         while clock.now < end {

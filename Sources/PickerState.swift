@@ -206,6 +206,9 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
+    /// Where each engine's models run, by the engine's identity and the model's name, as its latest list said. Empty: on
+    /// the engine itself. See `modelHost`.
+    @ObservationIgnored var modelHosts: [String: [String: String]] = [:]
     /// The app's own updates. See `SoftwareUpdate`.
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
@@ -257,6 +260,7 @@ final class PickerState {
         network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
         // The browser beside a chat with Block Internet opens only this Mac, too.
         network.blocks = { [browsers] in browsers.offline = $0 }
+        network.modelPlace = { [weak self] in self?.modelPlace($0) }
         terminals.chatMode = countingContext(chatModeHost())
     }
     var projects: [Project] = [] {
@@ -1183,6 +1187,7 @@ final class PickerState {
         }
         // The answer may be for the harness of a project that was selected when it was asked for.
         catalog = result.adapted(to: tool)
+        if result.state == .ready { modelHosts[engine.identity] = Dictionary(result.models.map { ($0.id, $0.remote ?? "") }) { first, _ in first } }
         for model in result.models where model.loading {
             loadStarts[model.id] = model.since ?? loadStarts[model.id] ?? Date()
         }
@@ -2524,6 +2529,7 @@ final class PickerState {
                     let switches = switched?.switches ?? self.switches(replacing: replacing)
                     // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
                     // Nor does one start whose model it could then not reach.
+                    if switches.blocked, let problem = model.offlineRefusal { notice = problem; return }
                     if switches.blocked, let problem = await blockProblem(runs) { notice = problem; return }
                     let started = surface == .chat
                         ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches)

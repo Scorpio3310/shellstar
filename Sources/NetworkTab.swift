@@ -374,7 +374,7 @@ struct NetFlowRow: View {
     private var host: some View {
         HStack(spacing: 5) {
             Text(flow.name).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
-            if flow.seenBy == .socket {
+            if flow.direct {
                 Text("direct")
                     .font(.system(size: 10, weight: .semibold)).foregroundStyle(NetTone.red)
                     .padding(.horizontal, 5).frame(height: 15)
@@ -421,7 +421,7 @@ struct NetFlowRow: View {
 
     /// The row in words, for VoiceOver.
     static func spoken(_ flow: NetFlow) -> String {
-        var parts = [flow.name + (flow.seenBy == .socket ? ", direct" : ""), flow.process, flow.why]
+        var parts = [flow.name + (flow.direct ? ", direct" : ""), flow.process, flow.why]
         if flow.outcome == .blocked { parts.append("blocked") } else {
             parts.append(NetBytes.spoken(sent: flow.sent, received: flow.received))
             parts.append(endHelp(flow.outcome).lowercased())
@@ -500,9 +500,9 @@ struct NetworkFooter: View {
             ? "Online: \(summary.hosts) \(summary.hosts == 1 ? "host" : "hosts") · " + NetBytes.both(sent: summary.sent, received: summary.received)
             : status.words
         // Green is for what stays on this Mac.
-        let tone = summary.modelHost == nil ? AnyShapeStyle(NetTone.green) : AnyShapeStyle(.secondary)
+        let tone = !summary.modelLeft ? AnyShapeStyle(NetTone.green) : AnyShapeStyle(.secondary)
         let model = summary.modelSent + summary.modelReceived > 0
-            ? "Model (\(summary.modelHost ?? "local")): " + NetBytes.both(sent: summary.modelSent, received: summary.modelReceived) : nil
+            ? "Model\((summary.modelHost ?? (summary.modelLeft ? nil : "local")).map { " (\($0))" } ?? ""): " + NetBytes.both(sent: summary.modelSent, received: summary.modelReceived) : nil
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 Text(online).foregroundStyle(.secondary)

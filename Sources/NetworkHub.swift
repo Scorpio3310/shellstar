@@ -42,6 +42,10 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     var online: Bool { !NetFlow.local(host ?? address) }
     /// To the chat's model, on another computer.
     var modelElsewhere: Bool { cause == .model && online }
+    /// It ends at the engine on this Mac, which passes it on (see `NetworkHub.modelPlace`).
+    var passedOn: Bool { modelElsewhere && NetFlow.local(address) }
+    /// It went around the chat's proxy. One to the engine on this Mac was never to go through it.
+    var direct: Bool { seenBy == .socket && !passedOn }
     /// Its cause as the chip says it.
     var why: String { modelElsewhere ? NetCause.modelElsewhere : cause.label }
 
@@ -125,6 +129,8 @@ struct NetSummary: Sendable, Equatable {
     var modelReceived: Int64 = 0
     /// Where the model is, when it is not on this Mac: then it is among the hosts and the bytes above as well.
     var modelHost: String? = nil
+    /// Some of what went to a model left this Mac, also when the chat's model is on it by now.
+    var modelLeft = false
     /// Connections that went around the proxy.
     var direct = 0
 }
@@ -154,6 +160,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var blocked: Set<UUID> = [] {
         didSet { if blocked != oldValue { blocks?(blocked) } }
     }
+    /// Where a chat's model runs when the engine on this Mac only passes its requests on, as Ollama does with its cloud
+    /// models: that host, and the engine's name. Nil for a model that runs where the engine is. Set by the window.
+    @ObservationIgnored var modelPlace: (@MainActor (UUID) -> (host: String, engine: String)?)?
     /// Told of the chats with Block Internet each time that changes. Set by the window, for the browser beside them.
     @ObservationIgnored var blocks: (@MainActor (Set<UUID>) -> Void)?
     /// The chats that run with Quiet: the harness was told, by its own settings, not to send telemetry or look for
@@ -223,18 +232,23 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     func summary(_ chat: UUID) -> NetSummary {
         var result = NetSummary()
         var hosts = Set<String>()
+        lazy var still = modelPlace.map { $0(chat) != nil } ?? true
         for flow in flows[chat] ?? [] {
             if flow.outcome == .blocked { result.blocked += 1; continue }
             if flow.cause == .model {
                 result.modelSent += flow.sent
                 result.modelReceived += flow.received
-                if flow.online { result.modelHost = NetworkHistory.hostOnly(flow.name) }
+                if flow.online {
+                    result.modelLeft = true
+                    // What the engine here passed on says where the model was. The chat may have gone on with one on this Mac.
+                    if !flow.passedOn || still { result.modelHost = NetworkHistory.hostOnly(flow.name) }
+                }
             }
             guard flow.online else { continue }
             hosts.insert(flow.name)
             result.sent += flow.sent
             result.received += flow.received
-            if flow.seenBy == .socket { result.direct += 1 }
+            if flow.direct { result.direct += 1 }
         }
         result.hosts = hosts.count
         return result

@@ -56,7 +56,15 @@ struct NetworkStatus: Equatable {
 
     init(summary: NetSummary, blocked: Bool, watched: Bool, problem: String? = nil) {
         let totals = NetBytes.both(sent: summary.sent, received: summary.received)
-        if blocked {
+        if blocked, let host = summary.modelHost {
+            // A model of the engine's own on this Mac that it passes on elsewhere: no sandbox of the chat's holds that engine.
+            // A chat does not start so, but its harness can be told to go on with such a model.
+            mode = .online
+            words = "Online · remote model"
+            count = summary.hosts
+            symbol = Self.symbol
+            help = "Block Internet is on, but this chat's model is at \(host), not on this Mac: what the chat reads and writes goes there. \(totals) so far."
+        } else if blocked {
             // Only what the proxy refused is counted. What the sandbox stopped is not seen, so "0 blocked" is never said.
             mode = .offline
             words = summary.blocked > 0 ? "Offline · \(summary.blocked) blocked" : "Offline"
@@ -243,7 +251,7 @@ struct NetworkHeader: View {
     static func line(blocked: Bool, quiet: Bool, harness: String, name: String, model: String? = nil) -> String? {
         var parts: [String?] = []
         if let model { parts.append("This chat's model is at \(model), not on this Mac.") }
-        if blocked { parts += ["Only this Mac and the local model can be reached.", NetworkHub.blockGaps[harness], NetworkHub.gap(of: harness)] }
+        if blocked { parts += [model == nil ? "Only this Mac and the local model can be reached." : "Block Internet keeps only the chat's programs on it.", NetworkHub.blockGaps[harness], NetworkHub.gap(of: harness)] }
         if quiet { parts += ["\(name) is asked not to send telemetry or look for updates.", NetworkHub.quietGaps[harness]] }
         let words = parts.compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: " ")

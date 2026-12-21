@@ -13,6 +13,7 @@ extension Tests {
         networkRuns(temp)
         try await networkBothWays()
         try await networkVisits()
+        try await networkCloudModel(temp)
         try await networkBlockedModel(temp)
     }
 
@@ -277,6 +278,102 @@ extension Tests {
         }
     }
 
+    // MARK: A model that the engine on this Mac passes on
+
+    /// Ollama's cloud models: the harness talks to this Mac alone, and what it says goes on from there.
+    private static func networkCloudModel(_ temp: URL) async throws {
+        let hub = NetworkHub(), chat = UUID(), near = UUID(), cloud = Mutex(true)
+        hub.modelPlace = { $0 == chat && cloud.withLock { $0 } ? ("ollama.com", "Ollama") : nil }
+        guard let history = NetworkHistory(file: temp.appendingPathComponent("cloud/network.sqlite")) else { return check(false, "The history opens") }
+        hub.history = history
+        func flow(_ id: Int64, _ chat: UUID, sent: Int64, cause: NetCause = .model) -> NetFlow {
+            NetFlow(id: id, chat: chat, started: Date(), host: nil, address: "127.0.0.1:11434", port: 11434, seenBy: .socket, chain: ["claude"], cause: cause, sent: sent, received: 10)
+        }
+        for each in [chat, near] {
+            history.began(NetworkHistory.Chat(id: each, project: "/p", harness: "claude", model: "m", engine: "Ollama", started: Date(), blocked: false))
+        }
+        hub.watched(flow(1, chat, sent: 90_000))
+        hub.watched(flow(2, near, sent: 700))
+        hub.watched(flow(3, chat, sent: 5, cause: .command("curl")))
+        let shown = hub.flows[chat]?.first
+        check(shown?.name == "ollama.com" && shown?.address == "127.0.0.1:11434" && shown?.why == "Model · remote" && shown?.detail == "Through Ollama on this Mac",
+              "A cloud model's connection is told as where it goes on to: \(String(describing: shown))")
+        let status = NetworkStatus(summary: hub.summary(chat), blocked: false, watched: true)
+        check(status.words == "Online · remote model" && status.help.hasPrefix("This chat's model is at ollama.com, not on this Mac.") && hub.summary(chat).sent == 90_000 && hub.summary(chat).direct == 0 && shown?.direct == false,
+              "The chat is not called local: \(status.words). \(status.help)")
+        check(NetworkStatus(summary: hub.summary(near), blocked: false, watched: true).words == "Local only", "A chat whose model is on this Mac still is")
+        // The harness was told to go on with such a model while Block Internet is on, which no sandbox of the chat's stops.
+        let blocked = NetworkStatus(summary: hub.summary(chat), blocked: true, watched: true)
+        check(blocked.mode == .online && blocked.words == "Online · remote model" && blocked.help.hasPrefix("Block Internet is on, but this chat's model is at ollama.com, not on this Mac: "),
+              "Nor offline, with Block Internet on: \(blocked.help)")
+        let line = NetworkHeader.line(blocked: true, quiet: false, harness: "claude", name: "Claude Code", model: "ollama.com") ?? ""
+        check(line.hasPrefix("This chat's model is at ollama.com, not on this Mac. Block Internet keeps only the chat's programs on it.") && !line.contains("local model"), "The line under the switches says it: \(line)")
+        // The chat goes on with a model on this Mac: what went out stays told, and a new connection is local.
+        cloud.withLock { $0 = false }
+        hub.watched(flow(1, chat, sent: 91_000))
+        hub.watched(flow(4, chat, sent: 20))
+        check(hub.flows[chat]?.first?.name == "ollama.com" && hub.flows[chat]?.last?.online == false, "A connection that has carried something there stays so, and a later one is local")
+        let after = hub.summary(chat)
+        check(after.modelHost == nil && after.modelLeft && NetworkStatus(summary: after, blocked: true, watched: true).words == "Offline"
+              && NetworkStatus(summary: after, blocked: false, watched: true).words == "Online · 1 host",
+              "Block Internet can be switched on then, and the chat is offline: the model is on this Mac now. What went out is still counted: \(after)")
+        history.settle()
+        let lines = history.lines(NetworkHistoryQuery(since: Date(timeIntervalSinceNow: -3600)))
+        let sums = NetworkHistorySums(lines)
+        check(lines.contains { $0.host == "ollama.com" && $0.sent == 91_000 } && sums.modelSent == 720 && sums.top.first?.name == "ollama.com" && sums.top.first?.why == "Model · remote",
+              "The history says the same: \(lines.map { "\($0.host) \($0.sent)" })")
+
+        // In the window: the engine's list says where a model runs, and a chat with Block Internet does not start on such a one.
+        func model(_ id: String, _ remote: String?) -> Model {
+            Model(id: id, alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, remote: remote)
+        }
+        let list = Catalog(state: .ready, models: [model("qwen3", nil), model("gpt-oss:120b-cloud", "ollama.com")], engine: "Ollama")
+        let (folder, setup) = try networkPlaceSetup(temp, "cloud-model")
+        let picker = PickerState(store: Store(temp.appendingPathComponent("cloud-model-settings")), handoff: { _ in fatalError("Unexpected hand-off") },
+                                 chats: { _ in [] }, fetch: { _, _ in list }, services: inert, setup: setup, engines: { _, _ in FakeEngine(kind: .ollama, answer: { _ in list }) })
+        picker.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        picker.choose(folder.path)
+        await picker.settled()
+        picker.apply(list)
+        picker.pickModel("gpt-oss:120b-cloud")
+        await picker.settled()
+        picker.network.policy.blockNewChats = true
+        picker.launch("new")
+        await picker.settled()
+        check(picker.terminals.chats.isEmpty && picker.notice.hasPrefix("gpt-oss:120b-cloud runs at ollama.com, and Block Internet is on for this chat."),
+              "A chat with Block Internet does not start on a cloud model, and the window says why: \(picker.notice)")
+        picker.network.policy.blockNewChats = false
+        picker.launch("new")
+        await picker.settled()
+        guard let running = picker.terminals.chats.first else { fatalError("FAILED: no chat opened: \(picker.notice)") }
+        check(await until { screen(running).contains("RAN:") } && picker.modelPlace(running.id)?.host == "ollama.com" && picker.network.modelPlace?(running.id)?.engine == "Ollama",
+              "Without Block Internet it runs, and its Network view knows where the model is")
+        picker.network.change(running.id, blocked: true, quiet: false)
+        await picker.settled()
+        check(picker.notice.contains("model is at ollama.com, so it was not switched on") && !running.over && !picker.network.blocked.contains(running.id),
+              "Switched on for a chat that runs, it goes on as it ran: \(picker.notice)")
+        // Its harness was told to go on with another model: the newest reply says which.
+        picker.chatFacts[running.id] = ChatFacts(model: "qwen3")
+        check(picker.modelPlace(running.id) == nil, "The model of the newest reply counts")
+        picker.terminals.endAll()
+        _ = await until { !picker.terminals.busy }
+    }
+
+    /// A folder for a chat, and a launcher that says it ran and waits.
+    private static func networkPlaceSetup(_ temp: URL, _ name: String) throws -> (URL, ChatSetup) {
+        let folder = temp.appendingPathComponent(name)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = temp.appendingPathComponent(name + ".command")
+        try "#!/bin/bash\necho \"RAN:${SHELLSTAR_BLOCK_PROFILE:+blocked}\"\nIFS= read -r line\n".write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": temp.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        return (folder, setup)
+    }
+
     // MARK: Block Internet and a model elsewhere
 
     private static func networkBlockedModel(_ temp: URL) async throws {
@@ -290,16 +387,7 @@ extension Tests {
         check(NetEngine.outside(endpoint("http://192.0.2.8:8080")) == why, "One elsewhere can't: \(NetEngine.outside(endpoint("http://192.0.2.8:8080")) ?? "nil")")
 
         // In the window: the chat does not start, and a running one goes on as it ran.
-        let folder = temp.appendingPathComponent("blocked-model")
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        let script = temp.appendingPathComponent("blocked-model.command")
-        try "#!/bin/bash\necho \"RAN:${SHELLSTAR_BLOCK_PROFILE:+blocked}\"\nIFS= read -r line\n".write(to: script, atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        var setup = ChatSetup()
-        setup.script = { script.path }
-        setup.shell = ChatShell(path: "/bin/sh", flags: [])
-        setup.release = "1.0.0"
-        setup.environment = ["HOME": temp.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        let (folder, setup) = try networkPlaceSetup(temp, "blocked-model")
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         let picker = PickerState(store: Store(temp.appendingPathComponent("blocked-model-settings")), handoff: { _ in fatalError("Unexpected hand-off") },
                                  chats: { _ in [] }, fetch: { _, _ in result }, services: inert, setup: setup, engines: { _, _ in endpoint("http://192.0.2.8:8080") })

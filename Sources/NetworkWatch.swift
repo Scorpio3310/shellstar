@@ -217,9 +217,19 @@ extension NetworkHub {
     /// have named it better; then the labeller has its say, and the history gets it.
     func watched(_ flow: NetFlow) {
         var flow = flow
-        if let known = flows[flow.chat]?.last(where: { $0.id == flow.id }) {
+        let known = flows[flow.chat]?.last(where: { $0.id == flow.id })
+        if let known {
             flow.cause = known.cause
             flow.detail = known.detail
+        }
+        // The connection ends at the engine on this Mac, and what it carries may not: it is told as where it goes on to.
+        // One that has carried something there stays so, whatever model the chat goes on with.
+        if flow.cause == .model, !flow.online {
+            if let known, known.modelElsewhere {
+                flow.host = known.host
+            } else if let place = modelPlace?(flow.chat) {
+                (flow.host, flow.detail) = (place.host, "Through \(place.engine) on this Mac")
+            }
         }
         if let labeller { flow = labeller(flow) }
         // The history gets the cause the hub keeps, which the chat's tool calls may have named. Recorded by itself:

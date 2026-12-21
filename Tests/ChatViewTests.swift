@@ -1007,7 +1007,8 @@ extension Tests {
         piAsks.turnBegan = Date().addingTimeInterval(-6)
         state.show(piAsking)
         check(piAsking.surface == .chat && piAsks.permissionMode.title == "Ask First" && piAsks.permissionModes.map(\.title) == PiChat.modes.map(\.name)
-              && state.status(of: piAsking).contains { $0.text.hasPrefix("14K of ") },
+              && state.status(of: piAsking).contains { $0.text.hasPrefix("14K of ") }
+              && piAsks.pendingApproval.flatMap { ChatApprovalWords.note($0.approval, harness: "pi") } == "Allow for This Chat: Every command, until this chat ends.",
               "A Pi chat in the Chat view asks before a command, in Pi's modes from the app's extension · " + suffix)
         try render(window, "ChatView-PiAsks-" + suffix, Self.chatViewSize)
         terminals.close(piAsking)

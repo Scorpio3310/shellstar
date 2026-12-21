@@ -5,6 +5,8 @@ import WebKit
 
 // Point at an element in the pane to tell the agent about it: the person chooses Point at Element, moves over the
 // page (the element under the pointer is outlined), clicks one, and a line about it is typed into the chat's input.
+// A chat in the Chat view gets it as a chip on its composer instead, with a picture of the element, which goes as the
+// same line and, to a model that sees, the picture.
 
 // MARK: Starting and stopping
 
@@ -95,6 +97,9 @@ final class BrowserPickLayer: NSView {
     private(set) weak var hub: BrowserHub?
     /// Types the line into the chat's input. The checks stand in for the terminal.
     var insert: @MainActor (OpenChat, String) -> Bool = { $0.insert($1) }
+    /// Whether the chat is in the Chat view, whose composer takes the element as a chip, and puts it there.
+    var inChat: @MainActor (OpenChat) -> Bool = { $0.conversation != nil }
+    var attach: @MainActor (OpenChat, ChatAttachment) -> Bool = { $0.attach($1) }
     /// The outline drawn now, in this view's points, and the words beside it.
     private(set) var outline: NSRect?
     private(set) var caption = ""
@@ -322,7 +327,8 @@ final class BrowserPickLayer: NSView {
     }
 
     /// The click: the element as the agent will know it, one line about it in the chat's input, and the keyboard
-    /// back in the terminal. Nothing under the point: the pointing goes on. Returns the line, for the checks.
+    /// back in the terminal; in the Chat view a chip on the composer, with the element's picture, and the keyboard back
+    /// in the composer. Nothing under the point: the pointing goes on. Returns the line, for the checks.
     @discardableResult
     func choose(at point: NSPoint, picture: Bool) async -> String? {
         guard active, !choosing, let chat, let hub, let page else { return nil }
@@ -334,12 +340,19 @@ final class BrowserPickLayer: NSView {
         show(pick)
         if !pick.element.ref.isEmpty, let record = hub.groups[chat.id]?.frontRecord, record.page === page { hub.remember(record, [pick.element]) }
         let viewport = tab.map { CGSize(width: $0.webView.bounds.width / zoom, height: $0.webView.bounds.height / zoom) } ?? page.viewport
-        let file = picture ? await Self.picture(of: pick.element, page: page, viewport: viewport, in: hub.filesFolder) : nil
+        let chip = inChat(chat)
+        let file = chip ? await Self.picture(of: pick.element, page: page, viewport: viewport)
+            : picture ? await Self.picture(of: pick.element, page: page, viewport: viewport, in: hub.filesFolder) : nil
         // Esc, or another page, while the picture was taken: nothing goes into the chat.
         guard active, page.generation == generation else { return nil }
-        let line = Self.line(pick, picture: file?.path)
         quietUntil = .now + .seconds(NSEvent.doubleClickInterval)
         stop()
+        if chip {
+            let attachment = Self.attachment(pick, picture: file?.path)
+            if !attach(chat, attachment) { NSSound.beep() }
+            return attachment.element?.line
+        }
+        let line = Self.line(pick, picture: file?.path)
         if insert(chat, line) {
             if let window = chat.view.window { window.makeFirstResponder(chat.view) }
         } else {
@@ -476,9 +489,36 @@ final class BrowserPickLayer: NSView {
         guard let files, let png = try? await page.screenshot(full: false) else { return nil }
         return try? save(png, around: element, viewport: viewport, in: files.appendingPathComponent("points", isDirectory: true))
     }
+    /// The picture of an element for its chip in the Chat view: with the chat's other pictures, which are kept as long
+    /// as its conversation shows them.
+    static func picture(of element: PageElement, page: any BrowserHub.Page, viewport: CGSize) async -> URL? {
+        guard let png = try? await page.screenshot(full: false), let cut = try? cut(png, around: element, viewport: viewport) else { return nil }
+        return try? ChatAttachments.write(cut, extension: "png", in: ChatAttachments.folder)
+    }
+    /// The element as a chip of the Chat view's composer: the line a terminal gets, and what the chip shows.
+    static func attachment(_ pick: PagePick, picture: String?) -> ChatAttachment {
+        let url = URL(string: pick.url), ref = plain(pick.element.ref)
+        let host = url.map { $0.isFileURL ? $0.lastPathComponent : ($0.host(percentEncoded: false) ?? "") + ($0.port.map { ":\($0)" } ?? "") } ?? ""
+        let element = ChatElement(line: String(line(pick).dropLast()), label: caption(pick), host: plain(host.isEmpty ? BrowserPane.display(url) : host),
+                                  ref: ref.range(of: #"^(t\d+:)?e\d+$"#, options: .regularExpression) != nil ? ref : nil,
+                                  selector: pick.selector.map(plain).flatMap { $0.isEmpty ? nil : PageElement.shorten($0, to: 120) },
+                                  page: PageElement.shorten(plain(BrowserPane.display(url)), to: 80))
+        return ChatAttachment(path: picture ?? "", kind: .element, element: element)
+    }
     /// Cuts the element out of a picture of the viewport and saves it, readable by this user only. Pictures older
     /// than an hour go, as screenshots do. The picture may have more pixels than the viewport has CSS pixels.
     nonisolated static func save(_ png: Data, around element: PageElement, viewport: CGSize, in folder: URL) throws -> URL {
+        let data = try cut(png, around: element, viewport: viewport)
+        try BrowserHub.guarded(folder)
+        BrowserHub.sweep(folder)
+        let file = folder.appendingPathComponent(UUID().uuidString + ".png")
+        guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: file.path])
+        }
+        return file
+    }
+    /// The element cut out of a picture of the viewport, with `margin` around it, as a PNG.
+    nonisolated static func cut(_ png: Data, around element: PageElement, viewport: CGSize) throws -> Data {
         guard let source = CGImageSourceCreateWithData(png as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw CocoaError(.fileReadCorruptFile)
         }
@@ -493,12 +533,6 @@ final class BrowserPickLayer: NSView {
         }
         CGImageDestinationAddImage(destination, cut, nil)
         guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
-        try BrowserHub.guarded(folder)
-        BrowserHub.sweep(folder)
-        let file = folder.appendingPathComponent(UUID().uuidString + ".png")
-        guard FileManager.default.createFile(atPath: file.path, contents: data as Data, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: file.path])
-        }
-        return file
+        return data as Data
     }
 }

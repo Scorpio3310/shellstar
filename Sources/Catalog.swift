@@ -61,6 +61,12 @@ struct Model: Identifiable {
     var served = false
     /// What the engine says it can do: see pictures, think, call tools (see `ModelProfile`).
     var traits = ModelTraits()
+    /// Whether it takes pictures, as its engine's list says: oMLX's `vlm`, Ollama's and LM Studio's `vision`,
+    /// llama-server's `multimodal`. Nil when the list does not say. One with `traits`, where it is kept.
+    var vision: Bool? {
+        get { traits.vision }
+        set { traits.vision = newValue }
+    }
     var memory: Int? { loaded ? footprint ?? size : size }
     var context: String { limit.map(Catalog.size) ?? "Unknown" }
     var availability: String { loading ? "Loading" : loaded ? "Loaded" : served ? "Available" : "On disk" }

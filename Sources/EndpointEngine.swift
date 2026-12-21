@@ -322,6 +322,12 @@ struct EndpointEngine: Engine {
         let name = EngineKind.endpoint.name
         guard let list = object(data)?["data"] as? [[String: Any]] else { return Catalog(state: .invalid, engine: name) }
         let harness = Harness.named(tool)
+        // llama-server lists its models in Ollama's words too, with what each takes: `multimodal` with a projector.
+        var sight: [String: Bool] = [:]
+        for entry in object(data)?["models"] as? [[String: Any]] ?? [] {
+            guard let can = entry["capabilities"] as? [String] else { continue }
+            for name in [entry["model"], entry["name"]].compactMap({ $0 as? String }) { sight[name] = can.contains("multimodal") || can.contains("vision") }
+        }
         var items: [Model] = [], unknown = false, ids = Set<String>()
         for entry in list {
             guard let id = entry["id"] as? String, printable(id), !id.isEmpty, !id.hasPrefix("-"), ids.insert(id).inserted else { continue }
@@ -346,6 +352,7 @@ struct EndpointEngine: Engine {
             // Without a state of its own, a model the server lists is one it serves.
             model.served = status == nil
             model.traits = ModelTraits.listed(entry)
+            if model.traits.vision == nil { model.traits.vision = sight[id] }
             items.append(model)
         }
         var catalog = Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: name)

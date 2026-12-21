@@ -131,6 +131,8 @@ extension Tests {
         folds.watch("t2")
         folds.settle(but: "t2")
         check(folds.watched == ["t2"], "A message sent settles the turns that are over, and not the one that runs")
+        check(ChatFolds.newest(chat.turns) == "u2" && ChatFolds.newest([ChatTurn(id: "own", items: [chat.item("a")!])]) == nil,
+              "A turn the harness begins by itself is no message of the person's")
     }
 
     /// How the person answered is a word on the call's line, and only where the answer lasts.

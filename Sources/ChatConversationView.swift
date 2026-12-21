@@ -159,9 +159,11 @@ struct ChatConversationView: View {
             if let open { conversation.folds.watch(open) }
         }
         .onChange(of: conversation.sends) { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
-        // A turn that begins by itself, as a queued message's does, is the person's next one too, unless they have
-        // scrolled up to read the one before it.
-        .onChange(of: conversation.turns.count) { if pinned { conversation.folds.settle(but: conversation.transcript.openTurn?.id) } }
+        // A queued message that goes by itself is their next one too, unless they have scrolled up to read what is before
+        // it. A turn that the harness begins without a message is none.
+        .onChange(of: ChatFolds.newest(conversation.turns)) { _, message in
+            if message != nil, pinned { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
+        }
         .onAppear { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
         .scrollContentBackground(.hidden)
         // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.

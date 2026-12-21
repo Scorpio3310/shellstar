@@ -405,6 +405,10 @@ struct ChatFolds: Equatable, Sendable {
 
     /// A turn runs before the person's eyes.
     mutating func watch(_ turn: String) { if !watched.contains(turn) { watched.insert(turn) } }
+    /// The person's newest message, where the last turn has one.
+    static func newest(_ turns: [ChatTurn]) -> String? {
+        turns.last?.items.last { if case .user = $0.content { $0.parent == nil } else { false } }?.id
+    }
     /// The person has moved on: they sent a message, or opened the chat again. The turn that runs (`open`) stays as it is.
     mutating func settle(but open: String?) {
         let left = watched.filter { $0 == open }

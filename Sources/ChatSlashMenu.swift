@@ -139,8 +139,12 @@ extension ChatCommand {
         if choices.count > 3, let open = hint.first, let close = hint.last, let first = choices.first, let last = choices.last {
             hint = "\(open)\(first)|…|\(last)\(close)"
         }
-        return hint.count > 28 ? String(hint.prefix(27)) + "…" : hint
+        // Short, so that the descriptions start at one place in every row: `<optional cust…>`.
+        guard hint.count > Self.longestHint else { return hint }
+        let close = hint.last.map(String.init).flatMap { "]>".contains($0) ? $0 : nil } ?? ""
+        return String(hint.prefix(Self.longestHint - 1 - close.count)) + "…" + close
     }
+    static let longestHint = 16
 }
 
 // MARK: The look
@@ -175,7 +179,7 @@ struct ChatSlashMenuView: View {
                                 ChatPopoverHeader(title: section.title, note: section.note)
                                 ForEach(section.rows) { row in
                                     let index = rows.firstIndex(of: row) ?? 0
-                                    ChatSlashRow(row: row, selected: index == selected)
+                                    ChatSlashRow(row: row, selected: index == selected, column: column)
                                         .id(row.id)
                                         .onHover { if $0 { hover(index) } }
                                         .onTapGesture { choose(index) }
@@ -201,6 +205,10 @@ struct ChatSlashMenuView: View {
         .accessibilityLabel("Commands")
     }
 
+    /// Where every row's description starts: after the widest name and hint of the list, at most `widestLead`.
+    var column: CGFloat { ChatPopoverColumn.width(menu.rows.map { ChatSlashRow.lead($0.command) }, most: Self.widestLead) }
+    static let widestLead: CGFloat = 210
+
     /// The list's height with nothing cut: its headers, rows and margins.
     var height: CGFloat {
         CGFloat(menu.sections.count) * Self.headerHeight + CGFloat(menu.rows.count) * Self.rowHeight + 12
@@ -211,6 +219,8 @@ struct ChatSlashMenuView: View {
 struct ChatSlashRow: View {
     let row: ChatSlashMenu.Row
     let selected: Bool
+    /// The width of the name and its hint: the description starts after it, in every row of the list.
+    var column: CGFloat = ChatSlashMenuView.widestLead
 
     var body: some View {
         let command = row.command, aside = command.kind == .terminal && !selected
@@ -219,25 +229,32 @@ struct ChatSlashRow: View {
                 .font(.system(size: 12))
                 .frame(width: 18)
                 .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
-            Text(Self.name(command.name, matched: row.matched))
-                .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                .layoutPriority(3)
-            if !command.shortHint.isEmpty {
-                Text(command.shortHint)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.tertiary))
-                    .layoutPriority(2)
+            // The name and its hint, in a column as wide as the list's widest: the hint gives way first.
+            HStack(spacing: 6) {
+                Text(Self.name(command.name, matched: row.matched))
+                    .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                    .layoutPriority(1)
+                if !command.shortHint.isEmpty {
+                    Text(command.shortHint)
+                        .font(.system(size: 11, design: .monospaced))
+                        .truncationMode(.tail)
+                        .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.tertiary))
+                }
             }
-            if let alias = row.alias {
-                Text("also /" + alias)
-                    .font(.caption)
-                    .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
-                    .layoutPriority(2)
+            .frame(width: column, alignment: .leading)
+            // What it does, from one place in every row.
+            HStack(spacing: 6) {
+                if let alias = row.alias {
+                    Text("also /" + alias)
+                        .font(.caption)
+                        .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
+                        .layoutPriority(1)
+                }
+                Text(command.description)
+                    .truncationMode(.tail)
+                    .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.9)) : AnyShapeStyle(.secondary))
             }
-            Text(command.description)
-                .lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.9)) : AnyShapeStyle(.secondary))
-                .frame(maxWidth: .infinity, alignment: selected ? .leading : .trailing)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let tag = command.tag { ChatCommandTag(tag: tag, selected: selected) }
         }
         .font(.system(size: 13))
@@ -250,6 +267,13 @@ struct ChatSlashRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("/" + command.name + (command.description.isEmpty ? "" : ", " + command.description))
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+
+    /// How wide the name and its hint are, the name all in bold, as the widest it can be drawn.
+    static func lead(_ command: ChatCommand) -> CGFloat {
+        let name = ChatPopoverColumn.measure("/" + command.name, .systemFont(ofSize: 13, weight: .bold))
+        let hint = command.shortHint
+        return hint.isEmpty ? name : name + 6 + ChatPopoverColumn.measure(hint, .monospacedSystemFont(ofSize: 11, weight: .regular))
     }
 
     /// "/name" in the row's weight, with the characters that matched in bold.
@@ -280,6 +304,17 @@ struct ChatCommandTag: View {
         .padding(.horizontal, 6).frame(height: 18)
         .background(selected ? AnyShapeStyle(.white.opacity(0.2)) : AnyShapeStyle(ChatColumn.well), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .fixedSize()
+    }
+}
+
+/// The first column of a list over the composer, as wide as its widest entry within bounds, so that what follows it
+/// starts at one place in every row.
+enum ChatPopoverColumn {
+    static func width(_ widths: [CGFloat], least: CGFloat = 80, most: CGFloat) -> CGFloat {
+        min(most, max(least, ((widths.max() ?? 0) + 1).rounded(.up)))
+    }
+    static func measure(_ text: String, _ font: NSFont) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: font]).width
     }
 }
 

@@ -1,6 +1,7 @@
 import Foundation
 import os
 import SwiftUI
+import AppKit
 
 // The composer's `@`: the project's files and folders in a list above the composer, as the `/` menu is, found as the
 // person types. The one chosen goes in the text as `@path`, the way Claude Code takes a file in its prompt and the
@@ -313,7 +314,7 @@ struct ChatMentionMenuView: View {
                             ForEach(sections, id: \.title) { section in
                                 ChatPopoverHeader(title: section.title, note: section.note)
                                 ForEach(section.rows, id: \.self) { index in
-                                    ChatMentionRow(row: rows[index], selected: index == chosen)
+                                    ChatMentionRow(row: rows[index], selected: index == chosen, column: column)
                                         .id(rows[index].id)
                                         .onHover { if $0 { hover(index) } }
                                         .onTapGesture { choose(rows[index]) }
@@ -352,12 +353,20 @@ struct ChatMentionMenuView: View {
     var height: CGFloat {
         CGFloat(sections.count) * ChatSlashMenuView.headerHeight + CGFloat(menu.rows.count) * ChatSlashMenuView.rowHeight + 12
     }
+
+    /// Where every row's folder starts: after the widest name of the list, at most `widestName`.
+    var column: CGFloat {
+        ChatPopoverColumn.width(menu.rows.map { ChatPopoverColumn.measure($0.name, .systemFont(ofSize: 13, weight: .bold)) }, most: Self.widestName)
+    }
+    static let widestName: CGFloat = 200
 }
 
 /// One file or folder in the `@` list: its symbol, its name with the matched letters bold, and where it is.
 struct ChatMentionRow: View {
     let row: ChatMentionMenu.Row
     let selected: Bool
+    /// The width of the name: the folder starts after it, in every row of the list.
+    var column: CGFloat = ChatMentionMenuView.widestName
 
     var body: some View {
         let start = row.path.count - row.name.count
@@ -365,10 +374,11 @@ struct ChatMentionRow: View {
             Image(systemName: row.folder ? "folder" : ChatMentionRow.symbol(row.path))
                 .font(.system(size: 12)).frame(width: 18).foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
             Text(ChatMentionRow.bold(row.name, row.matched.map { $0 - start }))
-                .lineLimit(1)
+                .lineLimit(1).truncationMode(.middle)
+                .frame(width: column, alignment: .leading)
             Text(row.place).font(.caption).lineLimit(1).truncationMode(.head)
-                .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.tertiary))
-            Spacer(minLength: 6)
+                .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
+                .frame(maxWidth: .infinity, alignment: .leading)
             if row.changed {
                 Text("Changed").font(.caption2.weight(.medium))
                     .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.orange))

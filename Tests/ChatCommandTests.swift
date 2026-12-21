@@ -163,7 +163,7 @@ extension Tests {
               "The menu shows while a slash and a word are typed, and not once words follow")
         check(ChatSlashMenu.split("/rename  Cart fix ")! == ("rename", "Cart fix") && ChatSlashMenu.split("/compact")! == ("compact", "")
               && ChatSlashMenu.split("compact") == nil && ChatSlashMenu.split("/") == nil, "A typed command splits into its name and words")
-        check(named("code-review")?.shortHint == "[low|…|max]" && named("compact")?.shortHint == "<optional custom summarization instructions>".prefix(27) + "…"
+        check(named("code-review")?.shortHint == "[low|…|max]" && named("compact")?.shortHint == "<optional cust…>"
               && named("rename")?.shortHint == "[name]", "A long argument hint is shortened for the row")
         check(named("effort")?.needsArguments == true && named("rename")?.needsArguments == false && named("compact")?.needsArguments == true,
               "A hint in angle brackets needs words")

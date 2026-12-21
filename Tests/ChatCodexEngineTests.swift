@@ -696,6 +696,17 @@ extension Tests {
             return (engine, script, watch)
         }
 
+        // A command of a subagent's that Codex told nothing of before it asks: the card has the command and its folder.
+        do {
+            let (engine, script, watch) = try await started([spawned, begins[0],
+                .server(#"{"id":0,"method":"item/commandExecution/requestApproval","params":{"threadId":"\#(child)","turnId":"\#(childTurn)","itemId":"call_run","command":"make","cwd":"/Users/person/elsewhere","startedAtMs":1}}"#), answer])
+            let chat = await watch.wait { $0.pendingApproval != nil && script.waiting != nil }
+            check(ChatToolWords.circumstances(codexTool(chat, "call_run"), harness: "codex", folder: codexProject) == "Runs in /Users/person/elsewhere."
+                  && codexTool(chat, "call_run")?.title == "make",
+                  "Codex: a subagent's command says the other folder it runs in: \(String(describing: codexTool(chat, "call_run")))")
+            await engine.stop()
+        }
+
         // The main turn ends while the subagent waits: it stays open until the person has answered and the change is made.
         do {
             let (engine, script, watch) = try await started([spawned] + begins + [asks, codexEnded(turn), answer] + finishes)

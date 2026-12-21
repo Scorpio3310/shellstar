@@ -851,7 +851,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     /// Opens the transcript for what a subagent asks: its own turn, when none is open, and the call it asks about.
     /// `made` is how the call is shown when Codex has not said it started.
-    private func childAsks(_ item: String, thread: String, turn: String, made: ChatEvent?) {
+    private func childAsks(_ item: String, thread: String, turn: String, made: [ChatEvent]) {
         if self.turn == nil, lingering == nil {
             asides += 1
             let id = "\(Self.aside)\(tag)-\(asides)"
@@ -862,8 +862,8 @@ actor CodexAppServerEngine: ChatEngine {
             if let known = childItems[item] {
                 if !known.shown { started(known.item, turn: known.turn) }
                 childItems[item]?.shown = true
-            } else if let made, !item.isEmpty {
-                emit(made)
+            } else if !item.isEmpty {
+                made.forEach(emit)
             }
         }
     }
@@ -1179,7 +1179,8 @@ actor CodexAppServerEngine: ChatEngine {
             var approval = ChatApproval(tool: asked.itemId, kind: .execute, summary: summary, detail: Self.lines(asked.reason, network, input), options: options)
             approval.rules = amendment.map { [Self.rule($0)] } ?? []
             wait(id, .command(amendment: amendment), thread: asked.threadId, turn: asked.turnId, approval: asked.approvalId, approval,
-                 made: .toolStarted(id: asked.itemId, name: "commandExecution", kind: .execute, title: command))
+                 made: [.toolStarted(id: asked.itemId, name: "commandExecution", kind: .execute, title: command),
+                        .toolInput(id: asked.itemId, Self.text(.object(["command": .string(asked.command ?? ""), "cwd": asked.cwd.map { .string($0) } ?? .null])))])
         case .fileChangeApproval(let asked):
             let paths = files[asked.itemId] ?? []
             // Codex may say why and ask for a folder at once: the folder is what the answer gives away, so it is always said.
@@ -1187,10 +1188,10 @@ actor CodexAppServerEngine: ChatEngine {
             wait(id, .fileChange, thread: asked.threadId, turn: asked.turnId, approval: nil,
                  ChatApproval(tool: asked.itemId, kind: .edit, summary: paths.isEmpty ? "Change files" : "Edit \(title(paths))",
                               detail: Self.lines(asked.reason, root), options: [.once, .session, .deny]),
-                 made: .toolStarted(id: asked.itemId, name: "fileChange", kind: .edit, title: "files"))
+                 made: [.toolStarted(id: asked.itemId, name: "fileChange", kind: .edit, title: "files")])
         case .userInput(let asked):
             let child = !ours(asked.threadId)
-            if child { childAsks("", thread: asked.threadId, turn: asked.turnId, made: nil) } else { join(asked.turnId) }
+            if child { childAsks("", thread: asked.threadId, turn: asked.turnId, made: []) } else { join(asked.turnId) }
             let key = "question:" + asked.itemId + (questions.keys.contains("question:" + asked.itemId) ? ":" + id.description : "")
             given.insert(key)
             let shown = ChatQuestion(parts: asked.questions.map { question in
@@ -1250,11 +1251,11 @@ actor CodexAppServerEngine: ChatEngine {
         let said = own && ![.fill, .type, .eval].contains(ChatMCPTool.browser(name))
         let what = arguments.flatMap { $0.isEmpty || said ? nil : Self.text(input) }
         wait(id, .tool, thread: asked.threadId, turn: asked.turnId ?? turn ?? "", approval: call == nil ? id.description : nil,
-             ChatApproval(tool: call?.id, kind: .other, summary: summary, detail: what, options: options), made: nil)
+             ChatApproval(tool: call?.id, kind: .other, summary: summary, detail: what, options: options), made: [])
     }
 
     private func wait(_ request: CodexAppServer.RequestID, _ kind: Asked.Kind, thread: String, turn: String, approval: String?, _ shown: ChatApproval,
-                      made: ChatEvent?) {
+                      made: [ChatEvent]) {
         let child = !ours(thread), tool = shown.tool ?? ""
         var shown = shown
         if child {

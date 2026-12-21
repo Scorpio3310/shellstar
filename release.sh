@@ -11,9 +11,12 @@
 #
 # Usage: ./release.sh [--no-notarize]
 #   --no-notarize        stop after signing. That disk image is for trying things out: on another
-#                        Mac, Gatekeeper warns about an app Apple has not checked.
+#                        Mac, Gatekeeper warns about an app Apple has not checked. It can be made of any commit.
 #   SHELLSTAR_SIGN_IDENTITY    which certificate, when the Keychain has several
 #   SHELLSTAR_NOTARY_PROFILE   notarytool's Keychain profile (default: shellstar-notary)
+#
+# A release is made of a commit that is on GitHub's main branch, with a build number of its own, and whose checks
+# (./Tests/run.sh) all passed here: Release/preflight.sh looks before anything is built.
 #
 # The disk image lands in build/release/. Nothing is uploaded anywhere except to Apple's notary
 # service; the last lines say how to attach the image to a GitHub release.
@@ -25,6 +28,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 die() { echo "release: $*" >&2; exit 1; }
+source Release/preflight.sh
 
 notarize=1
 case "${1:-}" in
@@ -37,11 +41,13 @@ version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.pl
 # A version the updater does not read would never be offered, and its builds would never see another.
 grammar='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]*)?$'
 [[ "$version" =~ $grammar ]] || die "Info.plist's version $version is not X.Y.Z or X.Y.Z-(alpha|beta|rc).N"
-prerelease=0
-if [[ "$version" == *-* ]]; then prerelease=1; fi
 
 # A release is what a commit says it is.
 if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then die "there are uncommitted changes: commit them first"; fi
+commit=$(git rev-parse HEAD)
+if (( notarize )); then release_ready "$version"; fi
+notes=build/release/notes.md
+release_notes "$version" "$notes"
 
 identities=$(security find-identity -v -p codesigning | grep '"Developer ID Application: ' || true)
 if [[ -n "${SHELLSTAR_SIGN_IDENTITY:-}" ]]; then identities=$(grep -F -- "$SHELLSTAR_SIGN_IDENTITY" <<<"$identities" || true); fi
@@ -80,6 +86,7 @@ echo "==> Building $name $version"
 SHELLSTAR_SIGN_IDENTITY="$identity" SHELLSTAR_SIGN_TIMESTAMP=1 ./build-app.sh > "$work/build.log" 2>&1 \
     || { tail -30 "$work/build.log" >&2; die "the build failed"; }
 built="build/Shellstar-$version.app"
+[[ "$(git rev-parse HEAD)" == "$commit" && -z "$(git status --porcelain)" ]] || die "the repository changed while the app was built: start again"
 
 # What notarization asks of a signature, checked here so that a refusal is not the first to say it.
 # Apple asks the same of each helper inside the app as of the app: shellstar-browser and shellstar-hook.
@@ -146,21 +153,12 @@ if (( notarize )); then
     spctl --assess --type open --context context:primary-signature "$dmg" || die "Gatekeeper does not accept the disk image"
 fi
 
-# The notes of this version, for the release page. A prerelease without a section of its own has those of the
-# version it leads to: 1.0.0-beta.1 the notes under "## 1.0.0".
-section=$version
-if (( prerelease )) && ! grep -qxF "## $version" CHANGELOG.md; then section=${version%%-*}; fi
-awk -v heading="## $section" '$0 == heading { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > build/release/notes.md
-# A release page without notes says nothing of what changed, and the update window shows what is on it.
-grep -q '[^[:space:]]' build/release/notes.md || die "CHANGELOG.md has no section \"## $section\" with notes for the release page"
-
 echo
 echo "Disk image: $dmg ($(du -h "$dmg" | cut -f1 | tr -d ' '))"
 echo "SHA-256:    $(shasum -a 256 "$dmg" | cut -d' ' -f1)"
 if (( notarize )); then
     echo "Signed with a Developer ID and notarized. To publish it on GitHub:"
-    # Every release goes out marked Latest, a prerelease too: the updater goes by the tag.
-    echo "    gh release create v$version \"$dmg\" --title \"Shellstar $version\" --latest --notes-file build/release/notes.md"
+    echo "    $(release_command "$version" "$dmg" "$commit" "$notes")"
 else
     echo "Signed with a Developer ID, NOT notarized: on another Mac, Gatekeeper warns about it."
 fi

@@ -88,6 +88,7 @@ final class ChatSessionController {
     /// A line for the person over the conversation, such as what a move from the terminal costs. It goes once the next
     /// reply begins, or the turn after it has ended.
     private(set) var notice: String?
+    @ObservationIgnored private var beforeShell: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
     var draft = ""
     /// The files to send with it.
@@ -456,6 +457,18 @@ final class ChatSessionController {
     }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }
+    /// The shell that starts the harness takes its time over the person's startup files (`slow`), or is done with them:
+    /// a line says so meanwhile, and the one it took the place of comes back.
+    func shell(slow: Bool) {
+        if slow, phase == .starting {
+            if notice != Self.shellSlow { beforeShell = notice }
+            notice = Self.shellSlow
+        } else if !slow, notice == Self.shellSlow {
+            notice = beforeShell
+            beforeShell = nil
+        }
+    }
+    static let shellSlow = "Your shell is still running its startup files. The chat starts when they are done."
     /// The next program waits for `task`.
     func hold(until task: Task<Void, Never>) { hold = task }
 
@@ -891,7 +904,8 @@ final class ChatSessionController {
         hookTrust = nil
         phase = .ended(error: error)
         unqueue()
-        if error != nil { giveBack() } else { unanswered = nil }
+        // Also after an end without an error, as long as the app did not ask for it: the message had no answer.
+        if error != nil || !stopping { giveBack() } else { unanswered = nil }
         heard(.ended(error: error))
     }
 
@@ -901,6 +915,8 @@ final class ChatSessionController {
         if case ChatEngineError.setup(let problem) = error { setup = problem }
         // The engine has said why already, as it went.
         if case .ended = phase { return }
+        // What the app itself ended as it started did not fail.
+        if stopping { return over(run) }
         let words = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         let dropped = engine
         runs += 1

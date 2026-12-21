@@ -1165,8 +1165,10 @@ else:
             given = dict(more, SHELLSTAR_OMLX_CLI=str(app/"omlx-cli"), TEST_PYTHON=interpreter, TMPDIR=str(scratch))
             if way == "pipes":
                 said = subprocess.run([str(script), "--native", "new", str(hostile), "Qwen4", "claude"], cwd=temp, input="", capture_output=True,
-                                      text=True, env=dict(env, **given, SHELLSTAR_EMBEDDED="pipes", SHELLSTAR_PIPE_WORDS="--piped"))
-                assert said.returncode == 0, (said.stdout, said.stderr)
+                                      text=True, env=dict(env, **given, SHELLSTAR_EMBEDDED="pipes", SHELLSTAR_PIPE_WORDS="--piped",
+                                                SHELLSTAR_PIPE_READY="one-of-its-own"))
+                # Before all else the script says that it holds the pipes, and nothing else of its own goes out on them.
+                assert said.returncode == 0 and said.stdout == "\nshellstar-ready one-of-its-own\n", (said.stdout, said.stderr)
             elif way == "window":
                 chat("new", str(hostile), "Qwen4", **given)
                 stop()
@@ -1178,6 +1180,7 @@ else:
             assert not stole.exists(), (way, more, stole.read_text())
             found = json.loads((root/"probed").read_text())
             (root/"probed").unlink()
+            assert "SHELLSTAR_PIPE_READY" not in found["environment"], way
             # The harness has the person's own again, and finds nothing of the stand-in that gave it back.
             assert found["environment"].get("PYTHONSAFEPATH") == more.get("PYTHONSAFEPATH"), (way, found["environment"].get("PYTHONSAFEPATH"))
             assert found["environment"]["PATH"] == more.get("PATH", env["PATH"]), (way, found["environment"]["PATH"])

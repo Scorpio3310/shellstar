@@ -760,6 +760,14 @@ pipe_words() {  # → PIPE_WORDS
   unset SHELLSTAR_PIPE_WORDS
 }
 
+# Tells the app that this script holds the pipes, with the launch's own word. Until then the person's shell files had
+# them, where a "read" or another shell would take what the app sends, so the app sends nothing before this line. It
+# begins on a line of its own, whatever those files printed last, and the tool never sees the word.
+pipes_ready() {
+  [ -n "${SHELLSTAR_PIPE_READY:-}" ] && printf '\nshellstar-ready %s\n' "$SHELLSTAR_PIPE_READY" >&4
+  unset SHELLSTAR_PIPE_READY
+}
+
 # The app's BROWSER for the chat, which opens pages on this Mac beside it. The person's shell files ran after the
 # app set it, and may have set a BROWSER of their own: theirs is then where every other page goes.
 browser_opener() {
@@ -2193,7 +2201,7 @@ main() {
         1) EMBEDDED=1; unset SHELLSTAR_EMBEDDED ;;
         # The pipes are put aside for the tool: the script's own input is nothing, and its output goes with its errors.
         # What the script runs before the tool inherits them, and is over before the tool starts.
-        pipes) EMBEDDED=1; PIPED=1; unset SHELLSTAR_EMBEDDED; exec 3<&0 4>&1 </dev/null >&2 ;;
+        pipes) EMBEDDED=1; PIPED=1; unset SHELLSTAR_EMBEDDED; exec 3<&0 4>&1 </dev/null >&2; pipes_ready ;;
       esac ;;
   esac
   browser_words

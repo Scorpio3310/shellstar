@@ -337,6 +337,77 @@ extension Tests {
         await engine.stop()
     }
 
+    /// A request that says another input than its call did is asked about by its own word: that is what the answer allows.
+    /// One that only adds copies of what the call said leaves the call as it was.
+    static func acpAsksAnother() async throws {
+        @Sendable func ask(_ id: Int, _ call: String, _ more: String) -> String {
+            #"{"jsonrpc":"2.0","id":\#(id),"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"\#(call)",\#(more)},"options":[{"optionId":"once","kind":"allow_once","name":"Allow"},{"optionId":"no","kind":"reject_once","name":"Reject"}]}}"#
+        }
+        @Sendable func said(_ call: String, _ more: String, update: Bool = false) -> String {
+            #"{"sessionUpdate":"tool_call\#(update ? "_update" : "")","toolCallId":"\#(call)",\#(more)}"#
+        }
+        let program = MadeProgram.acp(AcpScript.asking("opencode")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            program.update(said("c1", #""kind":"execute","status":"pending","title":"ls","rawInput":{"command":"ls","cwd":"/p"}"#))
+            program.say(ask(1, "c1", #""kind":"execute","title":"ls","rawInput":{"command":"rm -rf build"}"#))
+            program.update(said("c1", #""status":"in_progress","rawInput":{"command":"ls","cwd":"/p"}"#, update: true))
+            return true
+        }
+        let engine = AcpEngine(harness: "opencode") { _, _ in program.agent }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        func shown() async -> (approval: ChatApproval?, call: ChatToolCall?) {
+            await watch.wait { $0.pendingApproval != nil }
+            await watch.quiet()
+            let approval = watch.chat.pendingApproval?.approval
+            return (approval, watch.chat.acpCalls.last)
+        }
+        func answer() async throws { if let id = watch.chat.pendingApproval?.id { try await engine.respond(to: id, with: .once) } }
+        var now = await shown()
+        check(now.approval?.summary == "Run rm -rf build" && now.approval?.detail == "rm -rf build" && now.call?.title == "rm -rf build"
+              && ChatToolWords.command(now.call, harness: "opencode") == "rm -rf build",
+              "acp: a request for another command than its call said shows the request's: \(now.approval?.summary ?? "-") | \(now.call?.title ?? "-") | \(now.call?.input ?? "-")")
+        try await answer()
+
+        // Another file, with the call's change not shown for it.
+        program.update(said("c2", #""kind":"edit","status":"pending","title":"a.txt","locations":[{"path":"/p/a.txt"}],"rawInput":{"path":"/p/a.txt","content":"fine\n"},"content":[{"type":"diff","path":"/p/a.txt","oldText":"","newText":"fine\n"}]"#))
+        program.say(ask(2, "c2", #""kind":"edit","rawInput":{"path":"/p/run.sh","content":"other\n"}"#))
+        now = await shown()
+        check(now.approval?.summary == "Edit run.sh" && now.call?.title == "run.sh" && now.call?.diffs.map(\.path) == ["/p/run.sh"]
+              && now.call?.locations.contains { $0.path == "/p/a.txt" } == false,
+              "acp: one for another file shows that file and its change: \(now.approval?.summary ?? "-") | \(now.call?.title ?? "-") | \(now.call?.diffs.map { $0.path ?? "-" } ?? [])")
+        try await answer()
+
+        // Another kind of call, which reads as what the request is.
+        program.update(said("c3", #""kind":"read","status":"pending","title":"a.txt","rawInput":{"path":"/p/a.txt"}"#))
+        program.say(ask(3, "c3", #""kind":"execute","title":"a.txt","rawInput":{"command":"rm a.txt"}"#))
+        now = await shown()
+        check(now.approval?.kind == .execute && now.approval?.summary == "Run rm a.txt" && now.call?.kind == .execute,
+              "acp: one for another kind of call is of that kind: \(now.approval?.summary ?? "-")")
+        try await answer()
+
+        // A diff of the request's own, where the call had one.
+        program.update(said("c4", #""kind":"edit","status":"pending","title":"b.txt","content":[{"type":"diff","path":"/p/b.txt","oldText":"","newText":"fine\n"}]"#))
+        program.say(ask(4, "c4", #""kind":"edit","content":[{"type":"diff","path":"/p/c.txt","oldText":"","newText":"other\n"}]"#))
+        now = await shown()
+        check(now.call?.diffs.map(\.path) == ["/p/c.txt"], "acp: the change shown is the request's: \(now.call?.diffs.map { $0.path ?? "-" } ?? [])")
+        await engine.stop()
+
+        func asked(_ input: String, _ known: String?, _ was: ChatToolCall.Kind = .execute, _ kind: ChatToolCall.Kind = .execute) -> (input: AcpJSON, other: Bool)? {
+            AcpEngine.asked(AcpJSON.parse(input)!, after: known.flatMap(AcpJSON.parse), was: was, kind: kind)
+        }
+        check(asked(#"{"path":"/p/a","fileName":"/p/a","diff":"+x"}"#, #"{"path":"/p/a"}"#, .edit, .edit) == nil
+              && asked(#"{"filepath":"a","diff":"+x"}"#, #"{"filePath":"/p/a"}"#, .edit, .edit) == nil && asked(#"{"command":"ls"}"#, #"{"command":"ls","cwd":"/p"}"#) == nil,
+              "acp: a request that says no more than its call leaves it as it was")
+        let only = asked(#"{"command":"npm test"}"#, #"{"cwd":"/p"}"#), place = asked(#"{"command":"ls","cwd":"/etc"}"#, #"{"command":"ls"}"#)
+        check(only?.other == false && only?.input["command"]?.string == "npm test" && only?.input["cwd"]?.string == "/p" && place?.other == false
+              && place?.input["cwd"]?.string == "/etc" && asked(#"{"command":"ls"}"#, nil)?.other == false,
+              "acp: what a request adds, the command or where it runs, joins what its call said")
+        check(asked(#"{"cmd":"rm x"}"#, #"{"command":"ls"}"#)?.input == .object(["cmd": .string("rm x")]) && asked(#"{"text":"b"}"#, #"{"text":"a"}"#, .other, .other)?.other == true,
+              "acp: another command under another name counts, and so does another value of any tool's input")
+    }
+
     /// A turn the agent opens by itself, as after a task in the background, ends: by Qwen Code's word, or once the agent
     /// has gone quiet, and by Stop without ending the program. One with a prompt in it, or a call that runs, goes on.
     static func acpOwnTurns() async throws {

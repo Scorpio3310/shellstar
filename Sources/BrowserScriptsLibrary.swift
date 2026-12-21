@@ -505,9 +505,11 @@ extension PageScripts {
       // short text between them.
       function scan(root, o) {
         const out = [], context = [], anchors = [];
-        let total = 0, run = '', chars = 0;
-        const line = text => {
-          if (!o.all || total > o.limit || context.length >= CONTEXT || chars > CONTEXT_CHARS) return;
+        let total = 0, run = '', chars = 0, left = false;
+        // Headings go on a little past the text's limits: they say what else the page has.
+        const line = (text, head) => {
+          if (!o.all) return;
+          if (total > o.limit || context.length >= CONTEXT + (head ? 40 : 0) || (!head && chars > CONTEXT_CHARS)) { left = true; return; }
           if (context.length && context[context.length - 1] === text && anchors[anchors.length - 1] === out.length) return;
           // The words just after a control that named it: `<input type=checkbox> Send me news`.
           if (out.length && fold(out[out.length - 1].name) === fold(text)) return;
@@ -563,7 +565,7 @@ extension PageScripts {
           if (level && shows(el, style)) {
             flush();
             const text = textFor(el);
-            if (text) line('#'.repeat(Math.min(level, 6)) + ' ' + cut(text, LINE));
+            if (text) line('#'.repeat(Math.min(level, 6)) + ' ' + cut(text, LINE), true);
             next.mute = true;
           }
           // Cells stay apart, so that a 3 and a 20 do not read as 320.
@@ -574,7 +576,7 @@ extension PageScripts {
         };
         visit(root, { dx: o.dx, dy: o.dy, mute: false, control: false, invisible: false, style: null });
         flush();
-        return { out, context, anchors, total };
+        return { out, context, anchors, total, left };
       }
 
       function snapshot(a) {
@@ -586,7 +588,7 @@ extension PageScripts {
         const s = scan(root, { all: !!a.all, limit, dx, dy });
         return {
           url: location.href, title: clean(document.title || ''), elements: s.out, context: s.context, anchors: s.anchors,
-          truncated: s.total > s.out.length, omitted: Math.max(0, s.total - s.out.length)
+          truncated: s.total > s.out.length, omitted: Math.max(0, s.total - s.out.length), left: s.left
         };
       }
 
@@ -999,6 +1001,38 @@ extension PageScripts {
         return { said, busy };
       }
 
+      // What makes the page wider than the screen, so that it scrolls sideways or is cut off: the page's width and the
+      // outermost elements that reach past the edge, each as deep as one alone is to blame. What a box of its own
+      // scrolls or clips does not count.
+      function wide() {
+        const root = document.documentElement, body = document.body, screen = root.clientWidth;
+        const page = Math.max(root.scrollWidth, body ? body.scrollWidth : 0), parts = [];
+        const hides = el => { const s = el && styleOf(el); return !!s && (s.overflowX === 'hidden' || s.overflowX === 'clip'); };
+        const past = el => { const r = el.getBoundingClientRect(); return r.width > 1 && r.right + scrollX > screen + 1; };
+        const WHOLE = new Set(['table', 'img', 'svg', 'video', 'canvas', 'iframe', 'pre', 'input', 'select', 'textarea', 'button']);
+        let budget = 20000;
+        const find = parent => {
+          for (const el of parent.children) {
+            if (parts.length >= 3 || --budget < 0) return;
+            const style = styleOf(el);
+            if (!style || style.display === 'none' || SKIP.has(el.localName)) continue;
+            if (!past(el) || style.visibility !== 'visible') { if (style.overflowX === 'visible') find(el); continue; }
+            let at = el;
+            while (!WHOLE.has(at.localName)) {
+              const inner = Array.prototype.filter.call(at.children, past);
+              if (inner.length !== 1 || at.getBoundingClientRect().right - inner[0].getBoundingClientRect().right > 40) break;
+              at = inner[0];
+            }
+            const first = typeof at.className === 'string' ? at.className.trim().split(/\s+/)[0] : '';
+            const words = attr(at, 'aria-label') || attr(at, 'alt') || (at.caption ? textFor(at.caption) : '') || textFor(at);
+            parts.push({ what: cut(at.localName + (at.id ? '#' + at.id : first ? '.' + first : ''), 60), name: cut(words, 40),
+                         width: Math.round(at.getBoundingClientRect().width) });
+          }
+        };
+        if (page > screen + 1 && body) find(body);
+        return { screen: innerWidth, page: page > screen + 1 ? page : screen, clipped: hides(root) || hides(body), parts };
+      }
+
       // What the person points at in the pane. Text of the page goes into a selector only short, plain and quoted.
       const MEDIA = new Set(['img', 'svg', 'picture', 'canvas', 'video', 'audio']);
       const TEST_IDS = ['data-testid', 'data-test', 'data-cy', 'data-qa'];
@@ -1145,7 +1179,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, placed, inspect, notices };
+      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, placed, inspect, notices, wide };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

@@ -1029,9 +1029,13 @@ private struct Unchecked: @unchecked Sendable {
         return data
     }
 
+    /// The tallest picture of a whole page, in pixels: about 3,300 tokens for a model that sees, at a laptop's width. A
+    /// table of 500 rows whole would be six times that.
+    static let tallest = 2000
+
     /// The whole page. A snapshot paints only what is in view, so WebKit draws the page as one PDF page,
     /// at the viewport's size for `vh` and with the scroll left alone, and that is made into pixels.
-    /// A page beyond 4,096 by 16,384 CSS pixels is pictured from its top left as far as that.
+    /// A page beyond 4,096 by `tallest` CSS pixels is pictured from its top left as far as that.
     private func pagePicture() async throws -> Data {
         let document: Data
         do { document = try await webView.pdf(configuration: WKPDFConfiguration()) } catch {
@@ -1042,7 +1046,7 @@ private struct Unchecked: @unchecked Sendable {
         }
         let zoom = self.zoom
         let whole = CGSize(width: page.bounds.width / zoom, height: page.bounds.height / zoom)
-        let width = max(1, min(Int(whole.width.rounded()), 4096)), height = max(1, min(Int(whole.height.rounded()), 16384))
+        let width = max(1, min(Int(whole.width.rounded()), 4096)), height = max(1, min(Int(whole.height.rounded()), Self.tallest))
         let data = Self.png(width: width, height: height) {
             NSColor.white.setFill()
             NSRect(x: 0, y: 0, width: width, height: height).fill()

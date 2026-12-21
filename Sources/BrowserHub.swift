@@ -1037,10 +1037,11 @@ struct BrowserDoing: Sendable, Equatable {
         let page = tab.page
         let scope = try Self.ref(arguments.scope, say)
         let limit = Self.clamp(arguments.amount, standard: 200, 1 ... 1000)
-        let snapshot = try await page.snapshot(scope: scope, all: arguments.all ?? false, limit: limit)
+        var snapshot = try await page.snapshot(scope: scope, all: arguments.all ?? false || scope == nil, limit: limit)
         remember(tab, snapshot.elements)
-        // The whole list is what the agent now knows of the page: the next action's changes are against it.
+        // The whole list is what the agent now knows of the page: the next action's changes are against it, its text's too.
         if scope == nil { tab.view = View(snapshot, generation: page.generation, said: tab.view?.said ?? []) }
+        if arguments.all != true { (snapshot.context, snapshot.anchors) = ([], []) }
         var text = BrowserPolicy.untrusted(snapshot.render(), source: Self.display(page.url))
         if snapshot.elements.isEmpty {
             text += "\nNo controls were found\(scope == nil ? "" : " in \(scope!)"). Read the page with \(say.tool(.text)), or wait for it to load with \(say.tool(.wait))."
@@ -1478,7 +1479,20 @@ struct BrowserDoing: Sendable, Equatable {
             + (dropped > 0 && !every ? "\n\(dropped) more came in, too many to keep." : "")
         guard !list.isEmpty else { return Outcome("No \(noun)s\(whose) \(since).\(lost)", step: step) }
         let now = ContinuousClock.now
-        let failed = list.filter(\.failed).count, pending = list.filter { !$0.done }.count
+        let failed = list.filter(\.failed).count, pending = list.filter { !$0.done }.count, total = list.count
+        // What a page is made of and what came as it should is one line, unless it was asked for.
+        var folded = ""
+        if !every, part == nil, !onlyFailed {
+            let plain = list.filter(\.plain)
+            if plain.count > 3 {
+                list.removeAll(where: \.plain)
+                let kinds = [("script", "script"), ("stylesheet", "style sheet"), ("image", "picture"), ("font", "font")].compactMap { kind, word -> String? in
+                    let count = plain.filter { $0.kind == kind }.count
+                    return count == 0 ? nil : "\(count) \(word)\(count == 1 ? "" : "s")"
+                }
+                folded = "\nAlso loaded, without a failure: \(kinds.joined(separator: ", ")). all lists them, url those with a word in their URL."
+            }
+        }
         let shown = list.suffix(50)
         var lines = shown.map { Self.clip(Self.line(BrowserNetwork.line($0, now: now)), 500) }
         // Fifty long lines are still more than a small model wants at once.
@@ -1487,11 +1501,11 @@ struct BrowserDoing: Sendable, Equatable {
         var counts: [String] = []
         if !onlyFailed { counts.append(failed == 0 ? "none failed" : "\(failed) failed") }
         if pending > 0 { counts.append("\(pending) still under way") }
-        var text = "\(list.count) \(noun)\(list.count == 1 ? "" : "s")\(whose) \(since)"
+        var text = "\(total) \(noun)\(total == 1 ? "" : "s")\(whose) \(since)"
             + (counts.isEmpty ? "." : ": " + counts.joined(separator: ", ") + ".")
-        text += "\n" + BrowserPolicy.untrusted(lines.joined(separator: "\n"), source: Self.display(page.url))
+        if !lines.isEmpty { text += "\n" + BrowserPolicy.untrusted(lines.joined(separator: "\n"), source: Self.display(page.url)) }
         if hidden > 0 { text += "\n\(hidden) older request\(hidden == 1 ? " is" : "s are") not shown." }
-        return Outcome(text + lost, step: step)
+        return Outcome(text + folded + lost, step: step)
     }
     private func screenshot(_ arguments: BrowserArguments, _ page: any Page) async throws -> Outcome {
         guard let config else { throw Stop(.failed, "The browser has not started. Start the chat again from Shellstar's window.") }
@@ -1505,8 +1519,13 @@ struct BrowserDoing: Sendable, Equatable {
         guard fm.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw Stop(.failed, "The picture could not be saved. Take a snapshot to read the page instead.")
         }
-        let size = Self.pixels(data).map { " (\($0.width)×\($0.height) pixels)" } ?? ""
-        return Outcome("A picture of \(whole ? "the whole page" : "the visible part of the page")\(size).", image: file.path, step: "Took a screenshot")
+        let pixels = Self.pixels(data)
+        let size = pixels.map { " (\($0.width)×\($0.height) pixels)" } ?? ""
+        var words = "A picture of \(whole ? "the whole page" : "the visible part of the page")\(size)."
+        if whole, let pixels, pixels.height >= BrowserTab.tallest, let at = await position(page), at.height > Double(pixels.height) + 1 {
+            words = "A picture of the top of the page, \(pixels.width)×\(pixels.height) of its \(Self.number(at.height.rounded())) pixels in height. For what is further down, scroll there and take one without all."
+        }
+        return Outcome(words, image: file.path, step: "Took a screenshot")
     }
     private func runScript(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
         let page = tab.page
@@ -1551,10 +1570,11 @@ struct BrowserDoing: Sendable, Equatable {
     /// now. That is the controls that changed since the agent's last view of it, or the whole page when another one
     /// loaded (`whole`), with what the page says and its new console errors, so that the agent need not take a
     /// snapshot to see what its action did. `awaiting`: text to wait for first. `acted`: the ref that was clicked,
-    /// to tell when it is still busy. Without `report`, it only says that the page changed.
+    /// to tell when it is still busy. Without `report`, it only says that the page changed. `measure`: say whether the
+    /// page is wider than its screen, as a page that loads at a fixed size always does.
     func finish(_ tab: Record, _ mark: Mark, settle: Duration?, done: String?, facts: [String] = [],
                 whole: Bool = false, report: Bool = true, awaiting: String? = nil, shownBefore: Bool = false, acted: String? = nil,
-                follow: Bool = false, say: Speech) async -> String {
+                follow: Bool = false, measure: Bool = false, say: Speech) async -> String {
         let page = tab.page
         if let settle { await page.settle(timeout: settle) }
         var after: [String] = []
@@ -1579,16 +1599,19 @@ struct BrowserDoing: Sendable, Equatable {
             facts.append(Self.pageLine(title: page.title, url: url))
         }
         if let seen { facts += seen.lines }
+        let fixed = tab.tab.layout.size != nil
+        if measure || fixed && seen?.whole == true, let width = try? await page.wide() {
+            facts += width.parts.map { "Too wide: \($0.what)" + ($0.name.isEmpty ? "" : " " + Self.quoted($0.name, 40)) + ", \($0.width) px" }
+            if !width.fits {
+                after.append("The page is \(width.page) px wide on a screen of \(width.screen) px: "
+                             + (width.clipped ? "what is past the edge is cut off." : "it scrolls sideways."))
+            } else if fixed {
+                after.append("Nothing on the page is wider than the screen (\(width.screen) px).")
+            }
+        }
         let faults = absorb(tab).filter { $0.fault && $0.time >= mark.time }
         for fault in faults.prefix(2) { facts.append("Console \(fault.level): " + Self.clip(Self.line(fault.text), 200)) }
-        // Still working at the end of the settle: the clicked control went disabled, or the page says it is busy.
-        var busy: [String] = []
-        if !came, let seen, page.generation == mark.generation {
-            if let acted, let element = seen.elements[acted], element.states.contains("disabled") { busy.append(Self.describe(element)) }
-            // A key such as Enter acts on no ref: the form's button that went disabled with it says the same.
-            if acted == nil, let ref = seen.stopped.first, let element = seen.elements[ref] { busy.append(Self.describe(element)) }
-            busy += seen.busy
-        }
+        let busy = !came && page.generation == mark.generation ? seen?.working(on: acted) ?? [] : []
         if !busy.isEmpty { facts.append("Still busy: " + busy.prefix(2).joined(separator: "; ")) }
         var lines = done.map { [$0] } ?? []
         if !facts.isEmpty { lines.append(BrowserPolicy.untrusted(facts.joined(separator: "\n"), source: Self.display(page.url ?? mark.url))) }
@@ -1642,21 +1665,25 @@ struct BrowserDoing: Sendable, Equatable {
         let old = tab.view.flatMap { $0.generation == page.generation ? $0 : nil }
         let now = View(snapshot, generation: page.generation, said: Set(notices.said))
         tab.view = now
+        let unseen = notices.said.filter { !(old?.said.contains($0) ?? false) }
         var elements: [String: PageElement] = [:]
         for element in snapshot.elements { elements[element.ref] = element }
         var lines: [String] = []
-        var drawn = true
+        var drawn = true, quiet = false
         if let old, !forced {
             var changes: [String] = []
-            for element in snapshot.elements {
+            // Of a page with more controls than are read, the last ones come and go as the ones before them do: no news.
+            let last = snapshot.truncated ? snapshot.elements.lastIndex { old.lines[$0.ref] != nil } ?? -1 : snapshot.elements.count
+            for (index, element) in snapshot.elements.enumerated() {
                 guard let line = now.lines[element.ref] else { continue }
                 if let before = old.lines[element.ref] {
                     if before != line { changes.append("~ " + line.dropFirst(2)) }
-                } else {
+                } else if index < last {
                     changes.append("+ " + line.dropFirst(2))
                 }
             }
-            let gone = old.lines.keys.filter { now.lines[$0] == nil }.sorted { Self.order($0, $1) }
+            let kept = snapshot.truncated ? old.order.lastIndex { now.lines[$0] != nil } ?? -1 : old.order.count
+            let gone = old.order.prefix(max(0, kept)).filter { now.lines[$0] == nil }.sorted { Self.order($0, $1) }
             let size = now.lines.values.reduce(0) { $0 + $1.count + 1 }
             if changes.reduce(0, { $0 + $1.count + 1 }) <= size * 6 / 10 {
                 drawn = false
@@ -1664,18 +1691,38 @@ struct BrowserDoing: Sendable, Equatable {
                 if !gone.isEmpty {
                     lines.append("Gone: \(gone.count) control\(gone.count == 1 ? "" : "s") (" + gone.prefix(6).joined(separator: ", ") + (gone.count > 6 ? ", …" : "") + ")")
                 }
-                if lines.isEmpty { lines = ["No control changed."] }
+                let text = Self.fresh(now.texts, before: old.texts, left: snapshot.left || old.left, said: notices.said)
+                lines += text.new.prefix(4).map { "New text: " + $0 }
+                if text.new.count > 4 { lines.append("New text: … \(text.new.count - 4) more lines") }
+                if text.new.isEmpty { lines += text.gone.prefix(2).map { "Text gone: " + $0 } }
+                quiet = lines.isEmpty && unseen.isEmpty
+                if quiet { lines = ["Nothing changed on the page."] }
             }
         }
         if drawn { lines = Self.drawn(snapshot) }
-        let unseen = notices.said.filter { !(old?.said.contains($0) ?? false) }
         lines += unseen.prefix(3).map { "Message: " + Self.clip($0, 200) }
         // Buttons that were there and went disabled since the last view: a form sent with Enter that is saving.
         let stopped = snapshot.elements.filter { element in
             guard let old, old.lines[element.ref] != nil, !old.disabled.contains(element.ref) else { return false }
             return element.role == "button" && element.states.contains("disabled")
         }.map(\.ref)
-        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped)
+        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped, quiet: quiet)
+    }
+    /// The lines of text that are new, and those that went, between two looks at a page. What a live region says comes
+    /// as a message, not twice. `left`: more text than is read, whose last lines come and go as the ones before them do.
+    nonisolated static func fresh(_ now: [String], before: [String], left: Bool, said: [String]) -> (new: [String], gone: [String]) {
+        func missing(_ lines: [String], from other: [String]) -> [String] {
+            let known = Set(other)
+            let end = left ? lines.lastIndex(where: known.contains) ?? 0 : lines.count
+            var met = Set<String>()
+            return lines.prefix(end).filter { !known.contains($0) && met.insert($0).inserted }
+        }
+        func told(_ line: String) -> Bool {
+            var words = line.drop { $0 == "\\" || $0 == "#" }.drop { $0 == " " }
+            if words.hasSuffix("…") { words.removeLast() }
+            return said.contains { $0.contains(words) }
+        }
+        return (missing(now, from: before).filter { !told($0) }, missing(before, from: now))
     }
     /// The whole page within `sightBudget`: as `snapshot --all` lists it, else without its text, else cut.
     nonisolated static func drawn(_ snapshot: PageSnapshot, budget: Int = sightBudget) -> [String] {
@@ -2008,6 +2055,7 @@ extension BrowserHub {
         func contains(_ text: String) async throws -> Bool
         func focused() async throws -> PageElement?
         func notices() async throws -> PageNotices
+        func wide() async throws -> PageWidth
     }
 
     /// A tab as the engine and the page library make it.
@@ -2057,6 +2105,7 @@ extension BrowserHub {
         func contains(_ text: String) async throws -> Bool { try await PageScripts.contains(tab, text: text) }
         func focused() async throws -> PageElement? { try await PageScripts.focused(tab) }
         func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
+        func wide() async throws -> PageWidth { try await PageScripts.wide(tab) }
     }
 }
 
@@ -2174,12 +2223,20 @@ extension BrowserHub {
     struct View {
         let generation: Int
         var lines: [String: String] = [:]
+        /// The refs in page order.
+        var order: [String] = []
+        /// The text between the controls, headings too, in page order, and whether some was left out.
+        var texts: [String] = []
+        var left = false
         var said: Set<String> = []
         /// The controls that were disabled.
         var disabled: Set<String> = []
         init(_ snapshot: PageSnapshot, generation: Int, said: Set<String>) {
             self.generation = generation
             self.said = said
+            order = snapshot.elements.map(\.ref)
+            texts = snapshot.context
+            left = snapshot.left
             for element in snapshot.elements {
                 lines[element.ref] = BrowserHub.steady(element).line
                 if element.states.contains("disabled") { disabled.insert(element.ref) }
@@ -2195,6 +2252,17 @@ extension BrowserHub {
         let elements: [String: PageElement]
         /// Buttons that went disabled since the view before.
         var stopped: [String] = []
+        /// Nothing at all changed since the view before: no control, no text, no message.
+        var quiet = false
+        /// What says that the page is still at work: the control that was acted on went disabled, or the page says
+        /// it is busy. Empty when it is done.
+        func working(on acted: String?) -> [String] {
+            var words: [String] = []
+            if let acted, let element = elements[acted], element.states.contains("disabled") { words.append(BrowserHub.describe(element)) }
+            // A key such as Enter acts on no ref: the form's button that went disabled with it says the same.
+            if acted == nil, let ref = stopped.first, let element = elements[ref] { words.append(BrowserHub.describe(element)) }
+            return words + busy
+        }
     }
     /// A chat's last command, as `signature` gives it, and whether it failed.
     struct Call: Equatable {

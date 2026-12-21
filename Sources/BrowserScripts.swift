@@ -37,8 +37,10 @@ struct PageSnapshot: Codable, Sendable, Equatable {
     var anchors: [Int] = []
     /// How many elements matched beyond those returned.
     var omitted = 0
+    /// Text was left out of `context`, as the page has too much of it.
+    var left = false
 
-    enum CodingKeys: String, CodingKey { case url, title, elements, context, truncated, anchors, omitted }
+    enum CodingKeys: String, CodingKey { case url, title, elements, context, truncated, anchors, omitted, left }
 
     /// The lines the model reads: `- button "Save" [e3]`, `- textbox "Email" = "a@b.c" [e4] required`.
     func render() -> String {
@@ -64,6 +66,22 @@ struct PageNotices: Codable, Sendable, Equatable {
     var said: [String] = []
     /// `list "Products" (aria-busy)`, `progressbar "Uploading" 40%`.
     var busy: [String] = []
+}
+
+/// How wide the page is against the screen it is laid out for.
+struct PageWidth: Codable, Sendable, Equatable {
+    /// An element that reaches past the screen's edge: `table#compare`, its name or first words, its width.
+    struct Part: Codable, Sendable, Equatable {
+        var what: String
+        var name: String
+        var width: Int
+    }
+    var screen: Int
+    var page: Int
+    /// The page hides what is past the edge instead of scrolling to it.
+    var clipped: Bool
+    var parts: [Part]
+    var fits: Bool { page <= screen + 1 }
 }
 
 /// What the person points at in the pane, to tell the agent about.
@@ -152,6 +170,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func placed(_ tab: BrowserTab, ref: String) async throws -> PageTarget? { try await placed(evaluator(tab), ref: ref) }
     /// What the page tells the person without a control, and what says it is still busy: for the replies to actions.
     static func notices(_ tab: BrowserTab) async throws -> PageNotices { try await notices(evaluator(tab)) }
+    /// Whether the page is wider than its screen, and what makes it so.
+    static func wide(_ tab: BrowserTab) async throws -> PageWidth { try await wide(evaluator(tab)) }
 
     /// Through a tab, whose pages count their refs on from one another: a ref of an earlier page never names an
     /// element of this one.
@@ -217,6 +237,9 @@ struct PageTarget: Codable, Sendable, Equatable {
     }
     static func shows(_ evaluate: Evaluate, ref: String) async throws -> Bool {
         try await call(evaluate, "showing", Arguments(ref: ref), as: Bool.self)
+    }
+    static func wide(_ evaluate: Evaluate) async throws -> PageWidth {
+        try await call(evaluate, "wide", Arguments(), as: PageWidth.self)
     }
     static func notices(_ evaluate: Evaluate) async throws -> PageNotices {
         try await call(evaluate, "notices", Arguments(), as: PageNotices.self)
@@ -329,6 +352,7 @@ extension PageSnapshot {
         truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
         anchors = try c.decodeIfPresent([Int].self, forKey: .anchors) ?? []
         omitted = try c.decodeIfPresent(Int.self, forKey: .omitted) ?? 0
+        left = try c.decodeIfPresent(Bool.self, forKey: .left) ?? false
     }
 }
 

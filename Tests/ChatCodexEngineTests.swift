@@ -134,6 +134,42 @@ final class CodexScript: Sendable {
     }
 }
 
+/// A `codex app-server` that answers every request at once, in whatever order they come: the ones of the handshake as
+/// session.jsonl has them, any other with an empty result. For a chat's controller, which asks for more than an engine.
+final class CodexAnswers: Sendable {
+    let log = Mutex<[String]>([])
+    private let answers: [String: CodexAppServer.JSON]
+    private let output: AsyncStream<ChatPipe.Output>
+    private let continuation: AsyncStream<ChatPipe.Output>.Continuation
+
+    init() throws {
+        var answers: [String: CodexAppServer.JSON] = [:], asked: [String: String] = [:]
+        for step in try CodexScript.handshake() {
+            switch step {
+            case .app(let line): if let value = codexValue(line), let id = value["id"], let method = value["method"]?.string { asked[CodexAppServerEngine.text(id)] = method }
+            case .server(let line): if let value = codexValue(line), value["method"] == nil, let id = value["id"], let method = asked[CodexAppServerEngine.text(id)] { answers[method] = value["result"] }
+            case .error: break
+            }
+        }
+        answers["thread/resume"] = answers["thread/start"]
+        self.answers = answers
+        (output, continuation) = AsyncStream.makeStream(of: ChatPipe.Output.self)
+    }
+    var connection: CodexAppServerEngine.Connection {
+        CodexAppServerEngine.Connection(output: output, send: { data in
+            let line = String(decoding: data, as: UTF8.self)
+            self.log.withLock { $0.append(line) }
+            if let value = codexValue(line), let id = value["id"], let method = value["method"]?.string {
+                self.continuation.yield(.line(Data(CodexAppServerEngine.text(.object(["id": id, "result": self.answers[method] ?? .object([:])])).utf8)))
+            }
+            return true
+        }, stop: {
+            self.continuation.yield(.ended(0))
+            self.continuation.finish()
+        })
+    }
+}
+
 /// What an engine was started with: the harness's words and the chat's start, each time.
 final class CodexStarts: Sendable {
     let list = Mutex<[([String], ChatStart)]>([])
@@ -194,6 +230,9 @@ private func codexTurn(_ id: Int, _ text: String, more: String = "", message: In
     codexValue(#"{"id":\#(id),"method":"turn/start","params":{"threadId":"\#(codexThread)","input":[{"type":"text","text":"\#(text)"}],\#(more)"clientUserMessageId":"message-\#(message)"}}"#)
 }
 
+private func codexNotes(_ chat: ChatTranscript) -> [String] {
+    chat.turns.flatMap(\.items).compactMap { if case .notice(let note) = $0.content { note.text } else { nil } }
+}
 private func codexTool(_ chat: ChatTranscript, _ id: String) -> ChatToolCall? {
     if case .tool(let call)? = chat.item(id)?.content { return call }
     return nil
@@ -210,6 +249,9 @@ extension Tests {
         chatCodexEngineMapping()
         try await chatCodexEngineSession()
         try await chatCodexEngineApprovals()
+        try await chatCodexEngineTools()
+        try await chatCodexEngineChildren()
+        try await chatCodexEngineOrder()
         try await chatCodexEngineFileChange()
         try await chatCodexEngineInterrupt()
         try await chatCodexEngineResume()
@@ -497,7 +539,7 @@ extension Tests {
         var chat = await watch.wait { $0.pendingApproval != nil }
         check(chat.pendingApproval?.id == "approval:call_1" && chat.session.status == .waitingApproval
               && chat.pendingApproval?.approval == ChatApproval(tool: "call_1", kind: .execute, summary: "Run npm run test:contrast",
-                                                                options: [.once, .session, .always, .deny])
+                                                                options: [.once, .session, .always, .deny], rules: ["npm run test:contrast"])
               && codexTool(chat, "call_1")?.status == .pending && codexTool(chat, "call_1")?.kind == .execute,
               "Codex: a command's approval waits in the transcript, with the rule Codex proposes as Always, and its command waits too")
         do { try await engine.respond(to: "approval:nothing", with: .once); check(false, "Codex: an answer to nothing is refused") }
@@ -515,17 +557,277 @@ extension Tests {
                 codexTurn(3, "Run the contrast check"),
                 codexValue(#"{"id":0,"result":{"decision":"accept"}}"#),
                 codexValue(#"{"id":1,"result":{"decision":"decline"}}"#),
-                codexValue(#"{"id":2,"error":{"code":-32601,"message":"\#(appName) does not answer mcpServer/elicitation/request."}}"#)]
+                codexValue(#"{"id":2,"result":{"action":"decline"}}"#)]
               && script.mismatches.isEmpty && script.done,
-              "Codex: Once is accept and Deny decline, under the server's ids, and a request the engine does not know is refused at once")
+              "Codex: Once is accept and Deny decline, under the server's ids, and an MCP server's page to sign in on is declined at once")
         let ran = codexTool(chat, "call_1"), turned = codexTool(chat, "call_2")
         check(ran?.status == .failed && ran?.output == "> test:contrast\nbutton-secondary on dark: 3.9:1\n" && ran?.title == "npm run test:contrast"
               && ran?.arguments?["command"] as? String == "npm run test:contrast" && turned?.status == .failed && turned?.output == "",
               "Codex: the command that ran ends with its output and its exit status, and the one turned down did not run")
         check(codexApproval(chat, "approval:call_1")?.resolution == .chosen(.once) && codexApproval(chat, "approval:call_2")?.resolution == .chosen(.deny)
-              && chat.turns.first?.items.map(\.id) == ["message-1", "call_1", "approval:call_1", "call_2", "approval:call_2", "item-agent-2"]
-              && chat.turns.first?.stop == .endTurn,
-              "Codex: each approval keeps its answer, and the refused request leaves nothing in the transcript")
+              && chat.turns.first?.stop == .endTurn, "Codex: each approval keeps its answer")
+        let notes = codexNotes(chat)
+        check(chat.turns.first?.items.count == 7 && notes.count == 1 && notes.first?.hasPrefix("The MCP server docs asked for something the Chat view can’t show: “Sign in to the docs server.”") == true,
+              "Codex: what was answered with no without asking is said: \(notes)")
+    }
+
+    // MARK: MCP tools
+
+    /// Codex 0.179.0 asks whether an MCP tool may run with `mcpServer/elicitation/request`, after the call has started. The
+    /// lines are written after its source at tag rust-v0.179.0.
+    static func chatCodexEngineTools() async throws {
+        let turn = "019b3c2e-9000-7000-8000-0000000000aa"
+        func call(_ id: String, _ server: String, _ tool: String, _ arguments: String, _ status: String, _ rest: String = #""result":null,"error":null"#,
+                  method: String = "item/started") -> CodexScript.Step {
+            .server(#"{"method":"\#(method)","params":{"threadId":"\#(codexThread)","turnId":"\#(turn)","item":{"type":"mcpToolCall","id":"\#(id)","server":"\#(server)","tool":"\#(tool)","status":"\#(status)","arguments":\#(arguments),\#(rest)}}}"#)
+        }
+        func ask(_ id: Int, _ server: String, _ tool: String, _ arguments: String, persist: String) -> CodexScript.Step {
+            .server(#"{"id":\#(id),"method":"mcpServer/elicitation/request","params":{"threadId":"\#(codexThread)","turnId":"\#(turn)","serverName":"\#(server)","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","persist":\#(persist),"tool_name":"\#(tool)","tool_params":\#(arguments)},"message":"Allow the \#(server) MCP server to run tool \"\#(tool)\"?","requestedSchema":{"type":"object","properties":{}}}}"#)
+        }
+        let open = #"{"url":"http://127.0.0.1:5173/products"}"#, first = #"{"title":"Broken cart"}"#, second = #"{"title":"Wrong price"}"#
+        let both = #"["session","always"]"#, done = #""result":{"content":[{"type":"text","text":"Done"}]},"error":null"#
+        let rejected = #""result":null,"error":{"message":"user rejected MCP tool call"}"#
+        let script = CodexScript(try CodexScript.handshake() + codexRunning(turn) + [
+            call("call_a", "shellstar_browser", "browser_open", open, "inProgress"),
+            ask(0, "shellstar_browser", "browser_open", open, persist: both),
+            .app(#"{"id":0,"result":{}}"#),
+            call("call_a", "shellstar_browser", "browser_open", open, "completed", done, method: "item/completed"),
+            // Two calls of one tool at once: the question is matched to the one with its arguments.
+            call("call_b", "github", "create_issue", first, "inProgress"),
+            call("call_c", "github", "create_issue", second, "inProgress"),
+            ask(1, "github", "create_issue", second, persist: both),
+            .app(#"{"id":1,"result":{}}"#),
+            call("call_c", "github", "create_issue", second, "completed", done, method: "item/completed"),
+            ask(2, "github", "create_issue", first, persist: "null"),
+            .app(#"{"id":2,"result":{}}"#),
+            call("call_b", "github", "create_issue", first, "failed", rejected, method: "item/completed"),
+            .server(#"{"id":4,"method":"item/commandExecution/requestApproval","params":{"threadId":"\#(codexThread)","turnId":"\#(turn)","itemId":"call_d","approvalId":"stdin-1","kind":"writeStdin","command":"npm init","cwd":"/Users/person/project","startedAtMs":1}}"#),
+            .app(#"{"id":4,"result":{}}"#),
+            ask(3, "github", "list_issues", "{}", persist: #""session""#),
+        ])
+        let (engine, _) = codexEngine(script)
+        let watch = CodexWatch(engine, model: codexModel)
+        try await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto))
+        try await engine.send(ChatUserMessage(text: "Go"))
+
+        var chat = await watch.wait { $0.pendingApproval != nil }
+        check(chat.pendingApproval?.approval == ChatApproval(tool: "call_a", kind: .other, summary: "Open 127.0.0.1:5173/products in the browser",
+                                                             options: [.once, .session, .deny])
+              && codexTool(chat, "call_a")?.status == .pending && chat.session.status == .waitingApproval,
+              "Codex: whether an MCP tool may run is asked of the person, on the call it is about; the app's own browser is never saved in Codex's settings: \(String(describing: chat.pendingApproval))")
+        try await engine.respond(to: chat.pendingApproval?.id ?? "", with: .session)
+
+        chat = await watch.wait { $0.pendingApproval?.approval.tool == "call_c" }
+        check(chat.pendingApproval?.approval == ChatApproval(tool: "call_c", kind: .other, summary: "Use create_issue (github)", detail: #"{"title":"Wrong price"}"#,
+                                                             options: [.once, .session, .always, .deny]),
+              "Codex: another server's tool says its name, its server and what it is given, and may be remembered as Codex offers: \(String(describing: chat.pendingApproval))")
+        try await engine.respond(to: chat.pendingApproval?.id ?? "", with: .always)
+        chat = await watch.wait { $0.pendingApproval?.approval.tool == "call_b" }
+        check(chat.pendingApproval?.approval.options == [.once, .deny], "Codex: an answer Codex does not remember is not offered as one")
+        try await engine.respond(to: chat.pendingApproval?.id ?? "", with: .deny)
+        chat = await watch.wait { $0.pendingApproval?.approval.tool == "call_d" }
+        check(chat.pendingApproval?.approval.summary == "Send input to npm init"
+              && chat.pendingApproval?.approval.detail == "The command runs already. Codex does not say here what the input is.",
+              "Codex: input for a command that runs says that the input is not known")
+        try await engine.respond(to: chat.pendingApproval?.id ?? "", with: .once)
+        chat = await watch.wait { $0.pendingApproval?.approval.summary == "Use list_issues (github)" }
+        check(chat.pendingApproval?.approval.tool == nil && codexTool(chat, "call_a")?.status == .done && codexTool(chat, "call_c")?.output == "Done"
+              && codexTool(chat, "call_b")?.denied == true,
+              "Codex: a tool that was allowed runs, one the person said no to is denied, and a question about a call Codex did not say is asked too")
+        await engine.interrupt()
+        await watch.wait { $0.pendingApproval == nil }
+        check(Array(script.written.dropFirst(4).prefix(5)) == [
+                codexValue(#"{"id":0,"result":{"action":"accept","content":{},"_meta":{"persist":"session"}}}"#),
+                codexValue(#"{"id":1,"result":{"action":"accept","content":{},"_meta":{"persist":"always"}}}"#),
+                codexValue(#"{"id":2,"result":{"action":"decline"}}"#),
+                codexValue(#"{"id":4,"result":{"decision":"accept"}}"#),
+                codexValue(#"{"id":3,"result":{"action":"cancel"}}"#)],
+              "Codex: a tool's answers go out as the elicitation's accept, decline and cancel, with how long they are remembered: \(script.log.dropFirst(4))")
+        await engine.stop()
+
+        // The rows, the same as Claude Code's and as the records give them.
+        func row(_ id: String) -> [String] { codexTool(chat, id).map { [ChatToolWords.verb($0), ChatToolWords.title($0, folder: codexProject)] } ?? [] }
+        check(row("call_a") == ["Opened", "127.0.0.1:5173/products"] && row("call_c") == ["create_issue", "github · Wrong price"],
+              "Codex: an MCP tool's row says what it did in the browser, or its name once with its server and what it is about: \(row("call_a")) \(row("call_c"))")
+        let records = [#"{"type":"session_meta","payload":{"id":"x","cwd":"/p"}}"#, #"{"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}"#,
+                       #"{"type":"event_msg","payload":{"type":"user_message","message":"Go"}}"#,
+                       #"{"type":"response_item","payload":{"type":"function_call","name":"create_issue","namespace":"mcp__github__","arguments":"{\"title\":\"Wrong price\"}","call_id":"h1"}}"#,
+                       #"{"type":"response_item","payload":{"type":"function_call_output","call_id":"h1","output":"Done"}}"#,
+                       #"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":"h2","server":"shellstar_browser","tool":"browser_click","arguments":{"ref":"e12"},"status":"completed","result":{"content":[{"type":"text","text":"Clicked: button \"Add Mug to Cart\" [e12]"}]}}}}"#,
+                       #"{"type":"response_item","payload":{"type":"function_call","name":"spawn_agent","arguments":"{\"message\":\"Check the prices\"}","call_id":"h3"}}"#]
+        var past = ChatTranscript(session: ChatSession(harness: "codex", folder: "/p", model: "", permission: .ask))
+        for event in CodexHistory.events(records.map { Substring($0) }) { past.apply(event) }
+        let rows = ["h1", "h2", "h3"].map { id in codexTool(past, id).map { ChatToolWords.verb($0) + " | " + ChatToolWords.title($0, folder: "/p") } ?? "" }
+        check(rows[0] == "create_issue | github · Wrong price" && rows[1] == "Clicked | Add Mug to Cart" && rows[2].hasSuffix("| Check the prices"),
+              "Codex: the records' MCP tools and subagents read as they did live: \(rows)")
+    }
+
+    /// A turn of the app's that has begun.
+    private static func codexRunning(_ turn: String) -> [CodexScript.Step] {
+        [.app(#"{"id":3,"method":"turn/start","params":{}}"#),
+         .server(#"{"id":3,"result":{"turn":{"id":"\#(turn)","items":[],"status":"inProgress"}}}"#),
+         .server(#"{"method":"turn/started","params":{"threadId":"\#(codexThread)","turn":{"id":"\#(turn)","items":[],"status":"inProgress"}}}"#)]
+    }
+    private static func codexEnded(_ turn: String, thread: String = codexThread) -> CodexScript.Step {
+        .server(#"{"method":"turn/completed","params":{"threadId":"\#(thread)","turn":{"id":"\#(turn)","items":[],"status":"completed"}}}"#)
+    }
+
+    // MARK: Subagents
+
+    /// A subagent works in a thread of its own and asks from there, also after the main turn has ended.
+    static func chatCodexEngineChildren() async throws {
+        let turn = "019b3c2e-9000-7000-8000-0000000000aa", child = "019c0000-0000-7000-8000-00000000c41d", childTurn = "019c0000-0000-7000-8000-0000000c1aa1"
+        func change(_ method: String, _ status: String) -> CodexScript.Step {
+            .server(#"{"method":"\#(method)","params":{"threadId":"\#(child)","turnId":"\#(childTurn)","item":{"type":"fileChange","id":"call_child","changes":[{"path":"/Users/person/project/a.txt","kind":{"type":"add"},"diff":"x\n"}],"status":"\#(status)"}}}"#)
+        }
+        let spawns = #"{"type":"collabAgentToolCall","id":"call_spawn","tool":"spawnAgent","status":"completed","senderThreadId":"\#(codexThread)","receiverThreadIds":["\#(child)"],"prompt":"Write a.txt","agentsStates":{}}"#
+        let spawned: CodexScript.Step = .server(#"{"method":"item/completed","params":{"threadId":"\#(codexThread)","turnId":"\#(turn)","item":\#(spawns)}}"#)
+        let begins: [CodexScript.Step] = [
+            .server(#"{"method":"turn/started","params":{"threadId":"\#(child)","turn":{"id":"\#(childTurn)","items":[],"status":"inProgress"}}}"#), change("item/started", "inProgress")]
+        let asks: CodexScript.Step = .server(#"{"id":0,"method":"item/fileChange/requestApproval","params":{"threadId":"\#(child)","turnId":"\#(childTurn)","itemId":"call_child","startedAtMs":1,"reason":"It is a new file.","grantRoot":"/Users/person/project/docs"}}"#)
+        let answer: CodexScript.Step = .app(#"{"id":0,"result":{}}"#)
+        let finishes = [change("item/completed", "completed"), codexEnded(childTurn, thread: child)]
+        func started(_ steps: [CodexScript.Step]) async throws -> (CodexAppServerEngine, CodexScript, CodexWatch) {
+            let script = CodexScript(try CodexScript.handshake() + codexRunning(turn) + steps)
+            let (engine, _) = codexEngine(script)
+            let watch = CodexWatch(engine, model: codexModel)
+            try await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Use a subagent"))
+            return (engine, script, watch)
+        }
+
+        // The main turn ends while the subagent waits: it stays open until the person has answered and the change is made.
+        do {
+            let (engine, script, watch) = try await started([spawned] + begins + [asks, codexEnded(turn), answer] + finishes)
+            let chat = await watch.wait { $0.pendingApproval != nil && script.waiting != nil }
+            let approval = chat.pendingApproval?.approval
+            check(approval?.summary == "Edit a.txt" && approval?.tool == "call_child"
+                  && approval?.detail == "A subagent asks.\nIt is a new file.\nIt asks to write in docs for the rest of the chat.",
+                  "Codex: what a subagent asks about says so, with the files, the reason and the folder it asks for: \(String(describing: approval))")
+            check(chat.item("call_child")?.parent == "call_spawn" && codexTool(chat, "call_child")?.diffs.count == 1
+                  && codexTool(chat, "call_spawn").map { ChatToolWords.verb($0) + " " + $0.title } == "Delegated Write a.txt",
+                  "Codex: the subagent's change belongs to the call that started it")
+            try? await Task.sleep(for: .milliseconds(50))
+            check(watch.chat.turns.count == 1 && watch.chat.turns.first?.stop == nil && watch.chat.pendingApproval != nil,
+                  "Codex: a turn whose subagent still waits for the person does not end over the card")
+            try await engine.respond(to: chat.pendingApproval?.id ?? "", with: .once)
+            let after = await watch.wait { $0.turns.first?.stop != nil }
+            check(script.written.last == codexValue(#"{"id":0,"result":{"decision":"accept"}}"#) && codexTool(after, "call_child")?.status == .done
+                  && after.turns.first?.stop == .endTurn && after.turns.count == 1 && after.session.status == .idle,
+                  "Codex: once it is answered and done, the turn ends as it had")
+            await engine.stop()
+        }
+        // The subagent asks when no turn runs: a turn of its own holds the card, and Stop ends it.
+        do {
+            let (engine, script, watch) = try await started([spawned, codexEnded(turn)] + begins + [asks, answer, .app(#"{"id":4,"method":"turn/interrupt","params":{}}"#)])
+            let chat = await watch.wait { $0.pendingApproval != nil }
+            check(chat.turns.count == 2 && chat.turns.first?.stop == .endTurn && chat.session.status == .waitingApproval
+                  && chat.turns.last?.items.first?.id == "call_child", "Codex: a subagent that asks between turns is heard")
+            await engine.interrupt()
+            let after = await watch.wait { $0.turns.last?.stop != nil }
+            check(after.turns.last?.stop == .cancelled && after.session.status == .idle && script.log.contains { $0.contains(#""decision":"cancel""#) }
+                  && script.log.contains { $0.contains("turn/interrupt") && $0.contains(childTurn) && $0.contains(child) },
+                  "Codex: Stop refuses it, stops the subagent's turn and ends the one that was open for it")
+            await engine.stop()
+        }
+        // Codex goes on by itself while the subagent waits: the card comes along.
+        do {
+            let next = "019b3c2e-9000-7000-8000-0000000000bb"
+            let (engine, script, watch) = try await started(begins + [asks, codexEnded(turn),
+                .server(#"{"method":"turn/started","params":{"threadId":"\#(codexThread)","turn":{"id":"\#(next)","items":[],"status":"inProgress"}}}"#), answer]
+                + finishes + [codexEnded(next)])
+            let chat = await watch.wait { $0.turns.count == 2 && $0.pendingApproval != nil }
+            check(chat.turns.first?.stop == .endTurn && chat.turns.last?.items.contains { $0.id == chat.pendingApproval?.id } == true,
+                  "Codex: a turn that begins meanwhile has the subagent's question asked again")
+            try await engine.respond(to: chat.pendingApproval?.id ?? "", with: .once)
+            let after = await watch.wait { $0.turns.last?.stop != nil && $0.turns.count == 2 }
+            check(script.done && script.mismatches.isEmpty && after.session.status == .idle && codexTool(after, "call_child")?.status == .done,
+                  "Codex: and answered there")
+            await engine.stop()
+        }
+        // What a subagent does without asking stays its own.
+        do {
+            let (engine, _, watch) = try await started(begins + finishes + [codexEnded(turn)])
+            let chat = await watch.wait { $0.turns.first?.stop != nil }
+            check(chat.item("call_child") == nil && chat.turns.count == 1, "Codex: a subagent's work that asks nothing is not shown")
+            await engine.stop()
+        }
+    }
+
+    // MARK: Steering, modes and long lines
+
+    static func chatCodexEngineOrder() async throws {
+        let turn = "019b3c2e-9000-7000-8000-0000000000aa", hello = try CodexScript.handshake()
+        // The turn's end right behind the answer to a steered message.
+        var left = 0
+        for _ in 0 ..< 20 {
+            let script = CodexScript(hello + codexRunning(turn) + [.app(#"{"id":4,"method":"turn/steer","params":{}}"#),
+                                                                   .server(#"{"id":4,"result":{"turnId":"\#(turn)"}}"#), codexEnded(turn)])
+            let (engine, _) = codexEngine(script)
+            let watch = CodexWatch(engine, model: codexModel)
+            try await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .ask))
+            try await engine.send(ChatUserMessage(text: "One"))
+            await watch.wait { $0.session.status == .working }
+            let joined = try await engine.steer(ChatUserMessage(text: "Two"))
+            await engine.stop()
+            let chat = await watch.wait()
+            let said = chat.turns.first?.items.compactMap { if case .user(let message) = $0.content { message.text } else { nil } }
+            if !joined || chat.turns.count != 1 || said != ["One", "Two"] { left += 1 }
+        }
+        check(left == 0, "Codex: a message put into a turn that ends right after is in that turn, and begins none: \(left) of 20 did")
+
+        // A mode chosen while a turn runs, and a review after one was chosen.
+        do {
+            let script = CodexScript(hello + codexRunning(turn))
+            let (engine, _) = codexEngine(script)
+            let watch = CodexWatch(engine, model: codexModel)
+            try await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto))
+            check(await !engine.waitsForTurn, "Codex: a new thread has the chat's mode")
+            try await engine.send(ChatUserMessage(text: "One"))
+            await watch.wait { $0.session.status == .working }
+            try await engine.setPermission(.plan)
+            let chat = await watch.wait { !codexNotes($0).isEmpty }
+            check(codexNotes(chat) == ["Read Only counts from your next message. The turn that runs keeps the mode it began in."],
+                  "Codex: a mode chosen while a turn runs says when it counts: \(codexNotes(chat))")
+            check(await engine.waitsForTurn, "Codex: a review after the mode changed would run in the old one, and the chat is told")
+            try await engine.setPermission(.auto)
+            check(await !engine.waitsForTurn, "Codex: and not once the mode is back as it was")
+            await engine.stop()
+        }
+        // So the chat starts Codex again in the new mode before a review.
+        do {
+            let servers = [try CodexAnswers(), try CodexAnswers()]
+            var made = 0
+            let conversation = ChatSessionController(harness: "codex", folder: codexProject, model: codexModel, permission: .bypass) { _ in
+                made += 1
+                let connection = servers[min(made, 2) - 1].connection
+                return CodexAppServerEngine(messages: "message") { _, _ in connection }
+            }
+            conversation.begin()
+            _ = await until { conversation.running }
+            try await conversation.setPermission(.plan)
+            try await conversation.setModel("another")
+            try await conversation.review(.object(["type": .string("uncommittedChanges")]))
+            let wrote = servers.map { server in server.log.withLock { $0 }.filter { $0.contains("thread/start") || $0.contains("thread/resume") || $0.contains("review/start") } }
+            check(made == 2 && wrote[0].count == 1 && wrote[0][0].contains("danger-full-access")
+                  && wrote[1].count == 2 && wrote[1][0].contains("thread/resume") && wrote[1][0].contains(#""read-only""#) && wrote[1][1].contains("review/start"),
+                  "Codex: a review after Read Only was chosen runs in Read Only: \(wrote)")
+            check(await (conversation.runningEngine as? CodexAppServerEngine)?.chosenModel == "another", "Codex: a model chosen for the next message stays chosen")
+            await conversation.end()
+        }
+        // A line that is too long is passed over, and said.
+        do {
+            let (output, more) = AsyncStream.makeStream(of: ChatPipe.Output.self)
+            let engine = CodexAppServerEngine(messages: "message", patience: .milliseconds(200)) { _, _ in
+                CodexAppServerEngine.Connection(output: output, send: { _ in true }, stop: { more.yield(.ended(0)); more.finish() })
+            }
+            let watch = CodexWatch(engine, model: codexModel)
+            more.yield(.overlong(70 << 20))
+            try? await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .ask))
+            let chat = await watch.wait { !codexNotes($0).isEmpty }
+            check(codexNotes(chat).first == "Codex sent a line of 70 MB, too long to read. It was passed over.", "Codex: a line too long to read is said: \(codexNotes(chat))")
+            await engine.stop()
+        }
     }
 
     // MARK: A file change

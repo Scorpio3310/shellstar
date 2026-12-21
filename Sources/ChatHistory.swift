@@ -601,6 +601,7 @@ enum CodexHistory {
                     prompt(ChatUserMessage.restored(texts: texts, pictures: pictures))
                 case "CommandExecution": if !waiting, turn != nil { ran(item) }
                 case "FileChange": if !waiting, turn != nil { changed(item) }
+                case "McpToolCall": if !waiting, turn != nil { used(item) }
                 default: break
                 }
             case "task_complete", "turn_complete":
@@ -666,8 +667,8 @@ enum CodexHistory {
                 guard !summary.isEmpty || !text.isEmpty else { return }
                 events.append(.thinking(id: payload["id"]?.string ?? next("reasoning"), text: text, summary: summary.isEmpty ? nil : summary))
             case "function_call":
-                let input = payload["arguments"]?.string.flatMap { try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data($0.utf8)) }
-                call(payload["call_id"]?.string, name: payload["name"]?.string ?? "", input: input ?? .object([:]))
+                let input = payload["arguments"]?.string.flatMap { try? JSONDecoder().decode(CodexAppServer.JSON.self, from: ChatJSON.mended($0)) }
+                call(payload["call_id"]?.string, name: Self.name(payload), input: input ?? .object([:]))
             case "custom_tool_call":
                 let name = payload["name"]?.string ?? ""
                 call(payload["call_id"]?.string, name: name, input: .object(["input": payload["input"] ?? .string("")]))
@@ -740,6 +741,29 @@ enum CodexHistory {
             events.append(.toolFinished(id: id, output: nil, failed: status != "completed"))
         }
 
+        /// An MCP server's tool as Codex finished it, as the app-server's item says it live.
+        mutating func used(_ item: CodexAppServer.JSON) {
+            guard let call = try? item.decode(CodexAppServer.McpToolCall.self) else { return }
+            busy = true
+            replied = false
+            if calls[call.id] == nil { calls[call.id] = call.tool }
+            described.insert(call.id)
+            events.append(.toolStarted(id: call.id, name: ChatMCPTool.name(server: call.server, tool: call.tool), kind: .other,
+                                       title: "\(call.tool) (\(call.server))"))
+            // Codex leaves long arguments out here: the model's own call, which came before, has them.
+            if let arguments = call.arguments, arguments != .null { events.append(.toolInput(id: call.id, CodexAppServerEngine.text(arguments))) }
+            let failed = call.status != .completed || call.error != nil || call.result?["isError"]?.bool == true
+            events.append(.toolFinished(id: call.id, output: CodexAppServerEngine.output(of: call), failed: failed))
+        }
+
+        /// The name of the model's call. An MCP server's tool has its server as a namespace beside it, `mcp__github__`.
+        static func name(_ payload: CodexAppServer.JSON) -> String {
+            let name = payload["name"]?.string ?? ""
+            guard var server = payload["namespace"]?.string, server.hasPrefix("mcp__"), !name.hasPrefix("mcp__") else { return name }
+            if server.hasSuffix("__") { server.removeLast(2) }
+            return server + "__" + name
+        }
+
         /// The person refused the call: as the line an answered approval leaves live, "Denied: …".
         mutating func denied(_ id: String, kind: ChatToolCall.Kind, summary: String) {
             let asked = id + "-approval"
@@ -782,7 +806,10 @@ enum CodexHistory {
                 events.append(.toolInput(id: id, CodexAppServerEngine.text(.object(["command": .string(command), "cwd": input["workdir"] ?? .null]))))
                 return
             }
-            events.append(.toolStarted(id: id, name: name, kind: .other, title: name))
+            // What a subagent was set to do, and an MCP server's tool, read as they did live.
+            let title = name == CodexAppServerEngine.spawning ? CodexAppServerEngine.task(input["message"]?.string ?? input["prompt"]?.string ?? "")
+                : ChatMCPTool.parts(name).map { "\($0.tool) (\($0.server))" } ?? name
+            events.append(.toolStarted(id: id, name: name, kind: .other, title: title))
             events.append(.toolInput(id: id, CodexAppServerEngine.text(input)))
         }
 

@@ -91,6 +91,9 @@ extension CodexAppServer {
         case fileChangeApproval(FileChangeApproval)
         /// `item/tool/requestUserInput`, the model's request_user_input, answered with `answer(_:userInput:)`.
         case userInput(UserInputRequest)
+        /// `mcpServer/elicitation/request`, answered with `answer(_:elicitation:remember:)`: Codex asks whether an MCP
+        /// tool may run, or an MCP server asks the person something of its own.
+        case elicitation(Elicitation)
         case unknown(method: String, params: JSON)
 
         init(method: String, params: JSON) {
@@ -101,6 +104,7 @@ extension CodexAppServer {
             case "item/commandExecution/requestApproval": self = read(ServerRequest.commandApproval)
             case "item/fileChange/requestApproval": self = read(ServerRequest.fileChangeApproval)
             case "item/tool/requestUserInput": self = read(ServerRequest.userInput)
+            case "mcpServer/elicitation/request": self = read(ServerRequest.elicitation)
             default: self = .unknown(method: method, params: params)
             }
         }
@@ -527,5 +531,28 @@ extension CodexAppServer {
         var itemId: String
         var questions: [Question]
         var isBlocking: Bool?
+    }
+
+    /// Codex 0.179.0 asks whether an MCP tool may run as an elicitation of the tool's server: a form without fields,
+    /// with what it is about in `_meta` (`codex_approval_kind` is `mcp_tool_call`). It does not name the call's item,
+    /// which has started by then. An MCP server's own elicitations, forms with fields and pages to open, have no such
+    /// `_meta`.
+    struct Elicitation: Decodable, Equatable, Sendable {
+        var threadId: String
+        var turnId: String?
+        var serverName: String
+        /// `form`, `openai/form` or `url`.
+        var mode: String?
+        var message: String?
+        var meta: JSON?
+
+        enum CodingKeys: String, CodingKey { case threadId, turnId, serverName, mode, message, meta = "_meta" }
+
+        /// It asks whether a tool may run.
+        var approvesTool: Bool { meta?["codex_approval_kind"]?.string == "mcp_tool_call" }
+        var tool: String? { meta?["tool_name"]?.string }
+        var arguments: JSON? { meta?["tool_params"] }
+        /// How the answer may be remembered: `session`, `always`, both or neither.
+        var persist: [String] { meta?["persist"]?.string.map { [$0] } ?? (meta?["persist"]?.array ?? []).compactMap(\.string) }
     }
 }

@@ -424,6 +424,13 @@ extension Tests {
               && lost.events.filter { if case .notice = $0 { true } else { false } }.count == 2,
               "Each retry replaced the one before")
 
+        // Claude Code with no sign-in ends the turn in its words, which make the card a sign-in's.
+        let (unsigned, _) = try await replay("not-signed-in")
+        let stop = unsigned.chat.turns.first?.stop
+        check(stop == .error("Not logged in · Please run /login") && unsigned.chat.notices.isEmpty && unsigned.chat.texts.isEmpty
+              && ChatBlock.of(unsigned.chat.turns).last == .problem(turn: unsigned.chat.turns.first?.id ?? "", .signIn("Not logged in · Please run /login")),
+              "A turn Claude Code could not send for want of a sign-in has the sign-in card, in place of its note: \(stop.map { "\($0)" } ?? "-")")
+
         let (planned, plannedScript) = try await replay("plan")
         let chat = planned.chat
         check(chat.plan == [ChatTodo(text: "Check the changelog", status: .active), ChatTodo(text: "Ask which version", status: .pending)]

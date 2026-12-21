@@ -18,3 +18,7 @@ loads them with ToolSearch, creates two tasks, moves them on, lists them and get
 what is left. Each result comes with `tool_use_result`: `{task: {id, subject}}` for TaskCreate, `{success, taskId,
 updatedFields, statusChange}` for TaskUpdate, `{tasks: [{id, subject, status, blockedBy}]}` for TaskList. Claude Code
 keeps the list with the session (`tasks/<session>/<n>.json` in its folder), so a conversation that goes on keeps it.
+
+not-signed-in.jsonl is api-error.jsonl's turn as Claude Code 2.1.357 ends it when it has no sign-in and no key (VM,
+2026-12-21, a fresh `CLAUDE_CONFIG_DIR`): a synthetic message and a result with `api_error` "no_credential", in its words
+"Not logged in · Please run /login". The Chat view's card for it is a sign-in's.

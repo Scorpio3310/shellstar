@@ -21,6 +21,7 @@ extension Tests {
         chatConversationProblems()
         try await chatConversationGiveBack()
         try await chatConversationSetup()
+        try await chatConversationSignIn()
         chatConversationAnswers()
         try await chatConversationRefusals()
         chatConversationFiles()
@@ -491,6 +492,69 @@ extension Tests {
         conversation.begin()
         check(conversation.setup == nil, "The next start forgets what kept the last one from starting")
         await conversation.end()
+    }
+
+    /// A harness that is not signed in has a card that says so in place of the error's or the stop's, with its terminal to
+    /// sign in there and Try Again, which starts the harness again and sends the turn's message once more. The chat's row
+    /// and its notification say it too. A key the model's server did not take is no sign-in.
+    static func chatConversationSignIn() async throws {
+        let said = ["Not logged in · Please run /login", "Authentication required",
+                    "Authentication required: Use /auth to sign in or configure a model first.",
+                    "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses",
+                    "Your access token could not be refreshed. Please log out and sign in again."]
+        for words in said { check(ChatProblem.of(.error(words)) == .signIn(words), "Not signed in: " + words) }
+        for words in ["Invalid API key · Please run /login", "401 Unauthorized", "Overloaded", "Prompt is too long"] {
+            check(!ChatProblem.signsIn(words), "No sign-in: " + words)
+        }
+        let card = ChatProblem.signIn("Authentication required")
+        check(card.title("Copilot CLI") == "Copilot CLI needs you to sign in" && card.words == "Authentication required" && !card.prose
+              && !card.serious && card.said("Copilot CLI") == nil && card.symbol == "person.crop.circle.badge.exclamationmark",
+              "The card names the harness, and shows its words in a well, for Copy Error")
+        check(ChatProblem.signInAdvice("claude") == "Open in Terminal and sign in there with /login, then try again."
+              && ChatProblem.signInAdvice("qwen").contains("/auth") && ChatProblem.signInAdvice("copilot").contains("/login")
+              && ChatProblem.signInAdvice("goose") == "Open in Terminal to sign in there, then try again.",
+              "It says to sign in in the harness's terminal, with the command the harness takes there where it has one")
+        check(ChatBlock.ending([], phase: .ended(error: "Authentication required")).map(\.block)
+                == [.problem(turn: ChatProblem.program, .signIn("Authentication required"))]
+              && ChatBlock.ending([], phase: .ended(error: "Copilot CLI stopped (exit code 1).")).last?.block
+                == .problem(turn: ChatProblem.program, .exited("Copilot CLI stopped (exit code 1).")),
+              "A program whose start failed for want of a sign-in has its card at the end, and one that went by itself keeps Restart's")
+        let turned = ChatCall.turn(failed: true, reason: "Not logged in · Please run /login").said(of: "Claude Code")
+        let stopped = ChatStop.call(code: nil, failure: "Authentication required", harness: "Copilot CLI")
+        check(turned.headline == "Claude Code needs you to sign in" && turned.text == "Not logged in · Please run /login" && turned.stopped
+              && stopped?.headline == "Copilot CLI needs you to sign in" && stopped?.text == "Authentication required" && stopped?.stopped == true
+              && ChatStop.call(code: nil, failure: "Codex could not be started", harness: "Codex")?.headline == "Codex could not be started",
+              "The row and the notification say that the harness needs a sign-in, with its words")
+
+        let first = FakeChatEngine(), second = FakeChatEngine()
+        var engines = [first, second]
+        let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engines.removeFirst() }
+        conversation.draft = "Say hello"
+        try await conversation.submit()
+        _ = await waitFor { conversation.status == .working }
+        await first.say(.turnEnded(.error("Not logged in · Please run /login"), usage: nil))
+        _ = await waitFor { conversation.turns.last?.stop != nil }
+        let turn = conversation.turns.last?.id ?? "-"
+        check(ChatBlock.of(conversation.turns).last == .problem(turn: turn, .signIn("Not logged in · Please run /login")) && conversation.newest(turn),
+              "A turn that failed for want of a sign-in has the sign-in card: \(ChatBlock.of(conversation.turns))")
+        try await conversation.signedIn(retrying: turn)
+        check(await waitFor { await second.asked == ["start \(large)", "send Say hello"] } && engines.isEmpty,
+              "Try Again starts the harness again, which reads its sign-in as it starts, and sends the message once more: \(await second.asked)")
+        await conversation.end()
+
+        let gone = FakeChatEngine(), next = FakeChatEngine()
+        var runs = [gone, next]
+        let started = ChatSessionController(harness: "copilot", folder: "/p", model: large, session: nil) { _ in runs.removeFirst() }
+        started.draft = "Say hello"
+        try await started.submit()
+        _ = await waitFor { started.status == .working }
+        await gone.say(.ended(error: "Authentication required"))
+        _ = await waitFor { if case .ended = started.phase { true } else { false } }
+        check(started.draft == "Say hello", "The message the harness could not take is back in the composer")
+        try await started.signedIn(retrying: ChatProblem.program)
+        check(await waitFor { await next.asked == ["start \(large)"] } && started.draft == "Say hello",
+              "Try Again on a program that went starts it again, with the message left in the composer to send: \(await next.asked)")
+        await started.end()
     }
 
     /// The approval card's answers: the app's for Claude Code and Codex, the harness's own by their labels for ACP's,

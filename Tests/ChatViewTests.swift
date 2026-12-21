@@ -1764,6 +1764,26 @@ extension Tests {
         try render(window, "ChatView-LocalAcp-" + suffix, Self.chatViewSize)
         terminals.close(qwenChat)
 
+        // Copilot CLI with no GitHub sign-in: its start fails with the protocol's auth_required, and the card says to sign
+        // in in its terminal, with the message back in the composer.
+        let signInEngine = FakeChatEngine(harness: "copilot")
+        let signInChat = OpenChat.still(folder: folder, model: large, tool: "copilot", mode: .new, phase: .running, title: "New chat")
+        terminals.add(signInChat)
+        let signIn = ChatSessionController(harness: "copilot", folder: folder, model: large, permission: .ask) { _ in signInEngine }
+        signInChat.enterChat(signIn, resting: false)
+        signIn.load(nil)
+        signIn.begin()
+        spin { signIn.phase == .running }
+        Task { await signInEngine.say(.ended(error: "Authentication required")) }
+        spin { if case .ended = signIn.phase { true } else { false } }
+        signIn.draft = "Why does the cart drop the discount?"
+        state.show(signInChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(ChatBlock.ending([], phase: signIn.phase).last?.block == .problem(turn: ChatProblem.program, .signIn("Authentication required")),
+              "A harness that is not signed in has the sign-in card, with Open in Terminal and Try Again · " + suffix)
+        try render(window, "ChatView-SignIn-" + suffix, Self.chatViewSize)
+        terminals.close(signInChat)
+
         // A model with 8K of context for Codex, which needs about 16K to start: said over the composer before the first
         // message, and the chat starts all the same.
         let listed = state.catalog

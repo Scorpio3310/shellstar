@@ -2,8 +2,9 @@ import SwiftUI
 import AppKit
 
 // A turn that went wrong, or a program that went, as a card with a way on: Try Again, Continue, Compact, Restart or Open
-// in Terminal, as each case has one, and Copy Error always. A message the harness never answered because its program
-// went goes back into the composer.
+// in Terminal, as each case has one, and Copy Error always. A harness that is not signed in says so, with its terminal
+// to sign in there and Try Again after it. A message the harness never answered because its program went goes back
+// into the composer.
 
 /// What went wrong.
 enum ChatProblem: Equatable, Sendable {
@@ -21,11 +22,14 @@ enum ChatProblem: Equatable, Sendable {
     case stopped
     /// The chat's setup kept the program from starting (`ChatEngineError.setup`): no Restart helps until it is put right.
     case setup(ChatSetupProblem)
+    /// The harness is not signed in to its own service, in its words (see `signsIn`): the turn, or the program's start,
+    /// failed for that. Its terminal is where it signs in.
+    case signIn(String)
 
     /// The problem a turn's end says, if any.
     static func of(_ stop: ChatTurn.Stop?) -> ChatProblem? {
         switch stop {
-        case .error(let words)?: words.map { tooLarge($0) ? .tooLarge($0) : .failed($0) } ?? .failed(nil)
+        case .error(let words)?: words.map { signsIn($0) ? .signIn($0) : tooLarge($0) ? .tooLarge($0) : .failed($0) } ?? .failed(nil)
         case .maxTokens?: .cut
         case .refusal?: .refused
         default: nil
@@ -41,6 +45,27 @@ enum ChatProblem: Equatable, Sendable {
             .contains { said.contains($0) }
     }
 
+    /// Whether the words say that the harness is not signed in: Claude Code's "Not logged in · Please run /login", the
+    /// Agent Client Protocol's `auth_required` error ("Authentication required", as Copilot CLI and Qwen Code answer
+    /// `session/new` for it), OpenAI's answer to a Codex that has no sign-in and no key ("Missing bearer or basic
+    /// authentication in header"), Oh My Pi's "Use /login, set an API key environment variable…", and a sign-in that ran
+    /// out ("Please log out and sign in again"). An ACP agent's `auth_required` in other words is said after the protocol's
+    /// (`Acp.Failure.said`). A key that the model's server did not take is the chat's engine's, which no sign-in puts
+    /// right: Claude Code's "Invalid API key · Please run /login" is not one.
+    static func signsIn(_ words: String) -> Bool {
+        let said = words.lowercased()
+        return ["not logged in", "not signed in", "authentication required", "missing bearer or basic authentication",
+                "use /login", "sign in again", "log in again", "login again"]
+            .contains { said.contains($0) }
+    }
+
+    /// How to sign in: in the harness's terminal, with the command it takes there where it has one.
+    static func signInAdvice(_ harness: String) -> String {
+        let command = ["claude": "/login", "copilot": "/login", "qwen": "/auth"][harness]
+        return command.map { "Open in Terminal and sign in there with \($0), then try again." }
+            ?? "Open in Terminal to sign in there, then try again."
+    }
+
     /// The card's title, with the harness by its name (`name`).
     func title(_ name: String) -> String {
         switch self {
@@ -51,6 +76,7 @@ enum ChatProblem: Equatable, Sendable {
         case .exited: said(name) ?? "\(name) stopped"
         case .stopped: "\(name) stopped. The next message starts it again."
         case .setup(let problem): problem.title
+        case .signIn: "\(name) needs you to sign in"
         }
     }
 
@@ -70,7 +96,7 @@ enum ChatProblem: Equatable, Sendable {
     var words: String? {
         switch self {
         case .failed(let words): words
-        case .tooLarge(let words), .exited(let words): words
+        case .tooLarge(let words), .exited(let words), .signIn(let words): words
         case .setup(let problem): problem.words
         case .cut, .refused, .stopped: nil
         }
@@ -84,6 +110,7 @@ enum ChatProblem: Equatable, Sendable {
         case .stopped: "stop.circle"
         case .failed, .exited, .tooLarge: "xmark.octagon.fill"
         case .setup: "exclamationmark.triangle.fill"
+        case .signIn: "person.crop.circle.badge.exclamationmark"
         }
     }
     /// Whether its words are the app's own, said under the title as a sentence, and not a program's output in a well.
@@ -93,7 +120,7 @@ enum ChatProblem: Equatable, Sendable {
     var serious: Bool {
         switch self {
         case .failed, .tooLarge, .exited, .setup: true
-        case .cut, .refused, .stopped: false
+        case .cut, .refused, .stopped, .signIn: false
         }
     }
 }
@@ -131,12 +158,14 @@ extension ChatBlock {
             guard !placed.isEmpty else { return placed }
             return placed + [Placed(block: .problem(turn: ChatProblem.program, .stopped), turn: ChatProblem.program)]
         }
+        // An ACP agent that answers `session/new` with `auth_required` goes before its first turn.
+        let gone: ChatProblem = ChatProblem.signsIn(error) ? .signIn(error) : .exited(error)
         var all = placed
         if let last = all.last, case .problem(let turn, let problem) = last.block, problem.words == error {
-            all[all.count - 1] = Placed(block: .problem(turn: turn, .exited(error)), turn: last.turn)
+            all[all.count - 1] = Placed(block: .problem(turn: turn, gone), turn: last.turn)
             return all
         }
-        all.append(Placed(block: .problem(turn: ChatProblem.program, .exited(error)), turn: ChatProblem.program))
+        all.append(Placed(block: .problem(turn: ChatProblem.program, gone), turn: ChatProblem.program))
         return all
     }
 }
@@ -153,6 +182,16 @@ extension ChatSessionController {
 
     /// Whether `turn` is the newest and nothing runs or waits: what its card sends goes on from it.
     func newest(_ turn: String) -> Bool { turns.last?.id == turn && transcript.openTurn == nil && queued.isEmpty }
+
+    /// Try Again on a sign-in card, once the person has signed in: the harness starts again, as it reads its sign-in
+    /// when it starts, and the turn's message goes again. A program that went has its message back in the composer
+    /// (`giveBack`), to send once it runs.
+    func signedIn(retrying turn: String) async throws {
+        guard active else { return begin() }
+        let message = prompt(of: turn)
+        await restart()
+        if let message { try await send(message.text, attachments: message.attachments) }
+    }
 
     /// A message the harness had not answered when its program went goes back into the composer, with its files,
     /// unless the person has written something since.
@@ -194,7 +233,7 @@ struct ChatProblemCard: View {
         let newest = turn == Self.program || conversation.newest(turn)
         switch problem {
         case .failed: return newest && conversation.prompt(of: turn) != nil
-        case .cut, .tooLarge: return newest
+        case .cut, .tooLarge, .signIn: return newest
         case .refused, .stopped, .setup: return false
         case .exited: return true
         }
@@ -249,6 +288,7 @@ struct ChatProblemCard: View {
             return conversation.compacts ? "Compact the conversation to make room for more, or go on in \(name)’s terminal."
                 : "Go on in \(name)’s terminal, which can compact the conversation, or begin a new chat."
         case .refused, .stopped: return nil
+        case .signIn: return newest ? ChatProblem.signInAdvice(chat.harness.id) : nil
         case .exited: return "Restart it to go on here, or open the conversation in \(name)’s terminal."
         // The app's own words, as prose rather than a program's output, and how to put it right.
         case .setup(let setup): return setup.words + " " + setup.advice
@@ -275,6 +315,12 @@ struct ChatProblemCard: View {
                     Button("Compact") { act { try await conversation.compact() } }
                         .buttonStyle(.borderedProminent)
                 }
+            }
+        case .signIn:
+            if newest {
+                Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
+                Button("Try Again") { act { try await conversation.signedIn(retrying: turn) } }
+                    .buttonStyle(.borderedProminent)
             }
         case .refused, .stopped, .setup:
             EmptyView()

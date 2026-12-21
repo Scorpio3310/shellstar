@@ -581,7 +581,7 @@ actor AcpEngine: ChatEngine {
             guard let waiter = waiters.removeValue(forKey: id) else { return }
             switch result {
             case .success(let value): waiter.resume(returning: value)
-            case .failure(let failure): waiter.resume(throwing: ChatEngineError.refused(failure.words ?? "Error \(failure.code)"))
+            case .failure(let failure): waiter.resume(throwing: ChatEngineError.refused(failure.said))
             }
         case .notification(let method, let params):
             guard method == "session/update", params["sessionId"]?.string.map({ session == nil || $0 == session }) ?? true,
@@ -601,7 +601,7 @@ actor AcpEngine: ChatEngine {
         let stop: ChatTurn.Stop
         switch result {
         case .success(let value): stop = Acp.stop(value["stopReason"]?.string)
-        case .failure(let failure): stop = .error(failure.words)
+        case .failure(let failure): stop = .error(failure.code == Acp.authRequired ? failure.said : failure.words)
         }
         close(stop)
     }

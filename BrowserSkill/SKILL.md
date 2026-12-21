@@ -19,7 +19,7 @@ Each command prints a short reply. A reply to an action says what changed on the
 2. **Act by ref.** `open` lists the page's controls, each with a ref like `e12`. Use refs from the latest reply that lists them.
 3. **Read the reply.** After an action, the reply shows what changed: `+` for a new control, `~` for one that changed, and `Message:` lines for what the page said. When another page loaded, it lists the whole page. Take a `snapshot` only when you need the whole list again. `Still busy` means the page is still working: `wait` for what you expect.
 4. **When the person has the browser, stop.** A reply that the person has the browser means: do not retry and do not find another way. Say what you wanted to do, and wait until they hand it back.
-5. **Blocked means no.** Pages on this Mac (localhost, 127.0.0.1, `*.localhost`, `*.test`) open at once. Any other site asks the person first, and the command waits for the answer. If a site is not allowed, do not reach it another way: ask the person.
+5. **Blocked means no.** Pages on this Mac (localhost, 127.0.0.1, `*.localhost`, and the `*.test` names it answers for itself) open at once. Any other site asks the person first, and the command waits for the answer. If a site is not allowed, do not reach it another way: ask the person.
 6. **Keep replies small.** `find` or `text` for one thing, `snapshot e12` for one part of the page, `--all` only when you need the headings and text too.
 7. **Clear only to test.** Clear data to try a sign-up or a sign-in afresh on the project's own pages, or when the person asks. It signs the person out too.
 
@@ -32,7 +32,7 @@ Each command prints a short reply. A reply to an action says what changed on the
 | `back`, `forward`, `reload` | Go back, go forward, load the page again |
 | `snapshot [ref] [--all] [--amount 40]` | The page's controls, each with a ref |
 | `find [role] [name] [--text words]` | Elements by role and name, or by visible text, label or placeholder |
-| `click <ref> [--wait_for "text"]` | Click an element. `--wait_for` waits for the text afterwards, as `wait` does |
+| `click <ref> [--wait_for "text"] [--dialog accept]` | Click an element. `--wait_for` waits for the text afterwards, as `wait` does. `--dialog`: see below |
 | `fill <ref> "text"` | Replace the text in a field |
 | `type "text" [--ref <ref>]` | Type where the focus is |
 | `press <key> [--wait_for "text"]` | A key: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Meta+a` |
@@ -51,6 +51,11 @@ Each command prints a short reply. A reply to an action says what changed on the
 | `--tab <tab>` on any command but `status` and `tabs` | Read or act in another tab without switching to it |
 
 Put text with spaces in quotes.
+
+## What a page asks
+
+- **Dialogs.** A page's `confirm` or `prompt` is answered Cancel, and the reply gives its words. If OK is right for the task, do the same step again with `--dialog accept`, or with the text for a prompt. `press` and `select` take it too.
+- **Files and passwords.** Only the person can choose a file, save a download or sign in to a site that asks for a password in a dialog. Ask them to do it in the browser beside the chat.
 
 ## Tabs
 

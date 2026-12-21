@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 
 /// A site the agent asked to open that is not allowed yet.
 struct BrowserApproval: Identifiable, Sendable, Equatable {
@@ -51,7 +52,7 @@ struct BrowserPolicy: Sendable, Equatable {
     /// Sites allowed per project folder, beyond the ones that are always allowed.
     var sites: [String: Set<String>] = [:]
 
-    /// The project's own machine: loopback, `localhost`, `*.localhost`, `*.test`, and `file:` inside the project.
+    /// The project's own machine: loopback, `localhost`, `*.localhost`, the `*.test` names of this Mac, and `file:` inside the project.
     static func local(_ url: URL, project: String) -> Bool {
         switch Address(url) {
         case .blank: true
@@ -233,14 +234,14 @@ struct BrowserPolicy: Sendable, Equatable {
         }
 
         /// This Mac: 127.0.0.0/8, ::1 and the IPv4 loopback written as IPv6, `localhost` and the names under it,
-        /// and the `.test` names, which are reserved for testing and never public.
+        /// and the `.test` names this Mac itself answers for (`TestNames`).
         var loopback: Bool {
             switch self {
             case .ipv4(let address): return address >> 24 == 127
             case .ipv6(let pieces):
                 return pieces == [0, 0, 0, 0, 0, 0, 0, 1] || pieces[0 ..< 5].allSatisfy { $0 == 0 } && pieces[5] == 0xFFFF && pieces[6] >> 8 == 127
             case .name(let name):
-                return name == "localhost" || name.hasSuffix(".localhost") || name.hasSuffix(".test")
+                return name == "localhost" || name.hasSuffix(".localhost") || name.hasSuffix(".test") && TestNames.here(name)
             }
         }
 
@@ -750,4 +751,40 @@ struct AllowedSitesControl: View {
             Text("Agents will ask again before they open the sites you allowed. Pages on this Mac still open without asking.")
         }
     }
+}
+
+/// The `.test` names. They are reserved for testing and never public, but whoever answers for a network's names can answer
+/// for them too. They are this Mac's only where the Mac's own files say so, which no network writes: a line of `/etc/hosts`
+/// for the name, or `/etc/resolver/test`, which sends every one of them to a name server on this Mac, as Laravel Valet
+/// and Herd set it up. Any other is a site like others, and asks.
+enum TestNames {
+    #if TESTING
+    /// The two files' texts, for the checks.
+    static let files = Mutex<(hosts: String, resolver: String)?>(nil)
+    #endif
+
+    static func here(_ name: String) -> Bool {
+        #if TESTING
+        if let files = files.withLock({ $0 }) { return here(name, hosts: files.hosts, resolver: files.resolver) }
+        #endif
+        func read(_ path: String) -> String { (try? String(contentsOfFile: path, encoding: .utf8)) ?? "" }
+        return here(name, hosts: read("/etc/hosts"), resolver: read("/etc/resolver/test"))
+    }
+    /// Every address these files give for the name is loopback, and there is one.
+    static func here(_ name: String, hosts: String, resolver: String) -> Bool {
+        let name = name.lowercased()
+        func lines(_ text: String) -> [[String]] {
+            text.split(whereSeparator: \.isNewline).map { line in
+                line.prefix { $0 != "#" && $0 != ";" }.split(whereSeparator: \.isWhitespace).map(String.init)
+            }
+        }
+        let own = lines(hosts).filter { $0.dropFirst().contains { $0.lowercased() == name } }.map { $0[0] }
+        if !own.isEmpty { return own.allSatisfy(loopback) }
+        let words = lines(resolver)
+        // The file may answer for another domain than its name says.
+        guard words.allSatisfy({ $0.first != "domain" || $0.dropFirst().first == "test" }) else { return false }
+        let servers = words.filter { $0.first == "nameserver" }.map { $0.dropFirst().first ?? "" }
+        return !servers.isEmpty && servers.allSatisfy(loopback)
+    }
+    private static func loopback(_ address: String) -> Bool { address == "::1" || address.hasPrefix("127.") && address.allSatisfy { $0.isNumber || $0 == "." } }
 }

@@ -604,7 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func showNetworkHistory(chat: NetworkHistoryChat?) {
         let model = networkHistoryModel ?? NetworkHistoryModel(store: networkHistory)
         networkHistoryModel = model
-        model.engine = state.engine.name
+        model.engine = NetEngine.outside(state.engine) == nil ? state.engine.name : ""
         model.show(chat)
         let window = networkHistoryWindow ?? NetworkHistoryWindow.make(model: model)
         networkHistoryWindow = window

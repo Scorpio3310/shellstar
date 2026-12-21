@@ -11,6 +11,8 @@ struct Chat: Identifiable, Equatable {
     var tokens = 0
     /// The harness it ran in, by oMLX's name for it. It goes on in that harness, whichever one the project uses now.
     var harness = Harness.standard
+    /// It was in the Chat view, as the app's own record says (`ViewChat`): it goes on there.
+    var inView = false
 
     /// What tells it apart in a list of several harnesses' chats, where two harnesses could use the same id.
     var key: String { harness + "/" + id }

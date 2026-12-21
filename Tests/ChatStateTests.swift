@@ -1733,7 +1733,7 @@ extension Tests {
               "With no chat of Claude Code's own in the folder, Continue says so and leaves no row that failed: \(state.notice)")
         state.notice = ""
 
-        listed.set([Chat(id: "0b6f3d2e-8a41-4c5e-9f7a-2d1c3b4a5e60", title: "Fix the cart", time: Date())])
+        listed.set([Chat(id: "0b6f3d2e-8a41-4c5e-9f7a-2d1c3b4a5e60", title: "Fix the cart", time: Date(timeIntervalSinceNow: -3600))])
         state.continueLast()
         await state.settled()
         let continued = state.terminals.chats.first
@@ -1742,7 +1742,9 @@ extension Tests {
 
         // The Chat view's own chat, from last time: Continue opens it, and nothing else starts.
         let session = "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e70"
-        state.terminals.chatMode.history = { _, _, _ in ChatHistory.of([], harness: "claude", folder: project.path) }
+        let brewed: [ChatEvent] = [.turnStarted(id: "t-1"), .user(id: "u-1", ChatUserMessage(text: "Brew the coffee\nStrong")),
+                                   .text(id: "a-1", "Brewed."), .turnEnded(.endTurn, usage: nil)]
+        state.terminals.chatMode.history = { _, _, _ in ChatHistory.of(brewed, harness: "claude", folder: project.path) }
         state.terminals.chatMode.recorded = { _, _, _ in true }
         state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
         let kept = state.terminals.chats.last
@@ -1755,6 +1757,62 @@ extension Tests {
         await state.settled()
         check(state.terminals.shown === kept && state.terminals.chats.count == count && state.notice.isEmpty,
               "Continue shows the Chat view's chat that the window has, rather than start Claude Code's own continue")
+
+        // The app keeps its own record of the Chat view's conversations, which Claude Code's list leaves out (`-p`), and
+        // Codex's (its app-server's threads): closed, one is still among the folder's chats and goes on with Continue.
+        _ = await until { kept?.conversation?.loaded == true }
+        state.noteViewChats()
+        await state.settled()
+        let noted = state.viewChatRecord().first
+        check(noted?.folder == project.path && noted?.harness == "claude" && noted?.session == session && noted?.title == "Brew the coffee",
+              "A Chat-view chat that has had a message is in the app's record, called by its first line: \(noted?.title ?? "none")")
+        check(store.viewChats() == state.viewChatRecord(), "The record is in the settings folder as the app has it: \(store.viewChats())")
+        if let kept { state.terminals.close(kept) }
+        _ = await until { !state.terminals.chats.contains { $0 === kept } }
+        state.stillThere = { _ in true }
+        state.loadChats()
+        _ = await until { state.chats.contains(where: \.inView) }
+        let listedNow = state.chats.map { "\($0.title)\($0.inView ? " (Chat view)" : "")" }
+        check(listedNow == ["Brew the coffee (Chat view)", "Fix the cart"], "The project's list has it, beside Claude Code's own: \(listedNow)")
+        let before = state.terminals.chats.count
+        state.continueLast()
+        await state.settled()
+        let reopened = state.terminals.chats.last
+        check(state.terminals.chats.count == before + 1 && reopened?.surface == .chat && reopened?.conversationID == session
+              && state.terminals.shown === reopened && reopened?.subtitle == "Brew the coffee" && state.notice.isEmpty,
+              "Continue opens it in the Chat view again, with nothing of Claude Code's own continue: \(reopened?.subtitle ?? "none")")
+        _ = await until { reopened?.conversation?.loaded == true }
+        check(reopened?.conversation?.turns.count == 1, "Its turns are read from Claude Code's records")
+        if let entry = state.chats.first(where: \.inView) { state.resume(entry) }
+        check(state.terminals.chats.count == before + 1 && state.terminals.shown === reopened, "From the list, the one open already is shown")
+
+        // A harness that lists it too has it once, as the Chat view's. And one its harness has no more is forgotten.
+        listed.set([Chat(id: session, title: "Brew the coffee", time: Date()), Chat(id: "0b6f3d2e-8a41-4c5e-9f7a-2d1c3b4a5e60", title: "Fix the cart", time: .distantPast)])
+        state.loadChats()
+        check(await until { state.chats.count == 2 && state.chats.first?.inView == true && state.chats.filter({ $0.id == session }).count == 1 },
+              "Listed by its harness too, it is listed once, as the Chat view's")
+        listed.set([])
+        state.stillThere = { _ in false }
+        state.loadChats()
+        check(await until { state.chats.isEmpty && state.viewChatRecord().isEmpty }, "A conversation its harness has no more leaves the record")
+        await state.settled()
+        check(store.viewChats().isEmpty, "And its file")
+
+        // The record itself: only what the app could have written, the newest few hundred, and a file it cannot read is put aside.
+        let records = Store(base.appendingPathComponent("records"))
+        let many = (0 ..< Store.mostViewChats + 5).map { ViewChat(folder: "/p", harness: "codex", session: "019a-\($0)", title: "Chat \($0)", time: Date(timeIntervalSince1970: Double($0))) }
+        try records.record(viewChats: many)
+        let back = records.viewChats()
+        check(back.count == Store.mostViewChats && back.first?.title == "Chat \(Store.mostViewChats + 4)" && back.last?.title == "Chat 5",
+              "The newest \(Store.mostViewChats) are kept")
+        check((try? records.record(viewChats: [ViewChat(folder: "/p", harness: "claude", session: "--resume", title: "x", time: Date())])) == nil
+              && !ViewChat(folder: "/p", harness: "openclaw", session: "s1", title: "x", time: Date()).sound
+              && !ViewChat(folder: "p", harness: "claude", session: "s1", title: "x", time: Date()).sound,
+              "One the app could not have written is not written")
+        try Data("not json".utf8).write(to: records.file(Store.viewChats))
+        check(records.viewChats().isEmpty && FileManager.default.fileExists(atPath: records.file(Store.viewChatsUnread).path)
+              && !FileManager.default.fileExists(atPath: records.file(Store.viewChats).path),
+              "A record that cannot be read is put aside, not written over")
         state.terminals.endAll()
         _ = await until { !state.terminals.busy }
     }

@@ -92,6 +92,35 @@ struct KeptChat: Codable, Equatable, Sendable {
     }
 }
 
+/// A conversation the app began or went on with in the Chat view. The harnesses' own lists leave most of them out: Claude
+/// Code's lists only the chats begun in its terminal, not one its program had on pipes (`-p`), and Codex's only the
+/// threads of its terminal (`source = 'cli'`), not those of its app-server. So the app keeps its own record of them,
+/// for the project page's list and for Continue (see `PickerState.merged`). Only what a list shows is kept: no words of
+/// the conversation but its title.
+struct ViewChat: Codable, Equatable, Sendable {
+    var folder: String
+    var harness: String
+    /// The conversation, by its harness's own name for it.
+    var session: String
+    var title: String
+    /// When it was last at work here.
+    var time: Date
+
+    /// Whether everything in it is something the app could have written.
+    var sound: Bool {
+        folder.hasPrefix("/") && printable(folder) && ChatSurface.offered(harness) && KeptChat.named(session)
+            && !title.isEmpty && printable(title) && title.count <= 300
+    }
+    /// The same conversation.
+    func same(_ other: ViewChat) -> Bool { harness == other.harness && session == other.session }
+}
+
+/// One entry of the record as it is read: nil when it is not one the app could have written.
+private struct ViewChatEntry: Decodable {
+    var chat: ViewChat?
+    init(from decoder: any Decoder) throws { chat = try? ViewChat(from: decoder) }
+}
+
 /// One entry of the kept list as it is read: nil when it is not a chat the launcher could have written, so that the
 /// others are read all the same.
 private struct KeptChatEntry: Decodable {
@@ -130,6 +159,14 @@ struct Store {
     static let chatsWritten = 4 << 20
     /// The most bytes of a list that are read, well above what is written: a list written is always read back.
     static let chatsRead = 32 << 20
+    /// The Chat view's conversations, newest first. See `ViewChat`.
+    static let viewChats = "chat-view-chats.json"
+    /// A record that could not be read, put aside rather than written over.
+    static let viewChatsUnread = "chat-view-chats-unread.json"
+    /// No more of them than this are kept, the newest: a few hundred bytes each.
+    static let mostViewChats = 400
+    /// The most bytes of the record that are read, well above what the most of them take.
+    static let viewChatsRead = 4 << 20
     /// Which facts the status bar shows, and in what order. See `statusItems`.
     static let statusItems = "status-bar-items"
     /// Whether GitHub is asked once a day for a newer Shellstar: `on` or `off`, as the other switches are.
@@ -325,6 +362,40 @@ struct Store {
             return chat.sound ? chat : nil
         }
         return Array(chats.prefix(Store.mostChats))
+    }
+    /// The Chat view's conversations, newest first. Each entry the app could not have written is passed over; a file that
+    /// cannot be read at all counts as none, and is put aside (`viewChatsUnread`) rather than written over.
+    func viewChats() -> [ViewChat] {
+        let url = file(Store.viewChats)
+        guard fm.fileExists(atPath: url.path) else { return [] }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard size <= Store.viewChatsRead, let data = try? Data(contentsOf: url),
+              let list = try? decoder.decode([ViewChatEntry].self, from: data) else {
+            try? locked {
+                guard fm.fileExists(atPath: url.path) else { return }
+                try? fm.removeItem(at: file(Store.viewChatsUnread))
+                try fm.moveItem(at: url, to: file(Store.viewChatsUnread))
+            }
+            return []
+        }
+        return Array(list.compactMap { $0.chat?.sound == true ? $0.chat : nil }.sorted { $0.time > $1.time }.prefix(Store.mostViewChats))
+    }
+    /// Writes the record: the newest `mostViewChats` of it.
+    func record(viewChats: [ViewChat]) throws {
+        guard viewChats.allSatisfy(\.sound) else { throw LauncherError.invalid }
+        try locked {
+            guard !viewChats.isEmpty else {
+                if fm.fileExists(atPath: file(Store.viewChats).path) { try fm.removeItem(at: file(Store.viewChats)) }
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            encoder.dateEncodingStrategy = .iso8601
+            let list = Array(viewChats.sorted { $0.time > $1.time }.prefix(Store.mostViewChats))
+            try encoder.encode(list).write(to: file(Store.viewChats), options: .atomic)
+        }
     }
     /// Writes the list, within `chatsWritten` bytes: what the composers held is left out, the largest first, until
     /// it fits.

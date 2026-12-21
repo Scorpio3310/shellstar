@@ -475,6 +475,12 @@ final class PickerState {
     private var loading: Task<Void, Never>?
     /// Continue's look for the newest chat of a folder, for a harness whose own way to continue is not run.
     private var seeking: Task<Void, Never>?
+    /// The app's record of the Chat view's conversations, read once (see `ViewChat`), and what was last noted of each
+    /// chat in the window this run: its newest turn and its name.
+    @ObservationIgnored private var viewRecord: [ViewChat]?
+    @ObservationIgnored private var viewNoted: [String: String] = [:]
+    /// Whether the harness still has the conversation of a record. It runs away from the main actor.
+    @ObservationIgnored var stillThere: @Sendable (ViewChat) -> Bool = PickerState.there
     private var looking = false
     private var work: Task<Void, Never>?
     private var pending = 0
@@ -886,13 +892,21 @@ final class PickerState {
         let target = path, sources = Histories.readable.sorted().map { ($0, chatSource(for: $0)) }
         if chatsPath != target { chats = []; chatsPath = target; chatsRead = "" }
         guard !target.isEmpty else { chats = []; return }
+        // The Chat view's, which the harnesses' own lists mostly leave out (see `ViewChat`).
+        let records = viewChatRecord().filter { $0.folder == target }, there = stillThere
         loading = Task { [weak self] in
             var all: [Chat] = []
             for (_, source) in sources {
                 guard !Task.isCancelled, let part = await Histories.reading({ source(target) }) else { return }
                 all += part
             }
-            let gathered = all
+            // A record that a harness lists is there; one it does not is looked for, and forgotten when it has gone.
+            let listed = all
+            guard let kept = await Histories.reading({ records.filter { record in
+                listed.contains { $0.harness == record.harness && $0.id == record.session } || there(record)
+            } }) else { return }
+            self?.forget(records.filter { record in !kept.contains { $0.same(record) } })
+            let gathered = PickerState.merged(all, kept)
             guard let found = await Histories.reading({ PickerState.newestFirst(gathered) }) else { return }
             guard let self, !Task.isCancelled, self.path == target else { return }
             if self.chats != found { self.chats = found }
@@ -1848,6 +1862,7 @@ final class PickerState {
     /// Keeps the list of open chats in the settings folder up to date, for a start after a quit, a
     /// crash or a power cut alike. It is written only when it has changed.
     func remember() async {
+        if !frozen { noteViewChats() }
         guard !frozen, keptChats != nil else { return }
         remembered += 1
         if remembered % 5 == 1 { await identify() }
@@ -2160,13 +2175,15 @@ final class PickerState {
         // The list may still belong to the project that was selected a moment ago.
         guard chatsPath == path, chats.contains(chat) else { return }
         if screen != .projects { show(.projects) }
+        if chat.inView { return reopen(chat) }
         launch("resume", chat: chat.id, tool: chat.harness, topic: chat.title)
     }
     /// Continue: the newest chat of the project's harness in this folder. One the window has, open, ended or from last
-    /// time, is shown, or goes on in its row by its id; the Chat view's are not ones the harness's own way finds
-    /// (QA round 4, N9). Else where the harness's own way to go on could take another folder's chat, or it has none,
-    /// that chat is read from the folder as Continue starts and opened by its id (see `launch`); and Claude Code's,
-    /// which takes only a chat begun in its terminal, starts only when the folder has one, under its name.
+    /// time, is shown, or goes on in its row by its id. Else the folder's chats are read, with the Chat view's that the
+    /// app's record has, which the harness's own way to go on does not find (QA round 4, N9): the newest of the Chat
+    /// view's opens there again; another goes on by its id where the harness's own way could take another folder's
+    /// chat, or by that way, under its name. With none, Continue says so and starts nothing: Claude Code's own
+    /// `--continue` stopped at once and left its row. A harness whose own way needs nothing read goes on with it.
     func continueLast() {
         guard !launching, seeking == nil else { return }
         let harness = harness, folder = path
@@ -2174,28 +2191,134 @@ final class PickerState {
             if known.over && known.surface == .terminal { resume(in: known) } else { show(known, focus: true) }
             return
         }
-        guard harness.id == Harness.standard, harness.continuesItself, !folder.isEmpty else {
+        let records = viewChatRecord().filter { $0.folder == folder && $0.harness == harness.id }
+        guard !folder.isEmpty, !records.isEmpty || harness.id == Harness.standard && harness.continuesItself else {
             launch("continue", topic: harness.continuesItself ? newestOwnChat?.title ?? "" : "")
             return
         }
-        let read = chatSource(for: harness.id), asked = touched
+        let read = Histories.readable.contains(harness.id) ? chatSource(for: harness.id) : nil
+        let there = stillThere, asked = touched
         seeking = Task { [weak self] in
-            let found = await Histories.reading { read(folder) }
+            let found = await Histories.reading { (read?(folder), records.filter(there)) }
             guard let self else { return }
             self.seeking = nil
-            guard self.touched == asked, self.path == folder else { return }
-            // Unread, its own way looks.
-            guard let found else { self.launch("continue"); return }
-            guard let newest = PickerState.newestFirst(found).first(where: { $0.harness == harness.id }) else {
+            guard self.touched == asked, self.path == folder, let found else { return }
+            let (listed, kept) = found
+            self.forget(records.filter { record in !kept.contains { $0.same(record) } })
+            let newest = PickerState.newestFirst(PickerState.merged(listed ?? [], kept)).first { $0.harness == harness.id }
+            guard let newest else {
                 self.notice = "There is no earlier \(harness.name) chat in this folder to continue."
                 return
             }
-            self.launch("continue", topic: newest.title)
+            if newest.inView {
+                self.reopen(newest)
+            } else if harness.continuesByID, harness.arguments(.resume, session: newest.id) != nil {
+                self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title)
+            } else {
+                self.launch("continue", topic: newest.title)
+            }
         }
     }
     /// The newest chat of a harness in a folder that the window has, whose conversation it can go on with by its id.
     func knownLast(in folder: String, harness: Harness) -> OpenChat? {
         terminals.chats.last { $0.folder == folder && $0.tool == harness.id && $0.mode != .update && resumes($0) }
+    }
+    /// Opens a conversation of the Chat view's from the project's list in the Chat view again: its turns read from the
+    /// harness's records, and nothing runs until a message is sent, as for a chat from last time. One the window has
+    /// open already is shown.
+    func reopen(_ chat: Chat) {
+        if screen != .projects { show(.projects) }
+        if let open = terminals.chats.last(where: { $0.tool == chat.harness && $0.conversationID == chat.id && $0.surface == .chat }) {
+            return show(open, focus: true)
+        }
+        let item = KeptChat(folder: path, harness: chat.harness, model: chosen?.id ?? modelID, session: chat.id, surface: .chat,
+                            title: String(chat.title.prefix(300)))
+        guard item.sound, ChatSurface.offered(chat.harness) else { notice = LauncherError.invalid.rawValue; return }
+        notice = ""
+        terminals.restore([item])
+        if let opened = terminals.chats.last, opened.conversationID == chat.id { show(opened, focus: true) }
+    }
+
+    // MARK: The Chat view's record
+
+    /// The app's record of the Chat view's conversations, newest first, read from the settings folder the first time.
+    func viewChatRecord() -> [ViewChat] {
+        if let viewRecord { return viewRecord }
+        let read = store.viewChats()
+        viewRecord = read
+        return read
+    }
+    /// Notes in the record each Chat-view chat in the window that has had a message, once its harness has named its
+    /// conversation: what it is called and when it was last at work. Written only when that changed.
+    func noteViewChats() {
+        var list = viewChatRecord(), changed = false
+        for chat in terminals.chats where chat.surface == .chat {
+            guard let conversation = chat.conversation, let session = conversation.session ?? chat.session,
+                  let last = conversation.turns.last else { continue }
+            let title = String((SidebarWords.own(chat) ?? Self.prompt(conversation.turns) ?? "Untitled chat").prefix(300))
+            let key = chat.tool + "\u{0}" + session, now = last.id + "\u{0}" + title
+            guard viewNoted[key] != now else { continue }
+            let first = viewNoted[key] == nil
+            viewNoted[key] = now
+            let index = list.firstIndex { $0.harness == chat.tool && $0.session == session }
+            // The first look this run at one the record has: only a new name changes it, not when it was at work.
+            if first, let index, list[index].title == title, list[index].folder == chat.folder { continue }
+            // To the second, as the file says it.
+            let moment = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+            let entry = ViewChat(folder: chat.folder, harness: chat.tool, session: session, title: title,
+                                 time: first ? index.map { list[$0].time } ?? moment : moment)
+            guard entry.sound else { continue }
+            if let index { list.remove(at: index) }
+            list.append(entry)
+            changed = true
+        }
+        guard changed else { return }
+        write(viewChats: list)
+    }
+    /// Takes conversations out of the record: their harness no longer has them.
+    func forget(_ gone: [ViewChat]) {
+        guard !gone.isEmpty else { return }
+        write(viewChats: viewChatRecord().filter { record in !gone.contains { $0.same(record) } })
+    }
+    private func write(viewChats list: [ViewChat]) {
+        let sorted = Array(list.sorted { $0.time > $1.time }.prefix(Store.mostViewChats))
+        guard sorted != viewRecord else { return }
+        viewRecord = sorted
+        enqueue { [self] in try? await save { try $0.record(viewChats: sorted) } }
+    }
+    /// The first thing the person asked in a conversation, in one line.
+    static func prompt(_ turns: [ChatTurn]) -> String? {
+        for turn in turns {
+            for item in turn.items {
+                if case .user(let message) = item.content, let line = OpenChat.firstLine(message.text) { return line }
+            }
+        }
+        return nil
+    }
+    /// A list of a folder's chats with the Chat view's in it: one its harness lists too is that one, marked as the Chat
+    /// view's, which it goes on in; one it leaves out is added from the record.
+    nonisolated static func merged(_ listed: [Chat], _ records: [ViewChat]) -> [Chat] {
+        var chats = listed
+        for record in records {
+            if let index = chats.firstIndex(where: { $0.harness == record.harness && $0.id == record.session }) {
+                chats[index].inView = true
+            } else {
+                var chat = Chat(id: record.session, title: record.title, time: record.time)
+                chat.harness = record.harness
+                chat.inView = true
+                chats.append(chat)
+            }
+        }
+        return chats
+    }
+    /// Whether the harness still has a conversation's records: its transcript, its rollout or its file; an ACP agent's
+    /// as its records read. One whose records the app cannot read is taken to be there.
+    nonisolated static func there(_ record: ViewChat) -> Bool {
+        if ["claude", "codex", "pi"].contains(record.harness) {
+            return ChatSurface.recorded(harness: record.harness, folder: record.folder, session: record.session)
+        }
+        guard AcpHistory.harnesses.contains(record.harness) else { return true }
+        return AcpHistory.read(harness: record.harness, session: record.session, folder: record.folder) != nil
     }
     /// `chat` resumes that session. Without it, "resume" opens the harness's own list.
     /// `tool` is the harness to start, when it is not the project's own: an earlier chat goes on in the harness it

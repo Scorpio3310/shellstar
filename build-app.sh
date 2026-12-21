@@ -27,8 +27,11 @@ source TerminalKit/build.sh
 terminal_kit
 # swiftc takes the oldest supported system from -target. Keep it equal to LSMinimumSystemVersion.
 target="arm64-apple-macosx$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)"
+# swiftc compiles each file in a job of its own, and runs one job at a time unless -j says more: every core here.
+# The jobs are the same either way, so the app is too. (-enable-batch-mode is left out: with it, this swiftc links
+# before every batch has ended.)
 swiftc -swift-version 6 -parse-as-library -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    "${TERMINAL_KIT[@]}" Sources/*.swift -o "$app/Contents/MacOS/Launcher"
+    -j "$(sysctl -n hw.ncpu)" "${TERMINAL_KIT[@]}" Sources/*.swift -o "$app/Contents/MacOS/Launcher"
 # shellstar-browser is what a chat's harness runs to reach the browser beside the chat: an MCP server or a command.
 # It is the app's wire format and Foundation, nothing else, and it reads its version from the app's Info.plist.
 helper="$app/Contents/Helpers/shellstar-browser"

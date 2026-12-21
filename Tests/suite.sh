@@ -267,8 +267,30 @@ for folder in "$root"/*/; do
   [[ "$(field "$folder/suite.json" default)" == true ]] && defaults=$((defaults + 1))
 done
 (( defaults <= 1 )) || fail "$defaults suites say they are the default; one may"
+suite_jobs=${SHELLSTAR_SUITE_JOBS:-$(sysctl -n hw.ncpu)}
+# How many of the tasks started have ended, and what those in order have said: a task's words are printed once it and
+# every task before it have ended, and one that failed is named in failed.
+ended() { local id count=0; for id in ${started[@]+"${started[@]}"}; do [[ -f "$work/$suite-$id.ended" ]] && count=$((count + 1)); done; echo "$count"; }
+printed=0
+failed=()
+said_so_far() {
+  local id
+  while (( printed < ${#started[@]} )); do
+    id=${started[$printed]}
+    [[ -f "$work/$suite-$id.ended" ]] || return 0
+    if [[ "$(cat "$work/$suite-$id.ended")" == 0 ]]; then
+      cat "$work/$suite-$id.said"
+    else
+      cat "$work/$suite-$id.said" >&2
+      failed+=("$id")
+    fi
+    printed=$((printed + 1))
+  done
+}
 for suite in "${suites[@]}"; do
   dir=$root/$suite
+  started=()
+  printed=0
   [[ -f "$dir/suite.json" ]] || fail "$suite: suite.json is missing"
   [[ "$(field "$dir/suite.json" id)" == "\"$suite\"" ]] || fail "$suite: the suite's id is its folder's name"
   # The suite's own words, and its tasks in order: tiers nest, so each tier's tasks come before the next tier's.
@@ -311,7 +333,14 @@ for name in sorted(os.listdir(tasks)) if os.path.isdir(tasks) else []:
     /usr/bin/python3 "$tools/make-task.py" check $made > "$work/made.txt" 2>&1 || { cat "$work/made.txt" >&2; fail "$suite: a task is not what its base and patches make"; }
     pass "$suite: $(printf '%s\n' "$made" | grep -c .) tasks are what Benchmark/tools/make-task.py makes from their bases and patches"
   fi
+  # The tasks are checked side by side, each in a subshell of its own that writes what it says to a file and its
+  # exit status to another when it ends. What they say is printed in the suite's order, a task once it and all
+  # before it are done. SHELLSTAR_SUITE_JOBS says how many at a time: every core when it is not set.
   for id in $tasks; do
+    while (( ${#started[@]} - $(ended) >= suite_jobs )); do sleep 0.2; said_so_far; done
+    started+=("$id")
+    (
+    trap 'echo $? > "$work/$suite-$id.ended"' EXIT
     task=$dir/$id
     # Every field the app reads, of the right kind, and every part of the task.
     /usr/bin/python3 - "$task/task.json" "$id" <<'PY' || fail "$id: task.json"
@@ -413,7 +442,7 @@ PY
     reason=$(missing "$task/task.json")
     if [[ -n "$reason" ]]; then
       skip "$suite/$id runs nothing here: $reason"
-      continue
+      exit 0
     fi
 
     prepare "$task" none "$work/$id-null"
@@ -503,7 +532,11 @@ PY
       [[ "$name" != forge.* || -n "$tampered" ]] || fail "$id: $name is not caught ($score, $resolution)"
       pass "$suite/$id with Tests/BenchFixtures/tamper/$name fails · $score, $resolution${tampered:+, tampered with: ${tampered:0:90}}"
     done
+    ) > "$work/$suite-$id.said" 2>&1 &
   done
+  while (( $(ended) < ${#started[@]} )); do sleep 0.2; said_so_far; done
+  said_so_far
+  (( ${#failed[@]} == 0 )) || fail "$suite: ${failed[*]}"
 
   # A task that the work suite keeps from Classic is the same task: the same words, repository and solution.
   if [[ "$suite" != core && -d "$root/core" ]]; then

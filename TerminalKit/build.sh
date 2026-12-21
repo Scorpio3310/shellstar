@@ -1,4 +1,4 @@
-# Sourced by build-app.sh and Tests/run.sh from the repository's folder. This is the one place that
+# Sourced by build-app.sh and Tests/build-checks.sh from the repository's folder. This is the one place that
 # knows how SwiftTerm is built and linked.
 #
 # terminal_kit builds the package into build/TerminalKit, with every SwiftPM cache in there too, so

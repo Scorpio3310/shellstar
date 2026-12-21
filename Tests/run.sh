@@ -1,27 +1,36 @@
 #!/bin/bash
+# Builds the app and the checks and runs every check.
+#
+#   ./Tests/run.sh [--render]           side by side, each group of checks in a process of its own: Tests/parallel.py
+#   ./Tests/run.sh --serial [--render]  one step after another, every group in one process, as the run was before
+#
+# --render also draws the views off screen into build/Preview-*.png. The serial run is kept to tell a check that
+# fails only side by side from one that fails anyway.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+render="" serial=""
+for word in "$@"; do
+    case $word in
+        --render) render=--render ;;
+        --serial) serial=1 ;;
+        *) echo "usage: Tests/run.sh [--serial] [--render]" >&2; exit 2 ;;
+    esac
+done
+if [[ -z "$serial" ]]; then
+    exec /usr/bin/python3 -u Tests/parallel.py $render
+fi
 ./build-app.sh
-export CLANG_MODULE_CACHE_PATH="$PWD/build/ModuleCache"
-target="arm64-apple-macosx$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)"
-# build-app.sh has just built the terminal library. This only finds it and says how to link it.
-source TerminalKit/build.sh
-terminal_kit
-swiftc -D TESTING -swift-version 6 -parse-as-library -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    "${TERMINAL_KIT[@]}" Sources/*.swift Tests/SwiftTests.swift Tests/SettingsTests.swift Tests/HeaderTests.swift Tests/Network*.swift Tests/UpdaterTests.swift Tests/Engine*.swift Tests/Bench*.swift Tests/Browser*.swift Tests/Hook*.swift Tests/CheckSetup*.swift Tests/Chat*.swift Tests/ContextTests.swift -o build/SwiftTests
-# The demo program stands in for omlx-cli with a pretend chat. Both sets of checks start it, and
-# Tests/demo.sh builds it with this same line.
-swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" Tests/Demo.swift -o build/Demo
-# The browser's checks run the helper on its own, outside the app, with this same line as Tests/browser.sh.
-swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    Helper/*.swift Sources/BrowserProtocol.swift -o build/shellstar-browser
-# The hooks' checks run their helper as a harness does, with this same line as Tests/hooks.sh.
-swiftc -swift-version 6 -O -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    Hook/*.swift Sources/HookProtocol.swift -o build/shellstar-hook
+./Tests/build-checks.sh
+# The browser's and the hooks' checks run their helpers on their own, outside the app: the copies that the app build
+# has just compiled and signed, so that each is compiled once.
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+for helper in shellstar-browser shellstar-hook; do
+    cp -p "build/Shellstar-$version.app/Contents/Helpers/$helper" "build/$helper"
+done
 ./build/SwiftTests
 /usr/bin/python3 -u Tests/terminal.py
-# The benchmark's tasks, without the app: the untouched ones fail and the reference solutions pass.
-./Tests/suite.sh
-if [[ "${1:-}" = --render ]]; then
+# The benchmark's tasks, without the app: the untouched ones fail and the reference solutions pass. One at a time.
+SHELLSTAR_SUITE_JOBS=${SHELLSTAR_SUITE_JOBS:-1} ./Tests/suite.sh
+if [[ -n "$render" ]]; then
     ./Tests/render.sh
 fi

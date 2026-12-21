@@ -943,6 +943,25 @@ struct Tests {
             try otherHistories(temp)
             return
         }
+        // Tests/run.sh runs the whole run's groups side by side, each in a process of its own. These are the groups that
+        // have no name above; main is the checks that come before them. A name that is none of these must not fall
+        // through to the whole run, which would run every check a second time.
+        switch ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] {
+        case nil, "", "main": break
+        case "models": try await models(temp); return
+        case "server": try await server(temp); return
+        case "repositories": try await repositories(temp); return
+        case "usage": try await usage(temp, catalog: result); return
+        case "late": try await late(temp, catalog: result); return
+        case "updates": try await updates(temp, catalog: result); return
+        case "additions": try await additions(temp, catalog: result); return
+        case "application": try await application(temp, catalog: result); return
+        case "stops": try await stops(temp); return
+        case "claudesettings": try await claudeSettings(temp); return
+        case "watching": try await watching(temp); return
+        case "terminal": try await terminal(temp); return
+        case let other?: fatalError("FAILED: SHELLSTAR_TEST_ONLY=\(other) names no group of checks")
+        }
         check(Catalog.healthState(code:503, data:Data(#"{"status":"loading"}"#.utf8)).state == .loading, "503 is loading, not ready")
         check(Catalog.healthState(code:200, data:Data(#"{"status":"error"}"#.utf8)).state == .invalid, "Invalid health")
         check(Catalog.healthState(code:401, data:Data()).state == .auth, "Auth is distinct from an empty list")
@@ -1675,6 +1694,7 @@ struct Tests {
         await bare.settled()
         check(bare.editor == nil && bare.title(.editor) == "Open in Editor" && !bare.enabled(.editor) && bare.enabled(.showInFinder),
               "Without an editor the command stays in the menu, disabled")
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "main" { return }
 
         try await models(temp)
         try await server(temp)
@@ -3283,7 +3303,12 @@ struct Tests {
         check(late?.map(\.id) == ["claude"] && waited >= .milliseconds(300) && waited < .seconds(8),
               "A program that does not end is ended, and what it had printed counts")
         check(left?.map(\.id) == ["claude"] && clock.now - began < .seconds(2), "A program it leaves behind does not hold up the answer")
-        check(leftovers() == before, "Nothing of the question is left in the temporary folder")
+        // The temporary folder is the whole account's, and other programs ask the same at the same time: the checks'
+        // other processes do when Tests/run.sh runs them side by side. Theirs go when their answers come, within the
+        // 10 seconds a program is given; what these questions left would stay.
+        let fresh = leftovers().subtracting(before), deadline = Date(timeIntervalSinceNow: 12)
+        while !fresh.isDisjoint(with: leftovers()) && Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        check(fresh.isDisjoint(with: leftovers()), "Nothing of the question is left in the temporary folder")
 
         // MARK: A project's own
 

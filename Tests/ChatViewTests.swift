@@ -984,10 +984,12 @@ extension Tests {
         try? fm.removeItem(at: codexHome)
         try fm.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/codex-rollout/restored-0.179.0.jsonl"), to: rollout)
-        let reads = terminals.chatMode.history
+        let reads = terminals.chatMode.history, writtenDown = terminals.chatMode.recorded
         terminals.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, codex: codexHome) }
+        terminals.chatMode.recorded = { ChatSurface.recorded(harness: $0, folder: $1, session: $2, codex: codexHome) }
         terminals.restore([KeptChat(folder: folder, harness: "codex", model: large, session: restoredID, surface: .chat)])
         terminals.chatMode.history = reads
+        terminals.chatMode.recorded = writtenDown
         if let restored = terminals.chats.last, let conversation = restored.conversation {
             spin { conversation.loaded }
             state.show(restored)

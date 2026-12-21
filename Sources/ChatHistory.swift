@@ -131,6 +131,9 @@ enum ClaudeHistory {
         var blocks: [String: Int] = [:]
         /// The tool calls, by their ids, with their names and inputs.
         var calls: [String: (name: String, input: ClaudeStreamJSON)] = [:]
+        /// The task list, as the task tools said it (see `ClaudeStreamTasks`), and the open turn's id, which its plan is named by.
+        var tasks = ClaudeStreamTasks()
+        var turn = ""
 
         init(folders: [String], waiting: Bool) {
             self.folders = folders
@@ -175,6 +178,7 @@ enum ClaudeHistory {
             close(replied ? .endTurn : .cancelled)
             waiting = false
             let id = user.uuid ?? "prompt-\(events.count)"
+            turn = id
             events.append(.turnStarted(id: id))
             events.append(.user(id: id, ChatUserMessage(text: text)))
             open = true
@@ -228,7 +232,7 @@ enum ClaudeHistory {
                                       ChatCompaction(automatic: meta?["trigger"]?.string == "auto", before: meta?["preTokens"]?.int, done: true)))
         }
 
-        /// A tool call, shown as the stream shows it: the plan for TodoWrite, a question for AskUserQuestion, else a call
+        /// A tool call, shown as the stream shows it: the plan for TodoWrite and the task tools, a question for AskUserQuestion, else a call
         /// with its title, its input and what an edit changes.
         mutating func use(_ call: ClaudeStreamToolUse) {
             guard !call.id.isEmpty, calls[call.id] == nil else { return }
@@ -236,6 +240,8 @@ enum ClaudeHistory {
             switch call.name {
             case "TodoWrite":
                 events.append(.plan(id: call.id, ClaudeStreamTools.todos(call.input)))
+            case _ where ClaudeStreamTasks.tools.contains(call.name):
+                break
             case "AskUserQuestion":
                 let parts = (call.input["questions"]?.array ?? []).compactMap(ClaudeStreamQuestion.init).map(ClaudeStreamTools.part)
                 if !parts.isEmpty { events.append(.question(id: call.id, ChatQuestion(parts: parts))) }
@@ -257,6 +263,11 @@ enum ClaudeHistory {
             guard let call = calls[id] else { return }
             switch call.name {
             case "TodoWrite":
+                return
+            case _ where ClaudeStreamTasks.tools.contains(call.name):
+                if !result.isError, tasks.take(call.name, input: call.input, result: made, text: result.text) {
+                    events.append(.plan(id: "plan:" + turn, tasks.todos))
+                }
                 return
             case "AskUserQuestion":
                 events.append(.questionResolved(id: id, result.isError ? .cancelled : .answered(Self.answers(call.input, made))))

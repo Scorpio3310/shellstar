@@ -16,10 +16,13 @@ extension OpenChat {
     /// Ends the chat's terminal and goes on with its conversation in the Chat view. The conversation's turns so far
     /// are read from the harness's records once the terminal's programs have gone, and the harness then starts again
     /// on it, resumed by its id. One the harness had not written down yet, as a new Claude Code chat before its first
-    /// message, is begun in the Chat view under the same id instead: there is nothing to go on with.
+    /// message, is begun in the Chat view under the same id instead: there is nothing to go on with. So is a Codex one
+    /// whose conversation the app never found, which had no message (see `ChatSurface.beginsUnknown`), under the id
+    /// its new thread gets.
     func switchToChat() async -> ChatSwitch {
         if let reason = refusal(to: .chat) { return .refused(reason) }
-        guard let id = conversationID else { return .refused("The conversation is not known.") }
+        let id = conversationID
+        guard id != nil || ChatSurface.beginsUnknown.contains(tool) else { return .refused("The conversation is not known.") }
         moving = true
         defer { moving = false }
         let retired = discard(), retire = chatMode.retire
@@ -31,7 +34,7 @@ extension OpenChat {
         controller.note(note)
         enterChat(controller, resting: false)
         await ending.value
-        let written = await recorded(id)
+        let written = if let id { await recorded(id) } else { false }
         await readHistory(into: controller)
         // The chat may have been closed meanwhile, or moved back.
         guard conversation === controller else { return .refused("The chat was closed before it could move.") }
@@ -55,6 +58,18 @@ extension OpenChat {
         let written = await recorded(id)
         chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
         return .switched(note: written ? ChatSurface.prefill(harness) : nil)
+    }
+
+    /// Begins a new chat's conversation in the Chat view, with no terminal first. Claude Code's is given its id as it
+    /// begins, as a chat moved there before its first message is (see `ChatSurface.named`); another harness's says its own.
+    func beginInChat() {
+        guard conversation == nil, phase == .starting, mode == .new, ChatSurface.offered(tool) else { return }
+        let controller = conversation(ChatSurface.named.contains(tool) ? UUID().uuidString.lowercased() : nil)
+        // Nothing is written down yet, and there is nothing to read.
+        controller.recorded = false
+        controller.load(nil)
+        enterChat(controller, resting: false)
+        controller.begin()
     }
 
     /// A chat from the last time the app ran that was in Chat mode: its turns show, read from the harness's records,

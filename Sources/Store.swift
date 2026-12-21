@@ -202,6 +202,16 @@ struct Store {
     func setChatPlace(_ place: ChatPlace) throws {
         try locked { try write(place.rawValue + "\n", "chats") }
     }
+    /// Where a new chat of a harness with a Chat view begins: in the Chat view, unless the file says `terminal`.
+    /// Without the file, `SHELLSTAR_NEW_CHATS` says it: the checks, most of which were written for chats in their
+    /// terminals, begin them there.
+    var newChats: ChatSurface {
+        let word = ((try? read("new-chats")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return ChatSurface(rawValue: word.isEmpty ? env["SHELLSTAR_NEW_CHATS"] ?? "" : word) ?? .chat
+    }
+    func setNewChats(_ surface: ChatSurface) throws {
+        try locked { try write(surface.rawValue + "\n", "new-chats") }
+    }
     /// Whether a chat that waits for an answer shows a macOS notification. It does, unless the file says off.
     var notifications: Bool {
         ((try? read("notifications")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"

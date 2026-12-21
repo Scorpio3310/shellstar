@@ -272,6 +272,8 @@ struct Tests {
         // Hermes Agent's home, where Settings puts the browser's skill: a check that falls through to the real one finds
         // an empty folder of its own, never this Mac's, which holds the person's skills and keys.
         setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1)
+        // Most checks were written for chats in their terminals: a new one begins there unless a check chooses otherwise.
+        setenv("SHELLSTAR_NEW_CHATS", "terminal", 1)
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))

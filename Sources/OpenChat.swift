@@ -96,12 +96,17 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// run began with a move from there (see `ChatSurface.terminalWords`). Resume starts it with them again.
     @ObservationIgnored private(set) var moveWords: [String] = []
     /// A Hermes Agent chat's pass for the browser, for this run. Its folder goes when the run ends.
-    @ObservationIgnored private(set) var browserPass: HermesBrowser.Pass?
+    var browserPass: HermesBrowser.Pass? { shellPass ?? piped?.browserPass }
+    @ObservationIgnored private var shellPass: HermesBrowser.Pass?
     /// The run's own proxy, which watches its connections. It stops when the run ends.
-    @ObservationIgnored private(set) var network: ChatNetwork?
+    var network: ChatNetwork? { shellNetwork ?? piped?.network }
+    @ObservationIgnored private var shellNetwork: ChatNetwork?
     @ObservationIgnored private var leader: ProcessEntry?
-    /// The chat's shell, while it runs. Everything the chat started descends from it.
-    var process: ProcessEntry? { leader }
+    /// The run's program in the Chat view, on pipes, with its proxy and pass (see `ChatPipeRun`).
+    @ObservationIgnored private var piped: ChatPipeRun?
+    /// The chat's shell while it runs in its terminal, or in the Chat view the program on pipes. Everything the chat
+    /// started descends from it: the hooks, the browser's helper and the proxy know the chat by it.
+    var process: ProcessEntry? { leader ?? piped?.leader }
     /// What an ended run left running, such as a server that the tool started in the background.
     @ObservationIgnored private var leftovers: [ProcessEntry] = []
     /// Stands between the terminal and the clipboard. The view does not keep it alive.
@@ -142,8 +147,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         self.engine = engine
         self.launch = launch
         moveWords = launch?.moveWords ?? []
-        browserPass = launch?.browserPass
-        network = launch?.network
+        shellPass = launch?.browserPass
+        shellNetwork = launch?.network
         view = OpenChat.makeView(font: font)
         adopt(view, theme: theme)
     }
@@ -164,6 +169,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.view.feed(text: "\r\n  \u{1B}[2mThis chat was open when \(appName) last quit.\r\n"
                        + "  Nothing runs here until you continue it or start a new one.\u{1B}[0m\r\n")
         return chat
+    }
+    /// A new chat that begins in the Chat view, with no terminal first (see `beginInChat`).
+    static func conversing(folder: String, model: String, tool: String, engine: (any Engine)?, font: NSFont,
+                           theme: TerminalTheme) -> OpenChat {
+        OpenChat(folder: folder, launch: nil, mode: .new, model: model, tool: tool, engine: engine, font: font, theme: theme)
     }
     /// What the conversation is called, as far as its harness's records say. Until a program in the
     /// row gives its terminal a title of its own.
@@ -338,7 +348,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let pid = view.process.shellPid
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)
-        if let leader { network?.begin(chat: id, leader: leader) }
+        if let leader { shellNetwork?.begin(chat: id, leader: leader) }
         phase = .running
     }
     private func fail() {
@@ -373,8 +383,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         dormant = false
         self.launch = launch
         moveWords = launch.moveWords
-        browserPass = launch.browserPass
-        network = launch.network
+        shellPass = launch.browserPass
+        shellNetwork = launch.network
         self.mode = mode
         self.model = model
         self.tool = tool
@@ -448,14 +458,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
 
     /// The run's pass names no chat once the run has ended: its script and folder go.
     private func dropPass() {
-        guard let pass = browserPass else { return }
-        browserPass = nil
+        guard let pass = shellPass else { return }
+        shellPass = nil
         HermesBrowser.discard(pass)
     }
     /// The run's proxy stops with the run, and every connection through it is closed.
     private func endNetwork() {
-        network?.end()
-        network = nil
+        shellNetwork?.end()
+        shellNetwork = nil
     }
 
     // MARK: Chat mode
@@ -499,11 +509,25 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             self.heard(update)
         }
     }
+    /// A new run of the chat's program on pipes, for the engine of the next run in Chat mode to start (see
+    /// `ChatPipeRun`). The run before is over by then: its program has gone.
+    func pipeRun() -> ChatPipeRun {
+        endPipeRun()
+        let run = ChatPipeRun(chat: id)
+        piped = run
+        return run
+    }
+    /// The run's program on pipes has gone, or is about to: what knew the chat by it lets go.
+    private func endPipeRun() {
+        piped?.end()
+        piped = nil
+    }
     /// Takes the chat out of Chat mode, and returns what ran it, for the caller to end. The chat has ended.
     func leaveChat() -> ChatSessionController? {
         guard let controller = conversation else { return nil }
         conversation = nil
         controller.heard = { _ in }
+        endPipeRun()
         if let id = controller.session, KeptChat.named(id) { session = id }
         activity = nil
         trouble = nil
@@ -546,6 +570,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             if let window { limit = window }
             hookReported(report)
         case .ended(let error):
+            endPipeRun()
             guard !over else { return }
             activity = nil
             trouble = nil
@@ -765,6 +790,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// terminal, what it is doing, which then counts as Claude Code's own reports do. `started` is when the hook
     /// that sent it began: a report that comes after a newer one has said what the chat does is late, and its state
     /// is left out.
+    /// A report of the harness's hooks, which the hook socket found to be this chat's. In the Chat view the engine's own
+    /// events say what the program does, its tokens and its tool calls' ends, as they come: the hooks would say each
+    /// again, in rows, badges, notifications and Notice Stuck Chats. Only what a tool call was for goes on from there,
+    /// to the Network view (see `HookControl`).
+    func hooked(_ report: HookReport, started: UInt64) {
+        guard conversation == nil else { return }
+        hookReported(report, started: started)
+    }
     func hookReported(_ report: HookReport, started: UInt64? = nil) {
         guard running else { return }
         if let step = report.step {

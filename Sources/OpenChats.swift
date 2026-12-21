@@ -78,6 +78,9 @@ final class OpenChats {
     /// A page on this Mac that a chat's program printed, or that the person clicked in the terminal. True: it
     /// opened in the chat's browser, and the terminal does nothing more with it.
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
+    /// A file whose path the person clicked in a chat's terminal, and its line where one was named (see
+    /// `TerminalGate.opensFile`). True: it was opened.
+    @ObservationIgnored var opensFile: (OpenChat, URL, Int?, _ refused: Bool) -> Bool = { _, _, _, _ in false }
     /// The person pressed Return in a chat's terminal: they wrote to its program.
     @ObservationIgnored var submitted: (OpenChat) -> Void = { _ in }
     /// A chat's turn ended, well or not. The files in its folder may have changed, and its conversation is saved.
@@ -144,6 +147,7 @@ final class OpenChats {
         chat.ended = { [weak self] in self?.ended($0) }
         chat.bell = effects.bell
         chat.devServer = { [weak self] in self?.devServer($0, $1, $2) ?? false }
+        chat.opensFile = { [weak self] in self?.opensFile($0, $1, $2, $3) ?? false }
         chat.submitted = { [weak self] in self?.submitted($0) }
         chat.counted = { [weak self] in self?.counted($0) }
         if chats.isEmpty { makeRoom() }
@@ -382,16 +386,20 @@ final class OpenChats {
         theme = next
         for chat in chats { chat.setTheme(next) }
     }
-    /// The find bar that SwiftTerm brings. It takes its order from a menu item's tag.
-    func find() {
+    /// The find bar that SwiftTerm brings, and its next and previous match. It takes its order from a menu item's tag.
+    func find(_ action: NSFindPanelAction = .showFindPanel) {
         // A chat in the Chat view looks through its conversation.
         if let shown, shown.surface == .chat, let conversation = shown.conversation {
-            conversation.find.open()
+            switch action {
+            case .next: conversation.find.steps += 1
+            case .previous: conversation.find.steps -= 1
+            default: conversation.find.open()
+            }
             return
         }
         guard let view = shown?.view else { return }
         let item = NSMenuItem()
-        item.tag = Int(NSFindPanelAction.showFindPanel.rawValue)
+        item.tag = Int(action.rawValue)
         view.performFindPanelAction(item)
     }
     /// Keys that the app answers before the terminal sees them.

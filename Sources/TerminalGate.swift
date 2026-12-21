@@ -15,6 +15,9 @@ final class TerminalGate: TerminalViewDelegate {
     private weak var view: LocalProcessTerminalView?
     /// A link the person clicked in the terminal. True: it was opened here, and the terminal does nothing more.
     var opensLink: ((URL) -> Bool)?
+    /// A path the person clicked in the terminal, as the program printed it, and whether SwiftTerm refuses it, as it
+    /// does a file that could run code. True: the file was opened here.
+    var opensFile: ((_ link: String, _ refused: Bool) -> Bool)?
     /// Lines of the screen that changed, from `start` to `end`, to look for addresses a program printed.
     var printed: ((LocalProcessTerminalView, Int, Int) -> Void)?
     /// Takes the terminal's place behind the gate in the checks, so that a link they let through opens nothing.
@@ -54,6 +57,8 @@ final class TerminalGate: TerminalViewDelegate {
     func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
         // The browser decides which links are its own: pages on this Mac, while it is on. The rest opens as before.
         if let url = Self.web(request.link), opensLink?(url) == true { return }
+        // A path that shows on the screen. A link whose program chose the target behind other words (OSC 8) is SwiftTerm's.
+        if !request.isExplicit, opensFile?(request.link, !request.isAllowedByDefaultPolicy()) == true { return }
         inner?.requestOpenLink(source: source, request: request)
     }
     @available(*, deprecated, message: "SwiftTerm still asks for it.")

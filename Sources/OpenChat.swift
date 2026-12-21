@@ -42,6 +42,17 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The context window of the model the chat runs on, where the engine says: as it was when the chat started, and
     /// as the line under the chat last found it. The hooks' counts are held against it.
     @ObservationIgnored var limit: Int?
+    /// The chat moves to its other mode once the reply that is being written has ended (see `PickerState.requestMove`).
+    var movesLater = false
+    /// What waits for that end.
+    @ObservationIgnored var leaving: Task<Void, Never>?
+    /// Another chat of its harness has started in its folder since this run began, or ran there as it did: the folder's
+    /// newest conversation may be that one's (see `OpenChats.mix`).
+    @ObservationIgnored var mixed = false
+    /// The person has pressed Return in this run's terminal.
+    @ObservationIgnored private(set) var wrote = false
+    /// What the terminal was called before its program took the name away, as Codex and OpenCode do while they quit.
+    @ObservationIgnored private var called = ""
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
     /// with the chat when the chat ends, for the next run in the same row.
     var keepsAwake = false
@@ -128,12 +139,16 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var bell: (LocalProcessTerminalView) -> Void = { $0.playDefaultBell() }
     /// A page on this Mac that the chat's program printed, or that the person clicked in the terminal.
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
+    /// A file whose path the person clicked in the terminal (see `OpenChats.opensFile`).
+    @ObservationIgnored var opensFile: (OpenChat, URL, Int?, _ refused: Bool) -> Bool = { _, _, _, _ in false }
     /// The person pressed Return in the chat's terminal, which sends what they wrote to the program. Only the key
     /// counts: SwiftTerm hands what is typed and pasted to the program directly, past `TerminalGate`, which sees only
     /// the terminal's own replies and mouse reports.
     @ObservationIgnored var submitted: (OpenChat) -> Void = { _ in }
     /// The harness's hooks or Claude Code's status line counted another request: what fills the context changed.
     @ObservationIgnored var counted: (OpenChat) -> Void = { _ in }
+    /// What the chat runs is being told to go on after Ctrl+Z (see `goOn`).
+    @ObservationIgnored private var continuing: Task<Void, Never>?
     /// The addresses this chat's terminal has shown already, so that each is offered once.
     @ObservationIgnored let servers = DevServerWatch()
 
@@ -149,7 +164,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         moveWords = launch?.moveWords ?? []
         shellPass = launch?.browserPass
         shellNetwork = launch?.network
-        view = OpenChat.makeView(font: font)
+        view = OpenChat.makeView(font: font, folder: folder)
         adopt(view, theme: theme)
     }
     convenience init(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, session: String? = nil,
@@ -307,11 +322,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Whether this chat is what keeps the Mac awake right now.
     var wakeful: Bool { keepsAwake && !over }
 
-    private static func makeView(font: NSFont) -> LocalProcessTerminalView {
+    private static func makeView(font: NSFont, folder: String) -> LocalProcessTerminalView {
         // The size is a stand-in until the window gives the view its place.
-        let view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500),
-                                            font: font,
-                                            options: TerminalOptions(scrollback: 10_000))
+        let view = ChatTerminal(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: font, options: TerminalOptions(scrollback: 10_000, ansi256PaletteStrategy: .xterm))
+        view.folder = folder
+        view.glyphFallbackProvider = TerminalGlyphs.shared
         // Option makes @ [ ] { } \ | on a Slovenian keyboard and many others, so it types and is not Meta.
         // Option with an arrow stays Meta: Claude Code moves by word with it.
         view.optionAsMetaKey = false
@@ -330,6 +345,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             guard let self else { return false }
             return self.devServer(self, url, .link)
         }
+        gate?.opensFile = { [weak self] link, runs in
+            guard let self, let found = ChatTerminal.file(link, folder: self.folder) else { return false }
+            return self.opensFile(self, found.url, found.line, runs)
+        }
         gate?.printed = { [weak self] view, start, end in
             guard let self, view === self.view else { return }
             self.servers.watch(view, from: start, to: end) { [weak self] url, announced in
@@ -341,7 +360,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // OSC 9 and 777 arrive as `notificationPosted`. OSC 99 has no callback of its own.
         // The handler runs on a queue of SwiftTerm's, so it only passes the word on.
         observation = view.observeOscEvents(codes: [99]) { [weak self] event in
-            let text = TerminalNote.kitty(event.payload)
+            guard let text = TerminalNote.kitty(event.payload) else { return }
             Task { @MainActor in self?.signal(ChatCall(text: text)) }
         }
     }
@@ -390,6 +409,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func restart(_ launch: ChatLaunch, mode: ChatMode, model: String, tool: String = Harness.standard, session: String? = nil,
                  engine: (any Engine)? = nil, font: NSFont, theme: TerminalTheme) -> Retired {
         let old = discard()
+        mixed = false
+        wrote = false
+        called = ""
         // Another run, and perhaps another conversation: what the last one was is known only when the launch names it.
         self.session = session
         dormant = false
@@ -421,7 +443,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // A word about the last run's turn that is still on its way is not this run's.
         reports &+= 1
         phase = .starting
-        view = OpenChat.makeView(font: font)
+        view = OpenChat.makeView(font: font, folder: folder)
         adopt(view, theme: theme)
         return old
     }
@@ -640,7 +662,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Shift+Return for a program that has not asked the terminal to report the Shift key. Return itself stays the
     /// program's, and `submitted` hears of it first.
     func intercept(_ event: NSEvent) -> Bool {
+        if TerminalKeys.switchesOption(event.charactersIgnoringModifiers, modifiers: event.modifierFlags) { return true }
         guard running else { return false }
+        // AppKit moves the keyboard to the sidebar with it, where the next letters are the app's own commands.
+        if TerminalKeys.tabs(keyCode: event.keyCode, modifiers: event.modifierFlags) {
+            view.keyDown(with: event)
+            return true
+        }
+        if TerminalKeys.suspends(event.charactersIgnoringModifiers, modifiers: event.modifierFlags) { goOn() }
         // The person types in the chat: what the model did in this turn so far is no longer its own doing alone.
         if !event.modifierFlags.contains(.command) {
             watch.begin(at: Date())
@@ -655,13 +684,33 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         if TerminalKeys.submits(keyCode: event.keyCode, modifiers: event.modifierFlags, composing: composing) {
             // The person has answered what the bell was for, as far as the app can tell.
             rung = nil
+            wrote = true
             submitted(self)
             return false
+        }
+        if let bytes = TerminalKeys.page(keyCode: event.keyCode, modifiers: event.modifierFlags, enhanced: !view.keyboardEnhancementFlags.isEmpty),
+           view.terminalInputStateSnapshot()?.isAlternateBuffer == true {
+            view.send(bytes)
+            return true
         }
         guard TerminalKeys.lineFeed(keyCode: event.keyCode, modifiers: event.modifierFlags,
                                     enhanced: !view.keyboardEnhancementFlags.isEmpty, composing: composing) else { return false }
         view.send([0x0A])
         return true
+    }
+    /// Ctrl+Z has a harness put its screen away and wait for `fg` in the shell above it. There is none here, and the
+    /// chat stood still and took no key. What runs in the terminal is told to go on, as `fg` would: a few times, as a
+    /// harness takes a moment to put its screen away, and hears it only then. One that did not stop takes no notice.
+    private func goOn() {
+        guard let leader else { return }
+        continuing?.cancel()
+        continuing = Task { [weak self] in
+            for wait in [300, 700, 1500] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard !Task.isCancelled, let self, self.running, self.leader == leader else { return }
+                await ProcessTree.goOn(leader)
+            }
+        }
     }
     /// The words are Claude Code's until here, where the chat knows which program it runs.
     private func signal(_ call: ChatCall = ChatCall()) { signalled(self, call.said(of: harness.name)) }
@@ -762,6 +811,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
         guard source === view else { return }
         let clean = TerminalText.plain(title)
+        if clean.isEmpty, !self.title.isEmpty { called = self.title }
         if self.title != clean { self.title = clean }
     }
     func processTerminated(source: TerminalView, exitCode: Int32?) {
@@ -775,6 +825,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         view.feed(text: TerminalReset.sequence(alternate: view.terminalInputStateSnapshot()?.isAlternateBuffer ?? false))
         activity = nil
         trouble = nil
+        // The row goes on being called what its conversation was, for as long as Resume is offered under it.
+        if title.isEmpty { title = called }
         phase = .ended(exitCode)
         refreshStuck()
         ended(self)

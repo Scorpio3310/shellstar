@@ -234,6 +234,13 @@ final class PickerState {
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
+        // A file named in a chat's terminal opens as one in the Chat view does, at its line. SwiftTerm refuses what could
+        // run code: an editor only shows it, and without one the refusal stands.
+        terminals.opensFile = { [weak self] _, url, line, refused in
+            guard let self, self.editor != nil || !refused else { return false }
+            ChatFiles.open(url, line: line, editor: self.editor)
+            return true
+        }
         // Writing to the agent in the chat gives it back the browser it waits for.
         terminals.submitted = { [browsers] chat in browsers.wrote(in: chat.id) }
         terminals.turnEnd = services.turnEnd
@@ -3072,6 +3079,9 @@ final class PickerState {
         case .showInFinder: return present && available(target)
         case .editor: return present && available(target) && editor != nil
         case .openFolder, .terminal, .find, .sidebar, .statusBar, .reload, .settings, .close, .defaultText: return true
+        // From match to match in the chat shown: in its terminal always, where the last words looked for anywhere stand,
+        // as in other Mac apps, and in the Chat view while its find bar is open.
+        case .findNext, .findPrevious: return chat.map { $0.conversation?.find.shown ?? true } == true
         case .biggerText: return terminals.fontSize < TerminalFont.sizes.upperBound
         case .smallerText: return terminals.fontSize > TerminalFont.sizes.lowerBound
         case .nextChat, .previousChat: return terminals.chats.count > (chat == nil ? 0 : 1)
@@ -3134,6 +3144,8 @@ final class PickerState {
         case .editor: if let selected { openInEditor(selected) }
         case .remove: if let selected { edit(selected, remove: true) }
         case .find: if chat != nil { terminals.find() } else { find() }
+        case .findNext: terminals.find(.next)
+        case .findPrevious: terminals.find(.previous)
         case .sidebar: withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
         case .statusBar: setStatusBar(!statusBar)
         case .reload: reload(); Task { await refresh() }; Task { await survey() }
@@ -3166,8 +3178,11 @@ final class PickerState {
         browsers.shown.insert(chat.id)
         browsers.stepTab(chat.id, by: offset)
     }
+    /// The open chats from the top of the sidebar to its bottom, also those of a folded project: the order of Show Next
+    /// Chat. While a search is on, the ones it shows.
+    var chatsInOrder: [OpenChat] { sidebar.flatMap { filter.isEmpty ? $0.chats : $0.shown } }
     private func stepChat(_ offset: Int) {
-        let chats = terminals.chats
+        let chats = chatsInOrder
         guard !chats.isEmpty else { return }
         let index = chats.firstIndex { $0.id == terminals.shownID }
         show(chats[index.map { ($0 + offset + chats.count) % chats.count } ?? (offset > 0 ? 0 : chats.count - 1)], focus: true)

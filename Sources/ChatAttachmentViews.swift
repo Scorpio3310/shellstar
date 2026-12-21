@@ -126,7 +126,7 @@ struct ChatAttachmentChip: View {
     var open: () -> Void
     var remove: (() -> Void)?
 
-    static let side: CGFloat = 58
+    static let side: CGFloat = 56
 
     /// The file Quick Look opens: the picture, the file, the element's picture.
     static func file(_ attachment: ChatAttachment) -> URL? {
@@ -173,8 +173,8 @@ struct ChatAttachmentChip: View {
         case .image:
             ChatThumbnail(path: attachment.path, edge: 160)
                 .frame(width: Self.side, height: Self.side)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ChatColumn.line))
+                .clipShape(RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous).strokeBorder(ChatColumn.line))
                 .overlay(alignment: .bottomLeading) { if blind { ChatBlindMark().padding(4) } }
         case .file:
             card {
@@ -188,9 +188,9 @@ struct ChatAttachmentChip: View {
             card {
                 ChatThumbnail(path: attachment.path, edge: 120, fill: false, symbol: "scope")
                     .frame(width: 40, height: 40)
-                    .background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ChatColumn.line))
+                    .background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous).strokeBorder(ChatColumn.line))
                     .overlay(alignment: .bottomLeading) { if blind && !attachment.path.isEmpty { ChatBlindMark().offset(x: -3, y: 3) } }
             } words: {
                 Text(attachment.title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
@@ -212,9 +212,9 @@ struct ChatAttachmentChip: View {
         .frame(height: Self.side)
         .frame(maxWidth: 240, alignment: .leading)
         .fixedSize(horizontal: true, vertical: false)
-        .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ChatColumn.line))
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous).strokeBorder(ChatColumn.line))
+        .contentShape(RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous))
     }
 }
 
@@ -269,34 +269,22 @@ struct ChatThumbnail: View {
 
 // MARK: In the person's bubble
 
-/// What went with a message, over its bubble: one picture large, several as squares, then files and elements as chips.
+/// What went with a message, over its bubble: its pictures, each in one size of box, then files and elements as chips.
 /// A click opens them in Quick Look.
 struct ChatSentAttachments: View {
     let attachments: [ChatAttachment]
     @State private var preview: URL?
 
-    static let one = CGSize(width: 300, height: 220)
-    static let several: CGFloat = 96
+    /// Every picture in a bubble fits this box, its shape kept, whether it went alone or with others.
+    static let one = CGSize(width: 240, height: 160)
 
     var body: some View {
         let pictures = attachments.filter { $0.kind == .image }, others = attachments.filter { $0.kind != .image }
         VStack(alignment: .trailing, spacing: 6) {
-            if pictures.count == 1, let picture = pictures.first {
-                Button { preview = ChatAttachmentChip.file(picture) } label: { large(picture) }
-                    .buttonStyle(.plain)
-                    .help(picture.title)
-                    .accessibilityLabel(ChatAttachmentWords.spoken(picture, blind: picture.blind))
-                    .accessibilityHint("Opens it in Quick Look")
-            } else if !pictures.isEmpty {
+            if !pictures.isEmpty {
                 ChatTrailingFlow(spacing: 6) {
                     ForEach(pictures) { picture in
-                        Button { preview = ChatAttachmentChip.file(picture) } label: {
-                            ChatThumbnail(path: picture.path, edge: Int(Self.several * 2))
-                                .frame(width: Self.several, height: Self.several)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
-                                .overlay(alignment: .bottomLeading) { if picture.blind { ChatBlindMark().padding(5) } }
-                        }
+                        Button { preview = ChatAttachmentChip.file(picture) } label: { large(picture) }
                         .buttonStyle(.plain)
                         .help(picture.title)
                         .accessibilityLabel(ChatAttachmentWords.spoken(picture, blind: picture.blind))
@@ -315,14 +303,14 @@ struct ChatSentAttachments: View {
         .quickLookPreview($preview, in: attachments.compactMap(ChatAttachmentChip.file))
     }
 
-    /// One picture, as large as the bubble's room allows, in its own shape.
+    /// A picture within `one`, in its own shape.
     private func large(_ picture: ChatAttachment) -> some View {
         let image = ChatThumbnails.image(picture.path, edge: 640)
         let size = image.map { Self.fit($0.size, in: Self.one) } ?? CGSize(width: 120, height: 90)
         return ChatThumbnail(path: picture.path, edge: 640)
             .frame(width: size.width, height: size.height)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ChatColumn.line))
+            .clipShape(RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous).strokeBorder(ChatColumn.line))
             .overlay(alignment: .bottomLeading) { if picture.blind { ChatBlindMark().padding(6) } }
     }
 
@@ -389,8 +377,8 @@ struct ChatAttachmentHandling: ViewModifier {
             .overlay {
                 if dropping {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor.opacity(0.07))
-                        RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        RoundedRectangle(cornerRadius: ChatRadius.composer, style: .continuous).fill(Color.accentColor.opacity(0.07))
+                        RoundedRectangle(cornerRadius: ChatRadius.composer, style: .continuous).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                         Label("Add to the Message", systemImage: "paperclip").font(.callout.weight(.medium)).foregroundStyle(.tint)
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .background(ChatColumn.page, in: Capsule())

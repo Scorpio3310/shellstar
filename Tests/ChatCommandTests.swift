@@ -165,8 +165,20 @@ extension Tests {
               "The menu shows while a slash and a word are typed, and not once words follow")
         check(ChatSlashMenu.split("/rename  Cart fix ")! == ("rename", "Cart fix") && ChatSlashMenu.split("/compact")! == ("compact", "")
               && ChatSlashMenu.split("compact") == nil && ChatSlashMenu.split("/") == nil, "A typed command splits into its name and words")
-        check(named("code-review")?.shortHint == "[low|…|max]" && named("compact")?.shortHint == "<optional cust…>"
-              && named("rename")?.shortHint == "[name]", "A long argument hint is shortened for the row")
+        check(named("code-review")?.shortHint == "[low|…|max]" && named("compact")?.shortHint == "" && named("loop")?.shortHint == "[interval]"
+              && named("rename")?.shortHint == "[name]" && named("compact")?.tooltip.contains("<optional custom summarization instructions>") == true,
+              "A hint is written in brackets, a list of choices shortened; one too long for the row is in its tooltip, never cut")
+        let codexMenu = ChatCommand.menu(engine: ChatCommand.codex, harness: "codex")
+        // The app's panels, what only the terminal has, and the built-ins it has words of its own for.
+        func ours(_ command: ChatCommand) -> Bool {
+            if case .app = command.kind { return true }
+            return command.kind == .terminal || command.source == .builtIn && ChatCommand.own(command.name, harness: "claude") != nil
+        }
+        let described = (claude + codexMenu).filter(ours)
+        let long = described.filter { $0.description.count > ChatCommand.shortest }.map { "/\($0.name): \($0.description)" }
+        check(long.isEmpty && named("clear")?.description == "Start a new conversation" && named("recap")?.description == "A one-line recap of the session"
+              && codexMenu.first { $0.name == "init" }?.description == "Write AGENTS.md for this project" && named("init")?.description == "Write CLAUDE.md for this project",
+              "The harnesses' own commands are said in the app's words, \(ChatCommand.shortest) characters at most: \(long)")
         check(named("effort")?.needsArguments == true && named("rename")?.needsArguments == false && named("compact")?.needsArguments == true,
               "A hint in angle brackets needs words")
         check(ChatComposerKeys.moved(0, by: -1, count: 5) == 4 && ChatComposerKeys.moved(4, by: 1, count: 5) == 0 && ChatComposerKeys.moved(2, by: 1, count: 0) == 0,

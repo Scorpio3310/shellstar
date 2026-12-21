@@ -279,7 +279,8 @@ struct ChatPanelView: View {
     }
 }
 
-/// The frame every panel has: its symbol and title, something on the right of its title, what it shows, and a foot.
+/// The frame every panel has: a header with its symbol and title and, on the right, something quiet about what it
+/// shows; the list; and a foot with a note on the left and the buttons on the right.
 struct ChatPanelCard<Accessory: View, Content: View, Foot: View>: View {
     let symbol: String
     let title: String
@@ -290,10 +291,12 @@ struct ChatPanelCard<Accessory: View, Content: View, Foot: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(.secondary)
+                Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(ChatInk.secondary)
+                    .frame(width: 20, height: 20)
                 Text(title).font(.system(size: 14, weight: .semibold))
                 Spacer(minLength: 8)
                 accessory
+                    .font(.system(size: 11)).foregroundStyle(ChatInk.secondary).lineLimit(1)
             }
             .padding(.horizontal, 14).frame(height: 44)
             Divider().opacity(0.6)
@@ -321,7 +324,7 @@ func chatWords(_ error: any Error) -> String { (error as? LocalizedError)?.error
 struct ChatPanelNote: View {
     let text: String
     var body: some View {
-        Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 6)
     }
 }
@@ -346,13 +349,13 @@ struct ChatPermissionsPanel: View {
             if conversation.capabilities.modes {
                 ChatModeMenu(state: state, conversation: conversation)
                     .padding(.horizontal, 4)
-                    .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
             }
         } content: {
             if let rules {
                 ForEach(rules.facts) { fact in
                     HStack(alignment: .firstTextBaseline) {
-                        Text(fact.name).foregroundStyle(.secondary)
+                        Text(fact.name).foregroundStyle(ChatInk.secondary)
                         Spacer(minLength: 12)
                         Text(fact.value).multilineTextAlignment(.trailing)
                     }
@@ -363,15 +366,15 @@ struct ChatPermissionsPanel: View {
                     if !found.isEmpty {
                         HStack(spacing: 5) {
                             Image(systemName: kind.symbol).foregroundStyle(kind.tint)
-                            Text(kind.rawValue).fontWeight(.semibold).foregroundStyle(kind.tint)
-                            Text("\(found.count)").foregroundStyle(.secondary)
+                            Text(kind.rawValue).fontWeight(.semibold)
+                            Text("\(found.count)").foregroundStyle(ChatInk.secondary)
                         }
                         .font(.callout).padding(.top, 8).padding(.bottom, 2)
                         ForEach(found) { rule in
                             HStack(alignment: .firstTextBaseline) {
                                 Text(rule.rule).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 12)
-                                Text(rule.place).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                                Text(rule.place).font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(1)
                             }
                             .padding(.vertical, 3)
                             .help(rule.file.map(shortened) ?? rule.place)
@@ -385,7 +388,7 @@ struct ChatPermissionsPanel: View {
                 ProgressView().controlSize(.small).padding(.vertical, 8)
             }
         } foot: {
-            Text(rules?.from ?? " ").foregroundStyle(.secondary).font(.caption)
+            Text(rules?.from ?? " ").foregroundStyle(ChatInk.secondary).font(.caption)
             Spacer()
             if let file = rules?.file {
                 Button("Open File…") { open(file) }
@@ -427,7 +430,7 @@ struct ChatServersPanel: View {
 
     var body: some View {
         ChatPanelCard(symbol: "server.rack", title: "MCP Servers") {
-            if let servers, !servers.isEmpty { Text("\(servers.count)").foregroundStyle(.secondary) }
+            if let servers, !servers.isEmpty { Text(servers.count == 1 ? "1 server" : "\(servers.count) servers") }
         } content: {
             if let failure {
                 ChatPanelNote(text: failure)
@@ -441,11 +444,11 @@ struct ChatServersPanel: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(server.name).font(.callout.weight(.medium))
                             if !server.detail.isEmpty {
-                                Text(server.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                Text(server.detail).font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(2)
                             }
                         }
                         Spacer(minLength: 8)
-                        Text(server.state).font(.caption).foregroundStyle(.secondary)
+                        Text(server.state).font(.caption).foregroundStyle(ChatInk.secondary)
                         if conversation.harness == "claude" {
                             Button("Reconnect") { act { try await conversation.reconnect(server.name) } }
                                 .controlSize(.small)
@@ -490,7 +493,7 @@ struct ChatSkillsPanel: View {
     var body: some View {
         let skills = ChatSlashMenu.ordered(conversation.commands.filter { $0.kind == .skill }, in: .skills)
         ChatPanelCard(symbol: "wand.and.stars", title: "Skills") {
-            Text(ChatSlashMenu.sources(skills)).font(.caption).foregroundStyle(.tertiary)
+            Text(ChatSlashMenu.sources(skills))
         } content: {
             if skills.isEmpty {
                 ChatPanelNote(text: conversation.harness == "codex"
@@ -500,15 +503,15 @@ struct ChatSkillsPanel: View {
             ForEach(skills) { skill in
                 Button { insert(skill.line() + " "); close() } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "wand.and.stars").foregroundStyle(.secondary).frame(width: 16)
+                        Image(systemName: "wand.and.stars").foregroundStyle(ChatInk.secondary).frame(width: 16)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("/" + skill.name).font(.callout.weight(.medium))
                             if !skill.description.isEmpty {
-                                Text(skill.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                Text(skill.description).font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(2)
                             }
                         }
                         Spacer(minLength: 8)
-                        Text(ChatSlashMenu.sources([skill])).font(.caption).foregroundStyle(.tertiary)
+                        Text(ChatSlashMenu.sources([skill])).font(.caption).foregroundStyle(ChatInk.secondary)
                     }
                     .padding(.vertical, 4)
                     .contentShape(Rectangle())
@@ -516,7 +519,7 @@ struct ChatSkillsPanel: View {
                 .buttonStyle(.plain)
             }
         } foot: {
-            Text("Choose one to put it in the message").font(.caption).foregroundStyle(.secondary)
+            Text("Choose one to put it in the message").font(.caption).foregroundStyle(ChatInk.secondary)
             Spacer()
             Button("Done", action: close).keyboardShortcut(.defaultAction)
         }
@@ -537,10 +540,10 @@ struct ChatStatusPanel: View {
         } content: {
             ForEach(Self.lines(state: state, chat: chat, conversation: conversation), id: \.0) { line in
                 HStack(alignment: .firstTextBaseline) {
-                    Text(line.0).foregroundStyle(.secondary).fixedSize()
+                    Text(line.0).foregroundStyle(ChatInk.secondary).fixedSize()
                     Spacer(minLength: 12)
                     Text(line.1).multilineTextAlignment(.trailing).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                        .font(line.0 == "Conversation id" ? .system(.callout, design: .monospaced) : .callout)
+                        .font(line.0 == "ID" ? .system(.callout, design: .monospaced) : .callout)
                 }
                 .font(.callout).padding(.vertical, 4)
             }
@@ -558,7 +561,7 @@ struct ChatStatusPanel: View {
         if conversation.capabilities.modes { lines.append(("Mode", conversation.permissionMode.title)) }
         lines.append(("Folder", shortened(conversation.folder)))
         if let title = conversation.transcript.title { lines.append(("Conversation", title)) }
-        if let id = conversation.session { lines.append(("Conversation id", id)) }
+        if let id = conversation.session { lines.append(("ID", id)) }
         if let usage = conversation.usage, let context = usage.context {
             lines.append(("Context", Chat.size(context) + (usage.window.map { " of " + Chat.size($0) } ?? "")))
         }
@@ -567,7 +570,7 @@ struct ChatStatusPanel: View {
         case .ended(let error): error.map { "Ended: " + $0 } ?? "Ended"
         default: "Working"
         }
-        lines.append(("Program", state))
+        lines.append(("Status", state))
         return lines
     }
 }
@@ -581,7 +584,7 @@ struct ChatModelPanel: View {
     var body: some View {
         let models = ChatModelMenu.models(state, conversation)
         ChatPanelCard(symbol: "cube", title: "Model") {
-            Text(state.engine.name).font(.caption).foregroundStyle(.tertiary)
+            Text(state.engine.name)
         } content: {
             if models.isEmpty { ChatPanelNote(text: "\(state.engine.name) lists no models.") }
             ForEach(models) { model in
@@ -591,14 +594,14 @@ struct ChatModelPanel: View {
                         Text(model.id).font(.callout).lineLimit(1).truncationMode(.middle)
                         ChatModelBadges(badges: ModelProfile.of(model.id, in: state.catalog).badges.filter { $0.symbol != nil })
                         Spacer(minLength: 8)
-                        Text(ChatModelMenu.note(model, conversation)).font(.caption).foregroundStyle(.secondary)
+                        Text(ChatModelMenu.note(model, conversation)).font(.caption).foregroundStyle(ChatInk.secondary)
                     }
                     .padding(.vertical, 4).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         } foot: {
-            Text("For the next message").font(.caption).foregroundStyle(.secondary)
+            Text("For the next message").font(.caption).foregroundStyle(ChatInk.secondary)
             Spacer()
             Button("Done", action: close).keyboardShortcut(.defaultAction)
         }
@@ -622,7 +625,7 @@ struct ChatResumePanel: View {
 
     var body: some View {
         ChatPanelCard(symbol: "clock.arrow.circlepath", title: "Resume") {
-            Text(shortened(chat.folder)).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
+            Text(shortened(chat.folder)).truncationMode(.head)
         } content: {
             if let chats {
                 if chats.isEmpty { ChatPanelNote(text: "No earlier conversations of \(chat.harness.name) in this project.") }
@@ -631,8 +634,8 @@ struct ChatResumePanel: View {
                         HStack(spacing: 8) {
                             Text(earlier.title.isEmpty ? "Untitled" : earlier.title).font(.callout).lineLimit(1)
                             Spacer(minLength: 8)
-                            Text(earlier.time, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
-                            if earlier.tokens > 0 { Text(earlier.size).font(.caption).monospacedDigit().foregroundStyle(.tertiary) }
+                            Text(earlier.time, format: .relative(presentation: .named)).font(.caption).foregroundStyle(ChatInk.secondary)
+                            if earlier.tokens > 0 { Text(earlier.size).font(.caption).monospacedDigit().foregroundStyle(ChatInk.secondary) }
                         }
                         .padding(.vertical, 4).contentShape(Rectangle())
                     }
@@ -642,7 +645,7 @@ struct ChatResumePanel: View {
                 ProgressView().controlSize(.small).padding(.vertical, 8)
             }
         } foot: {
-            Text("Opens as a chat of its own").font(.caption).foregroundStyle(.secondary)
+            Text("Opens as a chat of its own").font(.caption).foregroundStyle(ChatInk.secondary)
             Spacer()
             Button("Done", action: close).keyboardShortcut(.defaultAction)
         }
@@ -683,7 +686,7 @@ struct ChatRenamePanel: View {
                 .onSubmit(save)
                 .padding(.vertical, 6)
         } foot: {
-            Text("\(chat.harness.name) keeps the name").font(.caption).foregroundStyle(.secondary)
+            Text("\(chat.harness.name) keeps the name").font(.caption).foregroundStyle(ChatInk.secondary)
             Spacer()
             Button("Cancel", action: close)
             Button("Rename", action: save).keyboardShortcut(.defaultAction)
@@ -710,7 +713,7 @@ struct ChatReviewPanel: View {
     let conversation: ChatSessionController
     let close: () -> Void
     enum Target: String, CaseIterable, Identifiable {
-        case uncommitted = "Uncommitted changes", branch = "Against a branch", commit = "A commit", custom = "Instructions of my own"
+        case uncommitted = "Uncommitted changes", branch = "Against a branch", commit = "A commit", custom = "Custom instructions"
         var id: String { rawValue }
     }
     @State private var target = Target.uncommitted
@@ -732,7 +735,7 @@ struct ChatReviewPanel: View {
                     .padding(.bottom, 6)
             }
         } foot: {
-            Text("Codex reviews in this conversation").font(.caption).foregroundStyle(.secondary)
+            Text("Codex reviews in this conversation").font(.caption).foregroundStyle(ChatInk.secondary)
             Spacer()
             Button("Cancel", action: close)
             Button("Review", action: start).keyboardShortcut(.defaultAction)

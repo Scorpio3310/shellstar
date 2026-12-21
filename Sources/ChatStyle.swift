@@ -1,0 +1,60 @@
+import SwiftUI
+import AppKit
+
+// The Chat view's shared measures: four corner radii, the ink of quiet text, and how a popover or the composer lifts
+// off the page. Every shape of the Chat view takes one of these, so that cards, rows and chips agree.
+
+/// The four corner radii. A shape inside another has the outer radius less the padding between them.
+enum ChatRadius {
+    /// The composer.
+    static let composer: CGFloat = 18
+    /// The person's message bubble.
+    static let bubble: CGFloat = 18
+    /// Cards in the conversation, and popovers and panels over the composer.
+    static let card: CGFloat = 12
+    /// What is set into a card: wells, insets, code, and pictures and thumbnails.
+    static let well: CGFloat = 8
+    /// Rows of a list, chips, tags and key caps.
+    static let row: CGFloat = 6
+}
+
+/// The ink of quiet text: hints, notes, descriptions and meta lines. The system's secondary label is lighter than
+/// 4.5:1 on white; this one is at least that on the page, a card and a popover, in light and in dark.
+enum ChatInk {
+    /// Black at 58% in light (about 5.3:1 on white); white at 62% in dark (about 6:1 on a popover's ground).
+    static let secondary = ChatColumn.tone(NSColor(white: 0, alpha: 0.58), NSColor(white: 1, alpha: 0.62),
+                                           contrast: (NSColor(white: 0, alpha: 0.75), NSColor(white: 1, alpha: 0.8)))
+}
+
+/// How a popover, a panel or the composer stands off the page: in dark a lighter ground, a light edge and a deeper
+/// shadow, which a dark page needs to show it at all; in light the page's white with a thin line and a soft shadow.
+enum ChatLift {
+    /// The ground: white in light, #2C2C2E in dark (the system's popover grey).
+    static let ground = ChatColumn.tone(.white, NSColor(srgbRed: 0x2C / 255, green: 0x2C / 255, blue: 0x2E / 255, alpha: 1))
+    /// Its edge: the cards' line in light, white at 14% in dark.
+    static let edge = ChatColumn.tone(NSColor(white: 0, alpha: 0.11), NSColor(white: 1, alpha: 0.14),
+                                      contrast: (NSColor(white: 0, alpha: 0.5), NSColor(white: 1, alpha: 0.55)))
+}
+
+private struct ChatLifted: ViewModifier {
+    let radius: CGFloat
+    /// An edge of the view's own instead of `ChatLift.edge`, as the composer's, which shows where the keys go.
+    let edge: Color?
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(ChatLift.ground, in: shape)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(edge ?? ChatLift.edge, lineWidth: scheme == .dark ? 0.5 : 1))
+            .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.12), radius: scheme == .dark ? 20 : 14, y: scheme == .dark ? 8 : 4)
+    }
+}
+
+extension View {
+    /// Lifts the view off the page as a popover is (`ChatLift`), in a shape of `radius`.
+    func chatLifted(radius: CGFloat = ChatRadius.card, edge: Color? = nil) -> some View {
+        modifier(ChatLifted(radius: radius, edge: edge))
+    }
+}

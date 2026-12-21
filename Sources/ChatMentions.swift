@@ -314,7 +314,7 @@ struct ChatMentionMenuView: View {
                             ForEach(sections, id: \.title) { section in
                                 ChatPopoverHeader(title: section.title, note: section.note)
                                 ForEach(section.rows, id: \.self) { index in
-                                    ChatMentionRow(row: rows[index], selected: index == chosen, column: column)
+                                    ChatMentionRow(row: rows[index], selected: index == chosen, marksChanged: !menu.query.isEmpty)
                                         .id(rows[index].id)
                                         .onHover { if $0 { hover(index) } }
                                         .onTapGesture { choose(rows[index]) }
@@ -332,7 +332,7 @@ struct ChatMentionMenuView: View {
                 }
             }
             Divider().opacity(0.6)
-            ChatKeyHints(hints: [("↑↓", "Choose"), ("⇥", "Insert"), ("↩", "Insert"), ("esc", "Close")])
+            ChatKeyHints(hints: [("↑↓", "Choose"), ("↩", "Insert"), ("esc", "Close")])
         }
         .frame(width: ChatSlashMenuView.width)
         .chatPopoverCard()
@@ -346,7 +346,7 @@ struct ChatMentionMenuView: View {
         let more = menu.total > rows.count ? "\(rows.count) of \(menu.total)" : "\(rows.count)"
         guard menu.query.isEmpty else { return [("Files and folders", more, Array(rows.indices))] }
         let changed = rows.indices.filter { rows[$0].changed }, rest = rows.indices.filter { !rows[$0].changed }
-        return [("Changed", "uncommitted", changed), ("In this project", loading ? "reading…" : "\(menu.total) files and folders", rest)]
+        return [("Changed", "", changed), ("In this project", loading ? "reading…" : "\(menu.total) files and folders", rest)]
             .filter { !$0.rows.isEmpty }
     }
 
@@ -354,40 +354,38 @@ struct ChatMentionMenuView: View {
         CGFloat(sections.count) * ChatSlashMenuView.headerHeight + CGFloat(menu.rows.count) * ChatSlashMenuView.rowHeight + 12
     }
 
-    /// Where every row's folder starts: after the widest name of the list, at most `widestName`.
-    var column: CGFloat {
-        ChatPopoverColumn.width(menu.rows.map { ChatPopoverColumn.measure($0.name, .systemFont(ofSize: 13, weight: .bold)) }, most: Self.widestName)
-    }
-    static let widestName: CGFloat = 200
+    /// The name, in every row of every list: the folders start at one place, whatever is listed.
+    static let lead: CGFloat = 150
 }
 
 /// One file or folder in the `@` list: its symbol, its name with the matched letters bold, and where it is.
 struct ChatMentionRow: View {
     let row: ChatMentionMenu.Row
     let selected: Bool
-    /// The width of the name: the folder starts after it, in every row of the list.
-    var column: CGFloat = ChatMentionMenuView.widestName
+    /// An orange dot after a changed file's folder: in the list of matches, which has no Changed group to say it.
+    var marksChanged = false
 
     var body: some View {
         let start = row.path.count - row.name.count
         HStack(spacing: 7) {
             Image(systemName: row.folder ? "folder" : ChatMentionRow.symbol(row.path))
-                .font(.system(size: 12)).frame(width: 18).foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+                .font(.system(size: 12)).frame(width: 18).foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(ChatInk.secondary))
             Text(ChatMentionRow.bold(row.name, row.matched.map { $0 - start }))
                 .lineLimit(1).truncationMode(.middle)
-                .frame(width: column, alignment: .leading)
+                .frame(width: ChatMentionMenuView.lead, alignment: .leading)
             Text(row.place).font(.caption).lineLimit(1).truncationMode(.head)
-                .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
+                .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(ChatInk.secondary))
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if row.changed {
-                Text("Changed").font(.caption2.weight(.medium))
-                    .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.orange))
+            if marksChanged, row.changed {
+                Circle().fill(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.orange)).frame(width: 6, height: 6)
+                    .help("Changed since the last commit")
+                    .accessibilityLabel("Changed")
             }
         }
         .font(.system(size: 13))
         .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
         .padding(.horizontal, 8).frame(height: ChatSlashMenuView.rowHeight)
-        .background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -427,7 +425,7 @@ struct ChatMentionChips: View {
                 ForEach(paths, id: \.self) { path in
                     HStack(spacing: 4) {
                         Image(systemName: path.hasSuffix("/") ? "folder" : ChatMentionRow.symbol(path)).foregroundStyle(.secondary)
-                        Text("@" + (path.hasSuffix("/") ? (String(path.dropLast()) as NSString).lastPathComponent + "/" : (path as NSString).lastPathComponent))
+                        Text(path.hasSuffix("/") ? (String(path.dropLast()) as NSString).lastPathComponent + "/" : (path as NSString).lastPathComponent)
                             .lineLimit(1)
                         Button("Remove", systemImage: "xmark.circle.fill") { remove(path) }
                             .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
@@ -435,7 +433,7 @@ struct ChatMentionChips: View {
                     }
                     .font(.caption)
                     .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
                     .help(path)
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("Mentions " + path)

@@ -263,6 +263,19 @@ struct ChatDiffView: View {
 // MARK: Asking the person
 
 /// The orange of a card that asks the person, as the sidebar's bell is.
+/// The key a card's button takes, as `ChatApprovalWords.key` gives it.
+struct ChatCardShortcut: ViewModifier {
+    let key: ChatCardKey
+    func body(content: Content) -> some View {
+        switch key {
+        case .command: content.keyboardShortcut(.return, modifiers: .command)
+        case .optionCommand: content.keyboardShortcut(.return, modifiers: [.command, .option])
+        case .escape: content.keyboardShortcut(.cancelAction)
+        case .none: content
+        }
+    }
+}
+
 private struct AskingCard: ViewModifier {
     func body(content: Content) -> some View {
         content
@@ -357,16 +370,12 @@ struct ChatApprovalCard: View {
 
     @ViewBuilder
     private func buttons(_ answers: ChatApprovalWords.Answers, keys: Bool, words: String) -> some View {
+        // With a note written, Deny is what the card is for: it takes ⌘↩, and the answers that allow take no keys.
         if let deny = answers.deny {
+            let key = ChatApprovalWords.key(deny, of: answers, first: keys, note: words, finding: conversation.find.shown)
             let help = words.isEmpty ? deny.help : "Deny, and tell \(ChatApprovalWords.name(conversation.harness)) what you wrote"
-            let button = Button(deny.title) { answer(deny) }.help(keys && words.isEmpty ? help + " (Esc)" : help)
-            if !words.isEmpty {
-                button.buttonStyle(.borderedProminent)
-            } else if keys, !conversation.find.shown {
-                button.keyboardShortcut(.cancelAction)
-            } else {
-                button
-            }
+            let button = Button(deny.title) { answer(deny) }.help(help + key.hint).modifier(ChatCardShortcut(key: key))
+            if words.isEmpty { button } else { button.buttonStyle(.borderedProminent) }
         }
         Spacer(minLength: 8)
         if !answers.more.isEmpty {
@@ -387,15 +396,9 @@ struct ChatApprovalCard: View {
             .accessibilityLabel("More answers")
         }
         ForEach(answers.buttons) { button in
-            let remembered = button.id == answers.remembered?.id, once = button.id == answers.once?.id
-            let shortcut = !keys ? nil : once ? " (⌘↩)" : remembered ? " (⌥⌘↩)" : nil
-            let made = Button(button.title) { answer(button) }.help(button.help + (shortcut ?? ""))
-            switch (once, keys) {
-            case (true, true): made.buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
-            case (true, false): made.buttonStyle(.borderedProminent)
-            case (false, true) where remembered: made.keyboardShortcut(.return, modifiers: [.command, .option])
-            default: made
-            }
+            let key = ChatApprovalWords.key(button, of: answers, first: keys, note: words, finding: conversation.find.shown)
+            let made = Button(button.title) { answer(button) }.help(button.help + key.hint).modifier(ChatCardShortcut(key: key))
+            if button.id == answers.once?.id, words.isEmpty { made.buttonStyle(.borderedProminent) } else { made }
         }
     }
 
@@ -544,33 +547,22 @@ struct ChatPlanCard: View {
                 let options = ChatApprovalWords.planning(approval)
                 // Only the first card that waits takes the keys, and Esc is find's while its bar is up.
                 let keys = conversation.transcript.pendingApproval?.id == id
+                // With what to change written, Keep Planning takes ⌘↩, and starting on the plan takes no keys. Accept Edits
+                // is the default until then, as in Claude Code's terminal.
                 if options.contains(.deny) {
-                    let help = ChatApprovalWords.planHelp(.deny, harness: conversation.harness)
+                    let key = ChatApprovalWords.planKey(.deny, first: keys, feedback: words, finding: conversation.find.shown)
                     let button = Button(ChatApprovalWords.plan(.deny)) { answer(.deny) }
-                    if !words.isEmpty {
-                        button.buttonStyle(.borderedProminent).help(help)
-                    } else if keys, !conversation.find.shown {
-                        button.keyboardShortcut(.cancelAction).help(help + " (Esc)")
-                    } else {
-                        button.help(help)
-                    }
+                        .help(ChatApprovalWords.planHelp(.deny, harness: conversation.harness) + key.hint)
+                        .modifier(ChatCardShortcut(key: key))
+                    if words.isEmpty { button } else { button.buttonStyle(.borderedProminent) }
                 }
                 Spacer(minLength: 8)
                 ForEach(options.filter { $0 != .deny }, id: \.self) { option in
-                    let help = ChatApprovalWords.planHelp(option, harness: conversation.harness)
+                    let key = ChatApprovalWords.planKey(option, first: keys, feedback: words, finding: conversation.find.shown)
                     let button = Button(ChatApprovalWords.plan(option)) { answer(option) }
-                    // Accept Edits is the default, as in Claude Code's terminal, until the person writes what to change.
-                    if option == .session, words.isEmpty {
-                        if keys {
-                            button.buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).help(help + " (⌘↩)")
-                        } else {
-                            button.buttonStyle(.borderedProminent).help(help)
-                        }
-                    } else if option == .once, keys {
-                        button.keyboardShortcut(.return, modifiers: [.command, .option]).help(help + " (⌥⌘↩)")
-                    } else {
-                        button.help(help)
-                    }
+                        .help(ChatApprovalWords.planHelp(option, harness: conversation.harness) + key.hint)
+                        .modifier(ChatCardShortcut(key: key))
+                    if option == .session, words.isEmpty { button.buttonStyle(.borderedProminent) } else { button }
                 }
             }
             .controlSize(.regular)

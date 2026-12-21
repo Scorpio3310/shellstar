@@ -321,16 +321,28 @@ actor ClaudeStreamEngine: ChatEngine {
     }
 
     func rewind(before message: String, turn: String, files: Bool) async throws {
+        // The files go back first, from the copies kept at that message, which the conversation's going back may take
+        // away with it (the Edit preview asked whether they can). Should the conversation then not go back, the person
+        // is told that the files did.
         if files {
             let answer = try await request(.rewindFiles(message, dryRun: false))
             guard answer?["canRewind"]?.bool != false else {
                 throw ChatEngineError.refused(answer?["error"]?.string ?? "Claude Code kept no copy of the files from then.")
             }
         }
-        let answer = try await request(.rewindConversation(message))
-        guard answer?["rewound"]?.bool == true else {
-            throw ChatEngineError.refused(answer?["error"]?.string ?? "Claude Code did not go back to that message.")
+        let answer: ClaudeStreamJSON?
+        do { answer = try await request(.rewindConversation(message)) } catch {
+            guard files else { throw error }
+            throw ChatEngineError.refused(Self.halfway((error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
         }
+        guard answer?["rewound"]?.bool == true else {
+            let said = answer?["error"]?.string ?? "Claude Code did not go back to that message."
+            throw ChatEngineError.refused(files ? Self.halfway(said) : said)
+        }
+    }
+    /// What went wrong when the files went back and the conversation did not: the person is told both.
+    static func halfway(_ said: String) -> String {
+        "The files went back as they were before that message, but the conversation did not: " + said
     }
 
     func answer(_ question: String, with answers: [[String]]) async throws {

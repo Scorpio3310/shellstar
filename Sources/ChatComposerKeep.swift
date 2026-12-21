@@ -85,24 +85,39 @@ struct KeptComposer: Codable, Equatable, Sendable {
     }
     var draft: Message
     var queued: [Message] = []
+    /// The parts of the chat's changes taken back in the Review sheet, by `ChatRevert.key`, and the files the next
+    /// message tells the harness of (`ChatSessionController.reverted`, `untold`). Nil in a chat kept before there were.
+    var reverted: [String]? = nil
+    var untold: [String]? = nil
 
     static let longest = 100_000, most = 20
+    /// The most parts and files kept of what was taken back.
+    static let mostReverted = 2_000
 
     /// What the conversation's composer holds, or nil when it holds nothing.
     @MainActor init?(_ conversation: ChatSessionController?) {
         guard let conversation else { return nil }
         let draft = Message(conversation.draft, conversation.attachments)
         let queued = conversation.queued.prefix(Self.most).map { Message($0.text, $0.attachments) }
-        guard !draft.empty || !queued.isEmpty else { return nil }
+        let reverted = conversation.reverted.sorted().prefix(Self.mostReverted), untold = conversation.untold.prefix(Self.mostReverted)
+        guard !draft.empty || !queued.isEmpty || !reverted.isEmpty || !untold.isEmpty else { return nil }
         self.draft = draft
         self.queued = Array(queued)
+        self.reverted = reverted.isEmpty ? nil : Array(reverted)
+        self.untold = untold.isEmpty ? nil : Array(untold)
     }
 
     /// Whether everything in it is something the app could have written.
-    var sound: Bool { queued.count <= Self.most && ([draft] + queued).allSatisfy(\.sound) }
+    var sound: Bool {
+        queued.count <= Self.most && ([draft] + queued).allSatisfy(\.sound)
+            && [reverted ?? [], untold ?? []].allSatisfy { $0.count <= Self.mostReverted && $0.allSatisfy { $0.count < 4096 } }
+    }
 
     /// Puts it back in a composer that holds nothing, with the files that are still there.
     @MainActor func restore(into conversation: ChatSessionController) {
+        // What was taken back stays taken back, and the harness is still to be told.
+        conversation.reverted.formUnion(reverted ?? [])
+        for path in untold ?? [] where !conversation.untold.contains(path) { conversation.untold.append(path) }
         guard conversation.draft.isEmpty, conversation.attachments.isEmpty, conversation.queued.isEmpty else { return }
         conversation.draft = draft.text
         conversation.attachments = draft.attachments

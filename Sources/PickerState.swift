@@ -438,6 +438,8 @@ final class PickerState {
     private(set) var installedVersions: [String: String] = [:]
     /// The newest version of each, as the registry last said.
     private(set) var newestVersions: [String: String] = [:]
+    /// The harnesses that the Chat view could not follow: their new chats begin in the terminal.
+    @ObservationIgnored private(set) lazy var unreadHarnesses = HarnessUnread(store: store)
     /// When each was last read and asked, so that neither happens more often than it is worth.
     @ObservationIgnored private var versionRead: [String: Date] = [:]
     @ObservationIgnored private var newestAsked: [String: Int] = [:]

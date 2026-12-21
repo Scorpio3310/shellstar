@@ -1,0 +1,156 @@
+#!/bin/bash
+# The live check of one harness: installs it into a throwaway folder with a throwaway home, starts a canned model server,
+# and has the app's own engine go through what every chat does: start, words, a command allowed once, one denied, an
+# edit, Stop, and going on with the conversation.
+#
+#   Tests/live/run.sh <harness> [newest | installed | <version>]
+#
+#   claude codex pi copilot qwen vibe omp goose opencode hermes; "newest" when nothing is said, "installed" takes the one
+#   on the PATH and installs nothing.
+#
+# The last line says how it ended, and so does the exit status:
+#   0 green    every step went, and the harness speaks as it did when it was recorded
+#   1 red      a step failed: the Chat view can't follow this version
+#   4 yellow   every step went, and its messages have something new, or lack something
+#   2          not run: not in a virtual machine, not installed, or no server
+#
+# Only in a virtual machine: it runs what it downloads. It needs Node.js and build/SwiftTests (Tests/build-checks.sh), or
+# another one in SHELLSTAR_LIVE_CHECKS. Everything is in ~/shellstar-check/live/<harness> (or in SHELLSTAR_LIVE_DIR): its
+# out folder keeps the wire, the shape, the steps and the server's requests. To have later runs compared with a green one,
+# copy its out/shape.txt to Tests/live/shapes/<harness>.txt. The green run's version goes into HarnessChecked.versions.
+set -uo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+harness=${1:-} version=${2:-newest}
+fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
+
+[ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
+[[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
+command -v node > /dev/null || fail "it needs Node.js"
+checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
+[ -x "$checks" ] || fail "there is no $checks: run Tests/build-checks.sh"
+
+work=${SHELLSTAR_LIVE_DIR:-$HOME/shellstar-check/live}/$harness
+case "$harness" in
+  claude|codex|pi|copilot|qwen|vibe|omp|goose|opencode|hermes) ;;
+  *) fail "no such harness" ;;
+esac
+rm -rf "$work"
+mkdir -p "$work"/{home,project,out/server,tools} || fail "no folder $work"
+
+# A home of its own: nothing of the person's is read or written, and none of their keys goes along.
+for name in $(compgen -e); do
+  case "$name" in *KEY|*TOKEN|*SECRET|ANTHROPIC_*|OPENAI_*|CLAUDE_*|CODEX_*|COPILOT_*|GOOSE_*|HERMES_*|OPENCODE_*|QWEN_*|VIBE_*|PI_*) unset "$name" ;; esac
+done
+export HOME=$work/home
+export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_STATE_HOME=$HOME/.local/state XDG_CACHE_HOME=$HOME/.cache
+export NO_UPDATE_NOTIFIER=1 DO_NOT_TRACK=1 SHELLSTAR_ENGINE_KEY=shellstar
+
+# MARK: Installing it, by its own way (Harness.install)
+from_npm() { npm install --global --prefix "$work/tools" --no-fund --no-audit "$1@$([ "$version" = newest ] && echo latest || echo "$version")"; }
+only_newest() { [ "$version" = newest ] || fail "its installer takes no version: use newest or installed"; }
+install() {
+  case "$harness" in
+    claude) from_npm @anthropic-ai/claude-code ;;
+    codex) from_npm @openai/codex ;;
+    pi) from_npm @earendil-works/pi-coding-agent ;;
+    copilot) from_npm @github/copilot ;;
+    qwen) from_npm @qwen-code/qwen-code ;;
+    opencode) from_npm opencode-ai ;;
+    vibe) uv tool install "mistral-vibe$([ "$version" = newest ] || echo "==$version")" ;;
+    omp) only_newest; curl -fsSL https://omp.sh/install | sh ;;
+    goose) only_newest; curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash ;;
+    hermes) only_newest; curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash ;;
+  esac
+}
+if [ "$version" != installed ]; then
+  echo "Installing $harness ($version) into $work"
+  install > "$work/out/install.log" 2>&1 < /dev/null || fail "it could not be installed: $work/out/install.log"
+  PATH=$work/tools/bin:$HOME/.local/bin:$HOME/bin:$PATH
+fi
+name=$harness; [ "$harness" = vibe ] && name=vibe-acp
+program=$(command -v "$name") || fail "$name is not on the PATH"
+[ "$version" = installed ] || case "$program" in "$work"/*) ;; *) fail "$program is another one than the one installed" ;; esac
+said=$("$(command -v "$harness")" --version 2>/dev/null < /dev/null | grep -oE '[0-9]+(\.[0-9]+){1,3}' | head -1)
+echo "LIVE $harness version ${said:-unknown}"
+
+# MARK: The project and the model server
+project=$work/project
+git -C "$project" init -q
+printf 'canned line\nsecond line\n' > "$project/edit-me.txt"
+git -C "$project" -c user.name=check -c user.email=check@example.invalid add -A
+git -C "$project" -c user.name=check -c user.email=check@example.invalid commit -qm start
+port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+case "$harness" in claude) server=fake-anthropic ;; codex) server=fake-openai ;; *) server=fake-chat ;; esac
+node "$root/Tests/live/$server.js" "$port" "$work/out/server" "$project" > "$work/out/server/errors.log" 2>&1 &
+serving=$!
+trap 'kill $serving 2> /dev/null; rm -rf "$work/tools"' EXIT
+base=http://127.0.0.1:$port
+for _ in $(seq 50); do curl -fs "$base/v1/models" > /dev/null && break; sleep 0.1; done
+curl -fs "$base/v1/models" > /dev/null || fail "the canned server does not answer: $work/out/server/errors.log"
+
+# MARK: Its command and its provider, as the app's recipes give them, {words} for what the engine adds
+model='"id":"demo-model","name":"demo-model","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":32768,"maxTokens":4096'
+case "$harness" in
+  claude)
+    export ANTHROPIC_BASE_URL=$base ANTHROPIC_AUTH_TOKEN=shellstar ANTHROPIC_MODEL=demo-model ANTHROPIC_SMALL_FAST_MODEL=demo-model
+    export ANTHROPIC_DEFAULT_HAIKU_MODEL=demo-model ANTHROPIC_DEFAULT_SONNET_MODEL=demo-model ANTHROPIC_DEFAULT_OPUS_MODEL=demo-model
+    export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 CLAUDE_CONFIG_DIR=$HOME/.claude
+    set -- "$program" --model demo-model '{words}' ;;
+  codex)
+    export CODEX_HOME=$HOME/.codex
+    mkdir -p "$CODEX_HOME"
+    provider=model_providers.shellstar
+    set -- "$program" -c 'model_provider="shellstar"' -c "$provider.name=\"Canned\"" -c "$provider.base_url=\"$base/v1\"" \
+      -c "$provider.wire_api=\"responses\"" -c "$provider.env_key=\"SHELLSTAR_ENGINE_KEY\"" -c model_context_window=32768 '{words}' ;;
+  pi)
+    export PI_OFFLINE=1 SHELLSTAR_PI_PROVIDER="{\"name\":\"Canned\",\"baseUrl\":\"$base/v1\",\"api\":\"openai-completions\",\"apiKey\":\"\$SHELLSTAR_ENGINE_KEY\",\"models\":[{$model}]}"
+    echo 'module.exports = (pi) => pi.registerProvider("shellstar", JSON.parse(process.env.SHELLSTAR_PI_PROVIDER));' > "$work/pi-provider.js"
+    set -- "$program" -e "$work/pi-provider.js" --model shellstar/demo-model '{words}' ;;
+  copilot)
+    export COPILOT_HOME=$HOME/.copilot COPILOT_PROVIDERS_CONFIG=$work/copilot-providers.json
+    mkdir -p "$COPILOT_HOME"
+    echo "{\"providers\":[{\"name\":\"shellstar\",\"type\":\"openai\",\"baseUrl\":\"$base/v1\",\"wireApi\":\"completions\",\"bearerToken\":\"shellstar\"}],\"models\":[{\"id\":\"demo-model\",\"provider\":\"shellstar\",\"capabilities\":{\"supports\":{\"vision\":false}},\"maxPromptTokens\":32768,\"maxContextWindowTokens\":32768,\"maxOutputTokens\":4096}]}" > "$COPILOT_PROVIDERS_CONFIG"
+    set -- "$program" '{words}' --model shellstar/demo-model ;;
+  qwen)
+    export OPENAI_BASE_URL=$base/v1 OPENAI_API_KEY=shellstar OPENAI_MODEL=demo-model QWEN_USAGE_STATISTICS_ENABLED=false QWEN_TELEMETRY_ENABLED=false
+    set -- "$program" '{words}' --auth-type openai --model demo-model ;;
+  vibe)
+    export VIBE_PROVIDERS="[{\"name\":\"shellstar-demo\",\"api_base\":\"$base/v1\",\"api_key_env_var\":\"SHELLSTAR_ENGINE_KEY\",\"api_style\":\"openai\",\"backend\":\"generic\"}]"
+    export VIBE_MODELS='[{"name":"demo-model","provider":"shellstar-demo","alias":"shellstar-demo","display_name":"demo-model","input_price":0,"output_price":0,"thinking":"off","max_context_length":32768}]'
+    export VIBE_ACTIVE_MODEL=shellstar-demo VIBE_ENABLE_TELEMETRY=false
+    # Its agent is a program of its own, which takes no words.
+    set -- "$program" ;;
+  omp)
+    export SHELLSTAR_OMP_PROVIDER="{\"baseUrl\":\"$base/v1\",\"api\":\"openai-completions\",\"apiKey\":\"SHELLSTAR_ENGINE_KEY\",\"models\":[{$model}]}"
+    echo 'export default (pi) => pi.registerProvider("shellstar", JSON.parse(process.env.SHELLSTAR_OMP_PROVIDER));' > "$work/omp-provider.js"
+    echo '{"startup":{"checkUpdate":false,"setupWizard":false},"update":{"auto":false},"marketplace":{"autoUpdate":"off"}}' > "$work/omp-config.yml"
+    set -- "$program" '{words}' -e "$work/omp-provider.js" --config "$work/omp-config.yml" --model shellstar/demo-model ;;
+  goose)
+    export GOOSE_PROVIDER=openai GOOSE_MODEL=demo-model OPENAI_HOST=$base OPENAI_BASE_PATH=v1/chat/completions OPENAI_API_KEY=shellstar
+    export GOOSE_TELEMETRY_ENABLED=false GOOSE_TELEMETRY_OFF=1 GOOSE_CONTEXT_LIMIT=32768 GOOSE_MODE=approve GOOSE_DISABLE_KEYRING=1
+    set -- "$program" '{words}' --with-builtin developer ;;
+  opencode)
+    export OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
+    export OPENCODE_CONFIG_CONTENT="{\"\$schema\":\"https://opencode.ai/config.json\",\"autoupdate\":false,\"share\":\"disabled\",\"model\":\"shellstar/demo-model\",\"provider\":{\"shellstar\":{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"Canned\",\"options\":{\"baseURL\":\"$base/v1\",\"apiKey\":\"shellstar\"},\"models\":{\"demo-model\":{\"name\":\"demo-model\",\"tool_call\":true,\"reasoning\":true,\"limit\":{\"context\":32768,\"output\":4096}}}}}}"
+    set -- "$program" '{words}' ;;
+  hermes)
+    export HERMES_HOME=$HOME/.hermes
+    mkdir -p "$HERMES_HOME"
+    printf '_config_version: 12\nproviders:\n  shellstar:\n    name: Canned\n    base_url: %s/v1\n    api_key: shellstar\n    api_mode: chat_completions\n    default_model: demo-model\nmodel:\n  provider: shellstar\n  default: demo-model\n  context_length: 65536\n' "$base" > "$HERMES_HOME/config.yaml"
+    set -- "$program" '{words}' ;;
+esac
+
+# MARK: The steps
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.env))' "$work/env.json"
+command=$(node -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@")
+shape=$root/Tests/live/shapes/$harness.txt
+cd "$root" || fail "no $root"
+export SHELLSTAR_TEST_ONLY=live SHELLSTAR_LIVE=$harness SHELLSTAR_LIVE_COMMAND=$command SHELLSTAR_LIVE_ENV=$work/env.json
+export SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out
+[ -f "$shape" ] && export SHELLSTAR_LIVE_SHAPE=$shape
+"$checks" < /dev/null > "$work/out/steps.log" 2>&1
+status=$?
+grep '^LIVE' "$work/out/steps.log" || tail -5 "$work/out/steps.log"
+case $status in 0|1|4) ;; *) echo "LIVE $harness RESULT red the checks ended with status $status"; status=1 ;; esac
+echo "$harness ${said:-unknown}: $(case $status in 0) echo green ;; 1) echo red ;; 4) echo yellow ;; esac) (all of it in $work/out)"
+exit $status

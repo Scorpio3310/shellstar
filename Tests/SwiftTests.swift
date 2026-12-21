@@ -3532,6 +3532,19 @@ struct Tests {
         await window.settled()
         check(commands.last == ["--native", "new", three, large, "newcomer"], "and is started as oMLX starts it")
 
+        // Block Internet is a sandbox only the window's chats start in, and these go to Terminal.
+        let handed = commands.count
+        window.setNetworkPolicy(NetworkPolicy(quietNewChats: true, blockNewChats: true))
+        window.perform(.newChat)
+        await window.settled()
+        check(commands.count == handed && window.notice == PickerState.unblocked && window.notice.contains("Choose This Window for chats"),
+              "A chat that is to be kept off the internet is not handed to Terminal, and the window says why")
+        window.setNetworkPolicy(NetworkPolicy(quietNewChats: true))
+        window.perform(.newChat)
+        await window.settled()
+        check(commands.count == handed + 1, "With Quiet, which protects nothing, it goes")
+        window.setNetworkPolicy(NetworkPolicy())
+
         try store.assign(three, harness: nil)
         try "TOOL=\"codex\"\n".write(to: store.file("config"), atomically: true, encoding: .utf8)
         window.reload()
@@ -6519,9 +6532,9 @@ extension Tests {
         let cast = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table())
         check(cast.count >= 2 && cast.contains { $0.pid == acted.view.process.shellPid }, "The script and the tool are both the chat's processes")
         let places = cast.compactMap { place(of: $0.pid) }
-        check(place(of: acted.view.process.shellPid) == (try? throwaway.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        check(place(of: acted.view.process.shellPid) == "/"
               && places.contains((try? tea.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? "-"),
-              "The real script stays in the home folder, and the tool is in the project")
+              "The real script stays out of the project, where no file of it can pass for a program of the script's own, and the tool is in it")
         terminals.show(nil)
         acted.view.send(txt: "hello\r")
         check(await until { acted.attention && acted.title == "✳ Pretend: hello" } && screen(acted).contains("Pretend answer 1."),
@@ -6549,8 +6562,8 @@ extension Tests {
         check(await until(.seconds(6)) { !hung.contains(where: ProcessTree.alive) } && hung.count >= 2 && holding > ptys,
               "Closing the chat ends the script and the tool that hangs")
         let lasted = ContinuousClock().now - closing
-        check(lasted > .seconds(0.9) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
-              "The script gives the tool its second and then kills it, sooner than the app would have. Nothing was opened")
+        check(lasted > .seconds(1.4) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
+              "The script gives the tool time for both of the app's signals and then kills it, sooner than the app would have. Nothing was opened")
 
         // MARK: Terminal as the place for chats
 

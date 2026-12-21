@@ -57,6 +57,8 @@ ON_PATHS=(); ON_IDS=(); RUNNER=(); LAUNCHER=(); OWN_IDS=()
 # The extra words a folder starts a harness with, one word each: o for oMLX's own, h for the harness's.
 OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=()
 PRE_WORDS=(); POST_WORDS=()
+# Whether Settings asks new chats to start with Block Internet and with Quiet, which only the app's window has.
+ASKS_BLOCK=0; ASKS_QUIET=0
 # What tells the harness of the chat's browser, from the app: only a chat in its window has one.
 BROWSER_WORDS=()
 # What gives the harness the app's hooks, which tell the app what the chat is doing. Also only in its window.
@@ -562,7 +564,7 @@ check_server() {
   # What the helper says of the harnesses replaces what was known. When it says nothing, that stays.
   case $data in *$'\ntool\t'*)
     USES_PATHS=(); USES_IDS=(); ON_PATHS=(); ON_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=(); TOOL_OPENS=()
-    OWN_IDS=()
+    OWN_IDS=(); ASKS_BLOCK=0; ASKS_QUIET=0
     OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=() ;;
   esac
   while IFS=$'\t' read -r kind a b c d e f; do
@@ -581,6 +583,7 @@ check_server() {
       # list the earlier ones, then how it is installed, then what stands before a conversation's
       # id to open that one. A dash is "it has none", and so is a helper that does not say.
       tool) TOOL_IDS+=("$a"); TOOL_NAMES+=("$b"); TOOL_CONTS+=("$c"); TOOL_RESS+=("$d"); TOOL_HINTS+=("$e"); TOOL_OPENS+=("${f:--}") ;;
+      net) case $a in block) ASKS_BLOCK=1 ;; quiet) ASKS_QUIET=1 ;; esac ;;
       own) OWN_IDS+=("$a") ;;   # a harness oMLX has no integration for: on oMLX the helper starts it
       uses) USES_PATHS+=("$a"); USES_IDS+=("$b"); sig+="$a=$b;" ;;
       # One extra word for a folder and harness, in the order the words are passed. The word is the
@@ -1087,11 +1090,12 @@ detail_for() {  # INDEX → DETAILSTR (cached; git and chat counts cost a few ms
     if is_offline "$p"; then s="   ${WARN}offline${RST} ${MUT}— that drive isn't connected${RST}"
     else s="   ${BAD}missing${RST} ${MUT}— press ${KEYC}x${MUT} to drop it from the list${RST}"; fi
   else
-    if [ -n "$HAS_GIT" ] && [ -e "$p/.git" ]; then
-      br=$(git -C "$p" symbolic-ref --short -q HEAD 2>/dev/null) || br=$(git -C "$p" rev-parse --short HEAD 2>/dev/null)
-      n=$(git -C "$p" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
-      s+="   ${FAINT}git${RST} ${ACC2}${br:-?}${RST}"
-      if [ "${n:-0}" -gt 0 ] 2>/dev/null; then s+=" ${WARN}±${n}${RST}"; else s+=" ${GOOD}✓${RST}"; fi
+    # The helper asks git, as the window does: a repository can name programs for git to run as it looks for changes
+    # (core.fsmonitor), and nobody has said yet that this folder is to be trusted. It gives up on a slow one.
+    if [ -e "$p/.git" ] && IFS=$'\t' read -r br n < <("$HELPER" --git "$p" 2>/dev/null) && [ -n "$br" ]; then
+      s+="   ${FAINT}git${RST} ${ACC2}${br}${RST}"
+      # Without a count git was not asked, or had not answered in time.
+      if [[ $n =~ ^[1-9][0-9]*$ ]]; then s+=" ${WARN}±${n}${RST}"; elif [ "$n" = 0 ]; then s+=" ${GOOD}✓${RST}"; fi
     fi
     # The instructions file and the saved conversations are Claude Code's. Another harness keeps its own.
     resolve_tool "$p"
@@ -1603,7 +1607,7 @@ show_help() {
   hk() { pad "$1" 13; emit "    ${KEYC}${PADDED}${RST}${MUT}$2${RST}"; }
   emit "  ${BOLD}${WHITE}Keys${RST}"
   hk "⏎  1–9"   "start in the selected / numbered folder  (or click a row twice)"
-  hk "c"        "continue the last conversation in that folder"
+  hk "c"        "continue there, as the harness's own --continue does"
   hk "r"        "resume: choose one of the older conversations"
   hk "s"        "plain shell in that folder — type exit to come back here"
   hk "o  e"     "show in Finder · open in your editor"
@@ -1728,14 +1732,21 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     if ! pick_model "$dir" cached; then ui_leave; return 1; fi
     ui_leave
   fi
+  # Block Internet is a sandbox that only the app's window starts chats in: here a chat has the whole internet, and
+  # starts only if that is all right. The app hands over none that is to be blocked.
+  if ((ASKS_BLOCK && !EMBEDDED)); then
+    printf '\n  %sBlock Internet in New Chats is on, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+    ask_yn "Start this chat here, with the whole internet?" n || return 1
+  fi
   while :; do
     note=""
+    ((ASKS_QUIET && !EMBEDDED)) && note="Quiet is only for chats in the Shellstar window. This one starts without it."
     # A harness that has no such way begins a new chat, and says so.
-    if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
+    if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="${note:+$note }$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
     [ "$mode" = resume ] || session=""
     # One chat is opened by its id, in the harness's own words for that. Without an id, resume opens the harness's own list.
-    if [ "$mode" = resume ] && [ -n "$session" ] && [ -z "$RUN_OPEN" ]; then note="$RUN_NAME cannot open one earlier chat from here. This is a new chat."; mode=new; session=""; fi
-    if [ "$mode" = resume ] && [ -z "$session" ] && [ -z "$RUN_RES" ]; then note="$RUN_NAME has no list of earlier chats to open from here. This is a new chat."; mode=new; fi
+    if [ "$mode" = resume ] && [ -n "$session" ] && [ -z "$RUN_OPEN" ]; then note="${note:+$note }$RUN_NAME cannot open one earlier chat from here. This is a new chat."; mode=new; session=""; fi
+    if [ "$mode" = resume ] && [ -z "$session" ] && [ -z "$RUN_RES" ]; then note="${note:+$note }$RUN_NAME has no list of earlier chats to open from here. This is a new chat."; mode=new; fi
     dname "$dir"; ((EMBEDDED)) || set_title "❯ $DNAME"   # the chat's row in the app names the folder already
     launch_words "$dir" "$TOOL"
     launch_card "$dir" "$mode" "${note:-$MODELS_NOTE}" "$session"
@@ -1993,15 +2004,16 @@ drop_stand_in() {
   STAND_IN=""
 }
 
-# The tool gets the signal the script got, and a second to finish. Then it is killed: the script
-# does not wait for a tool that will not go, and does not leave it behind.
+# The tool gets the signal the script got, and a second and a half to finish. The app, which closes a chat, sends SIGTERM
+# after the first second and ends everything after the second one: the tool has time for both signals, and the script to
+# clear up before that. Then the tool is killed: the script does not wait for one that will not go, or leave it behind.
 stop_tool() {  # SIGNAL
   local pid=$! n
   ((TOOL_RUNS)) && [ -n "$pid" ] || return 0
   trap ':' HUP TERM   # the app may send both: the first one decides
   exec 2>/dev/null    # bash would report the tool's end as an error in this file
   kill -s "$1" "$pid"
-  for ((n=0; n<10; n++)); do kill -0 "$pid" || return 0; sleep 0.1; done
+  for ((n=0; n<15; n++)); do kill -0 "$pid" || return 0; sleep 0.1; done
   kill -s KILL "$pid"
 }
 

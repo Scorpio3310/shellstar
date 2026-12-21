@@ -653,6 +653,9 @@ extension Tests {
         let mode = ((try? fm.attributesOfItem(atPath: store.file(NetworkPolicy.file).path)[.posixPermissions]) as? NSNumber)?.intValue
         check(saved == NetworkPolicy(watch: true, keepHistory: false, quietNewChats: true, blockNewChats: true) && mode == 0o600,
               "The Network section's switches in Settings › Chats are saved, readable by this user only")
+        check(TerminalApp.snapshot(Catalog(state: .offline), store).filter { $0.hasPrefix("net\t") } == ["net\tblock", "net\tquiet"]
+              && TerminalApp.snapshot(Catalog(state: .offline), Store(base.appendingPathComponent("no-policy"))).allSatisfy { !$0.hasPrefix("net\t") },
+              "The Terminal menu, whose chats can have neither, is told of both")
         let again = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         check(again.network.policy == saved, "And read back as the app starts")
         again.resetSettings()

@@ -2484,6 +2484,9 @@ final class PickerState {
                     if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
+                    // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
+                    // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
+                    guard !self.switches(replacing: replacing).blocked else { notice = Self.unblocked; return }
                     try await handoff(args)
                     started(in: project.path)
                     if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
@@ -2492,6 +2495,9 @@ final class PickerState {
             } catch { notice = error.localizedDescription }
         }
     }
+    /// Why a chat that is to start with Block Internet is not handed to Terminal.
+    static let unblocked = "Block Internet in New Chats is on, and it can’t hold for a chat in Terminal, where new chats open. "
+        + "Choose This Window for chats, or turn it off in Settings › Chats."
     /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
     /// Continue says so, as its button is not offered in a folder whose list has none.
     private func seek(_ harness: Harness, in folder: String, replacing: UUID?) {

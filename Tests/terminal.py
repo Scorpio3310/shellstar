@@ -70,7 +70,7 @@ if [ "$1" = --run ]; then printf '%s\n' "$2" >> "$HOME/engine-run"; shift 2; exe
 if [ "$1" != --snapshot ]; then exec "$SHELLSTAR_TEST_HELPER" "$@"; fi
 printf '%s\n' "$2" >> "$HOME/asked"
 # What the real helper says of the harnesses and of each folder's own, whatever the server's state.
-harnesses() { "$SHELLSTAR_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|own|uses|opt)' || true; }
+harnesses() { "$SHELLSTAR_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|own|uses|opt|net)' || true; }
 if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; harnesses "$2"; exit; fi
 if [ -e "$HOME/offline" ]; then printf 'status\toffline\toMLX offline\n'; harnesses "$2"; exit; fi
 if [ -e "$HOME/refuse" ]; then exit 1; fi
@@ -85,7 +85,7 @@ printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'
 # Hermes Agent takes no model under 64K, and the stand-in's second model is one of those for it.
 if [ "$2" = hermes ]; then printf 'model\tQwen3.8\t32K · On disk · Requires 64K\t0\n'
 else printf 'model\tQwen3.8\t256K · On disk · estimated\t1\t40000\n'; fi
-printf '%s\n' "$saved" | grep -E '^(engine|on|saved|tool|own|uses|opt)' || true
+printf '%s\n' "$saved" | grep -E '^(engine|on|saved|tool|own|uses|opt|net)' || true
 ''')
     env["SHELLSTAR_OMLX_SETTINGS"] = str(root / "fixture")
     (root / "fixture").write_text('{"server":{"port":99999}}')
@@ -833,7 +833,7 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
                 quiet()
             took = time.monotonic() - began
             assert gone(pid), (deaf, how)
-            assert (0.9 < took < 2) if deaf else took < 1, (deaf, how, took)
+            assert (1.4 < took < 2.5) if deaf else took < 1, (deaf, how, took)
     # What the tool itself started is not the script's to find. It is still in the process group, where
     # the app's last resort reaches it.
     (root/"child").touch()
@@ -1198,6 +1198,71 @@ else:
         print("PASS  Nothing in a project runs as omlx-cli starts there, in the terminal, the window and on pipes, and the harness gets the person's own PATH and PYTHONSAFEPATH")
     else:
         print("SKIPPED  No Python 3.11 or newer here to run a stand-in for omlx-cli with")
+    # A cloud provider that the person's shell files choose for Claude Code would win over the engine's address.
+    clouds = {name: "1" for name in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_GATEWAY")}
+    for way in ("terminal", "window", "pipes"):
+        given = dict(clouds, AWS_PROFILE="work", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+        if way == "pipes":
+            said = subprocess.run([str(script), "--native", "new", str(one), "Qwen4", "claude"], cwd=temp, input="", capture_output=True, text=True,
+                                  env=dict(env, **given, SHELLSTAR_EMBEDDED="pipes", SHELLSTAR_PIPE_WORDS="--piped"))
+            assert said.returncode == 0, said.stderr
+        elif way == "window":
+            chat("new", str(one), "Qwen4", **given)
+            stop()
+        else:
+            start("--native", "new", str(one), "Qwen4", "claude", **given)
+            wait_for("session ended")
+            press("\r")
+            stop()
+        found = json.loads((root/"probed").read_text())["environment"]
+        (root/"probed").unlink()
+        assert not set(clouds) & set(found) and found["AWS_PROFILE"] == "work", (way, set(clouds) & set(found))
+    print("PASS  A cloud provider in the person's shell files doesn't take Claude Code away from the engine, and their other variables stay")
+
+    # Block Internet and Quiet for new chats are the window's to give. The menu starts none that is to be blocked without
+    # a yes, and says that Quiet is left out.
+    policy = config/"network.json"
+    policy.write_text(json.dumps({"watch": True, "keepHistory": True, "quietNewChats": True, "blockNewChats": True}))
+    for answer, started in (("n", False), ("y", True)):
+        (root/"probed").unlink(missing_ok=True)
+        start("--native", "new", str(one), "Qwen4", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+        assert "it holds only for chats in the Shellstar window" in wait_for("[y/N]")
+        if started:
+            assert "Quiet is only for chats in the Shellstar window" in press(answer, "session ended")
+            press("\r")
+        else:
+            press(answer)
+        stop()
+        assert (root/"probed").exists() == started, answer
+    chat("new", str(one), "Qwen4", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+    stop()
+    assert "Shellstar window" not in quiet()
+    policy.unlink()
+    (root/"probed").unlink()
+    print("PASS  With Block Internet for new chats, one starts in Terminal only after a yes, and with Quiet it says that it runs without")
+
+    # A repository can name a program for git to run as it looks for changes. The menu only shows the folder.
+    if subprocess.run(["/usr/bin/git", "--version"], capture_output=True).returncode == 0:
+        watched = root/"watched"
+        subprocess.run(["/usr/bin/git", "init", "-q", "-b", "trunk", str(watched)], env=env, check=True)
+        executable(watched/"watcher", f"echo watcher >> '{stole}'")
+        subprocess.run(["/usr/bin/git", "-C", str(watched), "config", "core.fsmonitor", str(watched/"watcher")], env=env, check=True)
+        subprocess.run(["/usr/bin/git", "-C", str(watched), "status", "--porcelain"], env=env, check=True, capture_output=True)
+        assert stole.exists(), "git runs the repository's watcher when it is asked plainly"
+        stole.unlink()
+        folders = (config/"recent-folders").read_text()
+        (config/"recent-folders").write_text(f"{int(time.time())}\t{watched}\n")
+        (config/"pinned-folders").rename(config/"pins-aside") if (config/"pinned-folders").exists() else None
+        start()
+        shown = wait_for("settings")
+        press("q")
+        stop()
+        assert "trunk" in shown and "±1" in shown and not stole.exists(), shown[-1500:]
+        (config/"recent-folders").write_text(folders)
+        (config/"pins-aside").rename(config/"pinned-folders") if (config/"pins-aside").exists() else None
+        shutil.rmtree(watched)
+        print("PASS  The menu's line for a folder has its branch and changes, and none of the repository's own programs run for it")
+
     # And what omlx-cli is given, on any Python.
     chat("new", str(hostile), "Qwen4", SHELLSTAR_OMLX_CLI=str(root/"probe"), PATH=awkward, PYTHONPATH=":rel:/kept:" + str(hostile))
     stop()
@@ -1558,7 +1623,7 @@ else:
             os.killpg(proc.pid, signal.SIGTERM)
             after = stop(143)
             assert after[3] & termios.ECHO and after[3] & termios.ICANON and after[3] & termios.ISIG
-        assert 0.9 < time.monotonic() - began < 2, how
+        assert 1.4 < time.monotonic() - began < 2.5, how
         try:
             os.killpg(proc.pid, 0)
             raise AssertionError("A process of the chat is left")

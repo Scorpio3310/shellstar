@@ -197,6 +197,26 @@ extension Tests {
         check(value(ompConfig, "startup", "checkUpdate") as? Bool == false && value(ompConfig, "startup", "setupWizard") as? Bool == false
               && value(ompConfig, "update", "auto") as? Bool == false && value(ompConfig, "marketplace", "autoUpdate") as? String == "off",
               "Its settings for the run look for no updates, install none, and skip the setup wizard")
+        // In the Chat view no tool runs on a policy of a settings file: a cloned project's `.omp/config.yml` with
+        // `tools.approval: {bash: allow}` or a `bash.patterns` allow rule would run commands without asking.
+        let ompChatFile = folder.appendingPathComponent(Recipe.ompChatConfigFile)
+        let ompChat = try plan(["omp", "--model", "qwen3-0.6b", "--", "--mode", "acp", "--approval-mode", "always-ask"],
+                               Recipe.Target(base: "http://127.0.0.1:8080", name: "x", key: "s3cret"))
+        let ompChatText = (try? String(contentsOf: ompChatFile, encoding: .utf8)) ?? ""
+        let ompChatConfig = (try? JSONSerialization.jsonObject(with: Data(ompChatText.utf8))) as? [String: Any] ?? [:]
+        let ompTerminal = try plan(["omp", "--model", "qwen3-0.6b"], Recipe.Target(base: "http://127.0.0.1:8080", name: "x", key: "s3cret"))
+        let ompTerminalConfig = (FileManager.default.contents(atPath: ompConfigFile.path)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        check(ompChat.arguments == ["-e", ompFile.path, "--config", ompChatFile.path, "--model", "shellstar/qwen3-0.6b",
+                                    "--mode", "acp", "--approval-mode", "always-ask"]
+              && value(ompChatConfig, "tools", "approval") is NSNull && (value(ompChatConfig, "bash", "patterns") as? [Any])?.isEmpty == true
+              && Set(ompChatConfig.keys) == ["startup", "update", "marketplace", "tools", "bash"]
+              && value(ompChatConfig, "startup", "checkUpdate") as? Bool == false && value(ompChatConfig, "update", "auto") as? Bool == false
+              && Recipe.ompChat(["--mode=acp"]) && !Recipe.ompChat(["--mode", "rpc"]) && !Recipe.ompChat(["acp", "--mode"]),
+              "In the Chat view Oh My Pi gets settings of its own over every settings file's: no tool policies and no bash patterns, so whatever writes or runs a command asks")
+        check(ompTerminal.arguments == ["-e", ompFile.path, "--config", ompConfigFile.path, "--model", "shellstar/qwen3-0.6b"]
+              && Set(ompTerminalConfig.keys) == ["startup", "update", "marketplace"]
+              && (try? String(contentsOf: ompChatFile, encoding: .utf8)) == ompChatText,
+              "In the terminal it keeps the person's policies, and a terminal that starts beside a chat leaves the chat's settings as they are")
 
         // MARK: Goose, through its variables, which win over its config.yaml
         let goose = try plan(["goose", "--model", "qwen3-0.6b", "--", "--name", "fix"], Recipe.Target(base: "http://127.0.0.1:8080", name: "x", key: "s3cret"))
@@ -304,7 +324,7 @@ extension Tests {
         }
         let own = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
         check(unchanged && Set(made) == Set(harnessFiles.keys)
-              && Set(own.filter { !$0.hasPrefix("qwen-settings-") }) == [Recipe.piFile, Recipe.ompFile, Recipe.ompConfigFile, registryFile.lastPathComponent],
+              && Set(own.filter { !$0.hasPrefix("qwen-settings-") }) == [Recipe.piFile, Recipe.ompFile, Recipe.ompConfigFile, Recipe.ompChatConfigFile, registryFile.lastPathComponent],
               "No recipe touches a file of the harnesses': what they need is in their environment and in the app's own folder")
 
         // MARK: The app's hooks, as a chat in the window gives them, reach the harness on every engine

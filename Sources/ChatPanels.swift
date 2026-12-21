@@ -584,11 +584,11 @@ struct ChatModelPanel: View {
     let close: () -> Void
 
     var body: some View {
-        let models = ChatModelMenu.models(state, chat, conversation)
+        let models = ChatModelMenu.models(state, chat)
         ChatPanelCard(symbol: "cube", title: "Model") {
-            Text(state.engine.name)
+            Text((chat.engine ?? state.engine).name)
         } content: {
-            if models.isEmpty { ChatPanelNote(text: "\(state.engine.name) lists no models.") }
+            if models.isEmpty { ChatPanelNote(text: ChatModelMenu.none(state, chat) + ".") }
             ForEach(models) { model in
                 Button { choose(model.id) } label: {
                     HStack(spacing: 8) {

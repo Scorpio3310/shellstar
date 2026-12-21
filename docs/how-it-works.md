@@ -132,7 +132,7 @@ Every row of Settings is one entry in `Sources/SettingsCatalog.swift`: its pane,
 
 ## The browser for agents
 
-A chat in the window can drive a browser beside its terminal. From the harness to the page:
+A chat in the window can drive a browser beside it, in the Chat view or its terminal. From the harness to the page:
 
 ```
 harness ──starts──▶ shellstar-browser --mcp        (or the chat's shell runs: shellstar-browser click e3)

@@ -2104,8 +2104,14 @@ final class PickerState {
     /// Asks whether the shown project's harness, or `asked`, is to be updated. Nothing runs before the answer.
     func requestUpdate(_ asked: Harness? = nil) {
         let harness = asked ?? harness
-        guard selected != nil, terminals.shown == nil, harness.installed, !harness.update.isEmpty, !launching else { return }
+        guard selected != nil, terminals.shown == nil, updatable(harness), !launching else { return }
         updateRequest = harness
+    }
+    /// Whether a harness is offered its own update: it has an update command, and its program said which version it is.
+    /// Until the engine has said what is installed every harness counts as installed, so only the version shows that the
+    /// program is there to be updated: one that is not there is offered nothing, as the engine's other missing ones are.
+    func updatable(_ harness: Harness) -> Bool {
+        harness.installed && !harness.update.isEmpty && installedVersions[harness.id] != nil
     }
     func cancelUpdate() { updateRequest = nil }
     /// Runs the harness's own update command in the window, listed under the shown project.
@@ -3061,7 +3067,7 @@ final class PickerState {
         case .changeModel, .pin, .remove, .launchOptions: return selected != nil && chat == nil
         // The branch of a project that is shown is known. A chat's project is looked at when it is asked for.
         case .worktreeChat: return present && available(target) && !launching && !worktreeBusy && (chat != nil || repository != nil)
-        case .updateHarness: return selected != nil && chat == nil && harness.installed && !harness.update.isEmpty && !launching
+        case .updateHarness: return selected != nil && chat == nil && updatable(harness) && !launching
         case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
         case .showInFinder: return present && available(target)
         case .editor: return present && available(target) && editor != nil

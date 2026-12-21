@@ -1105,6 +1105,18 @@ extension Tests {
         ])])
         let fit = NSHostingController(rootView: ChatDiffView(diff: diff)).sizeThatFits(in: CGSize(width: 320, height: 2000))
         check(fit.width <= 320, "A diff's long line is cut at the column's edge, and the box is no wider than the column: \(fit.width)")
+        // QA round 7: an ACP harness's edit has no line numbers, and its empty column, in selectable text, hung below the
+        // line's baseline, which made each row far taller than a numbered diff's.
+        var bare = diff
+        bare.numbered = false
+        let short = DiffModel(path: diff.path, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: Array(diff.hunks[0].lines.prefix(2)))])
+        var shortBare = short
+        shortBare.numbered = false
+        let heights = [diff, bare, short, shortBare].map {
+            NSHostingController(rootView: ChatDiffView(diff: $0)).sizeThatFits(in: CGSize(width: 320, height: 2000)).height
+        }
+        check(abs(heights[0] - heights[1]) < 1 && abs(heights[2] - heights[3]) < 1 && heights[1] > heights[3],
+              "A diff without line numbers has rows as tall as a numbered one's, whether its lines scroll or fit: \(heights)")
     }
 
     /// QA round 3: new replies and approval cards ended under the composer until the person scrolled. The real column,

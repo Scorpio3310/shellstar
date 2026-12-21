@@ -215,7 +215,7 @@ struct ChatOutputView: View {
 
 /// A short diff: each line with its number, removed lines on red and added ones on green, edge to edge, scrolled
 /// sideways when a line is longer than the column. With `path`, a header names the file within the project, with its
-/// counts.
+/// counts. A diff without the file's numbers, as an ACP harness's edit gives one, has no column for them.
 struct ChatDiffView: View {
     let diff: DiffModel
     var path: Bool = false
@@ -223,6 +223,12 @@ struct ChatDiffView: View {
     var folder = ""
     /// The most lines it shows.
     var limit = 80
+    /// Whether more of a line that scrolls sideways is to the right: the box's edge fades over it, so that a line cut
+    /// there does not look ended.
+    @State private var beyond = true
+
+    /// How wide the fade at the right edge is. The lines that scroll end this far in, clear of it once scrolled.
+    static let fade: CGFloat = 28
 
     var body: some View {
         let (lines, more) = ChatDiffLine.lines(diff, limit: limit)
@@ -243,7 +249,17 @@ struct ChatDiffView: View {
             // Lines that fit stand in the column; longer ones scroll sideways, their grounds as wide as the longest.
             ViewThatFits(in: .horizontal) {
                 rows(lines)
-                ScrollView(.horizontal, showsIndicators: false) { rows(lines) }
+                ScrollView(.horizontal, showsIndicators: false) { rows(lines, end: Self.fade) }
+                    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.x + $0.containerSize.width < $0.contentSize.width - 1 } action: {
+                        beyond = $1
+                    }
+                    .mask {
+                        HStack(spacing: 0) {
+                            Rectangle()
+                            LinearGradient(colors: [.black, beyond ? .clear : .black], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: Self.fade)
+                        }
+                    }
             }
             .padding(.vertical, 5)
             if more > 0 {
@@ -256,25 +272,31 @@ struct ChatDiffView: View {
         .chatInset()
     }
 
-    private func rows(_ lines: [ChatDiffLine]) -> some View {
+    /// The lines, each ending `end` in from the right of its ground.
+    private func rows(_ lines: [ChatDiffLine], end: CGFloat = 10) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(lines) { row in
                 if let line = row.line {
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        Text(row.number.map(String.init) ?? "").foregroundStyle(.tertiary)
-                            .frame(width: 34, alignment: .trailing).padding(.trailing, 8)
+                        // Without the file's numbers there is no column for them. An empty one, in selectable text,
+                        // hung below the line's baseline and made every row 28 points tall instead of 17.
+                        if diff.numbered {
+                            Text(row.number.map(String.init) ?? "").foregroundStyle(.tertiary)
+                                .frame(width: 34, alignment: .trailing).padding(.trailing, 8)
+                        }
                         Text(line.kind == .added ? "+" : line.kind == .removed ? "−" : " ")
                             .foregroundStyle(line.kind == .added ? ChatColumn.added : line.kind == .removed ? ChatColumn.removed : .secondary)
                             .frame(width: 14, alignment: .leading)
                         // An empty line is as tall as the others.
                         Text(ChatSyntax.line(line.text.isEmpty ? " " : line.text, path: diff.path)).lineLimit(1).fixedSize()
-                            .padding(.trailing, 10)
+                            .padding(.trailing, end)
                     }
+                    .padding(.leading, diff.numbered ? 0 : 10)
                     .padding(.vertical, 1.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(line.kind == .added ? ChatColumn.addedGround : line.kind == .removed ? ChatColumn.removedGround : .clear)
                 } else {
-                    Text("⋯").foregroundStyle(.tertiary).padding(.leading, 30).padding(.vertical, 1)
+                    Text("⋯").foregroundStyle(.tertiary).padding(.leading, diff.numbered ? 30 : 10).padding(.vertical, 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

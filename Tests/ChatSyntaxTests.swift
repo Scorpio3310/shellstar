@@ -151,5 +151,19 @@ extension Tests {
         .frame(width: 700, alignment: .topLeading)
         .background(ChatColumn.page)
         try render(AnyView(view), "ChatSyntax-" + suffix, CGSize(width: 700, height: 760))
+
+        // QA round 7: an ACP harness's edit, without line numbers, beside the same edit with them. A line longer than the
+        // box fades at its edge.
+        let old = "  return notes;\n},\nfind(text) {\n  return notes.filter((n) => n.title.includes(text));\n},\nremove(id) {\n"
+        let new = old.replacingOccurrences(of: "n.title.includes(text)", with: "n.title.toLowerCase().includes(text.toLowerCase())")
+        let acp = DiffModel.replacing(old, with: new, path: "src/notes.js"), numbered = DiffModel.replacing(old, with: new, path: "src/notes.js", line: 12)
+        let edits = VStack(alignment: .leading, spacing: 12) {
+            ChatDiffView(diff: acp)
+            ChatDiffView(diff: numbered)
+        }
+        .padding(24)
+        .frame(width: 520, alignment: .topLeading)
+        .background(ChatColumn.page)
+        try render(AnyView(edits), "ChatSyntax-Diff-" + suffix, CGSize(width: 520, height: 400))
     }
 }

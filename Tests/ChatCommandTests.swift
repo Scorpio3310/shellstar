@@ -532,7 +532,7 @@ extension Tests {
         try panel(ChatSkillsPanel(conversation: codexChat, insert: { _ in }, close: {}), "Slash-Skills", height: 300)
         try panel(ChatReviewPanel(state: state, conversation: codexChat, close: {}), "Slash-Review", height: 300)
         try panel(ChatStatusPanel(state: state, chat: codex, conversation: codexChat, close: {}), "Slash-Status", height: 420)
-        try panel(ChatModelPanel(state: state, conversation: codexChat, close: {}), "Slash-Model", height: 300)
+        try panel(ChatModelPanel(state: state, chat: codex, conversation: codexChat, close: {}), "Slash-Model", height: 300)
         terminals.close(codex)
     }
 }
@@ -599,6 +599,20 @@ extension Tests {
             try? await Task.sleep(for: .milliseconds(150))
         }
         func sent() async -> [String] { await fake.asked.filter { $0.hasPrefix("send") } }
+
+        // The model's menu and /model leave out a cloud model where Block Internet is on: the engine would send its
+        // prompts out all the same, and a change there needs no new start that could refuse it.
+        func model(_ id: String, remote: String? = nil) -> Model {
+            Model(id: id, alias: "", loaded: false, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, remote: remote)
+        }
+        state.catalog = Catalog(state: .ready, models: [model(large), model("minimax-m3:cloud", remote: "ollama.com")])
+        let open = ChatModelMenu.models(state, chat, conversation).map(\.id)
+        state.network.set(chat.id, NetSwitches(blocked: true))
+        let fenced = ChatModelMenu.models(state, chat, conversation).map(\.id)
+        state.network.set(chat.id, NetSwitches())
+        check(open == [large, "minimax-m3:cloud"] && fenced == [large],
+              "With Block Internet on, the chat is offered this Mac's models only: \(open), \(fenced)")
+        state.catalog = Catalog(state: .timeout)
 
         // / lists the commands; the arrows go through them, round from the first to the last, and Tab takes the name.
         let rows = ChatSlashMenu(commands: conversation.commands, query: "").rows.map(\.command.name)

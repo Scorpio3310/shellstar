@@ -516,7 +516,7 @@ struct ChatModelMenu: View {
     let conversation: ChatSessionController
 
     var body: some View {
-        let current = conversation.model, models = Self.models(state, conversation)
+        let current = conversation.model, models = Self.models(state, chat, conversation)
         let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
         let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
         // Beside the name only what tells: a model that can't see pictures, one that reasons, and its window. The menu
@@ -565,11 +565,13 @@ struct ChatModelMenu: View {
         }
     }
 
-    /// The engine's models the chat can have: all of them, or those the harness offers when it names its own.
-    static func models(_ state: PickerState, _ conversation: ChatSessionController) -> [Model] {
-        let offered = ChatModelOption.local(conversation.models)
+    /// The engine's models the chat can have: all of them, or those the harness offers when it names its own. With Block
+    /// Internet on, only this Mac's: the engine, which no block of the chat's holds back, would send a cloud model's
+    /// prompts out, and a change here needs no new start that could refuse it.
+    static func models(_ state: PickerState, _ chat: OpenChat, _ conversation: ChatSessionController) -> [Model] {
+        let offered = ChatModelOption.local(conversation.models), fenced = state.network.switches(of: chat.id).blocked
         return state.catalog.models.filter { model in
-            !model.blocked && (offered.isEmpty || offered.contains { $0.engineModel == model.id })
+            !model.blocked && !(model.cloud && fenced) && (offered.isEmpty || offered.contains { $0.engineModel == model.id })
         }
     }
 

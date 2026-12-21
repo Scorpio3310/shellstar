@@ -448,6 +448,8 @@ enum ChatApprovalWords {
         var help: String
         /// Where an answer that is remembered is kept, for the menu.
         var keeps: String?
+        /// Its kind: only the ones for this once take ⌘↩ and Esc.
+        var kind: ChatApprovalChoice.Kind = .allowOnce
     }
     /// The card's answers: Deny at the left, the buttons at the right with the one that allows least last, and the
     /// rest in the card's menu.
@@ -455,8 +457,10 @@ enum ChatApprovalWords {
         var deny: Answer?
         var buttons: [Answer]
         var more: [Answer]
-        /// The default, which ⌘↩ gives.
-        var once: Answer? { buttons.last { $0.option == .once } ?? (buttons.count == 1 ? buttons.first : nil) }
+        /// The default, which ⌘↩ gives: an answer for this once, never one that is remembered.
+        var once: Answer? { buttons.last { $0.kind == .allowOnce } }
+        /// Whether Deny is for this once, and so takes Esc.
+        var deniesOnce: Bool { deny?.kind == .rejectOnce }
         /// The answer that is remembered, which ⌥⌘↩ gives.
         var remembered: Answer? { buttons.first { $0.option != .once && $0.id != once?.id } }
     }
@@ -466,7 +470,8 @@ enum ChatApprovalWords {
             let kept = choice.option == .deny || choice.option == .once ? nil : keeps(choice.option, harness: harness, kind: approval.kind)
             let title = choice.label ?? title(choice.option, harness: harness)
             let help = choice.label ?? kept ?? (choice.option == .deny ? "Don’t let it" : "Only this time")
-            return Answer(id: choice.id, option: choice.option, title: title, help: help, keeps: choice.label == nil ? kept : nil)
+            return Answer(id: choice.id, option: choice.option, title: title, help: help, keeps: choice.label == nil ? kept : nil,
+                          kind: choice.kind)
         }
         var buttons: [Answer] = [], used: Set<String> = []
         for option in allowing(approval, harness: harness) {
@@ -474,10 +479,36 @@ enum ChatApprovalWords {
             buttons.append(made(choice))
             used.insert(choice.id)
         }
-        let deny = choices.first { $0.option == .deny }.map(made)
+        // Deny is the refusal for this once where the harness has one; one that is remembered goes in the menu.
+        let deny = (choices.first { $0.kind == .rejectOnce } ?? choices.first { $0.option == .deny }).map(made)
         if let deny { used.insert(deny.id) }
         return Answers(deny: deny, buttons: buttons, more: choices.filter { !used.contains($0.id) }.map(made))
     }
+    /// The key an answer's button takes on the first card that waits (`first`). ⌘↩ gives the answer for this once,
+    /// ⌥⌘↩ the one that is remembered, and Esc a refusal for this once, while find's bar does not have it. Once a note
+    /// is written, ⌘↩ denies with it and nothing else takes a key: the note is never dropped by an answer that allows.
+    static func key(_ answer: Answer, of answers: Answers, first: Bool, note: String, finding: Bool) -> ChatCardKey {
+        guard first else { return .none }
+        let isDeny = answer.id == answers.deny?.id
+        if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return isDeny ? .command : .none }
+        if isDeny { return answers.deniesOnce && !finding ? .escape : .none }
+        if answer.id == answers.once?.id { return .command }
+        if answer.id == answers.remembered?.id { return .optionCommand }
+        return .none
+    }
+    /// The same for a plan's answers: ⌘↩ Accept Edits, ⌥⌘↩ Ask Before Edits, Esc Keep Planning; with what to change
+    /// written, ⌘↩ keeps planning with it, and the rest take none.
+    static func planKey(_ option: ChatApproval.Option, first: Bool, feedback: String, finding: Bool) -> ChatCardKey {
+        guard first else { return .none }
+        if !feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return option == .deny ? .command : .none }
+        switch option {
+        case .deny: return finding ? .none : .escape
+        case .session: return .command
+        case .once: return .optionCommand
+        case .always: return .none
+        }
+    }
+
     /// The harness by its name, for "tell Claude Code what to do instead".
     static func name(_ harness: String) -> String { Harness.named(harness).name }
 
@@ -604,6 +635,24 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     let id = UUID()
     var text: String
     var attachments: [ChatAttachment] = []
+    /// What the person wrote to do instead of a call they refused: it goes once the turn has ended, also when the
+    /// refusal ended it, as Pi's may.
+    var instead = false
+}
+
+/// The key that answers a card's button, if any (see `ChatApprovalWords.key`).
+enum ChatCardKey: Equatable, Sendable {
+    case none, command, optionCommand, escape
+
+    /// The key for a button's help.
+    var hint: String {
+        switch self {
+        case .none: ""
+        case .command: " (⌘↩)"
+        case .optionCommand: " (⌥⌘↩)"
+        case .escape: " (Esc)"
+        }
+    }
 }
 
 /// The button at the end of the composer: Send while nothing runs, Stop while a turn does.
@@ -793,8 +842,14 @@ extension ChatSessionController {
         // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
         if sendJumping() { return }
         guard !queued.isEmpty else { return }
-        guard stop != .cancelled else { return unqueue() }
-        let waiting = queued
+        var waiting = queued
+        if stop == .cancelled {
+            // What the person said to do instead of a refused call still goes: it is the answer to the refusal.
+            waiting = queued.filter(\.instead)
+            queued.removeAll(where: \.instead)
+            unqueue()
+            guard !waiting.isEmpty else { return }
+        }
         queued = []
         let text = waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
         Task {
@@ -852,7 +907,7 @@ extension ChatSessionController {
         }
         guard !words.isEmpty else { return }
         feedback[id] = words
-        if transcript.openTurn == nil { try await send(words) } else { queued.append(ChatQueuedMessage(text: words)) }
+        if transcript.openTurn == nil { try await send(words) } else { queued.append(ChatQueuedMessage(text: words, instead: true)) }
     }
 
     /// The subagent that asks for an approval or a question, by what it was set to do: "Explore agent: Find the cart's

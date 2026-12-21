@@ -915,6 +915,18 @@ extension Tests {
         script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(failingID)","response":{"rewound":false}}}"#])
         do { try await failing.value; check(false, "A conversation that did not go back is an error") }
         catch { check(error as? ChatEngineError == .refused("Claude Code did not go back to that message."), "A conversation that did not go back is an error") }
+        let halfway = Task { try await engine.rewind(before: "u-3", turn: "t-3", files: true) }
+        check(await script.wait { _ in script.request("rewind_files")?.request["user_message_id"]?.string == "u-3" }, "Files and conversation go back once more")
+        let halfFilesID = script.request("rewind_files")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(halfFilesID)","response":{"canRewind":true}}}"#])
+        check(await script.wait { _ in script.request("rewind_conversation")?.request["target_message_uuid"]?.string == "u-3" }, "the files first")
+        let halfID = script.request("rewind_conversation")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(halfID)","response":{"rewound":false,"error":"No such message."}}}"#])
+        do { try await halfway.value; check(false, "Files that went back without the conversation are told of") }
+        catch {
+            check(error as? ChatEngineError == .refused(ClaudeStreamEngine.halfway("No such message.")),
+                  "Files that went back without the conversation are told of: the person knows the files went back")
+        }
         await engine.stop()
 
         check(ClaudeStreamEngine.environment["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] == "true",

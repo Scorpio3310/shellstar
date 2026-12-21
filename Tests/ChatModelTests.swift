@@ -61,6 +61,12 @@ actor FakeChatEngine: ChatEngine {
         asked.append("respond \(approval) \(option.rawValue)")
         continuation.yield(.approvalResolved(id: approval, .chosen(option)))
     }
+    /// One of the harness's own choices, as an ACP agent's or Pi's: a refusal by its kind's name, else an allowing.
+    func respond(to approval: String, choosing choice: String) async throws {
+        if let option = ChatApproval.Option(rawValue: choice) { return try await respond(to: approval, with: option) }
+        asked.append("choose \(approval) \(choice)")
+        continuation.yield(.approvalResolved(id: approval, .chosen(choice.hasPrefix("reject") ? .deny : .once)))
+    }
     func answer(_ question: String, with answers: [[String]]) async throws {
         asked.append("answer \(question)")
         continuation.yield(.questionResolved(id: question, .answered(answers)))

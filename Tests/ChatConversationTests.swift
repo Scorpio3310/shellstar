@@ -28,6 +28,9 @@ extension Tests {
         try await chatConversationRevertNote()
         chatConversationRewindAgrees()
         chatConversationPlanned()
+        chatConversationCardKeys()
+        try await chatConversationInstead()
+        await chatConversationRevertKept()
     }
 
     /// The next message after a revert in the Review sheet tells the harness which files it should read again; the
@@ -553,28 +556,170 @@ extension Tests {
         let added = DiffModel.Hunk(oldStart: 1, newStart: 2, lines: [.init(kind: .context, text: "a"), .init(kind: .added, text: "z")])
         check(ChatRevert.reverted("a\nz\n", added) == "a\n", "Lines that were added go")
 
+        // A part with no lines of its own goes back only into a file it left empty (review: High 2).
+        let taken = DiffModel.Hunk(oldStart: 3, newStart: 2, lines: [.init(kind: .removed, text: "gone")])
+        check(ChatRevert.reverted("#!/bin/sh\necho hi\n", taken) == nil, "Lines taken out, from where not known, are not put at the top")
+        let emptied = DiffModel.Hunk(oldStart: 1, newStart: 0, lines: [.init(kind: .removed, text: "x"), .init(kind: .removed, text: "y")])
+        check(ChatRevert.reverted("", emptied) == "x\ny\n", "A file the change left empty gets its lines back")
+        // Unnumbered parts go back only where their lines are once (review: Medium 6).
+        let retries = DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [.init(kind: .removed, text: "retries = 1"), .init(kind: .added, text: "retries = 3")])
+        check(ChatRevert.reverted("retries = 3\nx\nretries = 3\n", retries, numbered: false) == nil,
+              "An unnumbered part whose lines are in two places is not put back in either")
+        check(ChatRevert.reverted("x\nretries = 3\n", retries, numbered: false) == "x\nretries = 1\n", "and one whose lines are once is")
+        do {
+            _ = try ChatRevert.undo("retries = 3\nretries = 3\n", retries, numbered: false, name: "a.ts")
+            check(false, "It says why")
+        } catch { check((error as? ChatRevert.Failure) == .unsure("a.ts"), "It says why") }
+
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-revert-\(UUID().uuidString)").path
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: folder) }
         FileManager.default.createFile(atPath: folder + "/cart.ts", contents: Data("a\nb\nNEW\nd\nz\n".utf8))
         let second = DiffModel.Hunk(oldStart: 4, newStart: 4, lines: [.init(kind: .context, text: "d"), .init(kind: .added, text: "z")])
         let file = DiffModel(path: "cart.ts", hunks: [hunk, second])
-        let keys = (try? ChatRevert.revert([second], of: file, folder: folder)) ?? []
-        check((try? String(contentsOfFile: folder + "/cart.ts", encoding: .utf8)) == "a\nb\nNEW\nd\n" && keys == [ChatRevert.key("cart.ts", second)],
-              "One part of a file is taken back")
-        check(ChatRevert.remaining([file], reverted: Set(keys)).first?.hunks == [hunk], "and is left out of the changes")
-        _ = try? ChatRevert.revert([hunk], of: file, folder: folder)
-        check(ChatRevert.remaining([file], reverted: Set([hunk, second].map { ChatRevert.key("cart.ts", $0) })).isEmpty,
-              "A file with no part left goes")
+        let keys = ChatRevert.keyed(file).map(\.key)
+        try? ChatRevert.revert([second], of: file, folder: folder)
+        check((try? String(contentsOfFile: folder + "/cart.ts", encoding: .utf8)) == "a\nb\nNEW\nd\n", "One part of a file is taken back")
+        check(ChatRevert.remaining([file], reverted: [keys[1]]).first?.hunks == [hunk], "and is left out of the changes")
+        try? ChatRevert.revert([hunk], of: file, folder: folder)
+        check(ChatRevert.remaining([file], reverted: Set(keys)).isEmpty, "A file with no part left goes")
         do {
             try ChatRevert.revert([hunk], of: file, folder: folder)
             check(false, "A part taken back already cannot be taken back again")
         } catch {
             check((error as? ChatRevert.Failure) == .changed("cart.ts"), "A part taken back already cannot be taken back again")
         }
+        // Two parts alike are two (review: Medium 11).
+        let twice = DiffModel(path: "b.ts", hunks: [added, added])
+        let both = ChatRevert.keyed(twice).map(\.key)
+        check(Set(both).count == 2 && ChatRevert.remaining([twice], reverted: [both[0]]).first?.hunks == [added],
+              "Taking back one of two parts alike leaves the other")
+        check(ChatRevert.key("b.ts", added).count < 120, "A part's key is short, to be kept")
+
         let gone = DiffModel(path: "old.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 0, lines: [.init(kind: .removed, text: "kept")])], deleted: true)
-        _ = try? ChatRevert.revert(gone.hunks, of: gone, folder: folder, whole: true)
+        try? ChatRevert.revert(gone.hunks, of: gone, folder: folder, whole: true)
         check((try? String(contentsOfFile: folder + "/old.ts", encoding: .utf8)) == "kept\n", "A file the chat deleted is written again")
+        // A deleted file that is there again is left as it is (review: High 2).
+        FileManager.default.createFile(atPath: folder + "/again.ts", contents: Data("new\n".utf8))
+        let again = DiffModel(path: "again.ts", hunks: gone.hunks, deleted: true)
+        do {
+            try ChatRevert.revert(again.hunks, of: again, folder: folder, whole: true)
+            check(false, "A deleted file that is there again keeps what it holds")
+        } catch {
+            check((error as? ChatRevert.Failure) == .changed("again.ts")
+                  && (try? String(contentsOfFile: folder + "/again.ts", encoding: .utf8)) == "new\n",
+                  "A deleted file that is there again keeps what it holds")
+        }
+        // A file made and deleted in the chat has nothing to put back (review: Low 15).
+        let fleeting = DiffModel(path: "tmp.ts", hunks: [DiffModel.Hunk(oldStart: 0, newStart: 1, lines: [.init(kind: .added, text: "t")])],
+                                 created: true, deleted: true)
+        check((try? ChatRevert.revert(fleeting.hunks, of: fleeting, folder: folder, whole: true)) != nil, "A file made and deleted again leaves Review")
+
+        // The Trash only for a file the chat made, that holds only what it made and is no older than the chat, inside
+        // the chat's folder (review: High 3).
+        FileManager.default.createFile(atPath: folder + "/made.ts", contents: Data("one\ntwo\n".utf8))
+        let made = DiffModel.writing("one\ntwo\n", path: "made.ts")
+        func failure(_ work: () throws -> Void) -> ChatRevert.Failure? {
+            do { try work(); return nil } catch { return error as? ChatRevert.Failure }
+        }
+        check(failure { try ChatRevert.revert(made.hunks, of: made, folder: folder, whole: true, since: nil) } == .older("made.ts")
+              && FileManager.default.fileExists(atPath: folder + "/made.ts"), "A file whose age against the chat is not known stays")
+        check(failure { try ChatRevert.revert(made.hunks, of: made, folder: folder, whole: true, since: Date().addingTimeInterval(3600)) } == .older("made.ts")
+              && FileManager.default.fileExists(atPath: folder + "/made.ts"), "A file older than the chat stays")
+        FileManager.default.createFile(atPath: folder + "/grown.ts", contents: Data("one\ntwo\nmine\n".utf8))
+        let grown = DiffModel.writing("one\ntwo\n", path: "grown.ts")
+        check(failure { try ChatRevert.revert(grown.hunks, of: grown, folder: folder, whole: true, since: .distantPast) } == .changed("grown.ts")
+              && FileManager.default.fileExists(atPath: folder + "/grown.ts"), "A made file with more in it than the chat put there stays")
+        check(failure { try ChatRevert.revert(made.hunks, of: made, folder: folder, whole: true, since: .distantPast) } == nil
+              && !FileManager.default.fileExists(atPath: folder + "/made.ts"), "A file the chat made, as it made it, goes to the Trash")
+        var overwritten = DiffModel.writing("new readme\n", path: "README.md")
+        overwritten.created = false
+        FileManager.default.createFile(atPath: folder + "/README.md", contents: Data("new readme\n".utf8))
+        check(failure { try ChatRevert.revert(overwritten.hunks, of: overwritten, folder: folder, whole: true, since: .distantPast) } == .overwritten("README.md")
+              && (try? String(contentsOfFile: folder + "/README.md", encoding: .utf8)) == "new readme\n",
+              "A file written over whole, its old text not known, is neither emptied nor trashed")
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("chat-outside-\(UUID().uuidString).txt").path
+        FileManager.default.createFile(atPath: outside, contents: Data("x\n".utf8))
+        defer { try? FileManager.default.removeItem(atPath: outside) }
+        let foreign = DiffModel.writing("x\n", path: outside)
+        check(failure { try ChatRevert.revert(foreign.hunks, of: foreign, folder: folder, whole: true, since: .distantPast) } == .outside((outside as NSString).lastPathComponent)
+              && FileManager.default.fileExists(atPath: outside), "A file outside the chat's folder is never put back or trashed")
+    }
+
+    /// The approval card's keys: ⌘↩ allows once, never for good; Esc denies once, never for good; and once a note is
+    /// written, ⌘↩ denies with it and nothing allows by a key (review: High 1, Low 14).
+    static func chatConversationCardKeys() {
+        let claude = ChatApprovalWords.answers(ChatApproval(tool: nil, kind: .execute, summary: "Run", options: [.once, .session, .always, .deny]), harness: "claude")
+        guard let deny = claude.deny, let once = claude.once, let remembered = claude.remembered else { return check(false, "Claude Code's card has its answers") }
+        func key(_ answer: ChatApprovalWords.Answer, note: String = "", first: Bool = true, finding: Bool = false) -> ChatCardKey {
+            ChatApprovalWords.key(answer, of: claude, first: first, note: note, finding: finding)
+        }
+        check(key(once) == .command && key(remembered) == .optionCommand && key(deny) == .escape, "The first card's keys")
+        check(key(deny, note: "Use the test database") == .command && key(once, note: "Use the test database") == .none
+              && key(remembered, note: "Use the test database") == .none, "With a note, ⌘↩ denies with it and nothing allows")
+        check(key(once, first: false) == .none && key(deny, finding: true) == .none, "Only the first card, and Esc is find's while its bar is up")
+
+        let always = ChatApprovalChoice(id: "always", label: "Always allow", kind: .allowAlways, option: .session)
+        let rejectAlways = ChatApprovalChoice(id: "never", label: "Always reject", kind: .rejectAlways, option: .deny)
+        let rejectOnce = ChatApprovalChoice(id: "no", label: "Reject", kind: .rejectOnce, option: .deny)
+        var lone = ChatApproval(tool: nil, kind: .execute, summary: "Run", options: [.session, .deny])
+        lone.choices = [always, rejectAlways]
+        let forGood = ChatApprovalWords.answers(lone, harness: "goose")
+        check(forGood.once == nil && forGood.buttons.allSatisfy { ChatApprovalWords.key($0, of: forGood, first: true, note: "", finding: false) != .command },
+              "⌘↩ never allows for good")
+        check(forGood.deny?.id == "never" && ChatApprovalWords.key(forGood.deny!, of: forGood, first: true, note: "", finding: false) == .none,
+              "Esc never refuses for good")
+        lone.choices = [always, rejectAlways, rejectOnce]
+        let both = ChatApprovalWords.answers(lone, harness: "omp")
+        check(both.deny?.id == "no" && both.more.contains { $0.id == "never" }, "Deny is the refusal for this once, the other one in the menu")
+
+        check(ChatApprovalWords.planKey(.session, first: true, feedback: "", finding: false) == .command
+              && ChatApprovalWords.planKey(.once, first: true, feedback: "", finding: false) == .optionCommand
+              && ChatApprovalWords.planKey(.deny, first: true, feedback: "", finding: false) == .escape, "A plan's keys")
+        check(ChatApprovalWords.planKey(.deny, first: true, feedback: "Smaller steps", finding: false) == .command
+              && ChatApprovalWords.planKey(.once, first: true, feedback: "Smaller steps", finding: false) == .none
+              && ChatApprovalWords.planKey(.session, first: true, feedback: "Smaller steps", finding: false) == .none,
+              "With what to change written, ⌘↩ keeps planning with it and nothing starts on the plan")
+    }
+
+    /// What the person wrote instead of a refused call reaches the harness as the next message, Pi's too, also when the
+    /// refusal ended the turn.
+    static func chatConversationInstead() async throws {
+        for stop in [ChatTurn.Stop.endTurn, .cancelled] {
+            let engine = FakeChatEngine(harness: "pi")
+            let conversation = ChatSessionController(harness: "pi", folder: "/p", model: large, session: nil) { _ in engine }
+            conversation.draft = "Clean the build folder"
+            try await conversation.submit()
+            _ = await waitFor { conversation.status == .working }
+            var approval = ChatApproval(tool: "call-1", kind: .execute, summary: "Run rm -rf build", options: [.once, .session, .deny])
+            approval.choices = [
+                ChatApprovalChoice(id: "allow_once", label: nil, kind: .allowOnce, option: .once),
+                ChatApprovalChoice(id: "reject_once", label: nil, kind: .rejectOnce, option: .deny),
+            ]
+            await engine.say(.approval(id: "a1", approval))
+            _ = await waitFor { conversation.transcript.pendingApproval != nil }
+            try await conversation.answer("a1", choosing: "reject_once", option: .deny, saying: "Only delete build/cache", own: true)
+            check(conversation.queued.map(\.text) == ["Only delete build/cache"], "The note waits for the turn's end")
+            await engine.say(.turnEnded(stop, usage: nil))
+            let asked = await waitFor { await engine.asked.contains("send Only delete build/cache") }
+            check(asked && conversation.draft.isEmpty, "Pi hears the note as the next message, after a turn that " + (stop == .cancelled ? "was stopped" : "ended"))
+            await conversation.end()
+        }
+    }
+
+    /// What was taken back in the Review sheet, and what the harness is still to be told, are kept with the chat
+    /// (review: Medium 7).
+    @MainActor static func chatConversationRevertKept() {
+        let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in FakeChatEngine() }
+        conversation.reverted = ["a.ts\u{1}abc#0"]
+        conversation.untold = ["a.ts"]
+        guard let kept = KeptComposer(conversation) else { return check(false, "A chat with something taken back is kept") }
+        check(kept.reverted == ["a.ts\u{1}abc#0"] && kept.untold == ["a.ts"] && kept.sound, "with what was taken back")
+        let back = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in FakeChatEngine() }
+        kept.restore(into: back)
+        check(back.reverted == ["a.ts\u{1}abc#0"] && back.untold == ["a.ts"], "and it stays taken back when the chat opens again")
+        let decoded = try? JSONDecoder().decode(KeptComposer.self, from: Data(#"{"draft":{"text":"Hi","files":[]},"queued":[]}"#.utf8))
+        check(decoded?.reverted == nil && decoded?.draft.text == "Hi", "A composer kept before still reads")
     }
 
     /// Every tool call opens to its input and output as the harness gave them.

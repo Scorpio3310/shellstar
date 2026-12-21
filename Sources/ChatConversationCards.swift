@@ -59,7 +59,8 @@ struct ChatToolRow: View {
             .contextMenu { ChatToolMenu(call: call, harness: conversation.harness, folder: conversation.folder) }
             .accessibilityLabel(ChatToolWords.verb(call) + " " + ChatToolWords.title(call, folder: conversation.folder))
             .help(answers.map { ChatApprovalWords.answered($0.approval, harness: conversation.harness) }.filter { $0 != "Allowed once" }.joined(separator: "\n"))
-            .accessibilityValue(([ChatToolSummary.of(call)?.text, children > 0 ? (children == 1 ? "1 step" : "\(children) steps") : nil, under] + marks).compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue(([ChatToolSummary.of(call)?.text, call.status == .running ? "Running" : conversation.meter.clock.words(id, running: false, at: .now),
+                                  children > 0 ? (children == 1 ? "1 step" : "\(children) steps") : nil, under] + marks).compactMap { $0 }.joined(separator: ", "))
             .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
             // Under the words of its line, clear of the marks' column.
             if open { opened.padding(.leading, ChatStep.indent).padding(.top, 2).padding(.bottom, 8) }
@@ -132,10 +133,10 @@ struct ChatToolRow: View {
                 .foregroundStyle(summary.tone == .bad ? ChatColumn.removed : summary.tone == .good ? ChatColumn.added : ChatInk.secondary)
         }
         if call.status != .running, let time = conversation.meter.clock.words(id, running: false, at: .now) {
-            Text((ChatToolSummary.of(call) == nil ? "" : "· ") + time).monospacedDigit().fixedSize().padding(.leading, ChatToolSummary.of(call) == nil ? 0 : -3)
+            Text((ChatToolSummary.of(call) == nil ? "" : "· ") + time).monospacedDigit().fixedSize().padding(.leading, ChatToolSummary.of(call) == nil ? 0 : -4)
         }
         ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
-            Text("· " + mark).lineLimit(1).truncationMode(.tail).padding(.leading, -3)
+            Text("· " + mark).lineLimit(1).truncationMode(.tail).padding(.leading, -4)
         }
     }
 }

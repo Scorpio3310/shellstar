@@ -186,9 +186,9 @@ struct ChatWorkLine: View {
             ChatStepLine(symbol: "list.bullet", open: open, holds: true) {
                 Text(words).monospacedDigit().lineLimit(1).layoutPriority(1)
                 if work.failed > 0 {
-                    Text("· \(work.failed) failed").foregroundStyle(ChatColumn.removed).fixedSize().padding(.leading, -3)
+                    Text("· \(work.failed) failed").foregroundStyle(ChatColumn.removed).fixedSize().padding(.leading, -4)
                 }
-                ForEach(notes, id: \.self) { Text("· " + $0).lineLimit(1).padding(.leading, -3) }
+                ForEach(notes, id: \.self) { Text("· " + $0).lineLimit(1).padding(.leading, -4) }
             }
         }
         .buttonStyle(.plain)
@@ -225,7 +225,7 @@ extension ChatProgress {
 }
 
 extension ChatPhaseLine {
-    /// "Writing · 0:41", "Reading your message… · about 40 s left": what goes on, and one time. While the prompt is read
+    /// "Writing · 0:41", "Reading your message · about 40 s left": what goes on, and one time. While the prompt is read
     /// that is the time left, once it can be told, and otherwise how long the turn has taken.
     static func words(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?) -> String {
         var doing = phase.words, time = elapsed.map(ChatProgress.clock)
@@ -233,7 +233,8 @@ extension ChatPhaseLine {
         case .loading(let left?) where left >= 1: time = nil
         case .reading:
             // After the first tool call it reads what the tools gave back, not the person's message.
-            if turn?.items.contains(where: { if case .tool = $0.content { $0.parent == nil } else { false } }) == true { doing = "Reading the results…" }
+            let called = turn?.items.contains { if case .tool = $0.content { $0.parent == nil } else { false } } == true
+            doing = called ? "Reading the results" : "Reading your message"
             if let left { time = ChatReadingEnd.words(left) }
         case .other: doing = ChatProgress.step(turn) ?? doing
         default: break

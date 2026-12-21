@@ -187,7 +187,7 @@ extension Tests {
         check(work?.failed == 1 && work?.notes("claude") == ["1 denied", "1 allowed for this chat", "1 always allowed"] && work?.notes("opencode") == ["1 denied", "2 always allowed"],
               "What failed and stands, what was denied and what was allowed for good are on the line; what was put right is not")
         let feet = [ChatWork.Shown.whole, .folded].map { shown in ChatBlock.placed(chat.turns, kept: kept) { _ in shown }.last?.headed }
-        check(feet == [false, true] && kept.made == 2 + 1, "The turn's time is said once, and folding makes nothing again: \(kept.made)")
+        check(feet == [false, true] && kept.made == 3 + 1, "The turn's time is said once, and folding makes nothing again: \(kept.made)")
 
         // Which turns fold, and up to where.
         func turn(_ fill: (inout ChatTranscript) -> Void, _ stop: ChatTurn.Stop = .endTurn) -> [String] {
@@ -266,7 +266,7 @@ extension Tests {
         let group = items()
         check(ChatFolds.standard(group, live: true).isEmpty && ChatFolds.standard(group).isEmpty, "What failed inside an agent opens nothing")
         chat.apply(.toolFinished(id: "agent", output: "\n## **The total** is made in `cart.ts`\nand more", failed: false))
-        check(under() == "The total is made in `cart.ts`", "Done, what it found, by its first words: \(under() ?? "-")")
+        check(under() == "The total is made in cart.ts", "Done, what it found, by its first words: \(under() ?? "-")")
         chat.call("b", .execute, "npm test")
         check(under() == nil, "No other call has a second line")
         let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in FakeChatEngine() }
@@ -281,9 +281,9 @@ extension Tests {
     @MainActor static func chatReadingNow() {
         func words(_ phase: ChatTurnPhase, _ turn: ChatTurn? = nil, left: TimeInterval? = nil) -> String { ChatPhaseLine.words(phase, turn: turn, left: left, elapsed: 41) }
         let reading = ChatTurnPhase.reading(EngineTurnActivity.Reading(done: 40, total: 100))
-        check(words(.writing) == "Writing · 0:41" && words(.thinking) == "Thinking · 0:41" && words(reading) == "Reading your message… · 0:41",
+        check(words(.writing) == "Writing · 0:41" && words(.thinking) == "Thinking · 0:41" && words(reading) == "Reading your message · 0:41",
               "What goes on, and how long the turn has taken")
-        check(words(reading, left: 38) == "Reading your message… · about 40 s left" && words(.loading(left: 65)) == "Loading model · about 1:05 left",
+        check(words(reading, left: 38) == "Reading your message · about 40 s left" && words(.loading(left: 65)) == "Loading model · about 1:05 left",
               "While the prompt is read, or the model loaded, the time left alone")
         check([200.0, 90, 61, 12, 3].map(ChatReadingEnd.words) == ["about 4 min left", "about 2 min left", "about 70 s left", "about 15 s left", "a few seconds left"], "The time left in words")
         var chat = readingTranscript()
@@ -291,7 +291,7 @@ extension Tests {
         chat.apply(.toolUpdated(id: "a", ChatToolUpdate(status: .running)))
         check(words(.other("Working"), chat.openTurn) == "Editing cart.ts · 0:41", "A call that runs is said by what it does")
         chat.apply(.toolFinished(id: "a", output: "ok", failed: false))
-        check(words(reading, chat.openTurn, left: 12) == "Reading the results… · about 15 s left", "After a call it reads what came of it, not the message")
+        check(words(reading, chat.openTurn, left: 12) == "Reading the results · about 15 s left", "After a call it reads what came of it, not the message")
 
         // The time left shows once three guesses agree, and does not go up and down with each.
         let start = Date(timeIntervalSinceReferenceDate: 0)
@@ -523,7 +523,7 @@ extension Tests {
         /// The chat alone, with a column of 420 points.
         func narrow(_ chat: OpenChat, _ conversation: ChatSessionController, _ name: String, _ height: CGFloat) throws {
             let view = ChatConversationView(state: state, chat: chat, conversation: conversation).environment(\.appearsActive, true)
-            try render(AnyView(view), "ChatView-\(name)Narrow-" + suffix, CGSize(width: 468, height: height))
+            try render(AnyView(view), "Reading-\(name)Narrow-" + suffix, CGSize(width: 468, height: height))
         }
         let turn = working.turns[0].id
         try render(window, "ChatView-ReadWork-" + suffix, CGSize(width: 1040, height: 900))

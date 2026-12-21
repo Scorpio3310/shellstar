@@ -173,13 +173,12 @@ extension Tests {
             case .work: "work"
             }
         }
-        check(kinds == ["user", "thinking", "tools 2", "text", "tools 2", "approval"],
-              "The column: the message, the thinking, the read and the test in one group, the words, the edit and the command that waits, and the approval")
+        check(kinds == ["user", "thinking", "tools 2", "text", "tools 1", "approval"],
+              "The column: the message, the thinking, the read and the test in one group, the words, the edit, and the approval, which holds the command that waits: \(kinds)")
         guard case .tools(let first) = blocks[2], case .tools(let second) = blocks[4] else { return check(false, "Two groups of tool calls") }
         var folds = ChatFolds()
-        check(folds.opens("bash-1", in: first) && !folds.opens("read-1", in: first) && !folds.opens("edit-1", in: second)
-              && !folds.opens("bash-2", in: second),
-              "The test that failed is open by itself; the read, the edit and the waiting command are a line each")
+        check(folds.opens("bash-1", in: first) && !folds.opens("read-1", in: first) && !folds.opens("edit-1", in: second),
+              "The test that failed is open by itself; the read and the edit are a line each")
         folds.toggle("read-1", in: first)
         check(folds.opens("read-1", in: first) && folds.opens("bash-1", in: first), "Opening the read leaves the test beside it as it was: nothing else moves")
         folds.toggle("read-1", in: first)
@@ -348,7 +347,7 @@ extension Tests {
         check(ChatType.beside(terminal: TerminalFont.standard) == .standard && sizes.map(\.words) == [11, 14, 19, 25, 25]
               && sizes.map(\.step) == [10, 12, 17, 23, 23] && sizes.map(\.meta) == [9, 11, 16, 22, 22],
               "The Chat view's text is 14 points beside a terminal's 13, and each size grows and shrinks with it: \(sizes)")
-        check(ChatProgress.line("Writing", speed: "47 tok/s", elapsed: 41) == "Writing · 47 tok/s · 0:41" && ChatProgress.clock(3723) == "1:02:03"
+        check(ChatProgress.clock(41) == "0:41" && ChatProgress.clock(3723) == "1:02:03"
               && ChatProgress.thought(ChatThinking(text: "", streaming: false), seconds: 9.2) == "Thought for 9 s"
               && ChatProgress.thought(ChatThinking(text: "", streaming: false), seconds: 65) == "Thought for 1 min 5 s"
               && ChatProgress.thought(ChatThinking(text: "", streaming: true), seconds: nil) == "Thinking…"

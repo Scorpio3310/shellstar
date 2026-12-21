@@ -469,7 +469,7 @@ enum ChatToolWords {
             return step.inner.last.map { verb($0) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
         case .done, .failed, .cancelled:
             let first = step.call.output.prefix(2_000).split(whereSeparator: \.isNewline).first { $0.contains(where: \.isLetter) }
-            return first.map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->`")).replacingOccurrences(of: "**", with: "")) }
+            return first.map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->")).replacing("**", with: "").replacing("`", with: "")) }
         }
     }
 
@@ -1112,12 +1112,6 @@ enum ChatProgress {
             }
         }
         return "Working"
-    }
-
-    /// "Writing · 47 tok/s · 0:41". The model's speed only while it writes or thinks.
-    static func line(_ doing: String, speed: String?, elapsed: TimeInterval?) -> String {
-        let writes = doing == "Writing" || doing == "Thinking"
-        return ([doing, writes ? speed : nil] + [elapsed.map(clock)]).compactMap { $0 }.joined(separator: " · ")
     }
 
     /// "0:41", "12:05", "1:02:03".

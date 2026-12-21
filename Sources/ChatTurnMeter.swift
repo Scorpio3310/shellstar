@@ -390,6 +390,8 @@ struct ChatPhaseLine: View {
             }
             .buttonStyle(.plain)
             .allowsHitTesting(thought != nil)
+            .accessibilityRemoveTraits(thought == nil ? .isButton : [])
+            .accessibilityAddTraits(.updatesFrequently)
             .accessibilityHint(thought == nil ? "" : open ? "Hides the thinking" : "Shows the thinking")
             if let thought, open { ChatThoughtText(thinking: thought.thinking) }
         }

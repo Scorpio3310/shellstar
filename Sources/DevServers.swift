@@ -169,6 +169,52 @@ enum DevServerSource: Sendable, Equatable {
         return new
     }
 
+    /// Nothing answered at the address: shown again, it counts as new.
+    func forget(_ url: URL) {
+        let key = Self.key(url)
+        guard known.remove(key) != nil else { return }
+        order.removeAll { $0 == key }
+    }
+
+    // MARK: The Chat view
+
+    /// How much of each item of the conversation has been read, by its id.
+    private var read: [String: Int] = [:]
+    /// The addresses on this Mac that the newest turn of a conversation in the Chat view has shown since the last look,
+    /// as `watch` finds them on a terminal's screen: a command's output may announce a server, the model's words only
+    /// name one, and the person's own addresses are theirs.
+    func fresh(in turn: ChatTurn) -> [(url: URL, announced: Bool)] {
+        guard watching() else { return [] }
+        var found: [(url: URL, announced: Bool)] = []
+        for item in turn.items {
+            let text: String, output: Bool
+            switch item.content {
+            case .user(let message):
+                if read.updateValue(message.text.utf8.count, forKey: item.id) == nil { typed(" " + message.text + " ") }
+                continue
+            // Whole: a piece may end in the middle of an address.
+            case .assistant(let said) where !said.streaming: (text, output) = (said.text, false)
+            case .tool(let call) where call.kind == .execute: (text, output) = (call.output, true)
+            default: continue
+            }
+            let size = text.utf8.count
+            guard read[item.id] != size else { continue }
+            read[item.id] = size
+            guard text.contains("://") else { continue }
+            for line in text.suffix(Self.mostRead).split(whereSeparator: \.isNewline) where line.contains("://") {
+                let line = String(line.prefix(Self.mostLine)), announced = output && Self.announces(line)
+                found += Self.addresses(in: line).map { ($0, announced) }
+            }
+        }
+        guard !found.isEmpty else { return [] }
+        let theirs = theirs()
+        return fresh(found.map(\.url)).filter { !theirs.contains(Self.key($0)) }.map { url in
+            (url, found.contains { $0.announced && Self.key($0.url) == Self.key(url) })
+        }
+    }
+    /// Characters read of an output, from its end.
+    nonisolated static let mostRead = 200_000
+
     /// The text of the lines that rows `start` to `end` of the live screen belong to, a row that wraps joined to
     /// the next, and only those that may hold an address. The line the cursor is on waits until it has left.
     func lines(in view: LocalProcessTerminalView, from start: Int, to end: Int) -> [String] {
@@ -321,7 +367,7 @@ enum DevServerSource: Sendable, Equatable {
     }
 
     /// The address to open for a page on this Mac, or nil for any other: http or https to loopback, `localhost`,
-    /// `*.localhost` or `*.test`, by the browser policy's own reading of the host. A server that listens on every
+    /// `*.localhost` or a `*.test` of this Mac, by the browser policy's own reading of the host. A server that listens on every
     /// address prints `0.0.0.0` or `[::]`; the Mac's own loopback address reaches it, so that is what opens.
     nonisolated static func page(_ url: URL) -> URL? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -373,5 +419,46 @@ enum DevServerSource: Sendable, Equatable {
         default: name = host.text
         }
         return "\(scheme)://\(name):\(port ?? (scheme == "https" ? 443 : 80))"
+    }
+}
+
+// MARK: - Whether a server is there
+
+extension DevServerWatch {
+    /// Whether something on this Mac takes connections at the address. Nothing is asked of it.
+    nonisolated static func answers(_ url: URL) async -> Bool {
+        guard let host = url.host(percentEncoded: false)?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")), let port = port(of: url) else { return false }
+        return await withCheckedContinuation { done in
+            // Off the main actor: a name may have to be looked up.
+            DispatchQueue.global(qos: .utility).async { done.resume(returning: connects(host, port)) }
+        }
+    }
+    private nonisolated static func connects(_ host: String, _ port: Int) -> Bool {
+        var hints = addrinfo(), list: UnsafeMutablePointer<addrinfo>?
+        hints.ai_socktype = SOCK_STREAM
+        guard getaddrinfo(host, String(port), &hints, &list) == 0 else { return false }
+        defer { freeaddrinfo(list) }
+        var next = list
+        while let entry = next?.pointee {
+            next = entry.ai_next
+            let fd = socket(entry.ai_family, entry.ai_socktype, entry.ai_protocol)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+            if connect(fd, entry.ai_addr, entry.ai_addrlen) == 0 { return true }
+            guard errno == EINPROGRESS else { continue }
+            var ready = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0), failure: Int32 = 0, size = socklen_t(MemoryLayout<Int32>.size)
+            guard poll(&ready, 1, 500) == 1, getsockopt(fd, SOL_SOCKET, SO_ERROR, &failure, &size) == 0, failure == 0 else { continue }
+            return true
+        }
+        return false
+    }
+}
+
+extension OpenChat {
+    /// In the Chat view there is no terminal's screen to read: the conversation shows what its commands print.
+    func announceServers() {
+        guard let turn = conversation?.transcript.turns.last else { return }
+        for (url, announced) in servers.fresh(in: turn) { _ = devServer(self, url, announced ? .printed : .mentioned) }
     }
 }

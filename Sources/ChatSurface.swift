@@ -157,6 +157,8 @@ struct ChatModeHost {
     /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).
     /// Nil asks nothing: the app sets it.
     var trust: ChatFolderGate?
+    /// The Chat view could not follow the chat's harness, for the app to remember (see `HarnessUnread`).
+    var lost: (@MainActor (_ chat: OpenChat, ChatUnread.Loss) -> Void)?
 }
 
 /// How a run in Chat mode is doing, in the terms a chat in its terminal uses (see `ChatActivity`), so that its row, the

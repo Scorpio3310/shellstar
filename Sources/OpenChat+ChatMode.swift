@@ -156,6 +156,10 @@ extension OpenChat {
             return self.chatMode.writing?(self, session)
         }
         controller.gate = chatMode.trust
+        controller.lost = { [weak self] loss in
+            guard let self else { return }
+            self.chatMode.lost?(self, loss)
+        }
         if let left {
             controller.reverted = left.reverted
             controller.untold = left.untold

@@ -122,6 +122,7 @@ extension Tests {
         walk.table("Chat view", "Sources/ChatSurface.swift", none: ["openclaw": "no stream of events that the app could drive"], names: chat) {
             ChatSurface.offered($0)
         }
+        walk.table("The version it was checked with", "Sources/HarnessChecked.swift", names: HarnessChecked.versions.keys) { HarnessChecked.versions[$0] != nil }
         walk.table("Beginning in the Chat view", "Sources/ChatOptions.swift", of: chat) { ChatSurface.begins($0) }
         walk.table("Words for the Chat view", "Sources/AcpHarness.swift", of: chat) { !chatWords($0).isEmpty }
         walk.cases("The Chat view's engines", "Sources/PickerState+ChatMode.swift", from: "private func chatEngine(", to: "default:",
@@ -519,7 +520,7 @@ extension Tests {
                       Set(known.filter { !$0.compact.isEmpty }.map(\.id)), "`Harness.compact`")
         walk.sentence("Guide: Interrupt", guide, from: "It is not offered for", to: ", which stop a turn", Set(walk.ids.filter { StuckKeys.escapes($0) == nil }),
                       "`StuckKeys.escapes`")
-        walk.sentence("Guide: checked in the Chat view", guide, from: "- The Chat view was checked with", to: "\n", ChatSurface.harnesses, "`ChatSurface.harnesses`")
+        walk.sentence("Guide: checked in the Chat view", guide, from: "- The Chat view was checked with", to: ", and the terminal with", ChatSurface.harnesses, "`ChatSurface.harnesses`")
         walk.sentence("Guide: other engines", guide, from: "the app sets up each harness itself:", to: ", each from", all.subtracting(refused), recipes)
         walk.sentence("Guide: not on other engines", guide, from: "each from what the server answers.", to: "can be set up only", refused, recipes)
         walk.sentence("Guide: the browser", guide, from: "a skill for the `shellstar-browser` command.", to: "get nothing yet", untold, "`BrowserWiring`")

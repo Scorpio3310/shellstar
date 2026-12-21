@@ -235,8 +235,12 @@ actor CodexAppServerEngine: ChatEngine {
         reader = Task { for await piece in output { take(piece) } }
         do {
             let hello = try await request(.initialize(.init(clientInfo: .init(name: Self.client, title: appName, version: version),
-                                                            capabilities: .init(experimentalApi: false))))
-            if case .failed(let error) = hello { throw ChatEngineError.refused(error.message) }
+                                                            capabilities: .init(experimentalApi: false))), silence: .unread(.silent))
+            switch hello {
+            case .initialize(let said) where said != .init(): break
+            case .failed(let error): throw Self.lost(error)
+            default: throw ChatEngineError.unread(.shape)
+            }
             guard write(try CodexAppServer.line(.initialized)) else { throw ChatEngineError.notRunning }
             let reply: CodexAppServer.Reply
             if let id = start.resume {
@@ -252,8 +256,9 @@ actor CodexAppServerEngine: ChatEngine {
             // The thread opened where its response was read.
             switch reply {
             case .threadStart, .threadResume: break
-            case .failed(let error): throw ChatEngineError.refused(error.message)
-            default: throw ChatEngineError.refused("Codex did not say which conversation it opened.")
+            // Codex refuses a conversation that is gone, or a provider that is not set up, in its own words.
+            case .failed(let error): throw error.code == CodexAppServer.RPCError.methodNotFound ? Self.lost(error) : ChatEngineError.refused(error.message)
+            default: throw ChatEngineError.unread(.shape)
             }
             if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
             offerCommands()
@@ -265,6 +270,9 @@ actor CodexAppServerEngine: ChatEngine {
             throw error
         }
     }
+
+    /// A refusal of the app's first request: of the request itself, which this Codex does not take, or in its own words.
+    private static func lost(_ error: CodexAppServer.RPCError) -> ChatEngineError { ChatUnread.refused(error.code) ? .unread(.refused) : .refused(error.message) }
 
     func send(_ message: ChatUserMessage) async throws { try await send(message, adding: []) }
 
@@ -592,8 +600,9 @@ actor CodexAppServerEngine: ChatEngine {
 
     /// Sends a request and waits for its response, which comes in its place among the server's lines, for `patience`
     /// at most. `carrying` is the id of the person's message a `turn/start` carries, and `steering` the message of a
-    /// `turn/steer`.
-    private func request(_ request: CodexAppServer.ClientRequest, carrying message: String? = nil,
+    /// `turn/steer`. `silence` is the error of one that has none.
+    private func request(_ request: CodexAppServer.ClientRequest, silence: ChatEngineError = .refused("Codex did not answer in time."),
+                         carrying message: String? = nil,
                          steering steered: (id: String, message: ChatUserMessage)? = nil) async throws -> CodexAppServer.Reply {
         guard let connection, !ended else { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
         let (id, line) = try correlator.send(request)
@@ -611,17 +620,17 @@ actor CodexAppServerEngine: ChatEngine {
             }
             Task {
                 try? await Task.sleep(for: patience)
-                expire(id)
+                expire(id, silence)
             }
         }
     }
 
     /// A request that has had no response in time. A response that comes after it opens its turn, but places no message.
-    private func expire(_ id: CodexAppServer.RequestID) {
+    private func expire(_ id: CodexAppServer.RequestID, _ silence: ChatEngineError) {
         guard let waiter = waiters.removeValue(forKey: id) else { return }
         starting[id] = nil
         steering[id] = nil
-        waiter.resume(throwing: ChatEngineError.refused("Codex did not answer in time."))
+        waiter.resume(throwing: silence)
     }
 
     /// Writes a line that waits for nothing: a notification, an answer, an interrupt.
@@ -700,8 +709,12 @@ actor CodexAppServerEngine: ChatEngine {
                 if let steered = steering.removeValue(forKey: settled.id) { joined(steered.id, steered.message) }
             }
             waiters.removeValue(forKey: settled.id)?.resume(returning: settled.reply)
-        case .notification(let notification): notify(notification)
-        case .request(let id, let request): asked(id, request)
+        case .notification(let notification):
+            if let name = notification.unread { emit(.unread(name)) }
+            notify(notification)
+        case .request(let id, let request):
+            if case .unknown(let method, _) = request { emit(.unread(.init(.request, method))) }
+            asked(id, request)
         }
     }
 

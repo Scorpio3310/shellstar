@@ -207,6 +207,9 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
+    /// Where each engine's models run, by the engine's identity and the model's name, as its latest list said. Empty: on
+    /// the engine itself. See `modelHost`.
+    @ObservationIgnored var modelHosts: [String: [String: String]] = [:]
     /// The app's own updates. See `SoftwareUpdate`.
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
@@ -263,6 +266,9 @@ final class PickerState {
         }
         // Switching Block Internet or Quiet starts the chat again with them.
         network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
+        // The browser beside a chat with Block Internet opens only this Mac, too.
+        network.blocks = { [browsers] in browsers.offline = $0 }
+        network.modelPlace = { [weak self] in self?.modelPlace($0) }
         terminals.chatMode = countingContext(chatModeHost())
     }
     var projects: [Project] = [] {
@@ -448,6 +454,8 @@ final class PickerState {
     private(set) var installedVersions: [String: String] = [:]
     /// The newest version of each, as the registry last said.
     private(set) var newestVersions: [String: String] = [:]
+    /// The harnesses that the Chat view could not follow: their new chats begin in the terminal.
+    @ObservationIgnored private(set) lazy var unreadHarnesses = HarnessUnread(store: store)
     /// When each was last read and asked, so that neither happens more often than it is worth.
     @ObservationIgnored private var versionRead: [String: Date] = [:]
     @ObservationIgnored private var newestAsked: [String: Int] = [:]
@@ -1191,6 +1199,7 @@ final class PickerState {
         }
         // The answer may be for the harness of a project that was selected when it was asked for.
         catalog = result.adapted(to: tool)
+        if result.state == .ready { modelHosts[engine.identity] = Dictionary(result.models.map { ($0.id, $0.remote ?? "") }) { first, _ in first } }
         for model in result.models where model.loading {
             loadStarts[model.id] = model.since ?? loadStarts[model.id] ?? Date()
         }
@@ -2520,7 +2529,9 @@ final class PickerState {
         }
         // A new chat of a harness with a Chat view begins where Settings says, or with ⌥ in the other place. One that
         // takes another's place, or goes back to the terminal from the Chat view, begins in its terminal.
-        let surface = kind == .new && replacing == nil && words.isEmpty && ChatSurface.begins(harness.id)
+        // So does one of a harness whose version the Chat view could not follow; ⌥ goes by the person.
+        let held = !optionHeld() && unreadHarnesses.holds(harness.id, installed: installedVersions[harness.id])
+        let surface = kind == .new && replacing == nil && words.isEmpty && !held && ChatSurface.begins(harness.id)
             ? (optionHeld() ? newChats.other : newChats) : ChatSurface.terminal
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil
@@ -2543,7 +2554,9 @@ final class PickerState {
                     let switched = replacing.flatMap { networkRestarts.removeValue(forKey: $0.id) }
                     let switches = switched?.switches ?? self.switches(replacing: replacing)
                     // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
-                    if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
+                    // Nor does one start whose model it could then not reach.
+                    if switches.blocked, let problem = model.offlineRefusal { notice = problem; return }
+                    if switches.blocked, let problem = await blockProblem(runs) { notice = problem; return }
                     let started = surface == .chat
                         ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches)
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
@@ -3148,6 +3161,7 @@ final class PickerState {
     /// the commands that start a chat or open the folder mean that chat's project, and the ones
     /// that change a project's model or its place in the list wait until the project is shown.
     func can(_ command: Command) -> Bool {
+        if let answer = browserCan(command) { return answer }
         let chat = terminals.shown
         let target = chat?.folder ?? path, present = chat != nil || selected != nil
         let usable = present && available(target) && catalog.state == .ready && !launching
@@ -3192,7 +3206,8 @@ final class PickerState {
         closeRequest == nil && moveRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
-        switch command {
+        if let title = browserTitle(command) { return title }
+        return switch command {
         case .pin where selected?.pinned == true: "Unpin"
         case .load where chosen?.loaded == true: "Unload Model"
         case .editor: editor.map { "Open in " + Editor.name($0) } ?? command.title
@@ -3207,7 +3222,7 @@ final class PickerState {
         }
     }
     func perform(_ command: Command) {
-        guard enabled(command) else { return }
+        guard enabled(command), !browserPerforms(command) else { return }
         let chat = terminals.shown
         // A chat's project may be another one than the list has selected, or may have left the list.
         if let chat, [.newChat, .continueChat, .resume, .showInFinder, .editor, .worktreeChat].contains(command), !adopt(chat) { return }
@@ -3363,6 +3378,12 @@ final class PickerState {
         if focus == .window, screen == .projects, let chat = terminals.shown, browsers.paused.contains(chat.id), browsers.shown.contains(chat.id),
            event.keyCode == BrowserPress.continueKey || BrowserPress.takeOverKeys.contains(event.keyCode) {
             if !held { browsers.answer(chat.id, takingOver: event.keyCode != BrowserPress.continueKey) }
+            return true
+        }
+        // A page's own dialog, over the front tab, shows when neither question does.
+        if focus == .window, screen == .projects, let chat = terminals.shown, browsers.shown.contains(chat.id),
+           let dialog = BrowserDialogOverlay.shown(browsers, chat.id), BrowserPress.allows(event.keyCode) != nil {
+            if !held { browsers.pressDialog(chat.id, dialog, event.keyCode) }
             return true
         }
         if event.keyCode == 53 {

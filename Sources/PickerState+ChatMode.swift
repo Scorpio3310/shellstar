@@ -35,6 +35,7 @@ extension PickerState {
         }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.resume = { [weak self] chat, id, words in
             // Another chat that starts at this moment comes first: a launch is not asked for twice.
             _ = await self?.finished(within: .seconds(5))

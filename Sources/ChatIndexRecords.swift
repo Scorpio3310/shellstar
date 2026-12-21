@@ -258,7 +258,7 @@ enum ChatRecords {
         case "claude", "codex":
             return ChatHistory.read(harness: record.harness, folder: folder, session: record.session, claude: places.claude, codex: places.codex, pictures: nil)
         case "pi":
-            return record.file.flatMap(ChatHistory.lines).map { ChatHistory.of(PiHistory.events($0.lines, folder: folder).events, harness: "pi", folder: folder) }
+            return record.file.flatMap { ChatHistory.lines(of: $0) }.map { ChatHistory.of(PiHistory.events($0.lines, folder: folder).events, harness: "pi", folder: folder) }
         default:
             // `ChatHistory.read` looks for these in the home folder, whatever it is given.
             return AcpHistory.read(harness: record.harness, session: record.session, folder: folder, places: places.acp)

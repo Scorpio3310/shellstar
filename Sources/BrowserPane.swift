@@ -496,8 +496,8 @@ struct BrowserPane: View {
         case HermesBrowser.tool where !hermesSkill:
             "\(harness.name) uses the browser once Settings › Browser for Agents › Browser Skill for Hermes Agent is on. You can still open pages here: type an address above."
         // Pi and Hermes Agent have the command line, through their skill, and no MCP tools.
-        case "pi", HermesBrowser.tool: "\(harness.name) opens pages here with shellstar-browser open, or type an address above."
-        default: "\(harness.name) opens pages here with \(BrowserCommand.open.toolName), or type an address above."
+        case "pi", HermesBrowser.tool: "\(harness.name) opens pages here, with the shellstar-browser command. You can also type an address above."
+        default: "\(harness.name) opens pages here. You can also type an address above."
         }
     }
     /// What went wrong, for the person. A page that is slow to load goes on loading, and says so itself.

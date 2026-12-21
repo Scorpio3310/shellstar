@@ -67,6 +67,30 @@ enum AcpHarness {
             advice: "Choose another mode for the chat, or change the mode \(name)’s own settings start it in, then send the message again.")
     }
 
+    /// Why a chat does not start when its agent runs another model than the chat's and can't be put on it: as a session
+    /// gone on with keeps the model it had, which may be a cloud provider's.
+    static func modelRefused(_ harness: String, chosen: String, running: String?, why: String?) -> ChatSetupProblem {
+        let name = Harness.named(harness).name
+        let said = why.map { ": " + $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))) } ?? ""
+        return ChatSetupProblem(
+            title: "\(name) can’t run \(chosen)",
+            words: (running.map { "\(name) runs \($0)" } ?? "\(name) runs another model") + " in this conversation and couldn’t be put on "
+                + "\(chosen)\(said). Shellstar doesn’t send your message to a model other than the one you chose, which may not run on this Mac.",
+            advice: "Choose another model for the chat, or open the conversation in \(name)’s terminal and change its model there, then send the message again.")
+    }
+    /// What a chat says once of an agent that doesn't say which model it runs.
+    static func modelUnsaid(_ harness: String) -> String {
+        "\(Harness.named(harness).name) doesn’t say which model it runs, so Shellstar can’t confirm that it is the one this chat shows."
+    }
+    /// Why a chat does not start with an agent that speaks another version of the protocol, as its specification asks.
+    static func versionRefused(_ harness: String, said: Int) -> ChatSetupProblem {
+        let name = Harness.named(harness).name
+        return ChatSetupProblem(
+            title: "\(name) speaks another version of ACP",
+            words: "Shellstar speaks version \(Acp.protocolVersion) of the Agent Client Protocol, and \(name) answered with version \(said).",
+            advice: "Update Shellstar or \(name), or open the conversation in \(name)’s terminal.")
+    }
+
     // MARK: Starting it
 
     /// The harnesses the app drives over ACP in the Chat view.
@@ -126,13 +150,49 @@ enum AcpHarness {
             if model.hasSuffix(")"), let open = model.lastIndex(of: "(") { model = String(model[..<open]) }
             return model.isEmpty ? nil : model
         default:
-            // Hermes Agent 1.0 names a model of a named custom provider by both: "custom:omlx:<model>".
-            let prefixes = [Recipe.provider + "/", "omlx/", "custom:", "omlx:", Recipe.provider + ":"]
-            var model = Substring(id), stripped = false
-            while let prefix = prefixes.first(where: { model.hasPrefix($0) }) { model = model.dropFirst(prefix.count); stripped = true }
-            return stripped && !model.isEmpty ? String(model) : nil
+            let model = bare(model: id)
+            return model != id && !model.isEmpty ? model : nil
         }
     }
+
+    /// A model without the providers before its name. Hermes Agent 1.0 names one of a named custom provider by both:
+    /// "custom:omlx:<model>".
+    private static func bare(model id: String) -> String {
+        let prefixes = [Recipe.provider + "/", "omlx/", "custom:", "omlx:", Recipe.provider + ":"]
+        var model = Substring(id)
+        while let prefix = prefixes.first(where: { model.hasPrefix($0) }) { model = model.dropFirst(prefix.count) }
+        return String(model)
+    }
+
+    /// Whether an agent's model, by the name the engine has for it (`engineModel`), is the engine's `model`, whose own
+    /// name may begin as a provider's does ("omlx/…").
+    static func same(_ said: String, _ model: String) -> Bool {
+        said.lowercased() == model.lowercased() || bare(model: said).lowercased() == bare(model: model).lowercased()
+    }
+
+    /// The agent's id for a model of the chat's engine that it does not list, by the form of the one it runs: Goose
+    /// takes any by its name, and lists the running one alone of an engine's; Hermes Agent lists a custom endpoint's running
+    /// one alone. Nil where there is none to go by, and for Mistral Vibe, whose aliases can't be made up.
+    static func modelID(_ model: String, like current: String?, harness: String) -> String? {
+        switch harness {
+        case "goose":
+            return model
+        case "vibe":
+            return nil
+        default:
+            guard let current, let running = engineModel(current, name: "", harness: harness, current: current) else { return nil }
+            if harness == "qwen" {
+                guard let bar = current.lastIndex(of: "|"), let end = current.lastIndex(of: "(") else { return nil }
+                return String(current[...bar]) + model + current[end...]
+            }
+            return String(current.dropLast(running.count)) + model
+        }
+    }
+
+    /// The providers under which a harness runs the chat's engine, by the ids of its `provider` option, the one to put a
+    /// session on first. Goose keeps a session's provider with it, and one from its terminal may be a cloud's; its recipe
+    /// sets the engine up as OpenAI's, and "goose" is the one its recipe names. Nil for a harness whose models say it.
+    static func engineProviders(_ harness: String) -> [String]? { harness == "goose" ? ["openai", "goose"] : nil }
 
     /// Words an agent says in its reply that only say the turn was stopped, which the column says already: Copilot
     /// CLI's "Info: Operation cancelled by user", glued to the reply it cut short.

@@ -555,10 +555,16 @@ extension Tests {
 
         let engine = try StubServer(), outside = try StubServer()
         let fenced = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base)
-        check(fenced.ok && fenced.checks.count == 11 && fenced.problem.isEmpty,
+        check(fenced.ok && fenced.checks.count == 18 && fenced.problem.isEmpty,
               "The self-test: inside the sandbox a run writes to its copy and its own folders and reaches the engine, but not the home folder, "
-              + "/private/tmp, its git repository, another run's files, an app, an Apple event or another port"
+              + "/private/tmp, its git repository, another run's files, an app, an Apple event, another port or macOS's own services"
               + (fenced.ok ? "" : ": " + fenced.problem + " " + String(describing: fenced.checks)))
+        let helped = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base, with: [])
+        check(helped.problem == "The sandbox did not hold: " + BenchSandbox.Helpers.checks([:]).map { "could " + $0.name }.joined(separator: ", ") + ".",
+              "Without the lines for macOS's own services the self-test finds each of them open: " + helped.problem)
+        let hiddenTests = try BenchSandbox.verifyProfile(cell: cell)
+        check(BenchSandbox.helpers.allSatisfy { profile.contains($0) && hiddenTests.contains($0) },
+              "The hidden tests' profile refuses macOS's own services as the run's does")
         let holed = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", engine.port), root: base)
         check(!holed.ok && holed.problem == "The sandbox did not hold: could reach 127.0.0.1.",
               "A sandbox that lets a run through where it must not is caught before anything runs")
@@ -1472,8 +1478,17 @@ extension Tests {
         check(archive.load(result.id) == result && archive.all().map(\.id) == [later.id, result.id] && mode == 0o600
               && (try? archive.save(bad)) == nil && archive.load("../x") == nil,
               "A result is written privately, reads back the same, and history lists the newest first")
-        archive.delete(later.id)
-        check(archive.all().map(\.id) == [result.id], "A result can be deleted")
+        let bin = root.appendingPathComponent("results-trash")
+        var kept = archive
+        kept.recycle = {
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: $0, to: bin.appendingPathComponent($0.lastPathComponent))
+        }
+        check(kept.trash(later.id) && archive.all().map(\.id) == [result.id] && !kept.trash("../escape")
+              && FileManager.default.fileExists(atPath: bin.appendingPathComponent(later.id + ".json").path),
+              "A result goes to the Trash, whole, from where it can be put back")
+        kept.recycle = { _ in throw CocoaError(.featureUnsupported) }
+        check(!kept.trash(result.id) && archive.all().map(\.id) == [result.id], "Where there is no Trash the result stays")
 
         let csv = BenchExport.csv(result), lines = csv.split(separator: "\n", omittingEmptySubsequences: false)
         check(lines.count == result.runs.count + 7 && lines[0].hasPrefix("task,harness,repeat,order,outcome,score")
@@ -1834,7 +1849,8 @@ extension Tests {
         let shipped = BenchSuite.available(in: folder)
         // These checks are about the suite of before, as a Mac without the Work suite has it; the tiers have their own checks.
         let suites = shipped.filter { $0.id == "core" }
-        let archive = BenchArchive(folder: root.appendingPathComponent("window-results"))
+        var archive = BenchArchive(folder: root.appendingPathComponent("window-results"))
+        archive.recycle = { _ in throw CocoaError(.featureUnsupported) }
         // The window measures and deletes its own runner's run folders: these checks', never the Mac's.
         let runs = root.appendingPathComponent("window-runs")
         var runner = BenchRunner(engine: inertEngine)
@@ -1946,8 +1962,12 @@ extension Tests {
               "Run Again sets up the same harnesses and tasks")
         picker.noteBenchmark(model.history)
         check(picker.benchmarkVerdict.hasPrefix("With \(large): Pi 100%"), "Settings says the last finished result in a line")
+        // This archive has no Trash: the window asks, and only its answer deletes the result for good.
+        model.trash(paused)
+        check(model.undisposed == paused && model.history.map(\.id) == [paused.id, sample.id] && archive.load(paused.id) != nil,
+              "Where there is no Trash, Move to Trash asks before the result goes for good")
         model.delete(paused)
-        check(model.history.map(\.id) == [sample.id] && archive.load(paused.id) == nil, "A result can be deleted from the history")
+        check(model.history.map(\.id) == [sample.id] && archive.load(paused.id) == nil, "Once told so, the result is deleted")
 
         // The app's window: made once, from the Window menu, and a quit asks while a run is under way.
         let delegate = AppDelegate(forceWindow: true, state: picker)
@@ -2453,7 +2473,7 @@ extension Tests {
         let outside = try StubServer()
         let tested = await BenchSandbox.selfTest(port: ollama.port, outside: ("127.0.0.1", outside.port), root: root.appendingPathComponent("proxied"))
         let names = tested.checks.map(\.name)
-        check(tested.ok && tested.checks.count == 15 && names.contains("reach the benchmark's proxy") && names.contains("reach the engine's own port")
+        check(tested.ok && tested.checks.count == 22 && names.contains("reach the benchmark's proxy") && names.contains("reach the engine's own port")
               && names.contains("use the proxy without its key") && names.contains("reach the engine's admin routes through the proxy")
               && names.contains("pull a model through the proxy"),
               "The self-test, behind the proxy: a run reaches the proxy, not the engine's own port, and the proxy refuses it without the "

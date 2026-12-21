@@ -44,6 +44,96 @@ extension Tests {
         try modelProfiles(temp)
         try await endpoint(temp)
         try await engineChoice(temp)
+        try await engineLocal(temp)
+    }
+
+    // MARK: A first start, on a Mac with one engine or another
+
+    /// A window goes by the engine and the harness that are on the Mac, and only while nobody has chosen.
+    static func firstEngine(_ temp: URL) async throws {
+        let answers = Shared<[EngineKind: Catalog.State]>([:]), here = Shared<Set<EngineKind>>([])
+        let engines: @Sendable (EngineKind, Store) -> any Engine = { kind, _ in
+            FakeEngine(kind: kind, runner: ["/nowhere/" + kind.rawValue], answer: { tool in
+                let state = answers.get()[kind] ?? .offline
+                let small = Model(id: "qwen3:4b", alias: "", loaded: false, loading: false, favorite: false, limit: 65536, reason: "", blocked: false, estimated: false)
+                return Catalog(state: state, models: state == .ready ? [small] : [], tool: tool, engine: kind.name)
+            })
+        }
+        let list = Shared(Harness.known)
+        var services = inert
+        services.present = { here.get().contains($0.kind) }
+        services.ollama = { $0.kind == .ollama && here.get().contains(.ollama) }
+        services.health = { await $0.health() }
+        // oMLX's own tool lists the harnesses, so without it there is no list; the app's helper has one for the others.
+        services.harnesses = { command, _ in
+            command.contains { $0.contains("/nowhere/omlx") } && !here.get().contains(.omlx) ? nil : list.get()
+        }
+        func open(_ name: String) async throws -> (Store, PickerState) {
+            let store = Store(temp.appendingPathComponent("first-" + name))
+            try FileManager.default.createDirectory(at: store.dir, withIntermediateDirectories: true)
+            let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: services, engines: engines)
+            window.reload()
+            await window.settled()
+            // The look for Ollama is a task of its own.
+            for _ in 0 ..< 50 where here.get().contains(.ollama) && !window.ollamaThere { try await Task.sleep(for: .milliseconds(20)) }
+            for _ in 0 ..< 5 { await Task.yield(); try await Task.sleep(for: .milliseconds(10)); await window.settled() }
+            await window.refresh()
+            return (store, window)
+        }
+
+        here.set([.ollama]); answers.set([.ollama: .ready])
+        let (store, window) = try await open("ollama")
+        check(window.defaultEngine == .ollama && window.engine.kind == .ollama && store.engine == .ollama
+              && window.requirements.filter { $0.kind != .harness }.allSatisfy(\.met) && !window.lacksOnlyOMLX,
+              "On a Mac with Ollama and no oMLX, new projects run on Ollama from the first start, and nothing asks for oMLX")
+        window.setDefaultEngine(.omlx)
+        await window.settled()
+        await window.refresh()
+        await window.survey()
+        check(window.defaultEngine == .omlx && window.requirements[0].remedy == .download && window.lacksOnlyOMLX,
+              "Where oMLX is chosen all the same, the row offers the Ollama that is there")
+        window.setDefaultEngine(.ollama)
+        await window.settled()
+        window.resetSettings()
+        for _ in 0 ..< 100 where store.engine != .ollama || window.defaultEngine != .ollama { try await Task.sleep(for: .milliseconds(20)); await window.settled() }
+        check(window.defaultEngine == .ollama && store.engine == .ollama, "Reset to Defaults goes back to what a first start finds")
+
+        // oMLX that is there, one that answers from somewhere else, and any choice made before keep oMLX.
+        here.set([.ollama, .omlx])
+        check(try await open("both").1.defaultEngine == .omlx, "With both on the Mac, oMLX stays the engine of new projects")
+        here.set([.ollama]); answers.set([.ollama: .ready, .omlx: .ready])
+        check(try await open("elsewhere").1.defaultEngine == .omlx, "And with an oMLX that answers without its app")
+        answers.set([.ollama: .ready])
+        let used = Store(temp.appendingPathComponent("first-used"))
+        try FileManager.default.createDirectory(at: used.dir, withIntermediateDirectories: true)
+        try used.assign("/tmp/first", model: "a-model")
+        check(!used.choosesNoEngine, "A model chosen on oMLX is a choice of oMLX")
+        check(try await open("used").1.defaultEngine == .omlx, "Whoever used oMLX before keeps it, also while it is not there")
+
+        // Neither at first, and Ollama installed while the window is open.
+        here.set([]); answers.set([:]); list.set([])
+        let (later, waiting) = try await open("later")
+        await waiting.survey()
+        check(waiting.requirements[0].text == "Not installed" && waiting.requirements[0].remedy == .download && waiting.defaultEngine == .omlx,
+              "With no engine at all the window says where to get one")
+        here.set([.ollama]); answers.set([.ollama: .empty])
+        list.set(Harness.known.map { var item = $0; item.installed = item.id == "codex"; return item })
+        waiting.attended = true
+        await waiting.noticeInstall()
+        await waiting.settled()
+        await waiting.survey()
+        await waiting.settled()
+        await waiting.refresh()
+        check(later.engine == .ollama && waiting.requirements[2] == Requirement(kind: .models, text: "None yet", met: false, remedy: .model),
+              "Ollama installed while the window is open is taken by itself, and without a model it says where they are")
+        check(later.tool == "codex" && waiting.fallbackTool == "codex", "Where Claude Code is not installed and another harness is, new projects start with that one")
+        let named = Store(temp.appendingPathComponent("first-named"))
+        try FileManager.default.createDirectory(at: named.dir, withIntermediateDirectories: true)
+        try named.setTool("pi")
+        let (_, chosen) = try await open("named")
+        await chosen.survey()
+        await chosen.settled()
+        check(named.tool == "pi" && chosen.fallbackTool == "pi", "A harness that was chosen stays, installed or not")
     }
 
     // MARK: The settings folder of today, read by a version with engines
@@ -123,6 +213,8 @@ extension Tests {
         try Data(#"{"\#(two)": "mlx-lm"}"#.utf8).write(to: store.file(Store.engines))
         check(store.engines().isEmpty && store.engine(for: two) == .omlx, "An engine the app does not know is no choice")
         try FileManager.default.removeItem(at: store.file(Store.engines))
+
+        try await firstEngine(temp)
 
         // The window: oMLX alone looks as it did; Settings › Engine and a project's own choice.
         let log = EngineLog()
@@ -254,7 +346,7 @@ extension Tests {
         let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: services, engines: engines)
         window.reload()
         await window.refresh()
-        check(window.engine.kind == .omlx && window.catalog.message == "oMLX offline" && window.modelID == large
+        check(window.engine.kind == .omlx && window.catalog.message == "oMLX is not running" && window.modelID == large
               && omlxLog.all == ["catalog claude"] && ollamaLog.all.isEmpty,
               "The window asks the engine of the selected project for its models, and says oMLX's words for oMLX")
         try store.setEngine(.ollama)

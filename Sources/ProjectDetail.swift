@@ -10,7 +10,7 @@ struct Feedback: View {
                 Image(systemName: "info.circle").accessibilityHidden(true)
                 // oMLX explains a refused load at some length. The tooltip has what does not fit.
                 Text(state.notice).lineLimit(3).help(state.notice)
-                if state.notice.contains("undo") {
+                if state.offersUndo {
                     Button("Undo") { state.undo() }.buttonStyle(.link)
                 }
             }
@@ -215,20 +215,26 @@ struct ProjectDetail: View {
                     ContextShortNote(state: state)
                     launchOptions
                     InstructionsRow(state: state)
-                    TierIssue(text: state.catalog.issue)
+                    ModelNeed(state: state)
                 } header: {
                     projectIdentity(project)
                 }
                 recentChats
             }
             .formStyle(.grouped)
+            // The rows' symbols differ in width: their titles start on one line.
+            .labelReservedIconWidth(Self.icons)
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 Self.fits(content: geometry.contentSize.height, top: geometry.contentInsets.top,
                           container: geometry.containerSize.height, bottom: geometry.contentInsets.bottom)
             } action: { _, now in fits = now }
             // In a short window the chats scroll under the buttons, so the bar fades them out.
             .safeAreaBar(edge: .bottom) {
-                if !fits { commands(active: true).padding(.horizontal, 20).padding(.bottom, 20).padding(.top, 8) }
+                if !fits {
+                    // As wide as the page's cards in a wide window too, so that Continue and New Chat stay side by side.
+                    commands(active: true).frame(maxWidth: Self.cards)
+                        .padding(.horizontal, 20).padding(.bottom, 20).padding(.top, 8)
+                }
             }
         } else {
             if state.filter.isEmpty {
@@ -245,6 +251,11 @@ struct ProjectDetail: View {
             }
         }
     }
+
+    /// The widest a grouped form draws its cards.
+    private static let cards: CGFloat = 704
+    /// The room for a row's symbol, here and on the welcome page.
+    static let icons: CGFloat = 18
 
     private static let defaultFolder = NSImage(contentsOfFile:
         "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericFolderIcon.icns")
@@ -426,7 +437,7 @@ struct ProjectDetail: View {
         } label: {
             // What the model is doing is said under the name: loaded or not, its context window, memory and speed, with
             // Load or Unload beside it, which gives way to a spinner while the model comes in or goes out.
-            titled("Model", "cpu") {
+            titled("Model", "cube") {
                 if let model = state.chosen {
                     HStack(spacing: 8) {
                         ModelStatus(state: state, model: model)
@@ -437,7 +448,9 @@ struct ProjectDetail: View {
                         }
                     }
                 } else if !ready || !state.modelID.isEmpty {
-                    Text(!ready ? "Waiting for \(state.engine.name)" : "Unavailable")
+                    // A model chosen earlier is still named beside this when the engine no longer lists any.
+                    Text(state.catalog.state == .empty ? (state.modelID.isEmpty ? "None yet" : "Unavailable")
+                         : !ready ? "Waiting for \(state.engine.name)" : "Unavailable")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }

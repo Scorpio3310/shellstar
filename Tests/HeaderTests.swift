@@ -26,7 +26,7 @@ extension Tests {
         check(waiting.allSatisfy { $0.engine == .waiting && $0.words == "oMLX" && $0.action == nil },
               "Waiting, while the engine starts, is checked or loads its models: a spinner and the engine's name, with no button")
         let stopped = facts(.offline, status: "Offline")
-        check(stopped.engine == .trouble && stopped.words == "oMLX stopped" && stopped.action == .start && stopped.help == "oMLX offline",
+        check(stopped.engine == .trouble && stopped.words == "oMLX stopped" && stopped.action == .start && stopped.help == "oMLX is not running",
               "Stopped: an orange dot, “oMLX stopped” and Start, with the status's tooltip as before")
         let silent = facts(.ready, unresponsive: true, status: "Not responding")
         check(silent.engine == .trouble && silent.words == "oMLX not answering" && silent.action == nil && silent.status == "Not responding"
@@ -149,7 +149,7 @@ extension Tests {
         try await settled()
         found = elements(window)
         let start = button("Start oMLX"), status = part("oMLX status")
-        check(capsule() != nil && status?.value == "Offline" && status?.help == "oMLX offline" && ChatHeader.Facts(state).words == "oMLX stopped",
+        check(capsule() != nil && status?.value == "Not running" && status?.help == "oMLX is not running" && ChatHeader.Facts(state).words == "oMLX stopped",
               "Stopped, the capsule says so")
         check(start?.help == "Start oMLX" && found.filter { $0.text == "Start oMLX" }.count == 1 && !labels().contains("Start oMLX")
               && start.map { $0.frame.minX > status!.frame.maxX && abs($0.frame.midY - status!.frame.midY) < 3 } == true,
@@ -355,7 +355,7 @@ extension Tests {
         try await settled()
         found = elements(window)
         check(window.title == name && window.subtitle.isEmpty && !tools.contains(where: labels().contains)
-              && part("oMLX status")?.value == "Offline" && button("Start oMLX") != nil,
+              && part("oMLX status")?.value == "Not running" && button("Start oMLX") != nil,
               "With no chat shown the title and subtitle are as before, no tools, and the capsule while the engine is stopped")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
     }

@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import Synchronization
 
 /// Ollama, through its own HTTP API on this Mac.
@@ -38,11 +39,14 @@ struct OllamaEngine: Engine {
     static let note = "ollama-server"
 
     /// Where Ollama listens, read from `OLLAMA_HOST` as Ollama reads it. One that names another machine is
-    /// not followed: the app talks to this Mac only. `SHELLSTAR_OLLAMA_URL` names another, for the checks.
+    /// not followed: the app talks to this Mac only. One that listens on every address, as `0.0.0.0:11500` or
+    /// `:11500`, listens on this Mac's too, at that port. `SHELLSTAR_OLLAMA_URL` names another, for the checks.
     static func address(_ values: [String: String] = env) -> URL {
         if let named = values["SHELLSTAR_OLLAMA_URL"], let url = URL(string: named), url.host != nil { return url }
         var text = (values["OLLAMA_HOST"] ?? "").trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix(":") { text = "0.0.0.0" + text }
         if !text.isEmpty && !text.contains("://") { text = "http://" + text }
+        for everywhere in ["://0.0.0.0", "://[::]"] { text = text.replacingOccurrences(of: everywhere, with: "://127.0.0.1") }
         if let url = URL(string: text), let host = url.host, ["127.0.0.1", "localhost", "::1"].contains(host) {
             return URL(string: "http://\(host == "::1" ? "[::1]" : host):\(url.port ?? standardPort)")!
         }
@@ -70,6 +74,9 @@ struct OllamaEngine: Engine {
             let name: String
             let size: Double?
             let digest: String?
+            /// A cloud model's: Ollama keeps only its name and sends every request on to this host.
+            let remote_model: String?
+            let remote_host: String?
             let details: Details?
             let capabilities: [String]?
         }
@@ -96,11 +103,20 @@ struct OllamaEngine: Engine {
         return !["bert", "nomic-bert"].contains(entry.details?.family ?? "")
     }
 
+    /// Where a cloud model runs, "ollama.com" unless Ollama says another host. Nil for one on this Mac.
+    private static func remote(_ entry: Tags.Entry) -> String? {
+        let host = entry.remote_host.flatMap { $0.isEmpty ? nil : $0 }
+        guard host != nil || entry.remote_model?.isEmpty == false else { return nil }
+        guard let host else { return "ollama.com" }
+        let name = URL(string: host.contains("://") ? host : "https://" + host)?.host ?? host
+        return printable(name) ? name : "ollama.com"
+    }
+
     /// The models' own contexts (`ownContext`), each asked of `/api/show` the first time the model is seen.
     private func ownContexts(_ tags: Data, link: ServerLink) async -> [String: Int] {
         let list = (try? JSONDecoder().decode(Tags.self, from: tags).models) ?? []
         var found: [String: Int] = [:]
-        for entry in list where printable(entry.name) && !entry.name.hasPrefix("-") && Self.chats(entry) {
+        for entry in list where printable(entry.name) && !entry.name.hasPrefix("-") && Self.chats(entry) && Self.remote(entry) == nil {
             let key = entry.name + "@" + (entry.digest ?? entry.size.map { "\($0)" } ?? "")
             if let known = Self.own.withLock({ $0[key] }) {
                 if let known { found[entry.name] = known }
@@ -127,56 +143,71 @@ struct OllamaEngine: Engine {
         return parts[1]
     }
 
+    /// The part of the Mac's memory its graphics processor may use, as Metal says it: about two thirds of a small
+    /// Mac's and more of a large one's. Without that word, two thirds.
+    static let graphicsMemory: UInt64 = MTLCreateSystemDefaultDevice().map(\.recommendedMaxWorkingSetSize).flatMap { $0 > 0 ? $0 : nil }
+        ?? ProcessInfo.processInfo.physicalMemory / 3 * 2
+
     /// What Ollama gives a model that sets no context of its own when its server was started without
-    /// `OLLAMA_CONTEXT_LENGTH`. Ollama goes by the memory of the graphics processor, which on a Mac is the
-    /// memory it may use of the Mac's.
-    static func standardContext(memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
-        let gigabytes = Double(memory) / 1_073_741_824 * 0.75
-        return gigabytes < 24 ? 4096 : gigabytes < 48 ? 32768 : 262144
+    /// `OLLAMA_CONTEXT_LENGTH`, by the memory of the graphics processor. It gives a model less when that does not fit.
+    static func standardContext(graphics: UInt64 = graphicsMemory) -> Int {
+        let gigabytes = Double(graphics) / 1_073_741_824
+        return gigabytes < 23 ? 4096 : gigabytes < 47 ? 32768 : 262144
     }
 
     /// The models, from `/api/tags` and `/api/ps`. `server` is the server's context window when it is known, and `own` the
-    /// context each model that sets one runs at (`ownContext`).
+    /// context each model that sets one runs at (`ownContext`). Without either, an unloaded model's window is a guess:
+    /// Ollama gives each model as much as fits. A guess warns and never keeps a model from being chosen: the launch
+    /// loads the model and then knows (see `EngineRun.step`).
     static func read(tags: Data, running: Data, tool: String, server known: Int?, own: [String: Int] = [:],
-                     memory: UInt64 = ProcessInfo.processInfo.physicalMemory) throws -> Catalog {
+                     graphics: UInt64 = graphicsMemory) throws -> Catalog {
         let harness = Harness.named(tool)
         let list = try JSONDecoder().decode(Tags.self, from: tags).models
         let loaded = (try? JSONDecoder().decode(Running.self, from: running).models) ?? []
-        // A loaded model with less context than it was trained for runs at the server's window, unless it sets its own.
+        // A loaded model with less context than it was trained for hints at the server's window, unless it sets its own.
         let seen = loaded.compactMap { entry -> Int? in
             guard own[entry.name] == nil, let context = entry.context_length,
                   let trained = list.first(where: { $0.name == entry.name })?.details?.context_length, context < trained else { return nil }
             return context
         }.max()
-        let server = known ?? seen, estimated = server == nil
-        let window = server ?? standardContext(memory: memory)
+        let window = known ?? seen ?? standardContext(graphics: graphics)
         var items: [Model] = [], ids = Set<String>()
         for entry in list where printable(entry.name) && !entry.name.hasPrefix("-") && ids.insert(entry.name).inserted {
             guard chats(entry) else { continue }
             let running = loaded.first { $0.name == entry.name }
             let trained = entry.details?.context_length.flatMap { $0 > 0 ? $0 : nil }
+            if let remote = remote(entry) {
+                let short = harness.minimum.map { floor in trained.map { $0 < floor } ?? false } ?? false
+                items.append(Model(id: entry.name, alias: "", loaded: false, loading: false, favorite: false, limit: trained,
+                                   reason: short ? "Requires " + Catalog.size(harness.minimum ?? 0) : "Prompts go to " + remote, blocked: short,
+                                   estimated: false, remote: remote, traits: ModelTraits.ollama(entry.capabilities, family: entry.details?.family)))
+                continue
+            }
             // A model's own context is what Ollama loads it with, no more than it was trained for.
             let set = own[entry.name].map { size in trained.map { min($0, size) } ?? size }
             let limit = running?.context_length.flatMap { $0 > 0 ? $0 : nil } ?? set ?? trained.map { min($0, window) } ?? window
+            let estimated = running == nil && set == nil && (known == nil || trained == nil)
             var reason = "", blocked = false
             if let floor = harness.minimum, limit < floor {
-                blocked = true
+                blocked = !estimated || (trained ?? floor) < floor
                 reason = "Requires " + Catalog.size(floor)
             }
             let size = entry.size.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil }
             items.append(Model(id: entry.name, alias: "", loaded: running != nil, loading: false, favorite: false, limit: limit,
-                               reason: reason, blocked: blocked, estimated: running == nil && set == nil && (estimated || trained == nil),
+                               reason: reason, blocked: blocked, estimated: estimated,
                                size: size, footprint: running?.size.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil },
                                traits: ModelTraits.ollama(entry.capabilities, family: entry.details?.family)))
         }
-        items.sort { ($0.blocked ? 0 : 2) + ($0.loaded ? 1 : 0) > ($1.blocked ? 0 : 2) + ($1.loaded ? 1 : 0) }
+        // The cloud models come after the Mac's own, so that none is the first choice.
+        func rank(_ model: Model) -> Int { model.blocked ? 0 : model.cloud ? 1 : model.loaded ? 3 : 2 }
+        items.sort { rank($0) > rank($1) }
         var catalog = Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: EngineKind.ollama.name)
         catalog.used = items.compactMap { $0.loaded ? $0.footprint : nil }.reduce(0, +)
         // Every model a harness could use runs at the server's window, and a longer prompt is cut without a word.
-        if let floor = harness.minimum, window < floor {
-            catalog.issue = "Ollama \(estimated ? "most likely gives" : "gives") a \(Catalog.size(window)) context window, and \(harness.name) needs "
-                + "\(Catalog.size(floor)). Ollama cuts longer prompts without saying so. Quit Ollama and start it from \(appName), which "
-                + "sets OLLAMA_CONTEXT_LENGTH to \(Catalog.size(context)), or set OLLAMA_CONTEXT_LENGTH to \(floor) or more where Ollama starts."
+        if let floor = harness.minimum, window < floor, items.contains(where: { !$0.cloud }) {
+            catalog.issue = "Ollama \(known == nil ? "most likely gives" : "gives") a \(Catalog.size(window)) context window, and \(harness.name) needs "
+                + "\(Catalog.size(floor)). Ollama cuts longer prompts without saying so. Set Context length in Ollama's settings to 64K or more, or quit "
+                + "Ollama and start it from \(appName), which gives \(Catalog.size(context)). A server started by hand takes OLLAMA_CONTEXT_LENGTH."
         }
         return catalog
     }
@@ -207,13 +238,19 @@ struct OllamaEngine: Engine {
         } catch { return Catalog.failure(error) }
     }
 
-    /// A load asks for an empty answer from the model, which Ollama loads for it, and keeps it until it is
-    /// unloaded or a chat's request asks for another time. An unload asks it to keep the model no time at all.
-    func change(_ change: Catalog.Change, _ id: String) async -> Outcome {
+    /// The person's Load keeps the model until it is unloaded, whatever requests come after. An unload asks Ollama to
+    /// keep it no time at all.
+    func change(_ change: Catalog.Change, _ id: String) async -> Outcome { await ask(change, id, keep: change == .load ? -1 : 0) }
+    /// For a chat, Ollama keeps the model as long as it keeps any: five minutes after the last request, unless it is told otherwise.
+    func prepare(_ id: String) async -> Outcome { await ask(.load, id, keep: nil) }
+    /// A load asks for an empty answer from the model, which Ollama loads for it.
+    private func ask(_ change: Catalog.Change, _ id: String, keep: Int?) async -> Outcome {
         let patience: TimeInterval = change == .load ? 1800 : 15
         guard let link = ServerLink(base: base, token: token, wait: patience, total: patience) else { return .failed(Catalog(state: .localOnly, engine: name).message) }
         defer { link.close() }
-        let body = try? JSONSerialization.data(withJSONObject: ["model": id, "keep_alive": change == .load ? -1 : 0])
+        var asked: [String: Any] = ["model": id]
+        if let keep { asked["keep_alive"] = keep }
+        let body = try? JSONSerialization.data(withJSONObject: asked)
         do {
             let (code, data) = try await link.send("/api/generate", method: "POST", body: body)
             if code == 200 { return .done }

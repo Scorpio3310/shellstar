@@ -59,6 +59,15 @@ struct Model: Identifiable {
     var since: Date? = nil
     /// Served by an engine that says nothing of loading: it answers with it whenever it is asked.
     var served = false
+    /// The host that runs it, when the engine only passes requests on to it, as Ollama does with its cloud models:
+    /// every prompt goes there.
+    var remote: String? = nil
+    var cloud: Bool { remote != nil }
+    /// Why a chat with Block Internet cannot use it: the engine, which runs outside the chat's sandbox, would send its
+    /// prompts out all the same. Nil for a model of this Mac's.
+    var offlineRefusal: String? {
+        remote.map { "\(id) runs at \($0), and Block Internet is on for this chat. Choose a model on this Mac, or turn Block Internet off." }
+    }
     /// What the engine says it can do: see pictures, think, call tools (see `ModelProfile`).
     var traits = ModelTraits()
     /// Whether it takes pictures, as its engine's list says: oMLX's `vlm`, Ollama's and LM Studio's `vision`,
@@ -69,7 +78,7 @@ struct Model: Identifiable {
     }
     var memory: Int? { loaded ? footprint ?? size : size }
     var context: String { limit.map(Catalog.size) ?? "Unknown" }
-    var availability: String { loading ? "Loading" : loaded ? "Loaded" : served ? "Available" : "On disk" }
+    var availability: String { cloud ? "Cloud" : loading ? "Loading" : loaded ? "Loaded" : served ? "Available" : "On disk" }
     /// Its name in a menu: with why it cannot be chosen, when it cannot.
     var menuTitle: String { blocked ? "\(id) (\(reason))" : id }
     var note: String {
@@ -227,12 +236,12 @@ struct Catalog {
         switch state {
         case .ready: return "Online"
         case .loading: return "Loading models"
-        case .offline: return "\(engine) offline"
+        case .offline: return "\(engine) is not running"
         case .timeout: return "\(engine) is not responding"
         case .auth: return "Check the \(engine) API key"
         case .invalid:
             return engine == EngineKind.endpoint.name ? "Check the endpoint's address in Settings" : "Check \(engine) settings and server response"
-        case .empty: return "No visible chat models"
+        case .empty: return "\(engine) lists no chat model"
         case .localOnly:
             // Only the custom endpoint may be elsewhere, once the person has said that chats may go there.
             return engine == EngineKind.endpoint.name ? "Confirm the endpoint's address in Settings" : "Use a local \(engine) server"

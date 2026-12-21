@@ -425,6 +425,7 @@ final class PickerState {
     /// What the engine lists, and whether it finds each. Nil until it has been asked, and when it cannot say.
     private(set) var listed: [Harness]?
     private var surveying = false
+    private var surveyAgain = false
     /// A harness that was asked for and is not installed. The window says how it is installed.
     private(set) var installRequest: Harness?
     /// The engine's own program is not where it is looked for, so the engine is most likely not installed.
@@ -498,9 +499,15 @@ final class PickerState {
     private var warned = false
     var pendingLaunch: Bool { requestedMode != nil }
     private var pendingPath: String?
-    private var retrieval: Task<Void, Never>?
+    /// The request for the model list that is on its way, and the engine it was sent to.
+    private var retrieval: (engine: String, task: Task<Void, Never>)?
+    /// How many were sent, so that each knows whether another has been since.
+    @ObservationIgnored private var retrievals = 0
     private var staged: [Project] = []
     private var removed: (Project, Int)?
+    private static let removedNotice = "Removed from history. Press U to undo."
+    /// Whether the notice shown is about a removal that can still be taken back.
+    var offersUndo: Bool { removed != nil && notice == Self.removedNotice }
     private(set) var transitions: [String: Transition] = [:]
     private(set) var unloadRequest: UnloadRequest?
     /// Unload Other Models, until the person has said yes or no.
@@ -591,7 +598,9 @@ final class PickerState {
     var optionsPreview: String? {
         guard let options = try? LaunchOptions.read(LaunchOptions.tidy(optionsDraft), for: tool) else { return nil }
         let model = chosen?.id ?? (modelID.isEmpty ? "<model>" : modelID)
-        return (["omlx", ] + options.command(tool: tool, model: model)).map(LaunchOptions.quoted).joined(separator: " ")
+        // Ollama's own command has oMLX's words. On an endpoint the app sets the harness up and starts it itself.
+        let line = engine.kind == .endpoint ? [tool] + options.harness : [engine.kind.rawValue] + options.command(tool: tool, model: model)
+        return line.map(LaunchOptions.quoted).joined(separator: " ")
     }
     /// What the line in the sheet changes beyond its words. Nil when there is nothing to say.
     var optionsAdvice: String? { (try? LaunchOptions.read(LaunchOptions.tidy(optionsDraft), for: tool))?.advice }
@@ -648,7 +657,7 @@ final class PickerState {
     /// A server that is busy with a long prompt answers late. It is reported only after several misses.
     var unresponsive: Bool { misses >= 3 }
     var status: String {
-        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Offline" : catalog.message
+        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running" : catalog.message
     }
 
     func begin() {
@@ -1115,6 +1124,9 @@ final class PickerState {
         // An update run is no conversation: no model answers in it.
         guard statusBar, !chat.over, chat.mode != .update else { return [] }
         let kinds = statusItems
+        // The model list and the speeds are the selected project's engine's: they say nothing of a chat on another one,
+        // which keeps the window it had.
+        let here = (chat.engine ?? engine).identity == engine.identity
         // In the Chat view the context is the one count and window that the context's popover and the strip over the
         // composer say as well (see `shownContext`). In the terminal the window is the engine's for the model, as ever.
         var window: Int?, usage = chat.usage
@@ -1124,29 +1136,35 @@ final class PickerState {
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted
-        }
+        } else if !here { window = chat.limit }
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
-            launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds,
-            usage: usage, window: window)
+            launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
+            catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
+            recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }
     /// One request at a time. A second caller waits for the answer that is already on its way.
     func refresh() async {
-        if let retrieval { return await retrieval.value }
+        // Another engine's answer is not waited for: that one may be slow, or gone.
+        let asked = engine
+        if let retrieval, retrieval.engine == asked.identity { return await retrieval.task.value }
+        retrievals &+= 1
+        let turn = retrievals
         // The task clears its own slot, so that whoever waited for it and asks again gets a new answer.
         let task = Task {
-            let asked = engine, answer = await fetch(asked, tool)
+            let answer = await fetch(asked, tool)
             // An answer from the engine of a project that is no longer selected says nothing of this one's.
-            if asked.identity == engine.identity { apply(answer) }
+            guard turn == retrievals else { return }
             retrieval = nil
+            if asked.identity == engine.identity { apply(answer) }
         }
-        retrieval = task
+        retrieval = (asked.identity, task)
         await task.value
     }
     /// An answer that was asked for after this call. One already on its way may predate the change it should show.
     private func renew() async {
-        await retrieval?.value
+        await retrieval?.task.value
         await refresh()
     }
     func apply(_ result: Catalog) {
@@ -1359,6 +1377,8 @@ final class PickerState {
         setFontSize(TerminalFont.standard)
         forgetDefaultHarness()
         setDefaultEngine(.standard)
+        // As at the first start: a Mac with Ollama alone is back on Ollama.
+        Task { await settled(); await goByWhatIsThere() }
         setUpdateChecks(true)
         // The app's own updates go back to Stable. Whether GitHub is asked at all stays as chosen: a reset starts no request.
         setUpdateChannel(.stable)
@@ -1403,7 +1423,7 @@ final class PickerState {
                 if remove {
                     staged.removeAll { $0.path == project.path }
                     removed = (project,index)
-                    notice = "Removed from history. Press U to undo."
+                    notice = Self.removedNotice
                     offerUndo()
                 } else if touched == asked { path = project.path; notice = "" }
                 reload()
@@ -1468,15 +1488,26 @@ final class PickerState {
     /// The engine may be installed while the window is open, as the first start suggests. Once its tool is
     /// there it is asked what it finds, without a reload.
     func noticeInstall() async {
-        guard absent, attended, services.present(engine) else { return }
-        await survey()
+        guard absent, attended else { return }
+        if services.present(engine) { return await survey() }
+        // Ollama may be the one that was installed instead.
+        guard engine.kind == .omlx, !ollamaThere, lookingForOllama == nil, services.present(engines(.ollama, store)) else { return }
+        ollamaThere = true
+        await goByWhatIsThere()
     }
     /// Asks the engine which harnesses it finds. What is installed depends on the `PATH`, and a chat gets
     /// its `PATH` from the account's shell, so that shell is what asks.
     func survey() async {
-        guard !surveying else { return }
+        // Asked again meanwhile, for another engine or after an install: the one that runs goes round once more.
+        guard !surveying else { surveyAgain = true; return }
         surveying = true
         defer { surveying = false }
+        repeat {
+            surveyAgain = false
+            await surveyOnce()
+        } while surveyAgain
+    }
+    private func surveyOnce() async {
         let asked = engine
         let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
@@ -1493,6 +1524,7 @@ final class PickerState {
         // oMLX's tool lists the harnesses, so a list says it is there. The helper lists them for any other engine.
         let gone = !services.present(asked) && (found == nil || asked.kind != .omlx)
         if absent != gone { absent = gone }
+        goByWhatIsInstalled()
         if let asked = installRequest, harness(asked.id).installed { installRequest = nil }
     }
     // MARK: Harness Benchmark questions
@@ -1509,7 +1541,7 @@ final class PickerState {
         let minimum = harness.minimum ?? 0
         let size = chosen?.size ?? 0
         let others = catalog.models
-            .filter { $0.id != modelID && !$0.blocked && ($0.limit ?? Int.max) >= minimum }
+            .filter { $0.id != modelID && !$0.blocked && !$0.cloud && ($0.limit ?? Int.max) >= minimum }
             .sorted { a, b in
                 if a.favorite != b.favorite { return a.favorite }
                 return abs((a.size ?? 0) - size) < abs((b.size ?? 0) - size)
@@ -1569,8 +1601,26 @@ final class PickerState {
                 guard let self else { return }
                 if there { ollamaThere = true }
                 lookingForOllama = nil
+                if there { await goByWhatIsThere() }
             }
         }
+    }
+    /// A Mac that has Ollama and no oMLX runs its projects on Ollama, without being told to. Only while nobody has said
+    /// otherwise: no engine is chosen, no model on oMLX, and no oMLX answers. It is kept as the Engine row keeps a choice,
+    /// so the Terminal menu has it too.
+    private func goByWhatIsThere() async {
+        guard ollamaThere, defaultEngine == .omlx, store.choosesNoEngine else { return }
+        let omlx = engines(.omlx, store)
+        // Something else may listen at oMLX's port: an answer that is not oMLX's own says nothing of it.
+        guard !services.present(omlx), [.offline, .invalid].contains(await services.health(omlx)),
+              defaultEngine == .omlx, store.choosesNoEngine else { return }
+        setDefaultEngine(.ollama)
+    }
+    /// The same for the harness new projects start with: Claude Code until one is chosen, or the first that is
+    /// installed where Claude Code is not.
+    private func goByWhatIsInstalled() {
+        guard let listed, store.choosesNoHarness, !harness(fallbackTool).usable, let first = listed.first(where: \.usable) else { return }
+        setDefaultHarness(first.id)
     }
 
     /// The engine the shown project runs on, chosen for it or that of new projects.
@@ -2646,7 +2696,7 @@ final class PickerState {
     /// no Load or Unload buttons at all: the model it serves is the one it has loaded.
     var loadable: Bool { engine.capabilities.contains(.loadUnload) }
     func canChange(_ model: Model) -> Bool {
-        loadable && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked)
+        loadable && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked && !model.cloud)
     }
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
     func hint(_ model: Model, load: String = "Load the model now (L)") -> String {
@@ -2663,10 +2713,11 @@ final class PickerState {
     /// The state of a model, then its memory, then its speed. A narrow window shows as many as fit.
     func facts(_ model: Model) -> [String] {
         let state = model.blocked ? "Unavailable" : !model.loaded && !catalog.fits(model) ? "Too large" : model.availability
-        return [state, catalog.memory(model), speed(model)?.text ?? ""].filter { !$0.isEmpty }
+        return [state, model.cloud && !model.blocked ? model.reason : catalog.memory(model), speed(model)?.text ?? ""].filter { !$0.isEmpty }
     }
     func explanation(_ model: Model) -> String {
         if model.blocked { return model.reason }
+        if let remote = model.remote { return "Runs at \(remote), not on this Mac: every prompt, file and reply of a chat goes there" }
         var parts: [String] = []
         if let bytes = model.memory {
             parts.append(model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")

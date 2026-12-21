@@ -348,9 +348,11 @@ struct ChatPermissionsPanel: View {
 
     var body: some View {
         ChatPanelCard(symbol: "hand.raised", title: "Permissions") {
-            ChatModeMenu(state: state, conversation: conversation)
-                .padding(.horizontal, 4)
-                .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            if conversation.capabilities.modes {
+                ChatModeMenu(state: state, conversation: conversation)
+                    .padding(.horizontal, 4)
+                    .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
         } content: {
             if let rules {
                 ForEach(rules.facts) { fact in
@@ -382,7 +384,7 @@ struct ChatPermissionsPanel: View {
                     }
                 }
                 if rules.rules.isEmpty && rules.facts.isEmpty {
-                    ChatPanelNote(text: "No rules: \(conversation.harness == "claude" ? "Claude Code" : "the harness") asks as its mode says.")
+                    ChatPanelNote(text: "No rules: \(state.harness(conversation.harness).name) asks as its mode says.")
                 }
             } else {
                 ProgressView().controlSize(.small).padding(.vertical, 8)
@@ -558,7 +560,7 @@ struct ChatStatusPanel: View {
         var lines: [(String, String)] = [("Harness", chat.harness.name), ("Engine", (chat.engine ?? state.engine).name)]
         lines.append(("Model", session.model.isEmpty ? conversation.model : session.model))
         if let effort = conversation.effort { lines.append(("Effort", ChatEffort.title(effort))) }
-        lines.append(("Mode", ChatPermissionMode.named(conversation.permission, harness: conversation.harness).title))
+        if conversation.capabilities.modes { lines.append(("Mode", conversation.permissionMode.title)) }
         lines.append(("Folder", shortened(conversation.folder)))
         if let title = conversation.transcript.title { lines.append(("Conversation", title)) }
         if let id = conversation.session { lines.append(("Conversation id", id)) }
@@ -582,7 +584,7 @@ struct ChatModelPanel: View {
     let close: () -> Void
 
     var body: some View {
-        let models = state.catalog.models.filter { !$0.blocked }
+        let models = ChatModelMenu.models(state, conversation)
         ChatPanelCard(symbol: "cube", title: "Model") {
             Text(state.engine.name).font(.caption).foregroundStyle(.tertiary)
         } content: {
@@ -593,7 +595,7 @@ struct ChatModelPanel: View {
                         Image(systemName: "checkmark").opacity(model.id == conversation.model ? 1 : 0).frame(width: 14)
                         Text(model.id).font(.callout).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 8)
-                        Text(ChatModelMenu.note(model)).font(.caption).foregroundStyle(.secondary)
+                        Text(ChatModelMenu.note(model, conversation)).font(.caption).foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 4).contentShape(Rectangle())
                 }

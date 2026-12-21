@@ -161,11 +161,11 @@ final class ChatSessionController {
     /// same folder had, or what the app knows without one.
     var commands: [ChatCommand] {
         let key = harness + "\u{0}" + folder
-        if let listed { return ChatCommand.menu(engine: listed, harness: harness) }
-        if let kept = Self.remembered[key] { return ChatCommand.menu(engine: kept, harness: harness) }
+        if let listed { return ChatCommand.menu(engine: listed, harness: harness, can: capabilities) }
+        if let kept = Self.remembered[key] { return ChatCommand.menu(engine: kept, harness: harness, can: capabilities) }
         let known = Self.offline(harness)
         Self.remembered[key] = known
-        return ChatCommand.menu(engine: known, harness: harness)
+        return ChatCommand.menu(engine: known, harness: harness, can: capabilities)
     }
     /// The last message the person sent in the conversation, for ↑ in an empty composer.
     var lastMessage: String? {

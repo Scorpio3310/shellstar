@@ -35,7 +35,7 @@ extension Tests {
               && cart.rows.first?.matched == [4, 5, 6, 7],
               "A name that begins with what is typed comes first, changed files before others, and its letters are marked: \(cart.rows.map(\.path))")
         check(ChatMentionMenu(index: index, query: "chk").rows.first?.path == "src/checkout/"
-              && ChatMentionMenu(index: index, query: "src/").rows.map(\.path) == ["src/cart.js", "src/", "src/cart.test.js", "src/checkout/", "src/checkout/total.js"]
+              && ChatMentionMenu(index: index, query: "src/").rows.map(\.path) == ["src/cart.js", "src/", "src/checkout/", "src/cart.test.js", "src/checkout/total.js"]
               && ChatMentionMenu(index: index, query: "zzz").rows.isEmpty,
               "Letters in order find a path, a folder's path finds what is in it, and nothing matches nothing")
         let row = ChatMentionMenu.Row(path: "src/checkout/")

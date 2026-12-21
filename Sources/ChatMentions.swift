@@ -74,19 +74,20 @@ struct ChatFileIndex: Equatable, Sendable {
 
     /// The files of a folder that is no repository, as the disk has them.
     static func walk(_ folder: String) -> ChatFileIndex {
-        let root = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL
-        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey],
-                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return ChatFileIndex() }
+        guard let walker = FileManager.default.enumerator(atPath: folder) else { return ChatFileIndex() }
         var files: [String] = []
-        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        while let url = walker.nextObject() as? URL {
-            let directory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            if directory {
-                if skipped.contains(url.lastPathComponent) { walker.skipDescendants() }
+        while let path = walker.nextObject() as? String {
+            let name = (path as NSString).lastPathComponent
+            let type = walker.fileAttributes?[.type] as? FileAttributeType
+            if type == .typeDirectory {
+                // Hidden folders, what a tool made, and packages such as an app, whose insides are no project's files.
+                if name.hasPrefix(".") || skipped.contains(name) || name.hasSuffix(".app") {
+                    walker.skipDescendants()
+                }
                 continue
             }
-            guard url.path.hasPrefix(prefix) else { continue }
-            files.append(String(url.path.dropFirst(prefix.count)))
+            guard type == .typeRegular, !name.hasPrefix(".") else { continue }
+            files.append(path)
             if files.count > limit { break }
         }
         var index = ChatFileIndex(files: files.sorted())
@@ -134,6 +135,9 @@ struct ChatFileIndex: Equatable, Sendable {
 
     /// The index of each folder, read again when it is older than `fresh`.
     @MainActor private static var kept: [String: (index: ChatFileIndex, at: ContinuousClock.Instant)] = [:]
+
+    /// The folder's index as it was read last, if it was.
+    @MainActor static func of(cached folder: String) -> ChatFileIndex? { kept[folder]?.index }
 
     /// The folder's index: the one read lately, or a new one.
     @MainActor static func of(_ folder: String, fresh: Duration = .seconds(15)) async -> ChatFileIndex {

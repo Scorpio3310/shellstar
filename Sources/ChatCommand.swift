@@ -175,7 +175,7 @@ extension ChatCommand {
     /// The `/` menu's list for a chat: what the engine says its harness has, with the app's own panels in place of the
     /// harness's commands that do the same, and those only the harness's terminal has. A harness's command the app
     /// answers itself keeps its description and aliases where the app has none of its own. Hidden ones are left out.
-    static func menu(engine: [ChatCommand], harness: String) -> [ChatCommand] {
+    static func menu(engine: [ChatCommand], harness: String, can: ChatCapabilities? = nil) -> [ChatCommand] {
         var list: [ChatCommand] = []
         var taken: Set<String> = []
         func add(_ command: ChatCommand) {
@@ -184,7 +184,7 @@ extension ChatCommand {
             taken.formUnion(command.aliases)
             list.append(command)
         }
-        let own = app(harness)
+        let own = app(harness, can: can ?? .standard(harness), skills: engine.contains { $0.kind == .skill })
         for command in own {
             var command = command
             if let theirs = engine.first(where: { $0.named(command.name) }) {
@@ -201,18 +201,21 @@ extension ChatCommand {
     static let hidden: Set<String> = ["heapdump", "workflow-launch-exec", "agents"]
 
     /// The app's own panels for a harness, which take the place of its commands of the same name.
-    static func app(_ harness: String) -> [ChatCommand] {
-        var list = [
-            ChatCommand(name: "model", description: "Choose the model", kind: .app(.model)),
-            ChatCommand(name: "permissions", description: "Allow, Ask and Deny rules", aliases: harness == "codex" ? ["approvals"] : [],
-                        kind: .app(.permissions)),
-            ChatCommand(name: "mcp", description: "MCP servers: status, reconnect", kind: .app(.mcp)),
-            ChatCommand(name: "skills", description: "Skills you can run", kind: .app(.skills)),
-            ChatCommand(name: "status", description: "Harness, version, model and mode", kind: .app(.status)),
-            ChatCommand(name: "context", description: "What fills the context window", kind: .app(.usage)),
-            ChatCommand(name: "resume", description: "Earlier conversations", kind: .app(.resume)),
-            ChatCommand(name: "rename", description: "Rename the conversation", argumentHint: "[name]", kind: .app(.rename)),
-        ]
+    /// Claude Code and Codex have all of them. Another harness has the ones it can do (`ChatCapabilities`): its
+    /// modes, its earlier conversations, and its skills where it lists any; its MCP servers are its own settings'.
+    static func app(_ harness: String, can: ChatCapabilities? = nil, skills: Bool = false) -> [ChatCommand] {
+        let can = can ?? .standard(harness), own = harness == "claude" || harness == "codex"
+        var list = [ChatCommand(name: "model", description: "Choose the model", kind: .app(.model))]
+        if own || can.modes {
+            list.append(ChatCommand(name: "permissions", description: own ? "Allow, Ask and Deny rules" : "How far it goes without asking",
+                                    aliases: harness == "codex" ? ["approvals"] : [], kind: .app(.permissions)))
+        }
+        if own { list.append(ChatCommand(name: "mcp", description: "MCP servers: status, reconnect", kind: .app(.mcp))) }
+        if own || skills { list.append(ChatCommand(name: "skills", description: "Skills you can run", kind: .app(.skills))) }
+        list.append(ChatCommand(name: "status", description: "Harness, version, model and mode", kind: .app(.status)))
+        list.append(ChatCommand(name: "context", description: "What fills the context window", kind: .app(.usage)))
+        if can.sessionList { list.append(ChatCommand(name: "resume", description: "Earlier conversations", kind: .app(.resume))) }
+        list.append(ChatCommand(name: "rename", description: "Rename the conversation", argumentHint: "[name]", kind: .app(.rename)))
         if harness == "codex" {
             list.insert(ChatCommand(name: "review", description: "Review changes: uncommitted, a branch, a commit", kind: .app(.review)), at: 0)
         }

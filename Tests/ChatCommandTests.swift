@@ -28,6 +28,8 @@ extension Tests {
         try await chatCommandCodexEngine(root)
         try await chatCommandController()
         await chatMentions(root)
+        chatCommandCapabilities()
+        await chatComposerMenuKeys(root)
     }
 
     /// The line a command makes for the harness, with what follows its name, trimmed.
@@ -449,6 +451,19 @@ extension Tests {
         cart.draft = "/re"
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         try render(window, "Slash-Filter-" + suffix, Self.chatViewSize)
+        // The @ list over the same chat: the project's files, the changed ones first, then a filter.
+        makeMentionProject(folder)
+        Task { _ = await ChatFileIndex.of(folder) }
+        spin { ChatFileIndex.of(cached: folder) != nil }
+        cart.draft = "Look at @"
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        try render(window, "Mention-" + suffix, Self.chatViewSize)
+        cart.draft = "Look at @cart"
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "Mention-Filter-" + suffix, Self.chatViewSize)
+        cart.draft = "Compare @src/cart.js with @src/checkout/total.js and tell me why the totals differ."
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "Mention-Chips-" + suffix, Self.chatViewSize)
         cart.draft = ""
         terminals.close(claude)
 
@@ -482,4 +497,180 @@ extension Tests {
         try panel(ChatStatusPanel(state: state, chat: codex, conversation: codexChat, close: {}), "Slash-Status", height: 420)
         terminals.close(codex)
     }
+}
+
+// MARK: Keys in the real composer
+
+extension Tests {
+    /// The `/` menu's and the `@` list's keys, typed into the real composer in a window that is never shown.
+    static func chatComposerMenuKeys(_ root: URL) async {
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("composer-menu-keys")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let folder = root.appendingPathComponent("menu-keys-project").path
+        try? FileManager.default.createDirectory(atPath: folder + "/src", withIntermediateDirectories: true)
+        for file in ["src/cart.js", "src/checkout.js", "README.md"] { FileManager.default.createFile(atPath: folder + "/" + file, contents: Data("x".utf8)) }
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
+        terminals.add(chat)
+        ChatSessionController.remembered["claude\u{0}" + folder] = [
+            ChatCommand(name: "compact", description: "Free up context", argumentHint: "<instructions>", kind: .engine),
+            ChatCommand(name: "hello", description: "Say hello", kind: .prompt, source: .project),
+        ]
+        let fake = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in fake }
+        chat.enterChat(conversation, resting: true)
+        conversation.load(nil)
+        state.show(chat)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 560), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let composer = NSHostingView(rootView: ChatComposer(state: state, chat: chat, conversation: conversation))
+        composer.frame = NSRect(x: 0, y: 0, width: 720, height: 160)
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 720, height: 560))
+        content.addSubview(composer)
+        window.contentView = content
+        func editable(_ view: NSView) -> [NSView] {
+            let mine: [NSView] = (view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? (view as? NSTextView).map { $0.isEditable ? [$0] : [] } ?? []
+            return mine + view.subviews.flatMap(editable)
+        }
+        let end = Date().addingTimeInterval(2)
+        while editable(composer).isEmpty, Date() < end {
+            composer.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        guard let field = editable(composer).first else { return check(false, "The composer has a text field") }
+        func key(_ characters: String, _ code: UInt16) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                             characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        }
+        let up = key("\u{F700}", 126), down = key("\u{F701}", 125), tab = key("\t", 48), escape = key("\u{1B}", 53), enter = key("\r", 36)
+        // The field the composer has now: SwiftUI can make it anew as what is over it changes.
+        func press(_ event: NSEvent) async {
+            composer.layoutSubtreeIfNeeded()
+            window.makeFirstResponder(editable(composer).first ?? field)
+            window.sendEvent(event)
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        func typed(_ text: String) async {
+            conversation.draft = text
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        func sent() async -> [String] { await fake.asked.filter { $0.hasPrefix("send") } }
+
+        // / lists the commands; the arrows go through them, round from the first to the last, and Tab takes the name.
+        let rows = ChatSlashMenu(commands: conversation.commands, query: "").rows.map(\.command.name)
+        await typed("/")
+        await press(down)
+        await press(tab)
+        check(conversation.draft == "/" + rows[1] + " ", "Down chooses the second command and Tab puts its name in the field: \(conversation.draft)")
+        await typed("/")
+        await press(up)
+        await press(tab)
+        check(conversation.draft == "/" + rows[rows.count - 1] + " ", "Up from the first goes round to the last: \(conversation.draft)")
+        // Return runs the first match; a command that needs words goes in the field for them.
+        await typed("/hel")
+        await press(enter)
+        let hello = await commandSoon { await sent() == ["send /hello"] }
+        check(hello && conversation.draft.isEmpty, "Return runs the command that matches: \(await sent())")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        await typed("/comp")
+        await press(enter)
+        let waiting = await sent().count == 1
+        check(conversation.draft == "/compact " && waiting, "A command that needs words waits for them in the field: \(conversation.draft)")
+        await typed("/compact keep the tests")
+        await press(enter)
+        let compact = await commandSoon { await sent().last == "send /compact keep the tests" }
+        check(compact, "Return with the words runs the command with them: \(await sent())")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        // Escape closes the list: Return then sends what is typed, as it is.
+        await typed("/hel")
+        await press(escape)
+        await press(enter)
+        let plain = await commandSoon { await sent().last == "send /hel" }
+        check(plain, "After Escape the list is closed, and Return sends the text as it is: \(await sent())")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        // An app command with words does what it says: /rename names the chat.
+        await typed("/rename Cart fix")
+        await press(enter)
+        let renamed = await commandSoon { conversation.transcript.title == "Cart fix" }
+        check(renamed && conversation.draft.isEmpty, "/rename with a name renames the conversation")
+
+        // Up in an empty field brings back the last message.
+        await typed("")
+        await press(up)
+        check(conversation.draft == "/hel", "Up in an empty field brings back the last message: \(conversation.draft)")
+
+        // @ lists the project's files; Return puts the chosen one in the text.
+        await typed("Look at @cart")
+        let listed = await commandSoon { await ChatFileIndex.of(folder).paths.contains("src/cart.js") }
+        try? await Task.sleep(for: .milliseconds(200))
+        await press(enter)
+        check(listed && conversation.draft == "Look at @src/cart.js ", "Return puts the file the list found in the text: \(conversation.draft)")
+        await typed("Look at @src/cart.js and @")
+        try? await Task.sleep(for: .milliseconds(200))
+        await press(escape)
+        await press(enter)
+        let together = await commandSoon { await sent().last == "send Look at @src/cart.js and @" }
+        check(together, "Escape closes the @ list, and Return sends: \(await sent())")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        await typed("Ask @nobody")
+        await press(enter)
+        let handle = await commandSoon { await sent().last == "send Ask @nobody" }
+        check(handle, "An @ that matches no file shows no list, and Return sends: \(await sent())")
+        window.contentView = nil
+        terminals.close(chat)
+        ChatSessionController.remembered["claude\u{0}" + folder] = nil
+    }
+}
+
+extension Tests {
+    /// The app's panels for a harness are the ones it can use: an ACP agent's modes are its own, and Pi has none.
+    static func chatCommandCapabilities() {
+        func names(_ harness: String, skills: Bool = false) -> [String] { ChatCommand.app(harness, skills: skills).map(\.name) }
+        check(names("claude") == ["model", "permissions", "mcp", "skills", "status", "context", "resume", "rename"]
+              && names("codex").first == "review", "Claude Code and Codex have every panel, and Codex has Review")
+        check(names("pi") == ["model", "status", "context", "resume", "rename"] && names("goose") == ["model", "permissions", "status", "context", "rename"]
+              && names("qwen", skills: true).contains("skills") && !names("qwen").contains("mcp"),
+              "Another harness has the panels it can use: \(names("pi")) \(names("goose"))")
+        let qwen = ChatSessionController(harness: "qwen", folder: "/Users/person/project", model: "m", permission: ChatPermission(rawValue: "auto-edit")) { _ in FakeChatEngine(harness: "qwen") }
+        check(qwen.permissionModes.map(\.permission.rawValue) == AcpHarness.modes("qwen").map(\.id) && !qwen.permissionModes.isEmpty
+              && qwen.permissionMode.permission.rawValue == "auto-edit",
+              "An ACP agent's composer menu has its own modes: \(qwen.permissionModes.map(\.title))")
+        let claude = ChatSessionController(harness: "claude", folder: "/Users/person/project", model: "m") { _ in FakeChatEngine() }
+        check(claude.permissionModes == ChatPermissionMode.modes("claude"), "Claude Code's menu has the app's words for its modes")
+    }
+}
+
+/// A small shop's files in a repository, with two of them changed, for the pictures of the @ list.
+func makeMentionProject(_ folder: String) {
+    let fm = FileManager.default
+    guard !fm.fileExists(atPath: folder + "/src/cart.js") else { return }
+    for file in ["src/cart.js", "src/cart.test.js", "src/checkout/total.js", "src/checkout/total.test.js", "src/discounts.js",
+                 "public/index.html", "README.md", "package.json"] {
+        try? fm.createDirectory(atPath: (folder + "/" + file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        fm.createFile(atPath: folder + "/" + file, contents: Data("// \(file)\n".utf8))
+    }
+    guard let git = Git.tool() else { return }
+    func run(_ arguments: [String]) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: git)
+        process.arguments = ["-C", folder, "-c", "user.name=someone", "-c", "user.email=someone@example.com"] + arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        process.waitUntilExit()
+    }
+    run(["init", "-q"])
+    run(["add", "."])
+    run(["commit", "-q", "-m", "start"])
+    for file in ["src/cart.js", "src/discounts.js"] { fm.createFile(atPath: folder + "/" + file, contents: Data("// changed\n".utf8)) }
 }

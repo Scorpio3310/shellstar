@@ -401,6 +401,7 @@ struct BrowserPane: View {
                 // and so does the question about a site the agent wants to open. The site's shows alone: it is answered first.
                 .overlay {
                     ZStack {
+                        BrowserFindBar(hub: hub, chat: chat.id)
                         BrowserTakeOverQuestion(hub: hub, chat: chat)
                             .opacity(parts.approval ? 0 : 1)
                             .allowsHitTesting(!parts.approval)
@@ -431,8 +432,9 @@ struct BrowserPane: View {
         }
         .onChange(of: tab.map(ObjectIdentifier.init), initial: true) {
             page.follow(tab?.webView)
-            // What went wrong in one tab is not about the next.
+            // What went wrong in one tab is not about the next, nor what was looked for.
             problem = nil
+            hub.closeFind(chat.id)
         }
         // A page that opened after all says more than a failure that came before it.
         .onChange(of: page.url) { problem = nil }

@@ -3058,6 +3058,7 @@ final class PickerState {
     /// the commands that start a chat or open the folder mean that chat's project, and the ones
     /// that change a project's model or its place in the list wait until the project is shown.
     func can(_ command: Command) -> Bool {
+        if let answer = browserCan(command) { return answer }
         let chat = terminals.shown
         let target = chat?.folder ?? path, present = chat != nil || selected != nil
         let usable = present && available(target) && catalog.state == .ready && !launching
@@ -3099,7 +3100,8 @@ final class PickerState {
         closeRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
-        switch command {
+        if let title = browserTitle(command) { return title }
+        return switch command {
         case .pin where selected?.pinned == true: "Unpin"
         case .load where chosen?.loaded == true: "Unload Model"
         case .editor: editor.map { "Open in " + Editor.name($0) } ?? command.title
@@ -3113,7 +3115,7 @@ final class PickerState {
         }
     }
     func perform(_ command: Command) {
-        guard enabled(command) else { return }
+        guard enabled(command), !browserPerforms(command) else { return }
         let chat = terminals.shown
         // A chat's project may be another one than the list has selected, or may have left the list.
         if let chat, [.newChat, .continueChat, .resume, .showInFinder, .editor, .worktreeChat].contains(command), !adopt(chat) { return }

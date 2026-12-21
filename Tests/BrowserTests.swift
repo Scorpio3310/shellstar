@@ -18,6 +18,7 @@ extension Tests {
         try await browserWall(root)
         try await browserPerson(root)
         try await browserFiles(root)
+        try await browserKeys(root)
         try await browserNetwork(root)
         try await browserControl(root)
         try await browserHelper(root)

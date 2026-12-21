@@ -338,7 +338,7 @@ struct Tests {
         // The earlier chats of the harnesses other than Claude Code, for the pictures of a project with chats of several.
         let histories = Shared<[String: [Chat]]>([:])
         services.history = { tool, _ in histories.get()[tool] ?? [] }
-        /// SHELLSTAR_RENDER_ONLY=chats draws only the pictures of chats in several harnesses, =header only those of the
+        /// SHELLSTAR_RENDER_ONLY=browser draws only the pictures of the browser pane, =chats draws only the pictures of chats in several harnesses, =header only those of the
         /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
         /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
         /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
@@ -346,6 +346,7 @@ struct Tests {
         /// those of a project's instructions on its page and in their sheet.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
+        if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },

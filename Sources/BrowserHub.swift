@@ -150,6 +150,9 @@ struct BrowserDoing: Sendable, Equatable {
     /// The system's panels for files, and the person's downloads on their way.
     @ObservationIgnored var panels = BrowserPanels()
     @ObservationIgnored var downloads: [ObjectIdentifier: BrowserDownload] = [:]
+    /// The open find bars, by chat, and the chat whose bar has the keyboard.
+    var finds: [UUID: BrowserFind] = [:]
+    @ObservationIgnored var findKeys: UUID?
     /// What was saved, by chat, for the pane to say for a moment.
     var savedNotes: [UUID: String] = [:]
     /// Whether something answers at a page's address on this Mac. `start` sets it; the checks' stand-in pages answer
@@ -362,6 +365,7 @@ struct BrowserDoing: Sendable, Equatable {
         calls[chat] = nil
         tabProblems[chat] = nil
         savedNotes[chat] = nil
+        finds[chat] = nil
         withheld.remove(chat)
         addressFocus[chat] = nil
         notes[chat] = nil

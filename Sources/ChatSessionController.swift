@@ -36,6 +36,8 @@ final class ChatSessionController {
         case report(HookReport, window: Int?)
         /// It has gone. An error says why, when it went by itself.
         case ended(error: String?)
+        /// The conversation's name, as the harness gave it or the person changed it.
+        case title(String)
     }
 
     /// The harness, by the app's id for it.
@@ -72,6 +74,8 @@ final class ChatSessionController {
     var vision = ChatVision.unknown
     /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`).
     var queued: [ChatQueuedMessage] = []
+    /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
+    var jumping: ChatQueuedMessage?
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
     private(set) var efforts: [String] = []
     private(set) var effort: String?
@@ -83,6 +87,14 @@ final class ChatSessionController {
     private(set) var capabilities: ChatCapabilities
     /// What the Chat view has open: the tool call looked at, thinking, a turn's changes.
     var folds = ChatFolds()
+    /// The commands the engine said last, kept from one run to the next.
+    private(set) var listed: [ChatCommand]?
+    /// The commands each harness said last in each folder, for a chat whose program has not run yet.
+    static var remembered: [String: [ChatCommand]] = [:]
+    /// What the app knows of a harness's commands without its program: Codex's are the app's own, and its prompt files.
+    static func offline(_ harness: String) -> [ChatCommand] {
+        harness == "codex" ? ChatCommand.codex + ChatCommand.codexPrompts(in: CodexAppServerEngine.prompts) : []
+    }
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
     var turnBegan: Date?
     /// How long the model thought, by the thinking's id, for "Thought for 9 s". Thinking read from the records has none.
@@ -154,6 +166,28 @@ final class ChatSessionController {
     var pendingQuestion: (id: String, question: ChatQuestion)? { transcript.pendingQuestion }
     /// The newest request's tokens.
     var usage: ChatUsage? { transcript.usage ?? before }
+    /// The `/` menu's commands: the harness's, as its engine said them last, with the app's own panels and what only
+    /// the terminal has (see `ChatCommand.menu`). Before a program has run, the ones a chat of the same harness in the
+    /// same folder had, or what the app knows without one.
+    var commands: [ChatCommand] {
+        let key = harness + "\u{0}" + folder
+        if let listed { return ChatCommand.menu(engine: listed, harness: harness, can: capabilities) }
+        if let kept = Self.remembered[key] { return ChatCommand.menu(engine: kept, harness: harness, can: capabilities) }
+        let known = Self.offline(harness)
+        Self.remembered[key] = known
+        return ChatCommand.menu(engine: known, harness: harness, can: capabilities)
+    }
+    /// The last message the person sent in the conversation, for ↑ in an empty composer.
+    var lastMessage: String? {
+        for turn in turns.reversed() {
+            for item in turn.items.reversed() where item.parent == nil {
+                if case .user(let message) = item.content, !message.text.isEmpty { return message.text }
+            }
+        }
+        return nil
+    }
+    /// The engine, while its program runs: the panels ask it for what they show.
+    var runningEngine: (any ChatEngine)? { phase == .running ? engine : nil }
     /// The model's newest plan.
     var plan: [ChatTodo]? {
         for turn in turns.reversed() {
@@ -190,6 +224,11 @@ final class ChatSessionController {
         // The conversation goes on in the mode and at the effort its records say it was last in, as in its terminal.
         if let mode = history.permission { permission = mode }
         if let chosen = history.effort, !chosen.isEmpty { effort = chosen }
+    }
+    /// The conversation has a new name, as the person gave it: the chat's row says it.
+    func named(_ title: String) {
+        transcript.apply(.title(title))
+        if let named = transcript.title { heard(.title(named)) }
     }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }
@@ -244,6 +283,16 @@ final class ChatSessionController {
 
     /// Sends the person's message. A chat with nothing running starts its harness first.
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        try await ready().send(ChatUserMessage(text: text, attachments: Self.seen(attachments, by: sight)))
+    }
+    /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's
+    /// (see `ChatEngine.run`). A chat with nothing running starts its harness first.
+    func run(_ command: ChatCommand, arguments: String = "") async throws {
+        try await ready().run(command, arguments: arguments)
+    }
+    /// The engine, once its program has started and taken what it says as it starts. A chat with nothing running
+    /// starts its harness.
+    func ready() async throws -> any ChatEngine {
         if let restarting { await restarting.value }
         if engine == nil { begin() }
         guard let engine, let starting else { throw ChatEngineError.notRunning }
@@ -252,7 +301,7 @@ final class ChatSessionController {
         // says from then on is this run's own.
         if replaying { await settled() }
         replaying = false
-        try await engine.send(ChatUserMessage(text: text, attachments: Self.seen(attachments, by: sight)))
+        return engine
     }
     /// The harness compacts the conversation when asked: it says it does (`ChatCapabilities.compacts`), or it offers a
     /// compact command of its own, as an ACP agent may.
@@ -269,12 +318,7 @@ final class ChatSessionController {
     func compact() async throws {
         guard compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
         guard !busy else { throw ChatEngineError.refused("Compact works when the chat is idle.") }
-        if let restarting { await restarting.value }
-        if engine == nil { begin() }
-        guard let engine, let starting else { throw ChatEngineError.notRunning }
-        guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
-        if replaying { await settled() }
-        replaying = false
+        let engine = try await ready()
         // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
         if let command = transcript.commands.first(where: { $0.name == "compact" }) {
             try await engine.run(command, arguments: "")
@@ -412,6 +456,24 @@ final class ChatSessionController {
         case .ended:
             over(run)
             return
+        case .commands(let list):
+            listed = list
+            Self.remembered[harness + "\u{0}" + folder] = list
+        case .title:
+            if let named = transcript.title { heard(.title(named)) }
+        case .cleared(let id):
+            // A new conversation in the same program: the turns from before go, and the chat follows its id.
+            earlier = []
+            before = nil
+            folds = ChatFolds()
+            thought = [:]
+            thinkingSince = [:]
+            notice = nil
+            if harness == "claude" { recorded = false }
+            if let id, KeptChat.named(id), id != session {
+                session = id
+                heard(.session(id))
+            }
         default:
             break
         }

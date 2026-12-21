@@ -589,6 +589,8 @@ extension ChatSessionController {
     /// A turn has ended. The queued messages go then as one, as the terminals send them; a turn the person stopped,
     /// or that the program's end cut short, gives them back to the composer instead, to be sent again or not.
     func turnOver(_ stop: ChatTurn.Stop) {
+        // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
+        if sendJumping() { return }
         guard !queued.isEmpty else { return }
         guard stop != .cancelled else { return unqueue() }
         let waiting = queued

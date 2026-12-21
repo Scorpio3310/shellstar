@@ -22,6 +22,9 @@ extension CodexAppServer {
         case turnInterrupt(TurnInterruptParams)
         /// The models the server can use, with the reasoning efforts of each.
         case modelList(ModelListParams)
+        /// Any other request, by its method, whose result the app reads as it comes: `skills/list`, `review/start`,
+        /// `thread/compact/start`, `thread/name/set`, `mcpServerStatus/list`, `config/read`.
+        case call(String, JSON)
 
         /// Which request it is: its method.
         enum Kind: String, Sendable {
@@ -31,6 +34,8 @@ extension CodexAppServer {
             case turnStart = "turn/start"
             case turnInterrupt = "turn/interrupt"
             case modelList = "model/list"
+            /// A `call`, whose method is its own.
+            case other
         }
 
         var kind: Kind {
@@ -41,9 +46,13 @@ extension CodexAppServer {
             case .turnStart: .turnStart
             case .turnInterrupt: .turnInterrupt
             case .modelList: .modelList
+            case .call: .other
             }
         }
-        var method: String { kind.rawValue }
+        var method: String {
+            if case .call(let method, _) = self { return method }
+            return kind.rawValue
+        }
 
         var params: any Encodable & Sendable {
             switch self {
@@ -53,6 +62,7 @@ extension CodexAppServer {
             case .turnStart(let params): params
             case .turnInterrupt(let params): params
             case .modelList(let params): params
+            case .call(_, let params): params
             }
         }
     }

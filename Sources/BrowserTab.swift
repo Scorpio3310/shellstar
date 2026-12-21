@@ -198,6 +198,14 @@ final class BrowserWebView: WKWebView {
     /// Whether WebKit's own requests for the window's focus are turned away.
     private(set) var keepsFocusAway = false
 
+    /// Whether WebKit slows the page down when other windows cover its window. Where WebKit has no such switch, it does.
+    fileprivate func looksForCover(_ on: Bool) {
+        let selector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+        guard responds(to: selector) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(method(for: selector), to: Setter.self)(self, selector, on)
+    }
+
     // A click in the page, the agent's too, makes WebKit ask the window to make the web view the first
     // responder. In the person's window that would take their keys from the terminal, so there only the
     // person's own click (which AppKit handles itself) or Tab gives the page the focus. The page still gets
@@ -211,6 +219,15 @@ final class BrowserWebView: WKWebView {
         unsafeBitCast(method(for: selector), to: Setter.self)(self, selector, away)
         keepsFocusAway = away
     }
+}
+
+/// The tab's own window, which never comes on the screen. WebKit takes a page there for one nobody sees: it gets no
+/// animation frames, its transitions do not run and its timers are slowed. While the agent works in the page the window
+/// says that it is in view, and WebKit lets the page run as it does beside the chat.
+private final class BrowserHomeWindow: NSWindow {
+    var attended = false
+    override var isVisible: Bool { attended || super.isVisible }
+    override var occlusionState: NSWindow.OcclusionState { attended ? super.occlusionState.union(.visible) : super.occlusionState }
 }
 
 /// The events the engine made. WebKit hands a key the page did not handle back to the application, which
@@ -553,7 +570,7 @@ private struct Unchecked: @unchecked Sendable {
 
     private let surface: BrowserWebView
     /// The tab's own window, never shown: events need one, and the agent goes on while the pane is closed.
-    private let window: NSWindow
+    private let window: BrowserHomeWindow
     private let parking: NSView
     private var observations: [NSKeyValueObservation] = []
     private var lines: [BrowserConsoleLine] = []
@@ -678,7 +695,7 @@ private struct Unchecked: @unchecked Sendable {
         surface = BrowserWebView(frame: frame, configuration: configuration)
         surface.isInspectable = true
         webView = surface
-        window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window = BrowserHomeWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         surface.home = window
         parking = NSView(frame: frame)
@@ -852,6 +869,60 @@ private struct Unchecked: @unchecked Sendable {
             try? await Task.sleep(for: .milliseconds(25))
         }
     }
+
+    // MARK: In view for the agent
+
+    /// How long a page still counts as in view after the agent's last command there: as long as the light round it says
+    /// that the agent was just there. Its next command comes once the model has thought.
+    static let attention = Duration.seconds(BrowserGlowView.resting)
+    private var attending = 0
+    private var parting: Task<Void, Never>?
+    /// WebKit is to take the page for one in view, wherever it is.
+    private(set) var attended = false
+
+    /// The agent begins something in the page, which runs until `unattend` as it would beside the chat: also with
+    /// the pane closed, or the app's window behind another one. Without this WebKit gives such a page no animation
+    /// frames, and what it draws by them, or shows once a transition ends, never comes. A page that stood still until
+    /// now draws itself once before this returns.
+    func attend() async {
+        attending += 1
+        parting?.cancel()
+        parting = nil
+        guard !closed, !attended else { return }
+        let seen = webView.window.map { $0.isVisible && $0.occlusionState.contains(.visible) } == true
+        attended = true
+        attentionChanged()
+        guard !seen, url != nil, !loading else { return }
+        let drawn = Answered()
+        webView.callAsyncJavaScript(Self.frameScript, arguments: [:], in: nil, in: Self.engineWorld) { _ in
+            MainActor.assumeIsolated { drawn.done = true }
+        }
+        await until(.milliseconds(250)) { drawn.done }
+    }
+    /// The agent is done with what it began. After a while without another command the page is slowed down again where
+    /// nobody sees it, so that a page nobody uses costs nothing.
+    func unattend(after rest: Duration = BrowserTab.attention) {
+        attending = max(0, attending - 1)
+        guard attending == 0, attended, !closed else { return }
+        parting?.cancel()
+        parting = Task { [weak self] in
+            try? await Task.sleep(for: rest)
+            guard !Task.isCancelled, let self, self.attending == 0 else { return }
+            self.attended = false
+            self.attentionChanged()
+        }
+    }
+    private func attentionChanged() {
+        window.attended = attended
+        surface.looksForCover(!attended)
+        // WebKit asks the view and its window again.
+        surface.viewDidUnhide()
+    }
+    /// Two frames: what the page has waiting for its next one has run by the second.
+    static let frameScript = """
+        if (document.visibilityState !== 'visible') return;
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        """
 
     // MARK: Scripts
 
@@ -1232,6 +1303,8 @@ private struct Unchecked: @unchecked Sendable {
         // A page that asks on and on would go on doing so with nobody there.
         if loopsDialogs { endProcess() }
         iconRead?.cancel()
+        parting?.cancel()
+        window.attended = false
         observations.removeAll()
         surface.navigationDelegate = nil
         surface.uiDelegate = nil

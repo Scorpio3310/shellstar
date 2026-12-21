@@ -361,6 +361,8 @@ The page gets real events, not JavaScript's `click()`. A click scrolls the eleme
 
 Events need a window. While the pane is closed, the web view waits in a window of its own that is never shown, so the agent can work with the pane hidden.
 
+WebKit slows down a page that nobody sees, in that window or in the app's own behind another app's: it gets no animation frames, its transitions do not run, and its timers wait. A page that draws by frames would then stand still while the agent reads it. So the page counts as in view while a command of the agent's reads it or works in it, and for half a minute after the last one (`BrowserTab.attend`): its own window says that it is visible, and WebKit is told not to look for windows in front (`_setWindowOcclusionDetectionEnabled:`, asked for by name; without it a covered page is slowed as before). Afterwards WebKit slows it down again, so a page nobody uses costs nothing. A page in the app's window does not run on while the app is hidden or in the Dock.
+
 A link that opens a new window, and `window.open`, open a new tab, which keeps its opener; at 8 tabs they load in the same tab, and the console says so.
 
 ### Dialogs, files and sign-ins

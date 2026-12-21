@@ -108,6 +108,7 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
     func contains(_ text: String) async throws -> Bool { try await clock.time("contains") { try await inner.contains(text) } }
     func focused() async throws -> PageElement? { try await clock.time("focused") { try await inner.focused() } }
     func notices() async throws -> PageNotices { try await clock.time("notices") { try await inner.notices() } }
+    func wide() async throws -> PageWidth { try await clock.time("wide") { try await inner.wide() } }
 }
 
 /// A loopback server that keeps its connections, answers after a delay and has one stream that never ends, as a dev

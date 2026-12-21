@@ -765,6 +765,10 @@ struct BrowserDoing: Sendable, Equatable {
         if let record, !opener { expectDialogs(record, request) }
         record?.acting += changing ? 1 : 0
         defer { record?.acting -= changing ? 1 : 0 }
+        // The page runs as one in view while the agent reads it or works in it, wherever its window is.
+        let attends = !opener && Self.attends(request.command) ? record : nil
+        await attends?.tab.attend()
+        defer { attends?.tab.unattend() }
         // What it does now, for the mark and the pointer. A program's own `open` is not the agent's doing.
         let now = opener ? nil : Self.doing(request, request.arguments.element.flatMap { ref in record.flatMap { recalled($0, ref) } },
                                             tab: record?.name ?? "")
@@ -820,6 +824,10 @@ struct BrowserDoing: Sendable, Equatable {
             }
             return .failure(request.id, failure, reply(chat.id, record, ignored + [text]), tab: record?.name)
         }
+    }
+    /// Whether a command reads the page or works in it. The others are answered from what the app keeps.
+    nonisolated static func attends(_ command: BrowserCommand) -> Bool {
+        ![.status, .show, .tabs, .console, .network, .clearData].contains(command)
     }
     /// Waits for the person's answer to the question over the page, for a command that would change something.
     /// Nil when it may go on, or when the person took over, which the caller answers as it does any command then.
@@ -994,6 +1002,9 @@ struct BrowserDoing: Sendable, Equatable {
     func load(_ url: URL, in tab: Record, _ arguments: BrowserArguments, _ say: Speech, done: String? = nil) async throws -> String {
         let page = tab.page
         try await clear(url, tab, say)
+        // A tab made for this page was not there yet when the command began.
+        await tab.tab.attend()
+        defer { tab.tab.unattend() }
         let mark = mark(tab)
         let limit = Self.seconds(arguments.timeout, standard: 20, ceiling: 60)
         do {

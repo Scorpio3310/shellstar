@@ -60,6 +60,8 @@ final class ChatSessionController {
     /// then, the next program begins the conversation under the same id, until a message has gone.
     @ObservationIgnored var recorded = true
     private(set) var phase = Phase.resting
+    /// What kept the last run from starting, where starting it again cannot help until it is put right.
+    private(set) var setup: ChatSetupProblem?
     /// The turns from before this run.
     private(set) var earlier: [ChatTurn] = []
     /// The turns the column showed before the harness said them again as it went on (`ChatCapabilities.replays`): what
@@ -475,6 +477,7 @@ final class ChatSessionController {
         heardAt = ContinuousClock.now
         key = SymmetricKey(size: .bits256)
         phase = .starting
+        setup = nil
         heard(.starting)
         let made: any ChatEngine
         do { made = try make(start) } catch { failed(error, run: run); return }
@@ -856,6 +859,7 @@ final class ChatSessionController {
     /// The program could not be made or started. Whatever it still says is of a run that is over.
     private func failed(_ error: any Error, run: Int) {
         guard run == runs else { return }
+        if case ChatEngineError.setup(let problem) = error { setup = problem }
         // The engine has said why already, as it went.
         if case .ended = phase { return }
         let words = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

@@ -45,8 +45,13 @@ enum OpenCodeRules {
     static let declared = ["read", "edit", "glob", "grep", "list", "bash", "task", "external_directory", "todowrite", "question",
                            "webfetch", "websearch", "lsp", "doom_loop", "skill"]
 
-    static let unreadable = "The chat’s OPENCODE_CONFIG_CONTENT is not a configuration the app can read, so it cannot make "
-        + "OpenCode ask before it edits files or runs commands. Correct the variable or remove it, then start the chat again."
+    /// Why a chat with a configuration the app cannot read does not start: Shellstar reads its environment as it opens,
+    /// so the variable is put right where Shellstar gets it, and Shellstar opened again.
+    static let unreadable = ChatSetupProblem(
+        title: "OpenCode can’t start",
+        words: "OPENCODE_CONFIG_CONTENT can’t be read: Shellstar was opened with a value that is not JSON or JSONC, so it "
+            + "can’t make OpenCode ask before it edits files or runs commands.",
+        advice: "Correct the variable or remove it where Shellstar gets it, then quit Shellstar and open it again.")
 
     /// The inline configuration with the app's rules. It is made from the one the launch has (nil when none) and from
     /// OpenCode's files, as `files` reads them. Nil when the launch's cannot be read as OpenCode reads it: the chat

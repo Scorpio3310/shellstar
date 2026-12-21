@@ -1003,8 +1003,13 @@ extension Tests {
         let unreadable = ["[1]", #"{"agent":[]}"#, #"{"permission":3}"#, #"{"agent":{"build":"x"}}"#, "{ broken"].filter { text in
             (try? made(text)) != nil
         }
-        var said = ""
-        do { _ = try made("[1]") } catch { said = error.localizedDescription }
+        var said = "", setup: ChatSetupProblem?
+        do { _ = try made("[1]") } catch {
+            said = error.localizedDescription
+            if case ChatEngineError.setup(let problem) = error { setup = problem }
+        }
+        check(setup == OpenCodeRules.unreadable && setup?.title == "OpenCode can’t start" && said.hasPrefix("OPENCODE_CONFIG_CONTENT can’t be read"),
+              "acp: OpenCode's unreadable configuration is a setup problem that names the variable first, for its own card: \(said)")
         check(unreadable.isEmpty && said.contains("OPENCODE_CONFIG_CONTENT") && (try? AcpHarness.environment("qwen", existing: [:], folder: "/")) == [:],
               "acp: a configuration the app cannot read stops the chat, and other agents get nothing: \(unreadable)")
     }

@@ -291,7 +291,7 @@ enum AcpHarness {
         guard harness == "opencode" else { return [:] }
         let variable = BrowserWiring.opencodeVariable
         guard let config = OpenCodeRules.config(existing: existing[variable], files: OpenCodeRules.files(folder: folder, environment: existing))
-        else { throw ChatEngineError.refused(OpenCodeRules.unreadable) }
+        else { throw ChatEngineError.setup(OpenCodeRules.unreadable) }
         return [variable: config]
     }
 

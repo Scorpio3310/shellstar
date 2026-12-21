@@ -608,6 +608,7 @@ actor CodexAppServerEngine: ChatEngine {
         case .line(let data): read(CodexAppServer.read(data))
         // Only a person reads these, and only when the program ends in an error.
         case .errorLine(let text):
+            if let note = ChatLaunch.leftOut(text, harness: "codex") { emit(.notice(id: nil, note)); return }
             errors.append(text)
             if errors.count > Self.errorLines { errors.removeFirst() }
         case .overlong: break

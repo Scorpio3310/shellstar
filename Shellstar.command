@@ -722,15 +722,13 @@ quiet_words() {  # → QUIET_WORDS
 # The project's instructions as the harness's words, from the app. A word may hold lines, so the words are separated by
 # the record separator (0x1E) rather than by lines. Nothing else unprintable comes through.
 instruction_words() {  # → INSTRUCTION_WORDS
-  local rest word sep=$'\x1e'
+  local word sep=$'\x1e'
   INSTRUCTION_WORDS=()
   if ((EMBEDDED)) && [ -n "${SHELLSTAR_INSTRUCTION_WORDS:-}" ]; then
-    rest=$SHELLSTAR_INSTRUCTION_WORDS
-    while [ -n "$rest" ]; do
-      word=${rest%%"$sep"*}
-      if [ "$word" = "$rest" ]; then rest=""; else rest=${rest#*"$sep"}; fi
+    # Read, not cut from a string: bash 3.2 took eleven seconds for that with the longest text the app sends.
+    while IFS= read -r -d "$sep" word; do
       [ -n "$word" ] && INSTRUCTION_WORDS+=("$word")
-    done
+    done <<< "$SHELLSTAR_INSTRUCTION_WORDS$sep"
   fi
   unset SHELLSTAR_INSTRUCTION_WORDS
 }
@@ -1849,16 +1847,19 @@ embedded_tool() {  # DIR ARGS…
   exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}"
 }
 
-# A chat in the Chat view of a harness that speaks ACP gets the folder's own words for the harness (Launch Options) only
-# where its agent takes them. Goose's and OpenCode's agents are commands of their own with a few options, and Mistral
-# Vibe's and Hermes Agent's take none. Copilot CLI, Qwen Code and Oh My Pi are their terminal programs, which take all
-# but the words that would make them something else: a prompt, a conversation to go on with, another mode. So is Pi,
-# whose Chat view speaks its RPC mode (PiRpcEngine), and which is also something else with its help, version, list
-# of models or export. A word that
-# does not begin with "-" goes with the option before it. The words left out go to the app on standard error after
-# "shellstar-left-out:", for the Chat view to say (AcpEngine.leftOutMark). "NAME=" in a list takes a value. Goose's
-# agent has no word for the folder's instructions either (its terminal's --system): they go in GOOSE_MOIM_MESSAGE_TEXT,
-# which its Top Of Mind extension gives the model with every message, after any text of the person's there.
+# A chat in the Chat view gets the folder's own words for the harness (Launch Options) only where they mean there what
+# they mean in its terminal. Goose's and OpenCode's agents and Codex's app-server are commands of their own with a few
+# options, and Mistral Vibe's and Hermes Agent's agents take none. Claude Code, Copilot CLI, Qwen Code, Oh My Pi and Pi
+# are their terminal programs, which take all but two kinds. The words that would make them something else: a prompt, a
+# conversation to go on with, another mode, and for Pi its help, version, list of models or export. And those that have
+# tools run without asking, whatever the composer says: what may run is the Chat view's to ask, in the mode shown there.
+# Rules for a tool of the person's choice, as Claude Code's --allowedTools, stay.
+#
+# A word that does not begin with "-" goes with the option before it; Claude Code's options may take many. The words left
+# out go to the app on standard error after "shellstar-left-out:", for the Chat view to say (AcpEngine.leftOutMark).
+# "NAME=" in a list takes a value. Goose's agent has no word for the folder's instructions either (its terminal's
+# --system): they go in GOOSE_MOIM_MESSAGE_TEXT, which its Top Of Mind extension gives the model with every message,
+# after any text of the person's there.
 acp_folder_words() {  # TOOL → POST_WORDS, INSTRUCTION_WORDS, GOOSE_MOIM_MESSAGE_TEXT
   ((PIPED)) || return 0
   if [ "$1" = goose ] && ((${#INSTRUCTION_WORDS[@]})); then
@@ -1869,20 +1870,23 @@ acp_folder_words() {  # TOOL → POST_WORDS, INSTRUCTION_WORDS, GOOSE_MOIM_MESSA
   fi
   ((${#POST_WORDS[@]})) || return 0
   local only="" never="" word name fate takes i=0 n=${#POST_WORDS[@]}
-  local kept=() left=()
+  local kept=() left=() many=0
   case $1 in
+    claude)      many=1
+                 never=" --dangerously-skip-permissions --permission-mode= --permission-prompt-tool= -c --continue -r= --resume= --session-id= --input-format= --output-format= " ;;
+    codex)       only=" -c= --config= --enable= --disable= " ;;
     goose)       only=" --with-builtin= --enable-scheduler " ;;
     opencode)    only=" --pure --print-logs --log-level= " ;;
     vibe|hermes) only=" " ;;
-    copilot)     never=" -p= --prompt= -i= --interactive= --resume= --continue --acp --stdio --output-format= " ;;
-    qwen)        never=" -p= --prompt= -i= --prompt-interactive= -c --continue -r= --resume= --acp --experimental-acp -o= --output-format= --input-format= " ;;
-    omp)         never=" --mode= -p --print -r= --resume= -c --continue --session= --approval-mode= " ;;
+    copilot)     never=" -p= --prompt= -i= --interactive= --resume= --continue --acp --stdio --output-format= --yolo --allow-all --allow-all-tools --allow-all-paths --allow-all-urls --autopilot --mode= " ;;
+    qwen)        never=" -p= --prompt= -i= --prompt-interactive= -c --continue -r= --resume= --acp --experimental-acp -o= --output-format= --input-format= -y --yolo --approval-mode= " ;;
+    omp)         never=" --mode= -p --print -r= --resume= -c --continue --session= --approval-mode= --yolo --auto-approve " ;;
     pi)          never=" --mode= -p --print -r --resume -c --continue --session= --session-id= --fork= --no-session --export= --list-models -h --help -v --version " ;;
     *) return 0 ;;
   esac
   while ((i < n)); do
     word=${POST_WORDS[i]}; i=$((i + 1))
-    if [[ $word != -* ]]; then left+=("$word"); continue; fi
+    if [[ $word != -* ]]; then if ((many)); then kept+=("$word"); else left+=("$word"); fi; continue; fi
     name=${word%%=*}
     case "${only:-$never}" in
       *" $name= "*) fate=listed; takes=1 ;;

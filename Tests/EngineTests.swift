@@ -44,6 +44,7 @@ extension Tests {
         try modelProfiles(temp)
         try await endpoint(temp)
         try await engineChoice(temp)
+        try launchScript()
     }
 
     // MARK: The settings folder of today, read by a version with engines

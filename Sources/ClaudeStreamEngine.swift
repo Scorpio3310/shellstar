@@ -521,6 +521,7 @@ actor ClaudeStreamEngine: ChatEngine {
         case .overlong(let length):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code sent a line of \(length / (1 << 20)) MB, too long to read. It was passed over.")))
         case .errorLine(let text):
+            if let note = ChatLaunch.leftOut(text, harness: "claude") { say(.notice(id: nil, note)); return }
             let line = ClaudeStreamTools.plain(text)
             guard !line.isEmpty else { return }
             complaints.append(line)

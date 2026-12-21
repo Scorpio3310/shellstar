@@ -14,6 +14,7 @@ extension Tests {
         contextEstimate()
         contextOwnCount()
         try claudeMemory(root)
+        try claudeMemoryLinks(root)
         try claudeTranscript(root)
         try codexRollout(root)
         try contextSessions(root)
@@ -143,7 +144,7 @@ extension Tests {
         let index = (1 ... 250).map { "- line \($0)" }.joined(separator: "\n")
         try write(projects.appendingPathComponent(Sessions.folderName(app.path) + "/memory/MEMORY.md"), index)
 
-        let files = ClaudeMemory.files(for: app.path, config: config, managed: managed, projects: projects, top: top.path)
+        let files = ClaudeMemory.files(for: app.path, config: config, managed: managed, projects: projects, top: top.path, home: base)
         func path(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
         let first = index.split(separator: "\n").prefix(200).joined(separator: "\n").utf16.count
         let expected: [(URL, Int)] = [
@@ -165,6 +166,66 @@ extension Tests {
         check(ClaudeMemory.files(for: "relative/folder", config: base.appendingPathComponent("none"), managed: base.appendingPathComponent("none"),
                                  projects: projects, top: top.path).isEmpty,
               "A folder that is not a path has none, and folders without the files have none")
+    }
+
+    /// Memory files reached through links and imports: counted where they really are, each once, through no loop, and
+    /// only inside the home folder, the folder and the administrator's folder.
+    static func claudeMemoryLinks(_ root: URL) throws {
+        let base = root.appendingPathComponent("claude-memory-links")
+        let home = base.appendingPathComponent("someone"), outside = base.appendingPathComponent("outside")
+        let config = home.appendingPathComponent(".claude"), dotfiles = home.appendingPathComponent("dotfiles")
+        let shop = home.appendingPathComponent("Sites/shop")
+        func write(_ url: URL, _ text: String) throws {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        func link(_ url: URL, to destination: String) throws {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: url.path, withDestinationPath: destination)
+        }
+        func text(_ head: String, _ length: Int) -> String { head + String(repeating: "m", count: length - head.utf16.count) }
+        // The person's CLAUDE.md and rules folder are links into their dotfiles; the rules link on to a shared folder,
+        // back to themselves, and out of the home folder.
+        try write(dotfiles.appendingPathComponent("claude.md"), text("Mine\n", 100))
+        try link(config.appendingPathComponent("CLAUDE.md"), to: "../dotfiles/claude.md")
+        try write(dotfiles.appendingPathComponent("rules/own.md"), text("Own\n", 50))
+        try write(home.appendingPathComponent("shared-rules/team.md"), text("Team\n", 40))
+        try write(outside.appendingPathComponent("rules/far.md"), text("Far\n", 70))
+        try link(config.appendingPathComponent("rules"), to: "../dotfiles/rules")
+        try link(dotfiles.appendingPathComponent("rules/shared"), to: "../../shared-rules")
+        try link(dotfiles.appendingPathComponent("rules/again"), to: ".")
+        try link(dotfiles.appendingPathComponent("rules/away"), to: outside.appendingPathComponent("rules").path)
+        // The folder's CLAUDE.md is a link to its AGENTS.md, which imports through `~/`, out of the home folder, through
+        // a link out of it, and two files that import each other. `.claude/CLAUDE.md` is a link to itself.
+        let agents = "Shop @~/dotfiles/team.md @../../../outside/secret.md @notes/away.md @loop-a.md\n"
+        try write(shop.appendingPathComponent("AGENTS.md"), text(agents, 300))
+        try link(shop.appendingPathComponent("CLAUDE.md"), to: "AGENTS.md")
+        try write(dotfiles.appendingPathComponent("team.md"), text("Team notes\n", 60))
+        try write(outside.appendingPathComponent("secret.md"), text("Secret\n", 80))
+        try write(outside.appendingPathComponent("away.md"), text("Away\n", 90))
+        try link(shop.appendingPathComponent("notes/away.md"), to: outside.appendingPathComponent("away.md").path)
+        try write(shop.appendingPathComponent("loop-a.md"), text("A @loop-b.md\n", 30))
+        try write(shop.appendingPathComponent("loop-b.md"), text("B @loop-a.md\n", 20))
+        try link(shop.appendingPathComponent(".claude/CLAUDE.md"), to: "../.claude/CLAUDE.md")
+
+        func files(home: URL) -> [ClaudeMemory.File] {
+            ClaudeMemory.files(for: shop.path, config: config, managed: base.appendingPathComponent("managed"),
+                               projects: base.appendingPathComponent("projects"), top: home.path, home: home)
+        }
+        func path(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+        let expected: [(URL, Int)] = [
+            (dotfiles.appendingPathComponent("claude.md"), 100),
+            (dotfiles.appendingPathComponent("rules/own.md"), 50), (home.appendingPathComponent("shared-rules/team.md"), 40),
+            (shop.appendingPathComponent("AGENTS.md"), 300), (dotfiles.appendingPathComponent("team.md"), 60),
+            (shop.appendingPathComponent("loop-a.md"), 30), (shop.appendingPathComponent("loop-b.md"), 20),
+        ]
+        let found = files(home: home)
+        check(found == expected.map { ClaudeMemory.File(path: path($0.0), characters: $0.1) },
+              "Memory files reached through a link, a linked rules folder, a link inside it and an import count where they are, "
+              + "each once and through no loop, and nothing outside the home folder does")
+        let far = ["rules/far.md", "secret.md", "away.md"].map { path(outside.appendingPathComponent($0)) }
+        check(!found.contains { far.contains($0.path) } && Set(far).isSubset(of: files(home: base).map(\.path)),
+              "The files outside the home folder are left out because they are outside it: with a wider home they count")
     }
 
     // MARK: Claude Code's transcript

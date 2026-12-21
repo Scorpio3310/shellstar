@@ -183,6 +183,20 @@ extension Tests {
               && InstructionWiring.codexInstructions(text: "developer_instructions_x = \"No\"\n") == nil
               && InstructionWiring.codexInstructions(text: "model = \"x\"\n") == nil,
               "Codex's developer_instructions: basic, literal and multi-line strings at the top level, not in a table")
+        let prelude = "model = \"x\" # [not a table]\nnotify = [\n  \"a\",\n  [\"developer_instructions = 'No'\"],\n]\nintro = \"\"\"\n[also not]\ndeveloper_instructions = \"No\"\n\"\"\"\n"
+            + "a.b = 1\n\"c\".d = {e = \"]\"}\n"
+        check(["developer_instructions = \"Mine\"\n", "\"developer_instructions\" = 'Mine'", "'developer_instructions'=\"Mine\""].allSatisfy { line in
+            [line, prelude + line, (prelude + line).replacingOccurrences(of: "\n", with: "\r\n")].allSatisfy {
+                InstructionWiring.codexInstructions(text: $0) == "Mine"
+            }
+        }, "They are found after values of several lines, under a quoted name, and in a file with Windows line ends")
+        check(InstructionWiring.codexInstructions(text: prelude) == nil && InstructionWiring.codexInstructions(text: prelude + "[t]\ndeveloper_instructions = 'No'") == nil
+              && InstructionWiring.codexInstructions(text: "x = \"\"\"\nnever closed\ndeveloper_instructions = 'No'") == nil,
+              "and not in another value, a table or a text that is never closed")
+        let commented = "{\n  // mine\n  \"instructions\": [\"a.md\",],\n}"
+        check(InstructionWiring.opencode(file: "/b.md", existing: commented) == #"{"instructions":["a.md","/b.md"]}"#
+              && HookWiring.opencode(plugin: "/p.js", existing: commented) == #"{"instructions":["a.md"],"plugin":["file:///p.js"]}"#,
+              "OpenCode's own configuration may have comments and trailing commas, as OpenCode reads it")
 
         // The store: the person's own in the app's folder, never in the project's.
         let store = Store(base.appendingPathComponent("config"))
@@ -339,6 +353,15 @@ extension Tests {
         state.reloadInstructions()
         check(state.instructions.draft == "Theirs again\n" && state.instructions.conflict == nil && text(agents) == "Theirs again\n",
               "Use Theirs shows the file as it is now")
+        state.show(.projects)
+
+        // What the app adds as a chat starts is for the chats in its window, and the sheet says so while new ones open in
+        // Terminal. Pi reads AGENTS.md by itself, so a sheet that promises nothing more would have nothing to say.
+        state.showInstructions()
+        state.instructions.scope = .personal
+        check(state.instructions.inTerminal(.window) == nil && state.instructions.inTerminal(.terminal)?.contains("only to chats in this window") == true,
+              "With chats in Terminal, the sheet says that Just for Me does not reach them")
+        state.instructions.scope = .project
         state.show(.projects)
 
         // Just for Me: kept in the app, nothing in the folder.

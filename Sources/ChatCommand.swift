@@ -208,14 +208,16 @@ extension ChatCommand {
 
     /// The app's words for a harness's built-in command, nil for one it has none for.
     static func own(_ name: String, harness: String) -> String? {
-        if name == "init" { return initialized[harness] }
+        if name == "init" {
+            guard let file = instructions[harness] else { return nil }
+            return ["Write \(file) for this project", "Write \(file)"].first { $0.count <= shortest }
+        }
         return descriptions[name]
     }
     /// The file that each harness's /init writes the project's instructions into. One that is not here says its own words.
-    static let initialized = [
-        "claude": "Write CLAUDE.md for this project", "codex": "Write AGENTS.md for this project",
-        "opencode": "Write AGENTS.md for this project", "omp": "Write AGENTS.md for this project",
-        "qwen": "Write QWEN.md for this project", "copilot": "Write copilot-instructions.md",
+    static let instructions = [
+        "claude": "CLAUDE.md", "codex": "AGENTS.md", "opencode": "AGENTS.md", "omp": "AGENTS.md", "qwen": "QWEN.md",
+        "copilot": "copilot-instructions.md",
     ]
     static let descriptions: [String: String] = [
         "compact": "Summarize to free up context", "clear": "Start a new conversation", "new": "Start a new conversation",

@@ -444,6 +444,8 @@ final class PickerState {
     private(set) var installedVersions: [String: String] = [:]
     /// The newest version of each, as the registry last said.
     private(set) var newestVersions: [String: String] = [:]
+    /// The harnesses that the Chat view could not follow: their new chats begin in the terminal.
+    @ObservationIgnored private(set) lazy var unreadHarnesses = HarnessUnread(store: store)
     /// When each was last read and asked, so that neither happens more often than it is worth.
     @ObservationIgnored private var versionRead: [String: Date] = [:]
     @ObservationIgnored private var newestAsked: [String: Int] = [:]
@@ -740,7 +742,7 @@ final class PickerState {
     /// has some of it. One reading serves every chat, and nothing else asks for it.
     var loadWanted: Bool {
         guard statusBar, attended, onScreen, statusItems.contains(where: \.load), let chat = terminals.shown else { return false }
-        return !chat.over && chat.mode != .update
+        return statusBar(under: chat)
     }
     /// Starts and stops the watch over running chats as `watchWanted` changes, and tells it which engines they are on.
     func watchChats() {
@@ -1122,11 +1124,17 @@ final class PickerState {
         if silent >= 5 { return .seconds(10) }
         return terminals.shown?.activity == .working ? .seconds(1) : .seconds(2)
     }
-    /// The facts under a chat's terminal, as many and in the order chosen. Empty when the line is
-    /// turned off or the chat has ended.
+    /// Whether the chat has the bar under it. In the Chat view it stays once the program stopped: the next message starts
+    /// it again, and the composer would otherwise move down, and up again with that message. An update run is no
+    /// conversation, and no model answers in it.
+    func statusBar(under chat: OpenChat) -> Bool {
+        statusBar && chat.mode != .update && (!chat.over || chat.conversation != nil)
+    }
+    /// Whether the bar under the chat says this. What it says, the composer and the live line leave out.
+    func statusBar(under chat: OpenChat, says kind: StatusItem.Kind) -> Bool { statusBar(under: chat) && statusItems.contains(kind) }
+    /// The facts under a chat, as many and in the order chosen. Empty when the bar is turned off or not under the chat.
     func status(of chat: OpenChat) -> [StatusItem] {
-        // An update run is no conversation: no model answers in it.
-        guard statusBar, !chat.over, chat.mode != .update else { return [] }
+        guard statusBar(under: chat) else { return [] }
         let kinds = statusItems
         // The model list and the speeds are the selected project's engine's: they say nothing of a chat on another one,
         // which keeps the window it had.
@@ -1517,6 +1525,8 @@ final class PickerState {
         let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         values["SHELLSTAR_EMBEDDED"] = nil
+        // omlx-cli ends in python -m, which would take modules from the folder it is asked in: the home folder here.
+        if asked.kind == .omlx { values["PYTHONSAFEPATH"] = "1" }
         var found = await services.harnesses(command, values)
         // On oMLX the app's helper lists the harnesses that oMLX has no integration for, which it starts itself. Only
         // once oMLX has answered: a list says that oMLX is there.
@@ -2505,7 +2515,9 @@ final class PickerState {
         }
         // A new chat of a harness with a Chat view begins where Settings says, or with ⌥ in the other place. One that
         // takes another's place, or goes back to the terminal from the Chat view, begins in its terminal.
-        let surface = kind == .new && replacing == nil && words.isEmpty && ChatSurface.begins(harness.id)
+        // So does one of a harness whose version the Chat view could not follow; ⌥ goes by the person.
+        let held = !optionHeld() && unreadHarnesses.holds(harness.id, installed: installedVersions[harness.id])
+        let surface = kind == .new && replacing == nil && words.isEmpty && !held && ChatSurface.begins(harness.id)
             ? (optionHeld() ? newChats.other : newChats) : ChatSurface.terminal
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil
@@ -2541,6 +2553,9 @@ final class PickerState {
                     if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
+                    // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
+                    // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
+                    guard !self.switches(replacing: replacing).blocked else { notice = Self.unblocked; return }
                     try await handoff(args)
                     started(in: project.path)
                     if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
@@ -2549,6 +2564,9 @@ final class PickerState {
             } catch { notice = error.localizedDescription }
         }
     }
+    /// Why a chat that is to start with Block Internet is not handed to Terminal.
+    static let unblocked = "Block Internet in New Chats is on, and it can’t hold for a chat in Terminal, where new chats open. "
+        + "Choose This Window for chats, or turn it off in Settings › Chats."
     /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
     /// Continue says so, as its button is not offered in a folder whose list has none.
     private func seek(_ harness: Harness, in folder: String, replacing: UUID?) {
@@ -2620,6 +2638,9 @@ final class PickerState {
             : [setup.shell.path] + setup.shell.arguments(target.runner + ["start"])
         process.executableURL = URL(fileURLWithPath: command[0])
         process.arguments = Array(command.dropFirst())
+        // Not in the folder the app was started from, which can be a project: omlx-cli ends in python -m, which takes
+        // modules from there.
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
         if target.kind != .omlx {
             var values = ChatEnvironment.make(setup.environment, version: setup.release)
             values["SHELLSTAR_EMBEDDED"] = nil

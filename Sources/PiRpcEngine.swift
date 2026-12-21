@@ -24,9 +24,11 @@ actor PiRpcEngine: ChatEngine {
         var send: @Sendable (Data) -> Bool
         /// Ends the program and what it started.
         var stop: @Sendable () async -> Void
+        /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
+        var ready: @Sendable () async throws -> Void = {}
 
         static func pipe(_ pipe: ChatPipe) -> Connection {
-            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() })
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
         }
     }
 
@@ -141,6 +143,8 @@ actor PiRpcEngine: ChatEngine {
     /// what the program says of the turns before is not said again.
     private var quiet = false
     private var reason: String?
+    /// Pi has answered the first command. One that has not taken it can't be followed (`ChatEngineError.unread`).
+    private var greeted = false
 
     /// `connect` starts the program with the engine's words for it, `words`, for the chat that `start` describes.
     /// `extensionFile`: the app's extension, already written, which asks before commands and changes. `patience` is
@@ -201,13 +205,15 @@ actor PiRpcEngine: ChatEngine {
     private func open(_ start: ChatStart) async throws {
         let connection = try connect(start, Self.words(start, extensionFile: extensionFile))
         self.connection = connection
+        try await connection.ready()
         generation += 1
         let output = connection.output, generation = generation
         reader = Task { for await piece in output { take(piece, of: generation) } }
         let state = try await request("get_state")
         guard let id = state["sessionId"]?.string, KeptChat.named(id) else {
-            throw ChatEngineError.refused("Pi did not say which conversation it opened.")
+            throw ChatEngineError.unread(.shape)
         }
+        greeted = true
         session = id
         sessionFile = state["sessionFile"]?.string
         let model = state["model"]
@@ -559,6 +565,8 @@ actor PiRpcEngine: ChatEngine {
     /// Sends a command and waits for its answer, for `patience` at most.
     private func request(_ type: String, _ fields: [String: PiJSON] = [:], patience: Duration? = nil) async throws -> PiJSON {
         guard let connection, !ended else { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
+        // Asked while the shell is still at its files: the wait for Pi's answer begins after them.
+        try await connection.ready()
         let id = nextRequest()
         let patience = patience ?? self.patience
         return try await withCheckedThrowingContinuation { waiter in
@@ -577,7 +585,7 @@ actor PiRpcEngine: ChatEngine {
 
     private func expire(_ id: String) {
         guard let waiter = waiters.removeValue(forKey: id) else { return }
-        waiter.resume(throwing: ChatEngineError.refused("Pi did not answer in time."))
+        waiter.resume(throwing: greeted ? ChatEngineError.refused("Pi did not answer in time.") : .unread(.silent))
     }
 
     @discardableResult private func write(_ line: Data) -> Bool {
@@ -634,7 +642,9 @@ actor PiRpcEngine: ChatEngine {
             guard let waiter = waiters.removeValue(forKey: id) else { return }
             switch result {
             case .success(let value): waiter.resume(returning: value)
-            case .failure(let failure): waiter.resume(throwing: ChatEngineError.refused(failure.message.isEmpty ? "Pi refused." : failure.message))
+            case .failure(let failure):
+                let words = failure.message.isEmpty ? "Pi refused." : failure.message
+                waiter.resume(throwing: greeted || ChatProblem.signsIn(words) ? ChatEngineError.refused(words) : .unread(.refused))
             }
         case .dialog(let request): dialog(request)
         case .event(let type, let event): self.event(type, event)
@@ -713,9 +723,9 @@ actor PiRpcEngine: ChatEngine {
             let words = event["error"]?.string ?? ""
             let file = event["extensionPath"]?.string.map { ($0 as NSString).lastPathComponent } ?? "An extension"
             emit(.notice(id: nil, ChatNote(level: .warning, text: "Pi's extension \(file) failed: \(words)")))
-        default:
-            // turn_start, turn_end, agent_end, queue_update, entry_appended: Pi's own steps, which the turn shows already.
-            break
+        // Pi's own steps, which the turn shows already.
+        case "turn_start", "turn_end", "agent_end", "queue_update", "entry_appended": break
+        default: emit(.unread(.init(.message, type)))
         }
     }
 
@@ -755,8 +765,8 @@ actor PiRpcEngine: ChatEngine {
             guard let id = whole?["id"]?.string ?? known else { return }
             blocks[index] = .call(id)
             call(id, name: whole?["name"]?.string ?? tools[id]?.name ?? "tool", input: whole?["arguments"], parent: nil)
-        default:
-            break
+        case "start", "done", "error": break
+        default: emit(.unread(.init(.content, type)))
         }
     }
 
@@ -851,8 +861,8 @@ actor PiRpcEngine: ChatEngine {
                 guard let id = block["id"]?.string, !id.isEmpty else { continue }
                 blocks[index] = .call(id)
                 call(id, name: block["name"]?.string ?? "tool", input: block["arguments"], parent: nil)
-            default:
-                continue
+            case ("text", _), ("thinking", _), ("toolCall", _), ("image", _): continue
+            case (let type, _): emit(.unread(.init(.content, type ?? "")))
             }
         }
         blocks = [:]
@@ -939,9 +949,12 @@ actor PiRpcEngine: ChatEngine {
             default: .info
             }
             if let words = request["message"]?.string, !words.isEmpty { emit(.notice(id: nil, ChatNote(level: level, text: words))) }
+        // The terminal's footer, widgets, title and editor, which wait for no answer.
+        case "setStatus", "setWidget", "setTitle", "set_editor_text": break
         default:
-            // setStatus, setWidget, setTitle, set_editor_text: the terminal's footer, widgets, title and editor.
-            break
+            // Pi waits for the answer to a dialog. One the app does not know is dismissed, which allows nothing.
+            write(PiRpc.cancel(pi))
+            emit(.unread(.init(.request, method)))
         }
     }
 

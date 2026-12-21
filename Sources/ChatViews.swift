@@ -118,7 +118,7 @@ struct ChatDetail: View {
             if chat.running, let trouble = chat.trouble {
                 ChatStopBar(state: state, chat: chat, trouble: trouble)
                 Divider()
-            } else if let stuck = chat.stuck {
+            } else if let stuck = StuckBar.finding(chat) {
                 StuckBar(state: state, chat: chat, finding: stuck)
                 Divider()
             }
@@ -506,10 +506,7 @@ struct UpdateConfirmation: ViewModifier {
             Button("Update") { state.confirmUpdate() }.keyboardShortcut(.defaultAction)
             Button("Cancel", role: .cancel) { state.cancelUpdate() }
         } message: { harness in
-            let command = harness.update.joined(separator: " ")
-            let versions = state.upgrade.flatMap { $0.harness.id == harness.id ? "You have \($0.installed), and \($0.newest) is the newest. " : nil } ?? ""
-            Text(versions + "This runs “\(command)” in this window, where you can follow it. "
-                 + "It updates \(harness.name) for your whole account, and chats that are running keep the version they started with.")
+            Text(HarnessChecked.question(harness, upgrade: state.upgrade))
         }
     }
 }

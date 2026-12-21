@@ -348,6 +348,7 @@ struct Tests {
         /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, =bench only the
         /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, and
         /// =welcome only those of a first start and of a project with no model.
+        /// =projectcheck draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
@@ -481,6 +482,10 @@ struct Tests {
             let view = window.contentView!
             view.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
+            // Chat | Terminal gets its room in the toolbar a few turns after the window's first layout, later on a busy Mac.
+            let picked = { window.toolbar?.items.contains { $0.label.isEmpty && ($0.view?.frame.width ?? 0) > ChatSurfacePicker.compactWidth } == true }
+            let late = Date(timeIntervalSinceNow: 5)
+            while name.hasPrefix("ChatView"), !picked(), Date() < late { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
             // The benchmark's sidebar makes its list a turn after the window's first layout, and the toolbar's capsule
             // takes the room it has a turn after it.
             if name.hasPrefix("Benchmark") || name.hasPrefix("Header") || name.hasPrefix("ChatView") {
@@ -753,6 +758,10 @@ struct Tests {
                 try renderChatAttachments(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "composer" {
+                try renderComposer(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "syntax" {
                 try renderChatSyntax(suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -770,8 +779,16 @@ struct Tests {
                 try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "harnessupdates" {
+                try renderHarnessUpdates(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "approval" {
                 try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "projectcheck" {
+                try renderProjectCheck(suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "instructions" {
@@ -951,6 +968,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
         // SHELLSTAR_TEST_ONLY=statusbar runs the checks of the bar under a chat, and of the inks, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
@@ -961,6 +980,10 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
+        // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "fence" { try await fence(temp); return }
+        // SHELLSTAR_TEST_ONLY=projectcheck runs the checks of a project's own check after a turn alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "projectcheck" { try await projectCheck(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -977,6 +1000,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "attach" { try await chatAttachments(temp); return }
         // SHELLSTAR_TEST_ONLY=chatonce runs the checks of what a chat does once, with everything it was given, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatonce" { try await chatOnce(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "live" { try await harnessLive(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "harnessupdates" { try await harnessUpdates(temp); try await harnessLosses(temp); return }
         // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
@@ -1780,6 +1805,7 @@ struct Tests {
         try await terminal(temp)
         try await sidebarList(temp)
         try await statusBarChecks(temp)
+        try await composerChecks(temp)
         try await header(temp)
         try await settingsWindow(temp)
         try await benchmark(temp)
@@ -1799,9 +1825,13 @@ struct Tests {
         try await chatAttachments(temp)
         chatSyntax()
         try await chatOnce(temp)
+        try await harnessUpdates(temp)
+        try await harnessLosses(temp)
         try await instructions(temp)
         try await security(temp)
         try harnessTables(temp)
+        try await fence(temp)
+        try await projectCheck(temp)
     }
 
     // MARK: Which version a harness is, and its update
@@ -2484,6 +2514,24 @@ struct Tests {
         check(sibling?.folder == root.path + "/depot-worktrees/depot-next" && sibling?.project == root.path + "/depot-worktrees/depot-next/docs"
               && (try? Git.plan(for: depot.path, branch: "side/quest")) == nil,
               "From the real worktree the next one goes beside it, and the branch that was just made is known to be there")
+        // Programs that a repository names for git to run. Nobody has said yet that the folder is to be trusted.
+        let hooks = depot.appendingPathComponent(".git/hooks"), ran = root.appendingPathComponent("hook-ran")
+        try fm.createDirectory(at: hooks, withIntermediateDirectories: true)
+        let hook = hooks.appendingPathComponent("post-checkout"), watcher = depot.appendingPathComponent(".git/watcher")
+        for file in [hook, watcher] {
+            try "#!/bin/sh\necho \"$0\" >> '\(ran.path)'\n".write(to: file, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        guard git(depot, "config", "core.fsmonitor", watcher.path),
+              git(depot, "worktree", "add", "-q", "-b", "plain", root.path + "/depot-worktrees/plain"), fm.fileExists(atPath: ran.path) else {
+            fatalError("FAILED: git runs the repository's post-checkout hook when it is asked plainly")
+        }
+        try fm.removeItem(at: ran)
+        let calm = await Git.addWorktree(try Git.plan(for: depot.path, branch: "calm"), tool: real, shell: shell, environment: quiet)
+        check(calm == nil && fm.fileExists(atPath: root.path + "/depot-worktrees/depot-calm/a.txt") && !fm.fileExists(atPath: ran.path),
+              "A new worktree runs none of the repository's hooks, nor its file watcher: \((try? String(contentsOf: ran, encoding: .utf8)) ?? "none")")
+        guard git(depot, "config", "--unset", "core.fsmonitor") else { fatalError("FAILED: git config") }
+        try fm.removeItem(at: hook)
         let twice = await Git.addWorktree(WorktreePlan(source: depot.path, folder: root.path + "/depot-worktrees/depot-again", project: "", branch: "trunk"),
                                           tool: real, shell: shell, environment: quiet)
         check(twice?.hasPrefix("git: fatal:") == true && !fm.fileExists(atPath: root.path + "/depot-worktrees/depot-again"),
@@ -3518,8 +3566,9 @@ struct Tests {
         let question = surveys.withLock { $0.last }
         check(question?.command == ["/bin/sh", "-c", "exec \"$@\"", "sh", temp.appendingPathComponent("omlx-cli").path, "launch", "list"]
               && question?.environment["SHELLSTAR_EMBEDDED"] == nil && question?.environment["TERM_PROGRAM"] == "Shellstar"
-              && question?.environment["SHELLSTAR_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin",
-              "oMLX is asked through the shell a chat starts in, with a chat's environment")
+              && question?.environment["SHELLSTAR_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin"
+              && question?.environment["PYTHONSAFEPATH"] == "1",
+              "oMLX is asked through the shell a chat starts in, with a chat's environment, and takes no module from the folder")
         check(window.harnesses.map(\.id) == Harness.known.map(\.id), "When oMLX cannot be asked, the known ones stay")
         let listing = ["  claude  Claude Code (installed)", "  codex  Codex CLI (installed)", "  opencode  OpenCode (not installed)",
                        "  openclaw  OpenClaw (installed)", "  hermes  Hermes Agent (installed)", "  vibe  Mistral Vibe (not installed)"]
@@ -3612,6 +3661,19 @@ struct Tests {
         window.perform(.newChat)
         await window.settled()
         check(commands.last == ["--native", "new", three, large, "newcomer"], "and is started as oMLX starts it")
+
+        // Block Internet is a sandbox only the window's chats start in, and these go to Terminal.
+        let handed = commands.count
+        window.setNetworkPolicy(NetworkPolicy(quietNewChats: true, blockNewChats: true))
+        window.perform(.newChat)
+        await window.settled()
+        check(commands.count == handed && window.notice == PickerState.unblocked && window.notice.contains("Choose This Window for chats"),
+              "A chat that is to be kept off the internet is not handed to Terminal, and the window says why")
+        window.setNetworkPolicy(NetworkPolicy(quietNewChats: true))
+        window.perform(.newChat)
+        await window.settled()
+        check(commands.count == handed + 1, "With Quiet, which protects nothing, it goes")
+        window.setNetworkPolicy(NetworkPolicy())
 
         try store.assign(three, harness: nil)
         try "TOOL=\"codex\"\n".write(to: store.file("config"), atomically: true, encoding: .utf8)
@@ -4421,7 +4483,7 @@ struct Tests {
     /// "Start oMLX" runs oMLX's command-line tool. Here a stand-in is at the place the environment names.
     static func server(_ temp: URL) async throws {
         let note = temp.appendingPathComponent("omlx-cli-ran").path
-        try "#!/bin/sh\n{ echo \"$@\"; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
+        try "#!/bin/sh\n{ echo \"$@\"; /bin/pwd; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
             .write(to: URL(fileURLWithPath: env["SHELLSTAR_OMLX_CLI"]!), atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env["SHELLSTAR_OMLX_CLI"]!)
         let window = PickerState(store: Store(temp.appendingPathComponent("server-settings")), handoff: { _ in }, chats: { _ in [] },
@@ -4430,8 +4492,8 @@ struct Tests {
         window.startServer()
         check(window.starting, "Start oMLX says that it is starting")
         for _ in 0 ..< 400 where window.starting { try await Task.sleep(for: .milliseconds(10)) }
-        check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\nend\n" && !window.starting,
-              "It runs oMLX's own tool once, with nothing for it to read from the app's input")
+        check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\n/\nend\n" && !window.starting,
+              "It runs oMLX's own tool once, in no project's folder, with nothing for it to read from the app's input")
     }
 
     // MARK: Git
@@ -6621,9 +6683,9 @@ extension Tests {
         let cast = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table())
         check(cast.count >= 2 && cast.contains { $0.pid == acted.view.process.shellPid }, "The script and the tool are both the chat's processes")
         let places = cast.compactMap { place(of: $0.pid) }
-        check(place(of: acted.view.process.shellPid) == (try? throwaway.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        check(place(of: acted.view.process.shellPid) == "/"
               && places.contains((try? tea.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? "-"),
-              "The real script stays in the home folder, and the tool is in the project")
+              "The real script stays out of the project, where no file of it can pass for a program of the script's own, and the tool is in it")
         terminals.show(nil)
         acted.view.send(txt: "hello\r")
         check(await until { acted.attention && acted.title == "✳ Pretend: hello" } && screen(acted).contains("Pretend answer 1."),
@@ -6651,8 +6713,8 @@ extension Tests {
         check(await until(.seconds(6)) { !hung.contains(where: ProcessTree.alive) } && hung.count >= 2 && holding > ptys,
               "Closing the chat ends the script and the tool that hangs")
         let lasted = ContinuousClock().now - closing
-        check(lasted > .seconds(0.9) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
-              "The script gives the tool its second and then kills it, sooner than the app would have. Nothing was opened")
+        check(lasted > .seconds(1.4) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
+              "The script gives the tool time for both of the app's signals and then kills it, sooner than the app would have. Nothing was opened: \(lasted)")
 
         // MARK: Terminal as the place for chats
 

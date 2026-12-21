@@ -151,7 +151,7 @@ extension Tests {
         var missing = Harness.named("codex")
         missing.installed = false
         check(newest.verdict == .passed && newest.title == "Codex 0.180.0" && newest.value == "Installed"
-              && newest.detail == "The newest version. No settings file of its own changes where its chats go."
+              && newest.detail == "Newer than 0.179.0, which this Shellstar was checked with. No settings file of its own changes where its chats go."
               && Checks.harness(missing, installed: nil, newest: nil, engine: omlx, settings: "", project: true).title == "Codex is not installed"
               && Checks.harness(Harness.named("hermes"), installed: "1.0.3", newest: nil, engine: ollama, settings: "", project: true).title
                 == "Hermes Agent can't run on Ollama",

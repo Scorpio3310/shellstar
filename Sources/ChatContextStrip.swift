@@ -1,15 +1,15 @@
 import SwiftUI
 
 /// Over the Chat view's composer, once the conversation fills most of the model's context (`StatusItem.almostFull`, as
-/// the status bar's item turns amber): how full it is, Compact Now, which has the harness compact it, and New Chat from
-/// Summary, which goes on in a new chat whose composer holds what this one came to. The × puts it away until the
-/// context has grown by another few points.
+/// the status bar's item turns amber) and its turn is over: how full it is, Compact Now, which has the harness compact
+/// it, and New Chat from Summary, which goes on in a new chat whose composer holds what this one came to. The × puts it
+/// away until the context has grown by another few points.
 struct ChatContextStrip: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
-    /// How full the context was when the person put the strip away.
-    @State private var putAway: Double?
+    /// Puts the strip away, with how full the context is.
+    let close: (Double?) -> Void
 
     /// The share of the window that brings the strip back once it was put away at `away`.
     static let again = 0.05
@@ -20,27 +20,26 @@ struct ChatContextStrip: View {
 
     var body: some View {
         let panel = state.contextPanel(chat)
-        if Self.shown(panel, putAway: putAway), let percent = panel.percent {
+        if let percent = panel.percent {
             let summary = state.summaryRefusal(chat)
             ChatBanner(symbol: "exclamationmark.triangle.fill", title: "Context \(percent) full",
                        text: conversation.compacts ? "Compact it, or go on in a new chat from a summary." : "Go on in a new chat from a summary.",
-                       tone: .warning, close: { putAway = panel.fraction }, closeHelp: "Hide until the context fills further") {
+                       tone: .warning, close: { close(panel.fraction) }, closeHelp: "Hide until the context fills further") {
                 // The main step last: Compact Now where the harness compacts, else the new chat.
                 if conversation.compacts {
-                    fresh(summary).buttonStyle(.bordered)
-                    Button("Compact Now") { _ = chat.compactContext() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!panel.compact.enabled).help(panel.compact.help)
+                    fresh(summary) { Button($0, action: $1).disabled(summary != nil) }
+                    ChatMainButton(title: "Compact Now", conversation: conversation, enabled: panel.compact.enabled) { _ = chat.compactContext() }
+                        .help(panel.compact.help)
                 } else {
-                    fresh(summary).buttonStyle(.borderedProminent)
+                    fresh(summary) { ChatMainButton(title: $0, conversation: conversation, enabled: summary == nil, action: $1) }
                 }
             }
         }
     }
 
-    private func fresh(_ refusal: String?) -> some View {
-        Button("New Chat from Summary") { state.newChatFromSummary(chat) }
-            .disabled(refusal != nil).help(refusal ?? "Opens a new \(chat.harness.name) chat in this folder, in the Chat view, "
+    private func fresh(_ refusal: String?, _ button: (String, @escaping () -> Void) -> some View) -> some View {
+        button("New Chat from Summary") { state.newChatFromSummary(chat) }
+            .help(refusal ?? "Opens a new \(chat.harness.name) chat in this folder, in the Chat view, "
                 + "with a summary of this one in its composer to change or send.")
     }
 }

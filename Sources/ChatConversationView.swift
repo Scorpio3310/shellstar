@@ -86,7 +86,7 @@ struct ChatConversationView: View {
         ScrollView {
             // Each block has its own room over it (see `ChatRhythm`).
             LazyVStack(alignment: .leading, spacing: 0) {
-                if blocks.isEmpty { opening }
+                if blocks.isEmpty, !conversation.loaded { reading }
                 ForEach(placed) { entry in
                     VStack(alignment: .leading, spacing: 14) {
                         ChatBlockView(state: state, chat: chat, conversation: conversation, block: entry.block,
@@ -189,21 +189,7 @@ struct ChatConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let pinnedPlan { ChatTodoPanel(conversation: conversation, todos: pinnedPlan.todos) }
-                // What the turn that runs has changed so far. Once it is over, its card in the column says it instead.
-                let changed = ChatChangesStrip.files(of: conversation)
-                if !changed.isEmpty { ChatChangesStrip(state: state, conversation: conversation, files: changed) }
-                if let edit = conversation.editing { ChatEditBanner(chat: chat, conversation: conversation, edit: edit) }
-                if let notice = conversation.notice {
-                    // On a ground of its own: the column's last lines pass under it.
-                    ChatBanner(symbol: "info.circle", text: notice, close: { conversation.note(nil) })
-                }
-                ChatFolderTrustCard(conversation: conversation)
-                ChatHookTrustCard(conversation: conversation)
-                ChatContextStrip(state: state, chat: chat, conversation: conversation)
-                ChatComposer(state: state, chat: chat, conversation: conversation)
-            }
+            ChatDock(state: state, chat: chat, conversation: conversation, empty: blocks.isEmpty)
             // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
             .frame(maxWidth: ChatColumn.width)
             .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
@@ -238,7 +224,8 @@ struct ChatConversationView: View {
     private func shown(without plan: String?) -> Shown {
         func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
             let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks, work: work)
-            var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup)
+            var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup,
+                                        unfollowed: conversation.unfollowed)
             ChatRhythm.settle(&all)
             return all
         }
@@ -315,12 +302,11 @@ struct ChatConversationView: View {
         }
     }
 
-    /// Before the first turn: what the column is for, and that the turns from the harness's records are on their way.
-    private var opening: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "bubble.left.and.text.bubble.right").font(.largeTitle).foregroundStyle(.tertiary)
-            Text(conversation.loaded ? "Ask \(chat.harness.name) anything about \(chat.name)." : "Reading the conversation…")
-                .font(.title3).foregroundStyle(ChatInk.secondary)
+    /// The turns from the harness's records are on their way. A new chat's opening stands over the composer (`ChatOpening`).
+    private var reading: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Reading the conversation…").foregroundStyle(ChatInk.secondary)
         }
         .frame(maxWidth: .infinity).padding(.top, 120)
         .accessibilityElement(children: .combine)
@@ -473,6 +459,7 @@ struct ChatBlockView: View {
                          accepted: call.status == .done, plan: plan)
         case .footer(let turn, let words):
             ChatReplyFooter(conversation: conversation, turn: turn, words: words, shown: shown, headed: headed)
+                .modifier(ChatUnreadMenu(state: state, chat: chat, unread: conversation.following.turns[turn]))
         case .work(let turn, let work):
             ChatWorkLine(conversation: conversation, turn: turn, work: work, open: unfolded, letGo: letGo)
         case .problem(let turn, let problem):
@@ -762,75 +749,17 @@ struct ChatPlanView: View {
     }
 }
 
-/// The model's plan of steps over the composer, while it works on it: how far it is, the step it is on, and, opened,
-/// every step. Claude Code's to-do list and Codex's plan alike.
-struct ChatTodoPanel: View {
-    let conversation: ChatSessionController
-    let todos: [ChatTodo]
-    static let fold = "todos"
-
-    var body: some View {
-        let open = conversation.folds.shows(Self.fold, standard: true)
-        let done = todos.count { $0.status == .done }
-        let active = todos.first { $0.status == .active } ?? todos.first { $0.status == .pending }
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(ChatMotion.snappy) { conversation.folds.flip(Self.fold) }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "checklist").foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
-                    if open || active == nil {
-                        Text("Plan").fontWeight(.semibold)
-                    } else if let active {
-                        Text(active.text).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
-                    }
-                    Spacer(minLength: 8)
-                    Text("\(done) of \(todos.count)").monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
-                    ChatProgressRing(part: todos.isEmpty ? 0 : Double(done) / Double(todos.count))
-                    Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(open ? 180 : 0))
-                }
-                .padding(.horizontal, 12).frame(minHeight: 32)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Plan, \(done) of \(todos.count) done")
-            .accessibilityHint(open ? "Hides the steps" : "Shows the steps")
-            if open {
-                Divider().padding(.horizontal, 12)
-                ScrollViewReader { reader in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 5) {
-                            ForEach(Array(todos.enumerated()), id: \.offset) { index, todo in
-                                ChatTodoRow(todo: todo).id(index)
-                            }
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    // Seven steps show whole; more scroll.
-                    .frame(maxHeight: 7 * 21 + 6 * 5 + 16)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onAppear { if let at = todos.firstIndex(where: { $0.status == .active }) { reader.scrollTo(at, anchor: .center) } }
-                }
-            }
-        }
-        .font(.callout)
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
-        .transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-}
-
 /// One step of a plan, ticked when done.
 struct ChatTodoRow: View {
     let todo: ChatTodo
+    /// Under the plan's line over the composer, the marks and the words stand under that line's.
+    @Environment(\.chatDocked) private var docked
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(alignment: .firstTextBaseline, spacing: docked ? 10 : 7) {
             Image(systemName: todo.status == .done ? "checkmark.circle.fill" : todo.status == .active ? "circle.dotted.circle" : "circle")
                 .foregroundStyle(todo.status == .done ? AnyShapeStyle(ChatColumn.added) : todo.status == .active ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                .imageScale(.small)
+                .imageScale(.small).frame(width: docked ? 18 : nil)
             Text(todo.text)
                 .fontWeight(todo.status == .active ? .medium : .regular)
                 .strikethrough(todo.status == .done, color: .secondary)

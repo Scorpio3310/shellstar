@@ -25,9 +25,11 @@ actor AcpEngine: ChatEngine {
         var send: @Sendable (Data) -> Bool
         /// Ends the program and what it started.
         var stop: @Sendable () async -> Void
+        /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
+        var ready: @Sendable () async throws -> Void = {}
 
         static func pipe(_ pipe: ChatPipe) -> Connection {
-            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() })
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
         }
     }
 
@@ -154,6 +156,8 @@ actor AcpEngine: ChatEngine {
     private var reason: String?
     /// Why the helper did not start the agent, when it said so.
     private var refused: ChatSetupProblem?
+    /// The agent has answered `initialize`. One that has not taken it can't be followed (`ChatEngineError.unread`).
+    private var greeted = false
 
     /// `connect` starts the program with the harness's words, `words`, for the chat that `start` describes.
     /// `messages` is what the ids of the person's messages begin with: one of the engine's own unless it is given.
@@ -201,13 +205,15 @@ actor AcpEngine: ChatEngine {
     private func open(_ start: ChatStart) async throws {
         let connection = try connect(start, AcpHarness.words(harness))
         self.connection = connection
+        try await connection.ready()
         generation += 1
         let output = connection.output, generation = generation
         reader = Task { for await piece in output { take(piece, of: generation) } }
         let hello = try await request("initialize", Acp.initialize(name: Self.client, title: appName, version: version))
-        if let said = hello["protocolVersion"]?.int, said != Acp.protocolVersion {
-            throw ChatEngineError.setup(AcpHarness.versionRefused(harness, said: said))
-        }
+        let spoken = hello["protocolVersion"]?.int
+        if let spoken, spoken != Acp.protocolVersion { emit(.unread(.init(version: spoken))) }
+        guard spoken == Acp.protocolVersion || spoken == nil && hello["agentCapabilities"] != nil else { throw ChatEngineError.unread(.shape) }
+        greeted = true
         agent = Acp.Agent(hello)
         aliases = await names()
         let cwd = AcpJSON.string(start.folder), servers = AcpJSON.array([])
@@ -231,7 +237,7 @@ actor AcpEngine: ChatEngine {
         } else {
             result = try await request("session/new", .object(["cwd": cwd, "mcpServers": servers]))
             guard let id = result["sessionId"]?.string, KeptChat.named(id) else {
-                throw ChatEngineError.refused("\(Harness.named(harness).name) did not say which conversation it opened.")
+                throw ChatEngineError.unread(.shape)
             }
             session = id
         }
@@ -361,7 +367,8 @@ actor AcpEngine: ChatEngine {
     func respond(to approval: String, choosing choice: String) async throws {
         guard let asked = approvals[approval], var offered = asked.approval else { throw ChatEngineError.unknown(approval) }
         guard let chosen = offered.choices.first(where: { $0.id == choice }) else { throw ChatEngineError.unknown(choice) }
-        let outcome = AcpJSON.object(["outcome": .object(["outcome": .string("selected"), "optionId": .string(chosen.id)])])
+        let outcome = chosen == Self.denial ? AcpJSON.object(["outcome": .object(["outcome": .string("cancelled")])])
+            : .object(["outcome": .object(["outcome": .string("selected"), "optionId": .string(chosen.id)])])
         guard write(Acp.result(asked.request, outcome)) else { throw ChatEngineError.notRunning }
         approvals[approval] = nil
         heardAt = .now
@@ -624,7 +631,7 @@ actor AcpEngine: ChatEngine {
 
     private func expire(_ id: Int, name: String) {
         guard let waiter = waiters.removeValue(forKey: id) else { return }
-        waiter.resume(throwing: ChatEngineError.refused("\(name) did not answer in time."))
+        waiter.resume(throwing: greeted ? ChatEngineError.refused("\(name) did not answer in time.") : .unread(.silent))
     }
 
     /// Writes a line that waits for nothing: a notification, an answer.
@@ -738,7 +745,8 @@ actor AcpEngine: ChatEngine {
             guard let waiter = waiters.removeValue(forKey: id) else { return }
             switch result {
             case .success(let value): waiter.resume(returning: value)
-            case .failure(let failure): waiter.resume(throwing: ChatEngineError.refused(failure.said))
+            case .failure(let failure):
+                waiter.resume(throwing: greeted || !ChatUnread.refused(failure.code) ? ChatEngineError.refused(failure.said) : .unread(.refused))
             }
         case .notification(let method, let params):
             guard params["sessionId"]?.string.map({ session == nil || $0 == session }) ?? true else { return }
@@ -753,12 +761,15 @@ actor AcpEngine: ChatEngine {
                 // Qwen Code's word that a turn it began by itself is over, as after a task in the background: no prompt's
                 // answer ends it. A turn a prompt is in ends with that prompt's answer.
                 if let turn, !prompts.values.contains(turn) { close(turn == stopped ? .cancelled : Acp.stop(params["reason"]?.string)) }
-            default: break
+            case "qwen/notify/session/recency": break
+            default: emit(.unread(.init(.message, method)))
             }
         case .request(let id, let method, let params):
             switch method {
             case "session/request_permission": permission(id, params)
-            default: write(Acp.error(id, code: Acp.notFound, "Method not found: \(method)"))
+            default:
+                write(Acp.error(id, code: Acp.notFound, "Method not found: \(method)"))
+                emit(.unread(.init(.request, method)))
             }
         }
     }
@@ -820,7 +831,7 @@ actor AcpEngine: ChatEngine {
             if let title = update["title"]?.string, !title.isEmpty { emit(.title(title)) }
         default:
             // The agents' own: nothing the transcript shows.
-            break
+            emit(.unread(.init(.message, update["sessionUpdate"]?.string ?? "")))
         }
     }
 
@@ -1070,8 +1081,10 @@ actor AcpEngine: ChatEngine {
             emit(.question(id: id, ChatQuestion(parts: parts)))
             return
         }
-        let options = params["options"]?.array ?? []
-        let kinds = options.map { ChatApprovalChoice.Kind(rawValue: $0["kind"]?.string ?? "") ?? .rejectOnce }
+        // A choice of a kind the app does not know may allow anything: it is not offered.
+        let all = params["options"]?.array ?? [], options = all.filter { Self.kind($0) != nil }
+        for option in all where Self.kind(option) == nil { emit(.unread(.init(.choice, option["kind"]?.string ?? ""))) }
+        let kinds = options.compactMap(Self.kind)
         let mapped = ChatApprovalChoice.options(for: kinds)
         var choices: [ChatApprovalChoice] = []
         for (index, option) in options.enumerated() {
@@ -1079,6 +1092,7 @@ actor AcpEngine: ChatEngine {
             choices.append(ChatApprovalChoice(id: id, label: AcpHarness.label(option["name"]?.string, id: id, kind: kinds[index]),
                                               kind: kinds[index], option: mapped[index]))
         }
+        if !choices.contains(where: { $0.option == .deny }), options.count < all.count || all.isEmpty { choices.append(Self.denial) }
         let known = tools[toolID]
         let reason = Acp.text(call["content"])
         let approval = ChatApproval(tool: toolID, kind: known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
@@ -1089,6 +1103,10 @@ actor AcpEngine: ChatEngine {
         approvals[id] = Asked(request: request, tool: toolID, approval: approval, number: asking, vague: vague)
         emit(.approval(id: id, approval))
     }
+
+    private static func kind(_ option: AcpJSON) -> ChatApprovalChoice.Kind? { option["kind"]?.string.flatMap(ChatApprovalChoice.Kind.init(rawValue:)) }
+    /// The app's own Deny, where the agent offers no refusal that the app knows: its request is answered as cancelled.
+    private static let denial = ChatApprovalChoice(id: "shellstar-deny", label: nil, kind: .rejectOnce, option: .deny)
 
     /// What a call is to do as the request to allow it says, which is what the answer allows. Some agents say it first
     /// here (Qwen Code), OpenCode the command of a call that had said only where. One that says another input than its

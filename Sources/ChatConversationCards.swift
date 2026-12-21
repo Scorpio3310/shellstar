@@ -667,8 +667,8 @@ struct ChatApprovalCard: View {
     private func denying(_ deny: ChatApprovalWords.Answer, _ answers: ChatApprovalWords.Answers, keys: Bool, note: String) -> some View {
         let key = ChatApprovalWords.key(deny, of: answers, first: keys, note: note, finding: conversation.find.shown)
         let help = note.isEmpty ? deny.help : "Deny, and tell \(ChatApprovalWords.name(conversation.harness)) what you wrote below"
-        let button = Button(deny.title) { refuse(deny) }.help(help + key.hint).modifier(ChatCardShortcut(key: key))
-        if note.isEmpty { button } else { button.buttonStyle(.borderedProminent) }
+        // The blue button is the composer's then, which says the same: Deny with This.
+        Button(deny.title) { refuse(deny) }.help(help + key.hint).modifier(ChatCardShortcut(key: key))
     }
 
     /// The answers that allow: the one that is remembered, with the rest under its arrow, and Allow Once, the default.
@@ -700,7 +700,7 @@ struct ChatApprovalCard: View {
             let key = ChatApprovalWords.key(once, of: answers, first: keys, note: note, finding: conversation.find.shown, seen: seen)
             let made = Button(once.title) { answer(once) }.modifier(ChatCardShortcut(key: key))
                 .help(once.help + (seen || !keys ? key.hint : ". There is more below: ⌘↩ goes on, and allows it at the end"))
-            if note.isEmpty, seen { made.buttonStyle(.borderedProminent) } else { made }
+            if note.isEmpty, seen, conversation.sending == nil { made.buttonStyle(.borderedProminent) } else { made }
         }
     }
 
@@ -985,11 +985,10 @@ struct ChatPlanCard: View {
             if approval.options.contains(.deny) {
                 // With what to change written, Keep Planning takes ⌘↩, and Start takes no keys.
                 let key = ChatApprovalWords.planKey(.deny, first: keys, feedback: words, finding: conversation.find.shown)
-                let button = Button(ChatApprovalWords.plan(.deny)) { keepPlanning() }
+                Button(ChatApprovalWords.plan(.deny)) { keepPlanning() }
                     .help((words.isEmpty ? ChatApprovalWords.planHelp(.deny, harness: conversation.harness)
                            : "Plan on, and tell \(chat.harness.name) what you wrote below") + key.hint)
                     .modifier(ChatCardShortcut(key: key))
-                if words.isEmpty { button } else { button.buttonStyle(.borderedProminent) }
             }
         } trailing: {
             if starts.count > 1 {
@@ -1007,7 +1006,7 @@ struct ChatPlanCard: View {
                 let button = Button("Start") { answer(start) }
                     .help(ChatApprovalWords.planHelp(start, harness: conversation.harness) + key.hint)
                     .modifier(ChatCardShortcut(key: key))
-                if words.isEmpty { button.buttonStyle(.borderedProminent) } else { button }
+                if words.isEmpty, conversation.sending == nil { button.buttonStyle(.borderedProminent) } else { button }
             }
         }
         .disabled(sending)
@@ -1113,10 +1112,8 @@ struct ChatPlannedCard: View {
             if !text.streaming {
                 Button("Copy Plan") { ChatCopy.put(text.text) }
                 if newest {
-                    Button("Start") { start() }
-                        .buttonStyle(.borderedProminent)
+                    ChatMainButton(title: "Start", conversation: conversation, enabled: !sending) { start() }
                         .help("Ask \(name) to carry out the plan")
-                        .disabled(sending)
                 }
             }
         }
@@ -1191,9 +1188,7 @@ struct ChatQuestionCard: View {
             Button("Skip") { send(nil) }
                 .help("Answer nothing, and let \(chat.harness.name) go on")
         } trailing: {
-            Button("Answer") { send(answers) }
-                .buttonStyle(.borderedProminent)
-                .disabled(!answers.ready)
+            ChatMainButton(title: "Answer", conversation: conversation, enabled: answers.ready) { send(answers) }
         }
     }
 

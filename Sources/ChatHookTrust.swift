@@ -104,9 +104,7 @@ struct ChatHookTrustCard: View {
                     conversation.putOffHooks()
                 }
                 .help("The hooks stay untrusted and do not run. Codex asks again when it starts in its terminal.")
-                Button("Trust and Continue") { allow() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(trusting || !conversation.running)
+                ChatMainButton(title: "Trust and Continue", conversation: conversation, enabled: !trusting && conversation.running) { allow() }
                     .help("Has Codex trust these hooks, as its own review does, and run them from the next turn on")
             } detail: {
                 VStack(alignment: .leading, spacing: 6) {

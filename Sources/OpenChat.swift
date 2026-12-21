@@ -525,7 +525,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// `ChatPipeRun`). The run before is over by then: its program has gone.
     func pipeRun() -> ChatPipeRun {
         endPipeRun()
-        let run = ChatPipeRun(chat: id)
+        let run = ChatPipeRun(chat: id) { [weak self] waits in
+            Task { @MainActor in self?.conversation?.shell(slow: waits) }
+        }
         piped = run
         return run
     }

@@ -160,6 +160,51 @@ extension Tests {
         check(own() == ["ask-x"], "An answer whose call the column does not have keeps a line")
     }
 
+    /// A turn's work is one line once the person has moved on, which says what must not be lost with it.
+    @MainActor static func chatReadingWork() {
+        var chat = readingTranscript()
+        chat.apply(.text(id: "first", "I'll look."))
+        chat.call("a", .read, "/p/a.ts")
+        chat.call("b", .execute, "npm test", failed: true)
+        chat.apply(.thinking(id: "think", text: "Hm.", summary: nil))
+        chat.apply(.question(id: "ask", ChatQuestion(parts: [ChatQuestion.Part(text: "Tabs?")])))
+        chat.apply(.questionResolved(id: "ask", .answered([["Yes"]])))
+        chat.call("c", .execute, "npm test", asks: .session)
+        chat.apply(.toolStarted(id: "d", name: "Bash", kind: .execute, title: "rm -rf build"))
+        chat.apply(.approval(id: "ask-d", ChatApproval(tool: "d", kind: .execute, summary: "rm -rf build", options: [.once, .deny])))
+        chat.apply(.approvalResolved(id: "ask-d", .chosen(.deny)))
+        chat.apply(.toolFinished(id: "d", output: "", failed: true))
+        chat.call("e", .fetch, "example.com", failed: true, asks: .always)
+        chat.apply(.text(id: "answer", "Fixed."))
+        let kept = ChatBlock.Kept()
+        func column(_ work: ChatWork.Shown) -> [String] { ChatBlock.placed(chat.turns, kept: kept) { _ in work }.map(\.id) }
+        check(column(.folded) == column(.whole) && column(.whole).contains("tools:a"), "A turn that runs keeps every row, whatever is asked")
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        check(column(.folded) == ["u", "work:t", "ask", "answer", "footer:t"], "Over, its work is one line; what the person answered and the answer stay: \(column(.folded))")
+        check(column(.opened) == ["u", "work:t"] + column(.whole).dropFirst(), "Opened, every row stands there at once: \(column(.opened))")
+        let work = ChatBlock.placed(chat.turns, kept: kept) { _ in .folded }.lazy.compactMap { if case .work(_, let work) = $0.block { work } else { nil } }.first
+        check(work?.words(took: 724) == "Worked for 12 min 4 s · 5 steps" && work?.words(took: nil) == "5 steps", "It says how long, and how many steps: \(String(describing: work))")
+        check(work?.failed == 1 && work?.notes("claude") == ["1 denied", "1 allowed for this chat", "1 always allowed"] && work?.notes("opencode") == ["1 denied", "2 always allowed"],
+              "What failed and stands, what was denied and what was allowed for good are on the line; what was put right is not")
+        let feet = [ChatWork.Shown.whole, .folded].map { shown in ChatBlock.placed(chat.turns, kept: kept) { _ in shown }.last?.headed }
+        check(feet == [false, true] && kept.made == 2 + 1, "The turn's time is said once, and folding makes nothing again: \(kept.made)")
+
+        // Which turns fold, and up to where.
+        func turn(_ fill: (inout ChatTranscript) -> Void, _ stop: ChatTurn.Stop = .endTurn) -> [String] {
+            var chat = readingTranscript()
+            fill(&chat)
+            chat.apply(.turnEnded(stop, usage: nil))
+            return ChatBlock.placed(chat.turns) { _ in .folded }.map(\.id)
+        }
+        func calls(_ chat: inout ChatTranscript, _ names: String) { for name in names { chat.call(String(name), .read, "/p/a.ts") } }
+        check(turn { calls(&$0, "abc"); $0.apply(.text(id: "answer", "Done.")) } == ["u", "tools:a", "answer", "footer:t"], "Three steps don't fold")
+        check(turn { calls(&$0, "abcd"); $0.apply(.text(id: "answer", "Done.")); calls(&$0, "e") } == ["u", "work:t", "answer", "tools:e", "footer:t"],
+              "Words with a step or two after them are the answer all the same")
+        check(turn({ $0.apply(.text(id: "first", "I'll look.")); calls(&$0, "abcd") }, .cancelled) == ["u", "work:t", "footer:t"], "A turn stopped at work folds whole, under Stopped")
+        check(turn { calls(&$0, "ab"); $0.apply(.notice(id: "note", ChatNote(level: .warning, text: "Cut"))); calls(&$0, "cd"); $0.apply(.text(id: "answer", "Done.")) }
+                == ["u", "work:t", "note", "answer", "footer:t"], "A warning stays in view")
+    }
+
     /// A change of `lines` lines, a third of them new and one wider than any card.
     static func readingChange(_ lines: Int, path: String = "/someone/cart/src/report.ts") -> DiffModel {
         DiffModel(path: path, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: (1 ... lines).map { line in

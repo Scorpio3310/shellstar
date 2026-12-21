@@ -29,6 +29,8 @@ enum ChatBlock: Identifiable, Equatable {
     /// What went wrong at the end of a turn: an error, a reply cut at its longest, a refusal. With the program's end,
     /// the turn is `ChatProblemCard.program` (see `ending`).
     case problem(turn: String, ChatProblem)
+    /// The line that the work of a turn folds into, once the person has moved on (see `ChatWork`).
+    case work(turn: String, ChatWork)
 
     var id: String {
         switch self {
@@ -39,6 +41,7 @@ enum ChatBlock: Identifiable, Equatable {
         case .changes(let turn, _): "changes:" + turn
         case .footer(let turn, _): "footer:" + turn
         case .problem(let turn, _): "problem:" + turn
+        case .work(let turn, _): ChatWork.id(turn)
         }
     }
 
@@ -48,6 +51,8 @@ enum ChatBlock: Identifiable, Equatable {
         var turn: String
         /// The room over it (see `ChatRhythm`).
         var above: CGFloat = 0
+        /// The turn's time is said over its answer already, by the line of its work.
+        var headed = false
         var id: String { block.id }
     }
 
@@ -58,8 +63,9 @@ enum ChatBlock: Identifiable, Equatable {
     /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
     /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
     /// `kept` has the blocks of the turns before the one that runs: the column asks at every word that comes, and only a turn that
-    /// is not as it was is gone through again.
-    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil) -> [Placed] {
+    /// is not as it was is gone through again. `work` says how the work of a turn that is over shows.
+    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil,
+                       work: (String) -> ChatWork.Shown = { _ in .whole }) -> [Placed] {
         kept?.match(folder, reverted, turns)
         var placed: [Placed] = []
         /// A turn's first block stands from the end of the turn before it.
@@ -70,20 +76,40 @@ enum ChatBlock: Identifiable, Equatable {
         }
         for turn in turns {
             // A turn that has not changed shares its items' storage with the one kept, and is told from it at once.
-            if let known = kept?.turns[turn.id], known.turn == turn { add(known.placed); continue }
+            if let known = kept?.turns[turn.id], known.turn == turn { add(known.shown(work(turn.id))); continue }
             var blocks: [ChatBlock] = []
             of(turn, folder: folder, reverted: reverted, into: &blocks)
             let own = ChatRhythm.placed(blocks, turn: turn.id)
             kept?.made += 1
-            // The turn that runs is another one at every word.
-            if !turn.open || turn.id != turns.last?.id { kept?.turns[turn.id] = (turn, own) }
-            add(own)
+            // The turn that runs is another one at every word, and its work stays as it is.
+            if turn.open, turn.id == turns.last?.id { add(own); continue }
+            let made = Kept.Made(turn: turn, placed: own)
+            kept?.turns[turn.id] = made
+            add(made.shown(work(turn.id)))
         }
         return placed
     }
     /// The blocks of a conversation's finished turns, as `placed` last made them.
     final class Kept {
-        fileprivate var turns: [String: (turn: ChatTurn, placed: [Placed])] = [:]
+        /// A turn's blocks, and the same with its work folded, made when that is first asked for.
+        fileprivate final class Made {
+            let turn: ChatTurn
+            let placed: [Placed]
+            private lazy var work = ChatWork.folded(placed)
+
+            init(turn: ChatTurn, placed: [Placed]) {
+                self.turn = turn
+                self.placed = placed
+            }
+            func shown(_ shown: ChatWork.Shown) -> [Placed] {
+                switch shown {
+                case .whole: placed
+                case .folded: work?.folded ?? placed
+                case .opened: work?.opened ?? placed
+                }
+            }
+        }
+        fileprivate var turns: [String: Made] = [:]
         private var folder: String?, reverted: Set<String> = []
         /// How many times a turn was gone through, for the checks.
         fileprivate(set) var made = 0
@@ -280,7 +306,7 @@ enum ChatRhythm {
         switch block {
         case .user: .person
         case .text: .words
-        case .thinking, .tools, .proposal, .notice: .step
+        case .thinking, .tools, .proposal, .notice, .work: .step
         case .approval(_, let approval): approval.pending ? .card : .step
         case .question(_, let question): question.pending ? .card : .step
         case .plan, .planned, .changes, .problem, .compaction: .card
@@ -338,14 +364,16 @@ struct ChatFolds: Equatable, Sendable {
         })
     }
     /// The last failure among the calls that no later call of its kind put right.
-    static func failure(_ group: [ChatItem]) -> String? {
-        var right: [ChatToolCall.Kind] = []
+    static func failure(_ group: [ChatItem]) -> String? { failures(group).first { !$0.output.isEmpty }?.id }
+    /// The failures that no later call of their kind put right, the last first.
+    static func failures(_ group: [ChatItem]) -> [(id: String, output: String)] {
+        var right: [ChatToolCall.Kind] = [], failures: [(id: String, output: String)] = []
         for item in group.reversed() where item.parent == nil {
             guard case .tool(let call) = item.content else { continue }
             if call.status == .done { right.append(call.kind) }
-            if broke(call), !call.output.isEmpty, !right.contains(call.kind) { return item.id }
+            if broke(call), !right.contains(call.kind) { failures.append((item.id, call.output)) }
         }
-        return nil
+        return failures
     }
     /// It failed, and not because it was refused.
     private static func broke(_ call: ChatToolCall) -> Bool { call.status == .failed && !call.denied }
@@ -357,6 +385,9 @@ struct ChatFolds: Equatable, Sendable {
     mutating func toggle(_ id: String, in group: [ChatItem], live: Bool = false) {
         chosen[id] = !opens(id, in: group, live: live)
     }
+
+    /// Has the work of a turn open under its line.
+    mutating func unfold(_ turn: String) { if !flipped.contains(ChatWork.id(turn)) { flipped.insert(ChatWork.id(turn)) } }
 
     /// A turn runs before the person's eyes.
     mutating func watch(_ turn: String) { if !watched.contains(turn) { watched.insert(turn) } }
@@ -581,7 +612,7 @@ enum ChatApprovalWords {
     }
 
     /// Whether the app knows how the harness keeps an answer that is remembered: Claude Code's, Codex's and Pi's.
-    private static func own(_ harness: String) -> Bool { ["claude", "codex", "pi"].contains(harness) }
+    static func own(_ harness: String) -> Bool { ["claude", "codex", "pi"].contains(harness) }
 
     /// What an answer that is remembered lets through, in a title's words: "This Command", "All Commands".
     static func what(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind) -> String {

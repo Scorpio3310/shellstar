@@ -75,12 +75,22 @@ struct ChatConversationView: View {
     var body: some View {
         let pinnedPlan = conversation.pinnedPlan
         // The plan of steps that shows over the composer is not shown in the column too.
-        let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks)
-        let placed = ChatBlock.ending(made.filter { $0.id != pinnedPlan?.id }, phase: conversation.phase, setup: conversation.setup)
-        let blocks = placed.map(\.block)
+        func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
+            let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks, work: work)
+            return ChatBlock.ending(made.filter { $0.id != pinnedPlan?.id }, phase: conversation.phase, setup: conversation.setup)
+        }
+        // Find looks through all that was said, folded or not, and the work with the chosen match in it opens.
         let looking = conversation.find.looking
-        let matches = looking.map { ChatFinding.matches(blocks, $0, kept: conversation.found) } ?? []
+        let every = looking == nil ? [] : column { _ in .whole }
+        let matches = looking.map { ChatFinding.matches(every.map(\.block), $0, kept: conversation.found) } ?? []
         let chosen = matches.isEmpty ? nil : matches[min(conversation.find.current, matches.count - 1)]
+        let found = chosen.flatMap { match in every.first { $0.id == match.block }?.turn }
+        let folds = conversation.folds
+        let placed = column { turn in
+            if folds.watched.contains(turn) { return .whole }
+            return turn == found || folds.shows(ChatWork.id(turn), standard: false) ? .opened : .folded
+        }
+        let blocks = placed.map(\.block)
         // The newest reply's actions always show; the others' while the pointer is over their turn.
         let newest = placed.last { if case .footer = $0.block { true } else { false } }?.turn
         // While an earlier message is written again, it is marked, and what sending it takes back is dimmed.
@@ -96,7 +106,9 @@ struct ChatConversationView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         ChatBlockView(state: state, chat: chat, conversation: conversation, block: entry.block,
                                       shown: entry.turn == hovered || entry.turn == newest,
-                                      live: conversation.folds.watched.contains(entry.turn))
+                                      live: folds.watched.contains(entry.turn), headed: entry.headed,
+                                      unfolded: entry.turn == found || folds.shows(ChatWork.id(entry.turn), standard: false),
+                                      letGo: { pinned = false })
                             .environment(\.chatFindMark, ChatFinding.mark(entry.id, query: looking, chosen: chosen))
                             .environment(\.chatEditing, edited)
                             .opacity(going.contains(entry.id) && entry.id != edited ? 0.4 : 1)
@@ -152,6 +164,8 @@ struct ChatConversationView: View {
         .onChange(of: chosen) {
             guard let chosen else { return }
             pinned = false
+            // The work that opened for the match stays open.
+            if let found, !folds.watched.contains(found) { conversation.folds.unfold(found) }
             withAnimation(ChatMotion.snappy) { position.scrollTo(id: chosen.block, anchor: .center) }
         }
         .onAppear { toEnd(settled: true) }
@@ -161,6 +175,9 @@ struct ChatConversationView: View {
             if let open { conversation.folds.watch(open) }
         }
         .onChange(of: conversation.sends) { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
+        // A turn that begins by itself, as a queued message's does, is the person's next one too, unless they have
+        // scrolled up to read the one before it.
+        .onChange(of: conversation.turns.count) { if pinned { conversation.folds.settle(but: conversation.transcript.openTurn?.id) } }
         .onAppear { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
         .scrollContentBackground(.hidden)
         // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.
@@ -375,6 +392,12 @@ struct ChatBlockView: View {
     var shown = false
     /// The block's turn runs, or ended before the person's eyes (`ChatFolds.watched`).
     var live = false
+    /// The line of the turn's work says its time.
+    var headed = false
+    /// The turn's work is open under its line.
+    var unfolded = false
+    /// Has the column let go of its end.
+    var letGo: () -> Void = {}
 
     var body: some View {
         switch block {
@@ -413,7 +436,9 @@ struct ChatBlockView: View {
             ChatPlanLine(conversation: conversation, id: item.id, words: ChatApprovalWords.planned(call),
                          accepted: call.status == .done, plan: plan)
         case .footer(let turn, let words):
-            ChatReplyFooter(conversation: conversation, turn: turn, words: words, shown: shown)
+            ChatReplyFooter(conversation: conversation, turn: turn, words: words, shown: shown, headed: headed)
+        case .work(let turn, let work):
+            ChatWorkLine(conversation: conversation, turn: turn, work: work, open: unfolded, letGo: letGo)
         case .problem(let turn, let problem):
             ChatProblemCard(state: state, chat: chat, conversation: conversation, turn: turn, problem: problem)
         }
@@ -522,6 +547,8 @@ struct ChatReplyFooter: View {
     let turn: String
     let words: String
     let shown: Bool
+    /// The line of the turn's work, over the answer, says how long it took.
+    var headed = false
     @Environment(\.chatType) private var type
 
     var body: some View {
@@ -540,7 +567,7 @@ struct ChatReplyFooter: View {
                 if !words.isEmpty { ChatCopyButton(text: words, label: "Copy Reply").padding(.horizontal, (ChatStep.mark - 24) / 2) }
                 if let began = conversation.seen[turn] {
                     let took = conversation.took[turn], figures = conversation.meter.figures[turn]
-                    let parts = [ChatTimes.short(began.addingTimeInterval(took ?? 0)), took.map(ChatTimes.length), figures?.speed]
+                    let parts = [ChatTimes.short(began.addingTimeInterval(took ?? 0)), headed ? nil : took.map(ChatTimes.length), figures?.speed]
                     Text(parts.compactMap { $0 }.joined(separator: " · "))
                         .font(type.metaFont).monospacedDigit().foregroundStyle(ChatInk.secondary)
                         .help(ChatReplyFooter.help(took: took, figures: figures))

@@ -129,6 +129,7 @@ extension Tests {
         chatReadingType()
         chatReadingSteps()
         chatReadingAnswers()
+        chatReadingWork()
         try await chatReadingCard(root)
         try await chatSpeed(root)
         chatViewScroll()
@@ -166,6 +167,7 @@ extension Tests {
             case .planned: "planned"
             case .footer: "footer"
             case .problem: "problem"
+            case .work: "work"
             }
         }
         check(kinds == ["user", "thinking", "tools 2", "text", "tools 2", "approval"],

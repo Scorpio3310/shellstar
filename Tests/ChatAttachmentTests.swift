@@ -231,6 +231,7 @@ extension Tests {
         try await attachmentRecorded(root)
         try await attachmentPointing(root)
         try attachmentRestored(root)
+        try await attachmentAccessible(root)
         try await attachmentDropping(root)
     }
 
@@ -696,6 +697,78 @@ extension Tests {
         await conversation.stop()
     }
 
+    // MARK: Accessibility
+
+    /// VoiceOver reaches a sent message's words and each of its attachments, a chip can be taken off without its small
+    /// button, and what a paste added is said.
+    static func attachmentAccessible(_ root: URL) async throws {
+        let small = root.appendingPathComponent("small.png").path, notes = root.appendingPathComponent("notes.md").path
+        check(ChatAttachmentWords.spoken(ChatAttachment(path: small, kind: .image), blind: true) == "Picture small.png, not shown to the model"
+              && ChatAttachmentWords.spoken(ChatAttachment(path: notes, kind: .file)).hasPrefix("File notes.md, MD · ")
+              && ChatAttachmentWords.added([ChatAttachment(path: small, kind: .image), ChatAttachment(path: "/k/b.png", kind: .image),
+                                            ChatAttachment(path: notes, kind: .file)]) == "Added 2 pictures and a file"
+              && ChatAttachmentWords.added([ChatAttachment(path: small, kind: .image)]) == "Added Picture small.png",
+              "VoiceOver says what a chip is, that a picture is not shown to a model that can't see, and what a paste added")
+
+        // SwiftUI builds its tree of elements once something asks for it, as VoiceOver does.
+        let enhanced = "AXEnhancedUserInterface"
+        _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: true), with: enhanced)
+        defer { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: false), with: enhanced) }
+        func elements(_ item: Any, depth: Int = 0) -> [NSObject] {
+            guard depth < 60, let object = item as? NSObject else { return [] }
+            let node = unsafeBitCast(object, to: AttachmentAccessibility.self)
+            let children = object.responds(to: #selector(AttachmentAccessibility.accessibilityChildren)) ? node.accessibilityChildren?() ?? [] : []
+            return [object] + children.flatMap { elements($0, depth: depth + 1) }
+        }
+        // A text's words are its value.
+        func labels(_ window: NSWindow) -> [String] {
+            elements(window).map { object in
+                let node = unsafeBitCast(object, to: AttachmentAccessibility.self)
+                let label = object.responds(to: #selector(AttachmentAccessibility.accessibilityLabel)) ? node.accessibilityLabel?() ?? nil : nil
+                let value = object.responds(to: #selector(AttachmentAccessibility.accessibilityValue)) ? node.accessibilityValue?() ?? nil : nil
+                return label.flatMap { $0.isEmpty ? nil : $0 } ?? (value as? String) ?? ""
+            }.filter { !$0.isEmpty }
+        }
+        func shown(_ view: some View, _ size: CGSize) async throws -> NSWindow {
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: view)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(250))
+            return window
+        }
+        let message = ChatUserMessage(text: "Make it blue", attachments: [ChatAttachment(path: small, kind: .image),
+                                                                          ChatAttachment(path: notes, kind: .file)])
+        let bubble = try await shown(ChatUserBubble(message: message, folder: root.path), CGSize(width: 600, height: 400))
+        defer { bubble.close() }
+        let said = labels(bubble)
+        check(said.contains("Your message") && said.contains("Make it blue") && said.contains("Picture small.png") && said.contains { $0.hasPrefix("File notes.md") },
+              "A sent message is its words and each attachment apart, which VoiceOver can open: \(said)")
+
+        var removed = 0
+        let chip = try await shown(ChatAttachmentChip(attachment: ChatAttachment(path: notes, kind: .file), open: {}, remove: { removed += 1 }),
+                                   CGSize(width: 300, height: 80))
+        defer { chip.close() }
+        let actions = elements(chip).flatMap { object in
+            object.responds(to: #selector(AttachmentAccessibility.accessibilityCustomActions))
+                ? unsafeBitCast(object, to: AttachmentAccessibility.self).accessibilityCustomActions?() ?? [] : []
+        }
+        let remove = actions.first { $0.name == "Remove" }
+        _ = remove?.handler?()
+        check(remove != nil && removed == 1, "A chip on the composer can be taken off by VoiceOver: \(actions.map { $0.name })")
+
+        func alpha(_ color: Color, _ name: NSAppearance.Name) -> CGFloat {
+            var alpha: CGFloat = -1
+            NSAppearance(named: name)?.performAsCurrentDrawingAppearance { alpha = NSColor(color).usingColorSpace(.sRGB)?.alphaComponent ?? -1 }
+            return alpha
+        }
+        // AppKit makes no appearance of Increase Contrast by its name (it gives Aqua), so only the usual one is seen here:
+        // the colours ask for the high-contrast names by `bestMatch`, as the system's own do.
+        check(abs(alpha(ChatColumn.line, .aqua) - 0.11) < 0.01 && abs(alpha(ChatColumn.line, .darkAqua) - 0.11) < 0.01
+              && alpha(ChatColumn.edge, .aqua) == 0 && alpha(ChatColumn.edge, .darkAqua) == 0,
+              "Without Increase Contrast the lines look as they did, and a bubble has none")
+    }
+
     /// A drop on the composer's text field, while it has the keyboard: its editor takes files, links and pictures as
     /// words, and the composer's catcher in front of it takes them as attachments. Words dragged in still go to the text.
     static func attachmentDropping(_ root: URL) async throws {
@@ -969,4 +1042,12 @@ extension Tests {
         if let index { state.catalog.models[index].vision = nil }
         state.select(state.projects[0])
     }
+}
+
+/// What the checks ask of an element of the accessibility tree that SwiftUI builds.
+@objc private protocol AttachmentAccessibility {
+    @objc optional func accessibilityChildren() -> [Any]?
+    @objc optional func accessibilityLabel() -> String?
+    @objc optional func accessibilityValue() -> Any?
+    @objc optional func accessibilityCustomActions() -> [NSAccessibilityCustomAction]?
 }

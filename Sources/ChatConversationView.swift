@@ -7,8 +7,16 @@ enum ChatColumn {
     static let width: CGFloat = 680
     static let margin: CGFloat = 24
 
-    static func tone(_ light: NSColor, _ dark: NSColor) -> Color {
-        Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light })
+    /// `contrast`: the colours with Increase Contrast on, where they differ.
+    static func tone(_ light: NSColor, _ dark: NSColor, contrast: (light: NSColor, dark: NSColor)? = nil) -> Color {
+        Color(nsColor: NSColor(name: nil) {
+            switch $0.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+            case .darkAqua: dark
+            case .accessibilityHighContrastDarkAqua: contrast?.dark ?? dark
+            case .accessibilityHighContrastAqua: contrast?.light ?? light
+            default: light
+            }
+        })
     }
     private static func grey(_ white: CGFloat, _ alpha: CGFloat = 1) -> NSColor { NSColor(white: white, alpha: alpha) }
     private static func rgb(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
@@ -20,7 +28,9 @@ enum ChatColumn {
     /// A card on the page, a little lighter than the page in dark.
     static let card = tone(.white, rgb(0x232223))
     /// The thin line around cards.
-    static let line = tone(grey(0, 0.11), grey(1, 0.11))
+    static let line = tone(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55)))
+    /// Around a bubble, which only Increase Contrast draws.
+    static let edge = tone(.clear, .clear, contrast: (grey(0, 0.5), grey(1, 0.55)))
     /// The ground of inline code and of a command.
     static let well = tone(grey(0, 0.055), grey(1, 0.09))
     /// The ground of output and of a diff, set into a card.
@@ -241,12 +251,14 @@ struct ChatUserBubble: View {
                         .textSelection(.enabled)
                         .padding(.horizontal, 13).padding(.vertical, 8)
                         .background(ChatColumn.bubble, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(ChatColumn.edge))
                 }
             }
         }
         .padding(.top, 6)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("You: " + message.text)
+        // The words, which a selectable text says as they are, and each attachment apart, to be opened.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Your message")
     }
 }
 
@@ -262,7 +274,7 @@ struct ChatThinkingView: View {
         let open = conversation.folds.shows(id, standard: ChatFolds.opensThinking(thinking))
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.snappy(duration: 0.2)) { conversation.folds.flip(id) }
+                withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: summary == nil ? "brain" : "text.bubble").imageScale(.small)

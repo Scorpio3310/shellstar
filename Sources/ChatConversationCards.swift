@@ -17,7 +17,7 @@ struct ChatToolGroup: View {
                     ChatToolRow(conversation: conversation, id: item.id, call: call,
                                 open: conversation.folds.opens(item.id, in: items),
                                 children: conversation.items.count(where: { $0.parent == item.id })) {
-                        withAnimation(.snappy(duration: 0.2)) { conversation.folds.toggle(item.id, in: items) }
+                        withAnimation(ChatMotion.snappy) { conversation.folds.toggle(item.id, in: items) }
                     }
                 }
             }
@@ -450,7 +450,7 @@ struct ChatChangesCard: View {
                 ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
                 Spacer()
                 Button(open ? "Hide" : "Review") {
-                    withAnimation(.snappy(duration: 0.2)) { conversation.folds.flip(id) }
+                    withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
                 }
                 .controlSize(.small)
             }

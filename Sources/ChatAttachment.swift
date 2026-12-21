@@ -437,7 +437,12 @@ extension ChatSessionController {
 
     /// Adds attachments that are ready, each once, as many pictures as a message takes.
     func add(_ new: [ChatAttachment], refused: [String] = []) {
-        var refused = refused
+        var refused = refused, added: [ChatAttachment] = []
+        defer {
+            // VoiceOver says what a paste or a drop added, which shows only as chips, and what could not be.
+            let said = [added.isEmpty ? nil : ChatAttachmentWords.added(added), attachmentNote].compactMap { $0 }
+            if !said.isEmpty { AccessibilityNotification.Announcement(said.joined(separator: ". ")).post() }
+        }
         for attachment in new where !attachments.contains(where: { $0.id == attachment.id }) {
             let pictures = attachments.filter { $0.kind == .image || ($0.kind == .element && !$0.path.isEmpty) }.count
             if attachment.kind != .file, !(attachment.kind == .element && attachment.path.isEmpty), pictures >= ChatAttachments.mostPictures {
@@ -445,6 +450,7 @@ extension ChatSessionController {
                 break
             }
             attachments.append(attachment)
+            added.append(attachment)
         }
         attachmentNote = refused.isEmpty ? nil : refused.joined(separator: " ")
     }

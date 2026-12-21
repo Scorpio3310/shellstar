@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
 struct ChatAttachmentTray: View {
     let conversation: ChatSessionController
     @State private var preview: URL?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let attachments = conversation.attachments
@@ -26,15 +27,15 @@ struct ChatAttachmentTray: View {
                         HStack(spacing: 10) {
                             ForEach(attachments) { attachment in
                                 ChatAttachmentChip(attachment: attachment, blind: blind, open: { preview = ChatAttachmentChip.file(attachment) },
-                                                   remove: { withAnimation(.snappy(duration: 0.2)) { conversation.detach(attachment.id) } })
-                                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                                                   remove: { withAnimation(ChatMotion.snappy) { conversation.detach(attachment.id) } })
+                                    .transition(ChatMotion.chip(reduced: reduceMotion))
                             }
                         }
                         // Room for the remove buttons over the chips' corners.
                         .padding(.top, 7).padding(.trailing, 7)
                     }
                     .scrollClipDisabled()
-                    .animation(.snappy(duration: 0.2), value: attachments.map(\.id))
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: attachments.map(\.id))
                 }
                 if let blindness {
                     ChatAttachmentNote(symbol: "eye.slash", text: blindness, warning: true)
@@ -56,13 +57,23 @@ enum ChatAttachmentWords {
     }
     /// For a harness that takes no pictures with a message.
     static func unpictured(_ harness: String) -> String { harness + " takes no pictures. They go as their file paths." }
-    /// What a chip says to VoiceOver.
-    static func spoken(_ attachment: ChatAttachment) -> String {
-        switch attachment.kind {
+    /// What a chip says to VoiceOver: what it is, and of a picture the model can't see, that it is not shown.
+    static func spoken(_ attachment: ChatAttachment, blind: Bool = false) -> String {
+        let said = switch attachment.kind {
         case .image: "Picture " + attachment.title
-        case .file: "File " + attachment.title
-        case .element: "Element " + attachment.title + (attachment.element.map { " on " + $0.host } ?? "")
+        case .file: "File " + attachment.title + ", " + detail(attachment.path)
+        case .element: "Element " + attachment.title + (attachment.element.map { $0.host.isEmpty ? "" : " on " + $0.host } ?? "")
         }
+        return blind && !attachment.path.isEmpty && attachment.kind != .file ? said + ", not shown to the model" : said
+    }
+    /// What VoiceOver says once a paste or a drop added them: "Added 2 pictures and a file".
+    static func added(_ attachments: [ChatAttachment]) -> String {
+        if attachments.count == 1, let one = attachments.first { return "Added " + spoken(one) }
+        let pictures = attachments.count(where: { $0.kind == .image }), elements = attachments.count(where: { $0.kind == .element })
+        let files = attachments.count - pictures - elements
+        func count(_ n: Int, _ one: String) -> String? { n == 0 ? nil : n == 1 ? "a " + one : "\(n) \(one)s" }
+        let parts = [count(pictures, "picture"), count(files, "file"), count(elements, "element")].compactMap { $0 }
+        return "Added " + (parts.count > 1 ? parts.dropLast().joined(separator: ", ") + " and " + parts[parts.count - 1] : parts.joined())
     }
     /// What shows over an element's chip: what it is, its ref and selector, and its page.
     static func details(_ element: ChatElement) -> String {
@@ -102,6 +113,7 @@ struct ChatAttachmentNote: View {
         }
         .font(.caption).foregroundStyle(.secondary)
         .accessibilityElement(children: .combine)
+        .accessibilityActions { if let dismiss { Button("Dismiss", action: dismiss) } }
     }
 }
 
@@ -141,8 +153,11 @@ struct ChatAttachmentChip: View {
                 }
             }
             .help(help)
-            .accessibilityLabel(ChatAttachmentWords.spoken(attachment))
-            .accessibilityHint("Opens it in Quick Look")
+            .accessibilityLabel(ChatAttachmentWords.spoken(attachment, blind: blind || attachment.blind))
+            .accessibilityHint(attachment.path.isEmpty ? "" : "Opens it in Quick Look")
+            .accessibilityActions { if let remove { Button("Remove", action: remove) } }
+            // Delete takes off the chip that has the keyboard, as in a list.
+            .onDeleteCommand(perform: remove)
     }
 
     private var help: String {
@@ -270,7 +285,8 @@ struct ChatSentAttachments: View {
                 Button { preview = ChatAttachmentChip.file(picture) } label: { large(picture) }
                     .buttonStyle(.plain)
                     .help(picture.title)
-                    .accessibilityLabel(ChatAttachmentWords.spoken(picture))
+                    .accessibilityLabel(ChatAttachmentWords.spoken(picture, blind: picture.blind))
+                    .accessibilityHint("Opens it in Quick Look")
             } else if !pictures.isEmpty {
                 ChatTrailingFlow(spacing: 6) {
                     ForEach(pictures) { picture in
@@ -283,7 +299,8 @@ struct ChatSentAttachments: View {
                         }
                         .buttonStyle(.plain)
                         .help(picture.title)
-                        .accessibilityLabel(ChatAttachmentWords.spoken(picture))
+                        .accessibilityLabel(ChatAttachmentWords.spoken(picture, blind: picture.blind))
+                        .accessibilityHint("Opens it in Quick Look")
                     }
                 }
             }

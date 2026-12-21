@@ -742,7 +742,7 @@ final class PickerState {
     /// has some of it. One reading serves every chat, and nothing else asks for it.
     var loadWanted: Bool {
         guard statusBar, attended, onScreen, statusItems.contains(where: \.load), let chat = terminals.shown else { return false }
-        return !chat.over && chat.mode != .update
+        return statusBar(under: chat)
     }
     /// Starts and stops the watch over running chats as `watchWanted` changes, and tells it which engines they are on.
     func watchChats() {
@@ -1124,11 +1124,17 @@ final class PickerState {
         if silent >= 5 { return .seconds(10) }
         return terminals.shown?.activity == .working ? .seconds(1) : .seconds(2)
     }
-    /// The facts under a chat's terminal, as many and in the order chosen. Empty when the line is
-    /// turned off or the chat has ended.
+    /// Whether the chat has the bar under it. In the Chat view it stays once the program stopped: the next message starts
+    /// it again, and the composer would otherwise move down, and up again with that message. An update run is no
+    /// conversation, and no model answers in it.
+    func statusBar(under chat: OpenChat) -> Bool {
+        statusBar && chat.mode != .update && (!chat.over || chat.conversation != nil)
+    }
+    /// Whether the bar under the chat says this. What it says, the composer and the live line leave out.
+    func statusBar(under chat: OpenChat, says kind: StatusItem.Kind) -> Bool { statusBar(under: chat) && statusItems.contains(kind) }
+    /// The facts under a chat, as many and in the order chosen. Empty when the bar is turned off or not under the chat.
     func status(of chat: OpenChat) -> [StatusItem] {
-        // An update run is no conversation: no model answers in it.
-        guard statusBar, !chat.over, chat.mode != .update else { return [] }
+        guard statusBar(under: chat) else { return [] }
         let kinds = statusItems
         // The model list and the speeds are the selected project's engine's: they say nothing of a chat on another one,
         // which keeps the window it had.

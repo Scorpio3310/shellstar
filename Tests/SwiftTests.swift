@@ -482,6 +482,10 @@ struct Tests {
             let view = window.contentView!
             view.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
+            // Chat | Terminal gets its room in the toolbar a few turns after the window's first layout, later on a busy Mac.
+            let picked = { window.toolbar?.items.contains { $0.label.isEmpty && ($0.view?.frame.width ?? 0) > ChatSurfacePicker.compactWidth } == true }
+            let late = Date(timeIntervalSinceNow: 5)
+            while name.hasPrefix("ChatView"), !picked(), Date() < late { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
             // The benchmark's sidebar makes its list a turn after the window's first layout, and the toolbar's capsule
             // takes the room it has a turn after it.
             if name.hasPrefix("Benchmark") || name.hasPrefix("Header") || name.hasPrefix("ChatView") {
@@ -750,6 +754,10 @@ struct Tests {
                 try renderChatAttachments(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "composer" {
+                try renderComposer(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "syntax" {
                 try renderChatSyntax(suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -956,6 +964,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
         // SHELLSTAR_TEST_ONLY=statusbar runs the checks of the bar under a chat, and of the inks, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
@@ -1791,6 +1801,7 @@ struct Tests {
         try await terminal(temp)
         try await sidebarList(temp)
         try await statusBarChecks(temp)
+        try await composerChecks(temp)
         try await header(temp)
         try await settingsWindow(temp)
         try await benchmark(temp)

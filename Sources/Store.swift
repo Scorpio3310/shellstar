@@ -67,6 +67,8 @@ struct KeptChat: Codable, Equatable, Sendable {
     var session: String?
     /// Where the chat showed its conversation. Nil is its terminal, as for a chat kept before there was a Chat view.
     var surface: ChatSurface? = nil
+    /// What its composer in the Chat view held: the words not sent yet and the queued messages.
+    var composer: KeptComposer? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -80,6 +82,7 @@ struct KeptChat: Codable, Equatable, Sendable {
             && (model.isEmpty || printable(model) && !model.hasPrefix("-")) && model.count <= 300
             && (session.map(KeptChat.named) ?? true)
             && (surface != .chat || ChatSurface.offered(harness) && session != nil)
+            && (composer?.sound ?? true)
     }
 }
 

@@ -8,15 +8,24 @@ enum ChatWriters {
     /// A program of the person's, other than `own`, that has the harness's conversation open now, by its process id.
     /// Claude Code lists each running session in its registry, a file to a process (`LiveSession.registry`); Codex keeps
     /// a conversation's rollout open while it runs it. Only names are read: no transcript and no rollout is opened.
+    /// An ACP harness's terminal program is found by its words, as one that went on with the conversation by its id
+    /// (`qwen --resume <id>`): one that opened it from its own list, or an editor's agent on it, is not.
     static func outside(_ harness: String, session: String, own: Set<pid_t>, table: [ProcessEntry] = ProcessTree.table(),
                         registry: URL = LiveSession.registry, codex: URL = CodexStore.root,
                         executable: (pid_t) -> String? = ProcessTree.executable(of:),
-                        files: (pid_t) -> [String] = ProcessTree.files(of:)) -> pid_t? {
+                        files: (pid_t) -> [String] = ProcessTree.files(of:),
+                        arguments: (pid_t) -> [String] = ProcessTree.arguments(of:)) -> pid_t? {
         let wanted = session.lowercased(), user = getuid()
-        guard UUID(uuidString: wanted) != nil else { return nil }
+        let acp = AcpHarness.harnesses.contains(harness)
+        guard acp ? KeptChat.named(session) : UUID(uuidString: wanted) != nil else { return nil }
         let others = table.filter { $0.pid > 1 && $0.user == user && !$0.zombie && !own.contains($0.pid) }
             .sorted { $0.started < $1.started }
         switch harness {
+        case _ where acp:
+            return others.first { process in
+                guard let path = executable(process.pid), acpProgram(URL(fileURLWithPath: path).lastPathComponent) else { return false }
+                return opens(arguments(process.pid), harness: harness, session: session)
+            }?.pid
         case "claude":
             let listed = Set(((try? fm.contentsOfDirectory(atPath: registry.path)) ?? []).compactMap { name -> pid_t? in
                 name.hasSuffix(".json") ? pid_t(name.dropLast(5)) : nil
@@ -32,6 +41,17 @@ enum ChatWriters {
         default:
             return nil
         }
+    }
+
+    /// The programs an ACP harness's terminal runs as: its own binary, or the Node, Bun or Python that runs its script.
+    static func acpProgram(_ name: String) -> Bool {
+        ["node", "bun", "goose", "opencode", "omp", "copilot", "qwen", "hermes", "vibe"].contains(name) || name.hasPrefix("python")
+    }
+    /// Whether a process's words are the harness's, going on with the conversation: its id as a word of its own, or
+    /// after "=", and the harness's name in one of the words.
+    static func opens(_ words: [String], harness: String, session: String) -> Bool {
+        guard words.contains(where: { $0 == session || $0.hasSuffix("=" + session) }) else { return false }
+        return words.contains { $0.lowercased().contains(harness) }
     }
 
     /// Why a chat does not open a conversation that another chat here runs.

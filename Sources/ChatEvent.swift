@@ -420,4 +420,7 @@ enum ChatEvent: Equatable, Sendable {
     case commands([ChatCommand])
     /// The conversation's name, as the harness gave it or the person changed it.
     case title(String)
+    /// The harness began a new conversation in the same program, as Claude Code does for /clear and Codex for a new
+    /// thread: what came before is no longer the conversation. Its id, when the harness says it here.
+    case cleared(session: String?)
 }

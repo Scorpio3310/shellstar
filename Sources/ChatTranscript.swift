@@ -96,6 +96,13 @@ struct ChatTranscript: Equatable, Sendable {
             guard parent == nil else { return }
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty { title = name }
+        case .cleared(let id):
+            guard parent == nil else { return }
+            turns = []
+            places = [:]
+            retrying = false
+            usage = nil
+            if let id { session.id = id }
 
         case .user(let id, let message):
             put(id, parent: parent, .user(message)) { content in

@@ -38,6 +38,8 @@ enum ClaudeStreamControl: Sendable, Equatable {
     /// Takes the conversation back to before the person's message with this id: it and all after it go. Answers
     /// `rewound` and the message's words, `prefillText`.
     case rewindConversation(String)
+    /// Any other request, by its subtype, with its fields: `get_settings`, `mcp_status`, `mcp_toggle`, `rename_session`.
+    case other(String, [String: ClaudeStreamJSON] = [:])
 }
 
 /// The app's answer to a can_use_tool request.
@@ -133,6 +135,7 @@ enum ClaudeStreamInput: Sendable, Equatable {
             case .effort(let level): ["subtype": .string("apply_flag_settings"), "settings": .object(["effortLevel": level.map { .string($0) } ?? .null])]
             case .rewindFiles(let message, let dryRun): ["subtype": .string("rewind_files"), "user_message_id": .string(message), "dry_run": .bool(dryRun)]
             case .rewindConversation(let message): ["subtype": .string("rewind_conversation"), "target_message_uuid": .string(message)]
+            case .other(let subtype, let fields): fields.merging(["subtype": .string(subtype)]) { _, own in own }
             }
             return .object(["type": .string("control_request"), "request_id": .string(id), "request": .object(request)])
         case .permission(let id, let answer):

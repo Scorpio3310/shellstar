@@ -380,6 +380,7 @@ extension CodexAppServer {
             case .turnInterrupt: self = .turnInterrupt
             case .modelList: self = read(Reply.modelList)
             case .threadRevert: self = .threadRevert
+            case .other: self = .unknown(result)
             }
         }
     }

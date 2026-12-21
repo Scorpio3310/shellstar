@@ -25,6 +25,7 @@ extension ChatSessionController {
     func sendNow(_ id: UUID) async throws {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
         let message = queued.remove(at: index)
+        sends += 1
         guard ChatComposerAction.of(status, draft: "") == .stop else {
             do { try await send(message.text, attachments: message.attachments) } catch {
                 queued.insert(message, at: 0)

@@ -99,6 +99,10 @@ final class ChatSessionController {
     var untold: [String] = []
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
+    /// A count of the messages the person sent themselves, from the composer or with Send Now: the column goes to its
+    /// end for each. A turn that begins by itself, as a queued message's at a turn's end, leaves the column where the
+    /// person reads, unless it keeps to its end.
+    var sends = 0
     /// The first of the messages sent while the program started has gone, and its turn has not ended: the others wait
     /// for it in the queue (see `submit`).
     @ObservationIgnored var opening = false
@@ -893,27 +897,50 @@ struct ChatChanges: Equatable, Sendable {
         for item in turn.items { if case .tool(let call) = item.content, call.status == .done { diffs += call.diffs } }
         return merged(diffs)
     }
-    /// What a turn changed in the project: a file outside `folder`, or in the harness's own files, such as the plan
-    /// Claude Code writes in plan mode, is not the project's change. Without a folder, every file but the harness's.
+    /// What a turn changed that the person reviews: all of it but the harness's own files, such as the plan Claude Code
+    /// writes in plan mode. A file outside the project stays, and says so (`outside`): a write there is the one to see.
     static func of(_ turn: ChatTurn, in folder: String) -> [DiffModel] {
-        of(turn).filter { project($0.path, folder: folder) }
+        of(turn).filter { !own($0.path, folder: folder) }
     }
     /// Where the harnesses keep their own files that their tools write: Claude Code's plans.
-    static let own = ["~/.claude/plans"]
-    /// Whether a changed file is the project's (see `of(_:in:)`).
-    static func project(_ path: String, folder: String) -> Bool {
-        let expanded = (path as NSString).expandingTildeInPath, absolute = expanded.hasPrefix("/")
-        let full = plain(absolute ? expanded : (folder.isEmpty ? "" : folder) + "/" + expanded)
-        if own.contains(where: { full.hasPrefix(plain(($0 as NSString).expandingTildeInPath) + "/") }) { return false }
-        guard !folder.isEmpty, absolute else { return true }
-        let root = plain(folder)
-        if root == "/" || full.hasPrefix(root + "/") { return true }
-        // A path through a link, or the folder's, is the project's where the links lead into it.
-        return ChatRevert.inside(URL(fileURLWithPath: full), folder: folder)
+    static let harnessFolders = ["~/.claude/plans"]
+    /// Whether a changed file is one of the harness's own (see `of(_:in:)`), by its path as written, its "." and ".."
+    /// taken out: a path that goes out of the folder again with ".." is not.
+    static func own(_ path: String, folder: String) -> Bool {
+        let full = plain(absolute(path, folder: folder))
+        return harnessFolders.contains { full.hasPrefix(plain(($0 as NSString).expandingTildeInPath) + "/") }
+    }
+    /// Whether a changed file is outside the chat's folder, where Review does not take changes back. Both are compared
+    /// as the disk has them: a relative path from the folder, "." and ".." taken out, links followed, and /tmp and
+    /// /private/tmp the same. Without a folder, nothing is.
+    static func outside(_ path: String, folder: String) -> Bool {
+        guard !folder.isEmpty else { return false }
+        return !within(resolved(absolute(path, folder: folder)), resolved(folder))
+    }
+    /// Whether `path` is `root` or in it, both as `resolved` gives them.
+    static func within(_ path: String, _ root: String) -> Bool {
+        root == "/" || path == root || path.hasPrefix(root + "/")
+    }
+    /// A path from the root: "~" expanded, and a relative one from the folder.
+    static func absolute(_ path: String, folder: String) -> String {
+        let expanded = (path as NSString).expandingTildeInPath
+        return expanded.hasPrefix("/") ? expanded : folder + "/" + expanded
+    }
+    /// A path as the disk has it: the links of the part of it that is there followed, as `realpath` does, and the rest,
+    /// a file not made yet or one deleted, added with its "." and ".." taken out; without the "/private" that /tmp and
+    /// /var are links into, which `realpath` puts in.
+    static func resolved(_ path: String) -> String {
+        let parts = path.split(separator: "/").map(String.init)
+        for count in stride(from: parts.count, through: 0, by: -1) {
+            guard let real = realpath("/" + parts.prefix(count).joined(separator: "/"), nil) else { continue }
+            defer { free(real) }
+            return plain(([String(cString: real)] + parts.dropFirst(count)).joined(separator: "/"))
+        }
+        return plain(path)
     }
     /// A path with its "." and ".." taken out, as written, without asking the disk; and without the "/private" that
     /// /tmp and /var are links into.
-    private static func plain(_ path: String) -> String {
+    static func plain(_ path: String) -> String {
         var parts: [Substring] = []
         for part in path.split(separator: "/") {
             switch part {

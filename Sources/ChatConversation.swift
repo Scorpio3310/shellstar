@@ -52,8 +52,8 @@ enum ChatBlock: Identifiable, Equatable {
     /// asks the person, and words that are only white space are left out.
     static func of(_ turns: [ChatTurn]) -> [ChatBlock] { placed(turns).map(\.block) }
 
-    /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the files outside the project
-    /// and the harness's own (`ChatChanges.of(_:in:)`), and the parts the person took back (`reverted`).
+    /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
+    /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
     static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = []) -> [Placed] {
         var placed: [Placed] = []
         for turn in turns {
@@ -861,6 +861,7 @@ extension ChatSessionController {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
         attachments = []
+        sends += 1
         // While its program starts, the message waits in the queue, where it shows and can be changed or taken out, and
         // goes once the program is ready: a message that left the composer and showed nowhere looked lost.
         if runningEngine == nil, editing == nil {

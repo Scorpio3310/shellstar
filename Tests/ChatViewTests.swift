@@ -115,7 +115,7 @@ extension Tests {
     static func chatView(_ root: URL) async throws {
         chatViewBlocks()
         chatViewWords()
-        chatViewProjectChanges()
+        try chatViewProjectChanges(root)
         chatViewRefusals()
         chatViewCarried()
         chatViewAnswers()
@@ -126,6 +126,7 @@ extension Tests {
         try await chatViewKeys(root)
         chatViewScroll()
         try await chatViewFollows(root)
+        try await chatViewStaysUp(root)
         chatViewDiffWidth()
         try await chatViewMove(root)
         try await chatConversation()
@@ -353,9 +354,10 @@ extension Tests {
               "A test runner's counts are coloured in the output")
     }
 
-    /// What a turn changed is the project's: Claude Code's plan file in plan mode, outside the project, is not, and a
-    /// file the person took back in Review leaves the turn's card too (QA round 4, N2 and N3).
-    static func chatViewProjectChanges() {
+    /// QA round 4, N2, and the second code review: Claude Code's plan, in its own folder, is no change of the project's;
+    /// a write outside the project stays on the turn's card and in Review, marked so, and is not put back from there.
+    /// The paths are compared as the disk has them: "..", links, and /private.
+    static func chatViewProjectChanges(_ root: URL) throws {
         let folder = CartScript().folder, plan = ("~/.claude/plans/quiet-otter.md" as NSString).expandingTildeInPath
         let inside = folder + "/src/lib/cart.ts", other = folder + "/src/lib/cart.test.ts"
         var chat = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: folder, model: large, permission: .plan))
@@ -368,25 +370,66 @@ extension Tests {
         }
         chat.apply(.turnEnded(.endTurn, usage: nil))
         let turn = chat.turns[0]
-        check(ChatChanges.of(turn, in: folder).map(\.path) == [inside, other] && ChatChanges.of(turn).count == 4,
-              "Of what the turn wrote, the project's files count; Claude Code's plan and a file outside the project do not")
-        check(!ChatChanges.project(plan, folder: "") && !ChatChanges.project(plan, folder: NSHomeDirectory())
-              && ChatChanges.project("src/lib/cart.ts", folder: folder) && ChatChanges.project("/tmp/x.txt", folder: "")
-              && !ChatChanges.project(folder + "-old/a.ts", folder: folder) && ChatChanges.project(folder + "/a/../b.ts", folder: folder)
-              && !ChatChanges.project(folder + "/../elsewhere.ts", folder: folder)
-              && ChatChanges.project("/private/tmp/shop/a.ts", folder: "/tmp/shop") && ChatChanges.project("/tmp/shop/a.ts", folder: "/private/tmp/shop/"),
-              "The plans folder is never the project's, even for a chat in the home folder; a path in the project is, written either way")
+        check(ChatChanges.of(turn, in: folder).map(\.path) == [inside, other, "/etc/hosts"] && ChatChanges.of(turn).count == 4,
+              "Of what the turn wrote, Claude Code's plan is left out, and a file outside the project stays: \(ChatChanges.of(turn, in: folder).map(\.path))")
+        check(ChatChanges.own(plan, folder: "") && ChatChanges.own(plan, folder: NSHomeDirectory()) && ChatChanges.own("~/.claude/plans/a.md", folder: folder)
+              && !ChatChanges.own("~/.claude/plans/../../.zshrc", folder: folder) && !ChatChanges.own("~/.claude/settings.json", folder: folder)
+              && !ChatChanges.own(inside, folder: folder),
+              "The plans folder is the harness's own, even for a chat in the home folder; a path that goes out of it with .. is not")
+
+        // A project with a link out of it, and a link to it, on the disk.
+        let base = root.appendingPathComponent("outside-project"), shop = base.appendingPathComponent("shop").path
+        let elsewhere = base.appendingPathComponent("elsewhere").path, alias = base.appendingPathComponent("alias").path
+        let manager = FileManager.default
+        try? manager.removeItem(at: base)
+        try manager.createDirectory(atPath: shop + "/src", withIntermediateDirectories: true)
+        try manager.createDirectory(atPath: elsewhere, withIntermediateDirectories: true)
+        try "a\n".write(toFile: shop + "/src/a.ts", atomically: true, encoding: .utf8)
+        try "b\n".write(toFile: elsewhere + "/b.ts", atomically: true, encoding: .utf8)
+        try manager.createSymbolicLink(atPath: shop + "/out", withDestinationPath: elsewhere)
+        try manager.createSymbolicLink(atPath: alias, withDestinationPath: shop)
+        check(!ChatChanges.outside("src/a.ts", folder: shop) && !ChatChanges.outside(shop + "/src/a.ts", folder: shop)
+              && !ChatChanges.outside(shop + "/src/new.ts", folder: shop) && !ChatChanges.outside(shop + "/gone/../src/a.ts", folder: shop),
+              "A file in the project, written relative or whole, there or not yet, is the project's")
+        check(ChatChanges.outside("../elsewhere/b.ts", folder: shop) && ChatChanges.outside(shop + "/../elsewhere/b.ts", folder: shop)
+              && ChatChanges.outside("src/../../elsewhere/new.ts", folder: shop) && ChatChanges.outside(shop + "-old/a.ts", folder: shop)
+              && ChatChanges.outside("/etc/hosts", folder: shop),
+              "A relative path that goes up out of the project with .., and one beside it, are outside it")
+        check(ChatChanges.outside(shop + "/out/b.ts", folder: shop) && ChatChanges.outside("out/new.ts", folder: shop)
+              && !ChatChanges.outside(alias + "/src/a.ts", folder: shop) && !ChatChanges.outside(shop + "/src/a.ts", folder: alias),
+              "A file through a link out of the project is outside it; one through a link to it, or with the folder named by one, is in it")
+        check(!ChatChanges.outside("/private/tmp/shop-unmade/a.ts", folder: "/tmp/shop-unmade")
+              && !ChatChanges.outside("/tmp/shop-unmade/a.ts", folder: "/private/tmp/shop-unmade/")
+              && (!shop.hasPrefix("/var/") || !ChatChanges.outside("/private" + shop + "/src/a.ts", folder: shop))
+              && !ChatChanges.outside("/etc/hosts", folder: ""),
+              "/tmp and /private/tmp are the same folder, for files there and not; without a folder nothing is outside")
+        check(!ChatRevert.inside(URL(fileURLWithPath: shop + "/out/b.ts"), folder: shop)
+              && ChatRevert.inside(URL(fileURLWithPath: alias + "/src/a.ts"), folder: shop)
+              && !ChatRevert.inside(URL(fileURLWithPath: shop + "/../elsewhere/b.ts"), folder: shop),
+              "Revert's own check of the folder agrees: what shows as outside is not written to")
+        let hosts = DiffModel.writing("one\ntwo\n", path: "/etc/hosts", previous: "one\n")
+        var refused = false
+        do { try ChatRevert.revert(hosts.hunks, of: hosts, folder: shop) } catch ChatRevert.Failure.outside(_) { refused = true } catch {}
+        check(refused, "Review does not put back a file outside the project")
+
         func card(_ reverted: Set<String>) -> [String]? {
             for block in ChatBlock.placed(chat.turns, folder: folder, reverted: reverted).map(\.block) {
                 if case .changes(_, let files) = block { return files.map(\.path) }
             }
             return nil
         }
-        check(card([]) == [inside, other], "The turn's card lists the project's files alone")
-        check(card([ChatRevert.whole(other)]) == [inside] && card([ChatRevert.whole(other), ChatRevert.whole(inside)]) == nil,
+        check(card([]) == [inside, other, "/etc/hosts"], "The turn's card lists the file outside the project with the rest: \(String(describing: card([])))")
+        check(card([ChatRevert.whole(other)]) == [inside, "/etc/hosts"]
+              && card([ChatRevert.whole(other), ChatRevert.whole(inside), ChatRevert.whole("/etc/hosts")]) == nil,
               "A file taken back in Review leaves the card, and a card left with none goes: \(String(describing: card([ChatRevert.whole(other)])))")
         let part = ChatRevert.keyed(ChatChanges.of(turn, in: folder)[0])[0].key
-        check(card([part]) == [other], "So does a file whose every part was taken back")
+        check(card([part]) == [other, "/etc/hosts"], "So does a file whose every part was taken back")
+        let files = ChatChanges.of(turn, in: folder), parted = ChatReviewSheet.parted(files, folder: folder)
+        check(parted.inside.map(\.path) == [inside, other] && parted.outside.map(\.path) == ["/etc/hosts"]
+              && ChatFileBadge.outside(files, folder: folder) == "1 outside the project"
+              && ChatFileBadge.outside(parted.outside, folder: folder) == "Outside the project"
+              && ChatFileBadge.outside(parted.inside, folder: folder) == nil,
+              "Review shows the file outside the project apart, and Revert All leaves it; the strip says how many are outside")
     }
 
     /// A call the person said no to reads Denied, and one whose question went unanswered because the turn was stopped
@@ -1004,6 +1047,116 @@ extension Tests {
         let panels = await settled()
         check(abs(panels.0) <= 2 && panels.1.contains("insets") && !panels.1.contains("insets 91.0"),
               "With the plan and the changes over the composer, the column's end is over them: \(panels.0) (\(panels.1))")
+    }
+
+    /// The second code review: a turn that began by itself, as a queued message's at a turn's end, pulled the column to
+    /// its end while the person read higher up. Scrolled up, the column stays, the button to the latest shows and takes
+    /// it there; a message the person sends brings it to the end, wherever they read.
+    static func chatViewStaysUp(_ root: URL) async throws {
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("chat-view-stays-up")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let folder = CartScript().folder
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "6f3e4d5c-7b8a-4d9e-8f0a-2b3c4d5e6f7a")
+        terminals.add(chat)
+        let fake = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in fake }
+        chat.enterChat(conversation, resting: true)
+        conversation.load(nil)
+        state.show(chat)
+
+        let host = NSHostingView(rootView: ChatConversationView(state: state, chat: chat, conversation: conversation))
+        host.frame = NSRect(x: 0, y: 0, width: 760, height: 520)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer {
+            window.contentView = nil
+            window.close()
+            terminals.close(chat)
+        }
+        func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+        func column() -> NSScrollView? {
+            host.layoutSubtreeIfNeeded()
+            return scrolls(host).max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
+        }
+        /// How far the column's end is under the bottom of what shows.
+        func gap() -> CGFloat {
+            guard let scroll = column(), let document = scroll.documentView else { return .infinity }
+            let clip = scroll.contentView.bounds, insets = scroll.contentView.contentInsets
+            let end = document.frame.height + insets.bottom
+            return end - (document.isFlipped ? clip.maxY : end - clip.minY)
+        }
+        /// The gap once it has stopped changing.
+        func settled() async -> CGFloat {
+            var last = gap()
+            for _ in 0 ..< 30 {
+                try? await Task.sleep(for: .milliseconds(50))
+                let now = gap()
+                if abs(now - last) < 0.5 { return now }
+                last = now
+            }
+            return last
+        }
+        /// Up to the column's top, as the person's wheel takes it.
+        func scrollUp() async {
+            guard let scroll = column(), let document = scroll.documentView else { return }
+            let insets = scroll.contentView.contentInsets, clip = scroll.contentView.bounds
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? -insets.top : document.frame.height - clip.height))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        /// The button to the latest, as VoiceOver finds it: SwiftUI builds its elements once something asks for them.
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        func latest() -> Element? { elements(window).first { $0.text == ChatLatestButton.words } }
+        let story = (0 ..< 40).map { "word\($0)" }.joined(separator: " ")
+        for number in 1 ... 5 {
+            try await conversation.send("Message \(number)")
+            for _ in 0 ..< 4 { await fake.say(.textDelta(id: "reply-\(number)", story + "\n\n")) }
+            await fake.say(.turnEnded(.endTurn, usage: nil))
+            _ = await soon { conversation.status == .idle }
+        }
+        check(abs(await settled()) <= 2 && latest() == nil, "At the column's end, there is no button to the latest")
+
+        // A turn runs, with a message queued for its end; the person scrolls up to read.
+        try await conversation.send("Message 6")
+        await fake.say(.textDelta(id: "reply-6", story + "\n\n"))
+        conversation.draft = "Then run the tests"
+        conversation.queue()
+        _ = await settled()
+        await scrollUp()
+        let up = await settled()
+        check(up > 300, "Scrolled up, the column is far from its end: \(up)")
+        await fake.say(.textDelta(id: "reply-6", story + "\n\n"))
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        check(await soon { conversation.turns.count == 7 && conversation.queued.isEmpty }, "The queued message goes by itself at the turn's end")
+        await fake.say(.textDelta(id: "reply-7", story))
+        let stayed = await settled()
+        check(stayed > 300, "A turn that begins by itself leaves the person where they read: \(stayed) points from the end")
+        check(await soon { latest() != nil }, "Scrolled up, the button to the latest shows over the composer: \(String(describing: latest()?.frame))")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await soon { conversation.status == .idle }
+        check(await settled() > 300, "The turn's end leaves the column where it is too")
+
+        // The button takes it to the end, and goes.
+        check(latest()?.press() == true, "The button to the latest can be pressed")
+        check(abs(await settled()) <= 2, "The button to the latest takes the column to its end: \(gap())")
+        check(await soon { latest() == nil }, "At the end, the button goes")
+
+        // Scrolled up again, a message the person sends brings the column to its end.
+        await scrollUp()
+        check(await settled() > 300, "Scrolled up again")
+        conversation.draft = "One more thing"
+        try await conversation.submit()
+        for _ in 0 ..< 2 { await fake.say(.textDelta(id: "reply-8", story + "\n\n")) }
+        let sent = await settled()
+        check(abs(sent) <= 2 && conversation.sends == 1, "A message the person sends brings the column to its end: \(sent)")
     }
 
     // MARK: Keys

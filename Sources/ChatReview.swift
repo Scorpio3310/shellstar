@@ -134,12 +134,12 @@ enum ChatRevert {
         let expanded = (path as NSString).expandingTildeInPath
         return expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded) : URL(fileURLWithPath: folder).appendingPathComponent(expanded)
     }
-    /// Whether the file is inside the folder, with links followed.
+    /// Whether the file is inside the folder, with links followed: as the changes card and Review tell a file outside
+    /// it (`ChatChanges.outside`), the folder itself not.
     static func inside(_ url: URL, folder: String) -> Bool {
         guard !folder.isEmpty else { return false }
-        let root = URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
-        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-        return path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+        let root = ChatChanges.resolved(folder), path = ChatChanges.resolved(url.path)
+        return path != root && ChatChanges.within(path, root)
     }
 
     /// A file's path in the project, as the harness names it; one outside it whole.
@@ -249,6 +249,7 @@ struct ChatChangesStrip: View {
             ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
             Text(ChatChangesStrip.names(files, folder: conversation.folder))
                 .foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail)
+            if let outside = ChatFileBadge.outside(files, folder: conversation.folder) { ChatFileBadge(words: outside) }
             Spacer(minLength: 8)
             Button("Review") { reviewing = true }
                 .controlSize(.small)
@@ -279,7 +280,28 @@ struct ChatChangesStrip: View {
     }
 }
 
-/// The chat's changes, file by file, each part with Revert, each file with Open and Revert File.
+/// A word or two by a changed file's name: New, Deleted, or that it is outside the project.
+struct ChatFileBadge: View {
+    let words: String
+
+    var body: some View {
+        Text(words).font(.caption.weight(.medium)).foregroundStyle(ChatInk.secondary)
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(ChatColumn.well, in: Capsule())
+    }
+
+    static let outsideWords = "Outside the project"
+    /// What the strip says of the files outside the project, if any: that all are, or how many.
+    static func outside(_ files: [DiffModel], folder: String) -> String? {
+        let count = files.filter { ChatChanges.outside($0.path, folder: folder) }.count
+        if count == 0 { return nil }
+        return count == files.count ? outsideWords : "\(count) outside the project"
+    }
+}
+
+/// The chat's changes, file by file, each part with Revert, each file with Open and Revert File. A file outside the
+/// chat's folder is shown apart, with Open and no Revert.
 struct ChatReviewSheet: View {
     let state: PickerState
     let conversation: ChatSessionController
@@ -297,6 +319,7 @@ struct ChatReviewSheet: View {
 
     var body: some View {
         let files = conversation.standing
+        let (inside, outside) = Self.parted(files, folder: conversation.folder)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -308,7 +331,7 @@ struct ChatReviewSheet: View {
                     .font(.callout)
                 }
                 Spacer()
-                if files.count > 1 {
+                if inside.count > 1 {
                     Button("Revert All…") { asking = .all }
                 }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -329,7 +352,19 @@ struct ChatReviewSheet: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(files, id: \.path) { file in fileCard(file) }
+                        ForEach(inside, id: \.path) { file in fileCard(file) }
+                        // A write outside the chat's folder shows with the rest, where the person looks, and is not
+                        // put back from here: Open shows it.
+                        if !outside.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Outside the Project").font(.subheadline.weight(.semibold))
+                                Text("Changed outside the chat’s folder. Review doesn’t take these back; open them to check.")
+                                    .font(.callout).foregroundStyle(ChatInk.secondary)
+                            }
+                            .padding(.top, inside.isEmpty ? 0 : 8)
+                            .accessibilityElement(children: .combine)
+                            ForEach(outside, id: \.path) { file in fileCard(file, outside: true) }
+                        }
                     }
                     .padding(16)
                 }
@@ -347,7 +382,7 @@ struct ChatReviewSheet: View {
         }
     }
 
-    private func fileCard(_ file: DiffModel) -> some View {
+    private func fileCard(_ file: DiffModel, outside: Bool = false) -> some View {
         let open = !folded.contains(file.path)
         let url = ChatFiles.resolve(file.path, folder: conversation.folder)
         return VStack(alignment: .leading, spacing: 0) {
@@ -365,22 +400,24 @@ struct ChatReviewSheet: View {
                 ChatPathLink(path: file.path, shown: ChatToolWords.short(file.path, folder: conversation.folder))
                     .font(.system(.callout, design: .monospaced))
                     .lineLimit(1).truncationMode(.middle)
-                if file.created { badge("New") } else if file.deleted { badge("Deleted") }
+                if file.created { ChatFileBadge(words: "New") } else if file.deleted { ChatFileBadge(words: "Deleted") }
                 Spacer(minLength: 8)
                 ChatCounts(added: file.added, removed: file.removed).font(.callout)
                 if let url, !file.deleted {
                     Button("Open") { ChatFiles.open(url, line: file.hunks.first.map { max(1, $0.newStart) }, editor: state.editor) }
                         .controlSize(.small)
                 }
-                Button("Revert File…") { asking = .file(file) }
-                    .controlSize(.small)
-                    .disabled(file.binary)
+                if !outside {
+                    Button("Revert File…") { asking = .file(file) }
+                        .controlSize(.small)
+                        .disabled(file.binary)
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
             if open, !file.binary {
                 ForEach(Array(file.hunks.enumerated()), id: \.offset) { index, hunk in
                     Divider()
-                    hunkView(hunk, of: file, index: index)
+                    hunkView(hunk, of: file, index: index, outside: outside)
                 }
             }
         }
@@ -388,25 +425,31 @@ struct ChatReviewSheet: View {
         .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
     }
 
-    private func hunkView(_ hunk: DiffModel.Hunk, of file: DiffModel, index: Int) -> some View {
+    private func hunkView(_ hunk: DiffModel.Hunk, of file: DiffModel, index: Int, outside: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(file.numbered ? ChatReviewSheet.place(hunk) : "Change \(index + 1)")
                     .font(.caption).foregroundStyle(ChatInk.secondary)
                 Spacer()
-                Button("Revert") { revert([index], of: file) }
-                    .controlSize(.small)
-                    .help("Put these lines back as they were")
+                if !outside {
+                    Button("Revert") { revert([index], of: file) }
+                        .controlSize(.small)
+                        .help("Put these lines back as they were")
+                }
             }
             ChatDiffView(diff: DiffModel(path: file.path, hunks: [hunk], numbered: file.numbered), limit: 4000)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
-    private func badge(_ words: String) -> some View {
-        Text(words).font(.caption.weight(.medium)).foregroundStyle(ChatInk.secondary)
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(ChatColumn.well, in: Capsule())
+    /// The chat's files in the project, which Review takes back, and the ones outside it, which it only shows; each in
+    /// the order they first changed.
+    static func parted(_ files: [DiffModel], folder: String) -> (inside: [DiffModel], outside: [DiffModel]) {
+        var inside: [DiffModel] = [], outside: [DiffModel] = []
+        for file in files {
+            if ChatChanges.outside(file.path, folder: folder) { outside.append(file) } else { inside.append(file) }
+        }
+        return (inside, outside)
     }
 
     /// Where a part of a file is: "Lines 41–43".
@@ -426,7 +469,9 @@ struct ChatReviewSheet: View {
     private func message(_ asked: Asking) -> String {
         switch asked {
         case .all:
+            let outside = !Self.parted(conversation.standing, folder: conversation.folder).outside.isEmpty
             return "Every file goes back as it was before the chat changed it, and files the chat made go to the Trash."
+                + (outside ? " Files outside the project stay as they are." : "")
         case .file(let file):
             if file.created { return "The chat made this file. It goes to the Trash." }
             return "Its \(file.hunks.count == 1 ? "change goes" : "\(file.hunks.count) changes go") back as they were before the chat made them."
@@ -444,7 +489,7 @@ struct ChatReviewSheet: View {
 
     private func revert(_ asked: Asking) {
         let files: [DiffModel] = switch asked {
-        case .all: conversation.standing
+        case .all: Self.parted(conversation.standing, folder: conversation.folder).inside
         case .file(let file): [file]
         }
         var failed: [String] = []

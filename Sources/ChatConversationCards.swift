@@ -858,9 +858,9 @@ struct ChatQuestionCard: View {
     }
 }
 
-/// What a finished turn changed: how many files, the lines added and removed, and each file. The line opens to the
-/// diffs; Review opens the chat's changes in the Review sheet, to take back what the person doesn't want. While the turn
-/// runs, the strip over the composer says this instead (`ChatChangesStrip`).
+/// What a finished turn changed: how many files, the lines added and removed, and each file, one outside the project
+/// marked so. The line opens to the diffs; Review opens the chat's changes in the Review sheet, to take back what the
+/// person doesn't want. While the turn runs, the strip over the composer says this instead (`ChatChangesStrip`).
 struct ChatChangesCard: View {
     let state: PickerState
     let conversation: ChatSessionController
@@ -901,6 +901,10 @@ struct ChatChangesCard: View {
                         ChatPathLink(path: file.path, shown: ChatToolWords.short(file.path, folder: conversation.folder))
                             .font(.system(.callout, design: .monospaced)).foregroundStyle(ChatInk.secondary)
                             .lineLimit(1).truncationMode(.middle)
+                        // A write outside the chat's folder is the one to see, and Review does not take it back.
+                        if ChatChanges.outside(file.path, folder: conversation.folder) {
+                            ChatFileBadge(words: ChatFileBadge.outsideWords)
+                        }
                         Spacer(minLength: 8)
                         ChatCounts(added: file.added, removed: file.removed).font(.callout)
                     }

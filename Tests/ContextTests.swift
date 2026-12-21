@@ -770,6 +770,37 @@ extension Tests {
                   "\(name)'s window is the one it says, 32K, in the status bar and the popover: \(line() ?? "-") \(state.contextPanel(chat).footer)")
             state.terminals.close(chat)
         }
+
+        // Back from its terminal, a chat keeps the count its hooks said there until its engine says one: Copilot CLI's says
+        // none until a while after it has started (QA round 5, R11). A turn that ends with none takes it away.
+        let copilotEngine = FakeChatEngine(harness: "copilot")
+        state.terminals.chatMode.engine = { _, _ in copilotEngine }
+        let copilot = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: "copilot", mode: .resume, phase: .running, activity: .idle)
+        copilot.note(session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e73")
+        state.terminals.add(copilot)
+        copilot.hookReported(HookReport(context: 15 * 1024))
+        func figure() -> String? { state.status(of: copilot).first { $0.kind == .context }?.text }
+        check(figure() == "15K of 128K", "Copilot CLI's count in its terminal: \(figure() ?? "-")")
+        await state.move(copilot, to: .chat)
+        check(await until { copilot.running } && copilot.conversation != nil && copilot.usage == nil && figure() == "15K of 128K",
+              "In the Chat view, before its engine counts, the status bar says the terminal's count: \(figure() ?? "-")")
+        await copilotEngine.say(.usage(ChatUsage(context: 16 * 1024, window: 32_768)))
+        check(await until { figure() == "16K of 32K" }, "The engine's count takes its place, with the window it says: \(figure() ?? "-")")
+        state.terminals.close(copilot)
+        let quiet = FakeChatEngine(harness: "copilot")
+        state.terminals.chatMode.engine = { _, _ in quiet }
+        let later = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: "copilot", mode: .resume, phase: .running, activity: .idle)
+        later.note(session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e74")
+        state.terminals.add(later)
+        later.hookReported(HookReport(context: 15 * 1024))
+        await state.move(later, to: .chat)
+        check(await until { later.running } && state.terminalCount(later) != nil, "Another, with the terminal's count")
+        try await later.conversation?.send("Hi")
+        await quiet.say(.turnEnded(.endTurn, usage: nil))
+        check(await until { later.conversation?.turns.last?.stop != nil && state.terminalCount(later) == nil }
+              && state.shownContext(later) == nil,
+              "A turn of the Chat view's own that ends without a count takes the terminal's away")
+        state.terminals.close(later)
         state.catalog = Catalog(state: .offline)
     }
 

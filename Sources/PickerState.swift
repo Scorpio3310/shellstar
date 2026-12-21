@@ -242,6 +242,8 @@ final class PickerState {
         // A turn that ended in the project on show may have changed its files and saved its conversation. Any chat's
         // context is read again then, and once more a moment later: a harness may write the turn down after it says so.
         terminals.turned = { [weak self] chat in
+            // A turn the Chat view ran says the count from here on, or none (see `terminalCount`).
+            if chat.conversation != nil, self?.carriedContext[chat.id] != nil { self?.carriedContext[chat.id] = nil }
             self?.measureContext(chat)
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
@@ -532,6 +534,9 @@ final class PickerState {
     var chatFacts: [OpenChat.ID: ChatFacts] = [:]
     /// What fills the context of each running Claude Code and Codex chat, since its last request or turn's end.
     var chatContext: [OpenChat.ID: ContextReport] = [:]
+    /// The count a chat's hooks last said in its terminal, for a harness whose records the app does not read, as it moved
+    /// to the Chat view: the status bar says it until the engine counts (see `terminalCount`).
+    var carriedContext: [OpenChat.ID: ContextReport] = [:]
     /// Opens a file in the app that opens its kind, for the context popover's buttons. The checks hand in their own.
     @ObservationIgnored var openFile: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     /// Asks a chat's engine in the Chat view what fills the context, by Claude Code's own count: nil for an engine that
@@ -892,28 +897,44 @@ final class PickerState {
         let target = path, sources = Histories.readable.sorted().map { ($0, chatSource(for: $0)) }
         if chatsPath != target { chats = []; chatsPath = target; chatsRead = "" }
         guard !target.isEmpty else { chats = []; return }
-        // The Chat view's, which the harnesses' own lists mostly leave out (see `ViewChat`).
+        // The Chat view's, which Claude Code's and Codex's own lists leave out (see `ViewChat`).
         let records = viewChatRecord().filter { $0.folder == target }, there = stillThere
         loading = Task { [weak self] in
+            // The record's conversations are looked for first, and the list on show drops one whose harness no longer has
+            // it at once: the harnesses' lists take a while to read, and a page shown meanwhile, or a reading stopped by
+            // the next, showed it once more (QA round 5, R9).
+            guard let looked = await Histories.reading({ records.map { ($0, there($0)) } }) else { return }
+            if let self, !Task.isCancelled, self.path == target { self.hideGone(looked) }
             var all: [Chat] = []
             for (_, source) in sources {
                 guard !Task.isCancelled, let part = await Histories.reading({ source(target) }) else { return }
                 all += part
             }
-            // A record that a harness lists is there; one it does not is looked for (see `settle`).
+            // A record that a harness lists is there all the same (see `settle`).
             let listed = all
-            guard let looked = await Histories.reading({ records.map { record in
-                (record, listed.contains { $0.harness == record.harness && $0.id == record.session } ? .there : there(record))
-            } }) else { return }
-            guard let kept = self?.settle(looked) else { return }
+            guard let kept = self?.settle(looked.map { record, presence in
+                (record, presence == .gone && listed.contains { $0.harness == record.harness && $0.id == record.session } ? .there : presence)
+            }) else { return }
             let gathered = PickerState.merged(all, kept)
-            guard let found = await Histories.reading({ PickerState.newestFirst(gathered) }) else { return }
+            guard let found = await Histories.reading({ PickerState.past(PickerState.newestFirst(gathered), now: Date()) }) else { return }
             guard let self, !Task.isCancelled, self.path == target else { return }
             if self.chats != found { self.chats = found }
             if self.chatsRead != target { self.chatsRead = target }
             if self.screen == .chats && !self.chatOptions.contains(where: { $0.key == self.highlightedChat }) {
                 self.highlightedChat = self.chatOptions.first?.key ?? ""
             }
+        }
+    }
+    /// A list's times as a row can say them: none later than a second before now. Copilot CLI and Oh My Pi write their
+    /// files as a chat ends, just before the list is read again, and a time a moment ahead of the clock a row is drawn
+    /// by read "in 0s" (QA round 5, R10). Applied to a sorted list, it keeps its order.
+    nonisolated static func past(_ chats: [Chat], now: Date) -> [Chat] {
+        let latest = Date(timeIntervalSince1970: (now.timeIntervalSince1970 - 1).rounded(.down))
+        return chats.map { chat in
+            guard chat.time > latest else { return chat }
+            var shown = chat
+            shown.time = latest
+            return shown
         }
     }
     /// Several harnesses' chats in one list: the newest first, the same order each time for chats of the same moment.
@@ -2299,13 +2320,21 @@ final class PickerState {
     /// forgotten: a file that could not be read, a database being written or a harness's new format is no end of a
     /// conversation, and a conversation the record lost could not be found again (code review 2).
     func settle(_ looked: [(ViewChat, ViewChatPresence)]) -> [ViewChat] {
-        let gone = looked.compactMap { record, presence -> ViewChat? in
-            guard presence == .gone else { return nil }
-            let open = terminals.chats.contains { $0.tool == record.harness && $0.conversationID == record.session }
-            return open ? nil : record
-        }
+        let gone = looked.compactMap { record, presence in presence == .gone && !inWindow(record) ? record : nil }
         forget(gone)
         return looked.map(\.0).filter { record in !gone.contains { $0.same(record) } }
+    }
+    /// Takes the record's conversations that their harness no longer has out of the list on show, before the
+    /// harnesses' lists are read again. One open in the window stays, as it does in the record.
+    func hideGone(_ looked: [(ViewChat, ViewChatPresence)]) {
+        let gone = looked.compactMap { record, presence in presence == .gone && !inWindow(record) ? record : nil }
+        guard !gone.isEmpty else { return }
+        let shown = chats.filter { chat in !gone.contains { $0.harness == chat.harness && $0.session == chat.id } }
+        if shown != chats { chats = shown }
+    }
+    /// Whether a conversation of the record is open in the window, in either mode.
+    private func inWindow(_ record: ViewChat) -> Bool {
+        terminals.chats.contains { $0.tool == record.harness && $0.conversationID == record.session }
     }
     /// Takes conversations out of the record: their harness no longer has them.
     func forget(_ gone: [ViewChat]) {
@@ -2737,6 +2766,7 @@ final class PickerState {
            terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
             chatContext[replacing.id] = nil
+            carriedContext[replacing.id] = nil
             contextCounters[replacing.id] = nil
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             // The tabs stay, and the new run's agent starts on the one the pane shows.
@@ -2840,6 +2870,7 @@ final class PickerState {
         notice = ""
         chatFacts[chat.id] = nil
         chatContext[chat.id] = nil
+        carriedContext[chat.id] = nil
         chat.limit = model.limit
         let runs = engine
         Task { await chat.restartChat(model: model.id, engine: runs) }
@@ -2908,6 +2939,7 @@ final class PickerState {
         if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil
         chatContext[chat.id] = nil
+        carriedContext[chat.id] = nil
         contextCounters[chat.id] = nil
         startWarnings[chat.id] = nil
         if closeRequest == chat.id { closeRequest = nil }

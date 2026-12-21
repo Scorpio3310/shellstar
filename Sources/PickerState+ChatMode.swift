@@ -28,6 +28,12 @@ extension PickerState {
         // The conversation that runs in the terminal at this moment: the harness may have begun another in the same
         // process since it was last asked, as after /clear.
         if surface == .chat, chat.surface == .terminal { await identify(chat) }
+        // What the terminal's hooks counted last stands in the Chat view until the engine counts (see `terminalCount`).
+        // Claude Code's and Codex's come from their records, read again there.
+        carriedContext[chat.id] = nil
+        if surface == .chat, chat.surface == .terminal, !measures(chat), let tokens = chat.usage?.context, tokens > 0 {
+            carriedContext[chat.id] = ContextReport.total(tokens, window: chat.limit ?? listedWindow(chat), harnessWindow: chat.limit != nil, at: Date())
+        }
         let outcome = surface == .chat ? await chat.switchToChat() : await chat.switchToTerminal()
         switch outcome {
         case .refused(let reason): notice = reason

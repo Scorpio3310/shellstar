@@ -114,11 +114,12 @@ struct KeptChat: Codable, Equatable, Sendable {
     }
 }
 
-/// A conversation the app began or went on with in the Chat view. The harnesses' own lists leave most of them out: Claude
-/// Code's lists only the chats begun in its terminal, not one its program had on pipes (`-p`), and Codex's only the
-/// threads of its terminal (`source = 'cli'`), not those of its app-server. So the app keeps its own record of them,
-/// for the project page's list and for Continue (see `PickerState.merged`). Only what a list shows is kept: no words of
-/// the conversation but its title.
+/// A conversation the app began or went on with in the Chat view. Two harnesses' own lists leave them out: Claude Code's
+/// lists only the chats begun in its terminal, not one its program had on pipes (`-p`), and Codex's only the threads of
+/// its terminal (`source = 'cli'`), not those of its app-server. The others' lists have them, Qwen Code's and Oh My Pi's
+/// too (QA round 5), and an entry for one of those is the listed chat, not a second row (see `PickerState.merged`). So the
+/// app keeps its own record of them, for the project page's list and for Continue. Only what a list shows is kept: no
+/// words of the conversation but its title.
 struct ViewChat: Codable, Equatable, Sendable {
     var folder: String
     var harness: String

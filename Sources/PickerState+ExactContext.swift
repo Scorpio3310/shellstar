@@ -61,6 +61,14 @@ extension PickerState {
         return report
     }
 
+    /// The count a chat's hooks said in its terminal, while it is the newest there is after the chat has come to the Chat
+    /// view: the engine has said none, and no turn has ended there (`terminals.turned` lets it go). Copilot CLI's engine
+    /// says its count a while after it has started, and the status bar had none until then (QA round 5, R11).
+    func terminalCount(_ chat: OpenChat) -> ContextReport? {
+        guard let conversation = chat.conversation, conversation.usage == nil else { return nil }
+        return carriedContext[chat.id]
+    }
+
     /// What fills a chat's context, one count against one window, for everything that says it: the status bar, the
     /// context's popover, the strip over the composer, the chat's row and the Chat view's /status panel. In the Chat view
     /// it is Claude Code's own count while that is the newest (`newestExact`), else the engine's newest total (or the
@@ -72,6 +80,7 @@ extension PickerState {
         if let exact = newestExact(chat) { return exact }
         let tokens = StatusItem.tokens(facts: conversation.facts, usage: chat.usage), report = chatContext[chat.id]
         if let report, report.source != .claudeCode, report.total == tokens { return report }
+        if tokens == 0, let kept = terminalCount(chat) { return kept }
         // Before any report, Claude Code's window is the one its engine or its records said, as `chatModeTotal` has it.
         let harness = harnessWindow(chat), said = chat.tool == "claude" ? conversation.usage?.window : nil
         return ContextReport.total(tokens, window: report?.window ?? harness?.size ?? said ?? listedWindow(chat),

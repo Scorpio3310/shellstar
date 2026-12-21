@@ -43,6 +43,9 @@ extension Tests {
         try chatStateOutsideWriters(root)
         try await chatStateWriters()
         try await chatStateCompacts(root)
+        try await chatStateWakes()
+        try await chatStateLateWriter()
+        try await chatStateHookTrust()
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -1480,5 +1483,216 @@ extension Tests {
         try await controller.approve("ask-1")
         check(await until { await second.asked.last == "respond ask-1 once" }, "Its approval goes to the program by its own id")
         await controller.end()
+    }
+
+    /// A chat from last time whose harness keeps no records the app reads, as an ACP agent: its turns come only from its
+    /// program, which says them again as it goes on with the conversation. Shown, it begins quietly: nothing is sent.
+    static func chatStateWakes() async throws {
+        let (chats, notices, _) = watched()
+        let log = ChatStateLog(), engine = FakeChatEngine(harness: "qwen")
+        chats.chatMode.engine = { _, start in
+            log.starts.append(start)
+            return engine
+        }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.recorded = { _, _, _ in true }
+        chats.chatMode.retire = { _ in }
+        let outside = Shared<pid_t?>(nil)
+        chats.outside = { _, _, _ in outside.get() }
+        let id = "qwen-session-1"
+        chats.restore([KeptChat(folder: "/p", harness: "qwen", model: "m", session: id, surface: .chat)])
+        guard let chat = chats.chats.last, let conversation = chat.conversation else { return check(false, "An ACP chat comes back in the Chat view") }
+        check(await until { conversation.loaded } && conversation.asleep && conversation.turns.isEmpty && log.starts.isEmpty && chat.dormant,
+              "Its turns are in no records the app reads, and nothing runs before it is shown")
+        chat.wakeInChat()
+        check(await until { conversation.running } && log.starts.map(\.resume) == [id] && !chat.dormant && !conversation.asleep,
+              "Shown, its program begins on the conversation, by its id")
+        // What session/load says again.
+        await engine.say(.turnStarted(id: "old-turn"), .user(id: "old-user", ChatUserMessage(text: "Why does the build fail?")),
+                         .text(id: "old-reply", "The test target misses a file."), .turnEnded(.endTurn, usage: nil))
+        check(await until { conversation.turns.map(\.id) == ["old-turn"] && conversation.turns.first?.stop == .endTurn },
+              "The turns it says again show: \(conversation.turns.map(\.id)) \(conversation.turns.map { $0.stop.map { "\($0)" } ?? "-" }) \(conversation.status)")
+        chat.wakeInChat()
+        try? await Task.sleep(for: .milliseconds(30))
+        check(await engine.asked == ["start m"] && log.starts.count == 1 && notices().isEmpty && chat.activity == nil,
+              "Nothing is sent, nothing starts twice, and the turns it said again tell nobody anything")
+        try await conversation.send("Fix it")
+        check(await until { await engine.asked == ["start m", "send Fix it"] } && conversation.turns.count == 2,
+              "The next message goes to the program that runs")
+        // Not while another program has the conversation open.
+        outside.set(4242)
+        chats.restore([KeptChat(folder: "/p", harness: "qwen", model: "m", session: "qwen-session-2", surface: .chat)])
+        guard let held = chats.chats.last, held !== chat, let other = held.conversation else { return check(false, "A second ACP chat comes back") }
+        _ = await until { other.loaded }
+        held.wakeInChat()
+        try? await Task.sleep(for: .milliseconds(30))
+        check(other.asleep && log.starts.count == 1 && other.notice == ChatWriters.elsewhere(held.harness.name, pid: 4242),
+              "One whose conversation another program has open stays as it is, and says where that program is")
+        outside.set(nil)
+        // A harness whose records the app reads shows them instead, and one never written down has nothing to say again.
+        chats.chatMode.recorded = { harness, _, _ in harness != "claude" }
+        chats.restore([KeptChat(folder: "/p", harness: "claude", model: "m", session: "4d1adebe-a6fb-4ecb-8de7-3a48c16f3e17", surface: .chat)])
+        guard let claude = chats.chats.last?.conversation else { return check(false, "A Claude Code chat comes back") }
+        _ = await until { claude.loaded }
+        let history = ChatHistory(turns: [ChatTurn(id: "u-1", items: [], stop: .endTurn)])
+        chats.chatMode.history = { _, _, _ in history }
+        chats.restore([KeptChat(folder: "/p", harness: "codex", model: "m", session: "019a0000-0000-7000-8000-000000000009", surface: .chat)])
+        guard let codex = chats.chats.last?.conversation else { return check(false, "A Codex chat comes back") }
+        _ = await until { codex.loaded }
+        check(!claude.asleep && !codex.asleep && codex.turns.map(\.id) == ["u-1"],
+              "A conversation not written down, and one whose records show its turns, wait for a message as before")
+        for chat in chats.chats { chats.close(chat) }
+        _ = await until { !chats.busy }
+    }
+
+    /// A program that opens the conversation after the chat did, in another chat here or outside the app: the next
+    /// message does not go, and the chat says why. Messages that waited for the turn's end go back to the composer.
+    static func chatStateLateWriter() async throws {
+        let (chats, _, _) = watched()
+        let engine = FakeChatEngine()
+        chats.chatMode.engine = { _, _ in engine }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.recorded = { _, _, _ in true }
+        chats.chatMode.retire = { _ in }
+        let outside = Shared<pid_t?>(nil)
+        chats.outside = { _, _, _ in outside.get() }
+        let session = "6b0c1d2e-3f4a-4b5c-8d6e-7f8091a2b3c4"
+        chats.restore([KeptChat(folder: "/p", harness: "claude", model: "m", session: session, surface: .chat)])
+        guard let chat = chats.chats.last, let conversation = chat.conversation else { return check(false, "A chat in the Chat view") }
+        _ = await until { conversation.loaded }
+        try await conversation.send("First")
+        check(await until { await engine.asked == ["start m", "send First"] }, "A message goes while nobody else writes")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { conversation.status == .idle }
+        // Claude Code is started on the conversation in a terminal outside the app.
+        outside.set(4242)
+        let elsewhere = ChatWriters.elsewhere("Claude Code", pid: 4242)
+        do {
+            try await conversation.send("Second")
+            check(false, "A message does not go while another program has the conversation open")
+        } catch {
+            check(error as? ChatEngineError == .refused(elsewhere) && conversation.running, "It is refused with where that program is, and the chat runs on")
+        }
+        check(await engine.asked == ["start m", "send First"], "Nothing went to the program")
+        outside.set(nil)
+        // Another chat here goes on with it in its terminal.
+        let other = OpenChat.still(folder: "/p", model: "m", tool: "claude", phase: .running, title: "Same thing")
+        other.note(session: session)
+        chats.add(other)
+        do { try await conversation.send("Third"); check(false, "Nor while another chat here runs it") } catch {
+            check(error as? ChatEngineError == .refused(ChatWriters.here(other)), "That chat is named")
+        }
+        chats.close(other)
+        _ = await until { !chats.chats.contains { $0 === other } }
+        try await conversation.send("Fourth")
+        check(await until { await engine.asked.last == "send Fourth" }, "Once it has gone, the messages go again")
+        // A message that waited for the turn to end goes back to the composer, with why.
+        conversation.draft = "Queued"
+        conversation.queue()
+        outside.set(4242)
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        let back = await until { conversation.queued.isEmpty && conversation.draft == "Queued" }
+        let sentQueued = await engine.asked.contains("send Queued")
+        check(back && conversation.notice == elsewhere && !sentQueued,
+              "A queued message goes back to the composer, and the chat says why")
+        outside.set(nil)
+        for chat in chats.chats { chats.close(chat) }
+        _ = await until { !chats.busy }
+    }
+
+    /// Codex's hooks wait for trust: the card over the composer asks, Trust and Continue has the engine trust them, and Not
+    /// Now leaves them untrusted for as long as the chat is in Chat mode. Nothing is trusted otherwise.
+    static func chatStateHookTrust() async throws {
+        let hooks = [ChatHookTrust.Hook(key: "/<session-flags>/config.toml:post_tool_use:0:0", hash: "sha256:74da", event: "postToolUse",
+                                        command: "shellstar-hook post", source: "sessionFlags"),
+                     ChatHookTrust.Hook(key: "/someone/.codex/config.toml:stop:0:0", hash: "sha256:07ce", event: "stop", command: "say done",
+                                        source: "user", changed: true)]
+        let engine = TrustingChatEngine(hooks)
+        let codex = ChatSessionController(harness: "codex", folder: "/p", model: "m") { _ in engine }
+        check(codex.hookTrust == nil, "No card before a program runs")
+        codex.begin()
+        let asks = await until { codex.hookTrust?.hooks == hooks }
+        let trustedFirst = await engine.trusted
+        check(asks && codex.running && trustedFirst.isEmpty,
+              "Once it runs, the hooks that wait for trust are asked about, and none is trusted yet")
+        check(codex.hookTrust?.summary == "2 hooks are new or changed." && ChatHookTrust(hooks: [hooks[0]]).summary == "1 hook is new or changed."
+              && ChatHookTrust.why == "Hooks can run outside the sandbox after you trust them.",
+              "The card says it in Codex's words")
+        try await codex.trustHooks()
+        check(await engine.trusted == [hooks] && codex.hookTrust == nil, "Trust and Continue has the engine trust them all, and the card goes")
+        await codex.restart()
+        _ = await until { codex.running }
+        try? await Task.sleep(for: .milliseconds(30))
+        check(await engine.listed == 2 && codex.hookTrust == nil, "The next run asks again, and has nothing waiting")
+        await codex.end()
+
+        let again = TrustingChatEngine(hooks)
+        let putOff = ChatSessionController(harness: "codex", folder: "/p", model: "m") { _ in again }
+        putOff.begin()
+        _ = await until { putOff.hookTrust != nil }
+        putOff.putOffHooks()
+        let trustedNone = await again.trusted
+        check(putOff.hookTrust == nil && trustedNone.isEmpty, "Not Now trusts nothing, and the card goes")
+        await putOff.restart()
+        _ = await until { putOff.running }
+        try? await Task.sleep(for: .milliseconds(30))
+        let listedOnce = await again.listed
+        check(putOff.hookTrust == nil && listedOnce == 1, "It does not come back while the chat is in Chat mode")
+        await putOff.end()
+
+        let ending = TrustingChatEngine(hooks)
+        let ended = ChatSessionController(harness: "codex", folder: "/p", model: "m") { _ in ending }
+        ended.begin()
+        _ = await until { ended.hookTrust != nil }
+        await ended.end()
+        check(ended.hookTrust == nil, "The card goes with the program")
+        do { try await FakeChatEngine().trustHooks(hooks); check(false, "A harness without trust refuses") } catch {
+            let none = await FakeChatEngine().hooksToReview()
+            check(error as? ChatEngineError == .unsupported("trust hooks") && none.isEmpty,
+                  "A harness that asks nobody to trust its hooks has none waiting")
+        }
+    }
+}
+
+/// An engine whose run has hooks that wait for trust, as Codex's does with the app's hooks the first time: it trusts
+/// them when asked, and keeps what it was asked. A message is a turn with a short reply.
+actor TrustingChatEngine: ChatEngine {
+    nonisolated let harness = "codex"
+    nonisolated let events: AsyncStream<ChatEvent>
+    private let continuation: AsyncStream<ChatEvent>.Continuation
+    private(set) var waiting: [ChatHookTrust.Hook]
+    private(set) var trusted: [[ChatHookTrust.Hook]] = []
+    private(set) var listed = 0
+    private var turns = 0
+    init(_ hooks: [ChatHookTrust.Hook]) {
+        waiting = hooks
+        (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
+    }
+    func start(_ start: ChatStart) async throws {
+        continuation.yield(.session(id: start.resume ?? "019a0000-0000-7000-8000-00000000000a", model: start.model, permission: start.permission))
+    }
+    func send(_ message: ChatUserMessage) async throws {
+        turns += 1
+        continuation.yield(.turnStarted(id: "turn-\(turns)"))
+        continuation.yield(.user(id: "user-\(turns)", message))
+        continuation.yield(.text(id: "reply-\(turns)", "The cart tests pass."))
+        continuation.yield(.turnEnded(.endTurn, usage: nil))
+    }
+    func interrupt() async {}
+    func respond(to approval: String, with option: ChatApproval.Option) async throws {}
+    func answer(_ question: String, with answers: [[String]]) async throws {}
+    func setModel(_ model: String) async throws {}
+    func setPermission(_ permission: ChatPermission) async throws {}
+    func stop() async {
+        continuation.yield(.ended(error: nil))
+        continuation.finish()
+    }
+    func hooksToReview() async -> [ChatHookTrust.Hook] {
+        listed += 1
+        return waiting
+    }
+    func trustHooks(_ hooks: [ChatHookTrust.Hook]) async throws {
+        trusted.append(hooks)
+        waiting.removeAll { hook in hooks.contains(hook) }
     }
 }

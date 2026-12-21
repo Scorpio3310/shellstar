@@ -216,6 +216,59 @@ extension Tests {
         try await chatCodexEngineCancel()
         try await chatCodexEngineEnds()
         try await chatCodexEngineHung()
+        try await chatCodexEngineHooks()
+    }
+
+    // MARK: Hooks that wait for trust
+
+    /// hooks/list and config/batchWrite as recorded/hooks-trust.jsonl has them: the run's hooks wait for trust, Trust and
+    /// Continue has Codex write their hashes as its terminal's review does, and none waits after it.
+    static func chatCodexEngineHooks() async throws {
+        let recorded = try CodexScript.steps("recorded/hooks-trust.jsonl")
+        let script = CodexScript(try CodexScript.handshake() + recorded)
+        let (engine, _) = codexEngine(script)
+        try await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto, resume: nil))
+        check(script.written.count == 3, "Codex: nothing is asked of the hooks until the chat asks")
+        let waiting = await engine.hooksToReview()
+        check(waiting.map(\.event) == ["postToolUse", "userPromptSubmit", "stop"] && waiting.allSatisfy { $0.source == "sessionFlags" && !$0.changed }
+              && waiting.first?.key == "/<session-flags>/config.toml:post_tool_use:0:0"
+              && waiting.first?.hash == "sha256:74da5d62148226224341904b03395f0aacebd52a6723ff0493f31a4fbed89658"
+              && waiting.last?.command == "printf '%s ' Stop >> $HOOKLOG; echo >> $HOOKLOG",
+              "Codex: the thread's hooks that wait for trust, as hooks/list says them")
+        try await engine.trustHooks(waiting)
+        let after = await engine.hooksToReview()
+        await engine.stop()
+        let wanted = recorded.compactMap { step -> CodexAppServer.JSON? in
+            if case .app(let line) = step { return codexValue(line) }
+            return nil
+        }
+        check(after.isEmpty && Array(script.written.suffix(3)) == wanted && script.mismatches.isEmpty && script.done,
+              "Codex: Trust and Continue writes their hashes into hooks.state with config/batchWrite, and then none waits: \(script.mismatches)")
+
+        // Which hooks wait: the ones on, not an administrator's, never trusted or changed since, each once.
+        let mixed = codexValue(#"{"data":[{"cwd":"/p","hooks":[{"key":"a","currentHash":"h1","eventName":"preToolUse","command":"one","source":"user","enabled":true,"isManaged":false,"trustStatus":"modified"},{"key":"b","currentHash":"h2","eventName":"stop","source":"project","enabled":true,"isManaged":false,"trustStatus":"trusted"},{"key":"c","currentHash":"h3","eventName":"stop","source":"mdm","enabled":true,"isManaged":true,"trustStatus":"managed"},{"key":"d","currentHash":"h4","eventName":"stop","source":"user","enabled":false,"isManaged":false,"trustStatus":"untrusted"}]},{"cwd":"/q","hooks":[{"key":"a","currentHash":"h1","eventName":"preToolUse","source":"user","enabled":true,"isManaged":false,"trustStatus":"modified"},{"key":"e","currentHash":"h5","eventName":"sessionStart","handlerType":"prompt","source":"plugin","enabled":true,"isManaged":false,"trustStatus":"untrusted"}]}]}"#)
+        check(mixed.map(ChatHookTrust.codex) == [ChatHookTrust.Hook(key: "a", hash: "h1", event: "preToolUse", command: "one", source: "user", changed: true),
+                                                 ChatHookTrust.Hook(key: "e", hash: "h5", event: "sessionStart", command: nil, source: "plugin")],
+              "Codex: a trusted hook, an administrator's, one that is off and one listed twice do not wait")
+        check(ChatHookTrust.event("postToolUse") == "PostToolUse" && ChatHookTrust.place("sessionFlags") == "Given for this chat"
+              && ChatHookTrust.place("user") == "Your config.toml" && ChatHookTrust.place("cloudRequirements") == "cloudRequirements",
+              "Codex: a hook's event and where it is set, in words for the person")
+
+        // Codex refuses the write: the chat says why, in its words.
+        let words = "Configuration was modified since last read. Fetch latest version and retry."
+        let refusing = CodexScript(try CodexScript.handshake() + [
+            .app(#"{"id":3,"method":"config/batchWrite","params":{}}"#),
+            .server(#"{"id":3,"error":{"code":-32600,"message":"\#(words)"}}"#),
+        ])
+        let (refused, _) = codexEngine(refusing)
+        try await refused.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto, resume: nil))
+        do {
+            try await refused.trustHooks(waiting)
+            check(false, "Codex: a write Codex refuses fails")
+        } catch {
+            check(error as? ChatEngineError == .refused(words), "Codex: a write Codex refuses fails in Codex's words: \(error)")
+        }
+        await refused.stop()
     }
 
     // MARK: A server that does not answer

@@ -797,6 +797,8 @@ extension ChatSessionController {
             do { try await send(text, attachments: waiting.flatMap(\.attachments)) } catch {
                 queued = waiting + queued
                 unqueue()
+                // Why they did not go, where the composer has them back: another program has the conversation open.
+                if case ChatEngineError.refused(let why) = error { note(why) }
             }
         }
     }

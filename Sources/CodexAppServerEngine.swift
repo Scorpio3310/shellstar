@@ -480,6 +480,27 @@ actor CodexAppServerEngine: ChatEngine {
         finish(error: nil)
     }
 
+    // MARK: Hooks that wait for trust
+
+    /// The thread's hooks that Codex runs only once the person trusts them (`hooks/list`), as its terminal asks "Hooks
+    /// need review" as it starts (see `ChatHookTrust`). Empty when none wait, or Codex did not say.
+    func hooksToReview() async -> [ChatHookTrust.Hook] {
+        guard connection != nil, !ended, let thread,
+              case .unknown(let listed)? = try? await request(.call("hooks/list", .object(["threadId": .string(thread)])))
+        else { return [] }
+        return ChatHookTrust.codex(listed)
+    }
+
+    /// Trusts the hooks as Codex's Trust all and continue does: Codex writes their hashes into the person's
+    /// `config.toml` with its own `config/batchWrite`, and the thread runs them from its next turn on.
+    func trustHooks(_ hooks: [ChatHookTrust.Hook]) async throws {
+        guard connection != nil, !ended else { throw ChatEngineError.notRunning }
+        guard !hooks.isEmpty else { return }
+        if case .failed(let error) = try await request(.call("config/batchWrite", ChatHookTrust.codexTrust(hooks))) {
+            throw ChatEngineError.refused(error.message)
+        }
+    }
+
     // MARK: Requests
 
     /// Sends a request and waits for its response, which comes in its place among the server's lines, for `patience`

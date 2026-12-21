@@ -151,10 +151,24 @@ final class OpenChats {
         chat.submitted = { [weak self] in self?.submitted($0) }
         chat.counted = { [weak self] in self?.counted($0) }
         if chats.isEmpty { makeRoom() }
+        if !chat.dormant { mix(chat) }
         chats.append(chat)
         // A row from the last run has nothing to wait for yet.
         if notifies && !chat.dormant { effects.prepare() }
         report()
+    }
+    /// A program starts in `chat`. From now on the newest conversation of its harness in the folder may be this chat's for
+    /// every other chat there, and the other way round for the ones that run: nothing may take it for their own.
+    private func mix(_ chat: OpenChat) {
+        guard chat.mode != .update else { return }
+        for other in beside(chat) {
+            other.mixed = true
+            if !other.over { chat.mixed = true }
+        }
+    }
+    /// The other chats of its harness in its folder.
+    func beside(_ chat: OpenChat) -> [OpenChat] {
+        chats.filter { $0 !== chat && $0.tool == chat.tool && $0.folder == chat.folder && $0.mode != .update }
     }
     /// Notice Stuck Chats, on or off. Off takes away what the chats show of it.
     func setNoticesStuck(_ on: Bool) {
@@ -180,6 +194,7 @@ final class OpenChats {
         if let ending = end(chat.restart(launch, mode: mode, model: model, tool: tool, session: session, engine: engine, font: font, theme: theme)) {
             chat.hold(until: ending)
         }
+        mix(chat)
         if notifies { effects.prepare() }
         show(chat, focus: true)
         startSoon(chat)

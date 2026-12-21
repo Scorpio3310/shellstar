@@ -72,6 +72,7 @@ struct Services: Sendable {
         case "codex": CodexStore.session(of: leader)
         case "opencode": folder.flatMap { OpenCodeStore.session(in: $0, since: leader.started) }
         case "pi": folder.flatMap { PiStore.pi.session(in: $0, since: leader.started) }
+        case "qwen": folder.flatMap { QwenStore.session(of: leader, in: $0) }
         default: nil
         }
     }
@@ -1892,18 +1893,20 @@ final class PickerState {
         for chat in terminals.chats { await identify(chat) }
     }
     /// Which conversation runs in the chat's terminal now, as its harness says it, noted with the chat.
-    /// In the Chat view the engine says it. Pi's is its folder's newest conversation since the chat began, for a move
-    /// to the Chat view; the status bar has no figures of Pi's, so Pi is not among the harnesses that report one.
+    /// In the Chat view the engine says it. Pi's is its folder's newest conversation since the chat began, and Qwen Code
+    /// says its own, for Resume and a move to the Chat view; the status bar has no figures of theirs, so they are not
+    /// among the harnesses that report one.
     func identify(_ chat: OpenChat) async {
-        guard !chat.over, chat.mode != .update, chat.conversation == nil, chat.harness.reportsSession || chat.tool == "pi", let leader = chat.process else { return }
+        guard !chat.over, chat.mode != .update, chat.conversation == nil, Histories.found.contains(chat.tool), let leader = chat.process else { return }
         let services = services, tool = chat.tool, place = sole(chat)
         let found = await Task.detached { services.identify(leader, tool, place) }.value
         if let found, chat.process == leader { chat.note(session: found) }
     }
     /// The chat's folder, when it is the only running chat of its harness there. Nil when another one is.
+    /// Nil too when another one was, at any time of this run: the conversation that changed last may be that one's. Qwen
+    /// Code says itself which process has which conversation, and is only looked up in the folder.
     private func sole(_ chat: OpenChat) -> String? {
-        terminals.chats.contains { $0 !== chat && !$0.over && $0.mode != .update && $0.tool == chat.tool && $0.folder == chat.folder }
-            ? nil : chat.folder
+        Histories.exact.contains(chat.tool) || !chat.mixed && !terminals.beside(chat).contains { !$0.over } ? chat.folder : nil
     }
     /// Keeps the list of open chats in the settings folder up to date, for a start after a quit, a
     /// crash or a power cut alike. It is written only when it has changed.
@@ -1933,7 +1936,7 @@ final class PickerState {
         frozen = true
         terminals.leaving = true
         guard restoresChats, keptChats != nil else { return }
-        for chat in terminals.chats where !chat.over && chat.mode != .update && chat.conversation == nil && (chat.harness.reportsSession || chat.tool == "pi") {
+        for chat in terminals.chats where !chat.over && chat.mode != .update && chat.conversation == nil && Histories.found.contains(chat.tool) {
             if let leader = chat.process, let found = services.identify(leader, chat.tool, sole(chat)) { chat.note(session: found) }
         }
         write(keepable())
@@ -2226,9 +2229,11 @@ final class PickerState {
     func resume(_ chat: Chat) {
         // The list may still belong to the project that was selected a moment ago.
         guard chatsPath == path, chats.contains(chat) else { return }
+        // The ended chat whose Resume opened the list (see `pick`) gives it its place.
+        let row = terminals.chats.first { $0.id == requestedReplacing && $0.over }
         if screen != .projects { show(.projects) }
         if chat.inView { return reopen(chat) }
-        launch("resume", chat: chat.id, tool: chat.harness, topic: chat.title)
+        launch("resume", chat: chat.id, tool: chat.harness, topic: chat.title, replacing: row)
     }
     /// Continue: the newest chat of the project's harness in this folder. One the window has, open, ended or from last
     /// time, is shown, or goes on in its row by its id. Else the folder's chats are read, with the Chat view's that the
@@ -2241,6 +2246,14 @@ final class PickerState {
         let harness = harness, folder = path
         if let known = knownLast(in: folder, harness: harness) {
             if known.over && known.surface == .terminal { resume(in: known) } else { show(known, focus: true) }
+            return
+        }
+        // One that runs here may be the newest, and its harness does not say so: a second program would open the same.
+        // One of a harness that does, and has not yet, has no conversation so far.
+        if !Histories.exact.contains(harness.id),
+           terminals.chats.contains(where: { $0.folder == folder && $0.tool == harness.id && $0.mode != .update && !$0.over && $0.conversationID == nil }) {
+            show(.chats)
+            notice = "A \(harness.name) chat runs in this folder, and the app does not know which conversation it is on. Choose the one to go on with, not that one."
             return
         }
         let records = viewChatRecord().filter { $0.folder == folder && $0.harness == harness.id }
@@ -2831,15 +2844,27 @@ final class PickerState {
     }
     /// The buttons under an ended chat. What they start takes that chat's place.
     /// Resume goes on with the conversation that ran in the row, when that is known, and otherwise with the folder's
-    /// newest. Either way in the harness the row ran in, whichever one the project uses now: a chat opened from the
-    /// list may be of another. Two chats in one folder each get their own back that way.
+    /// newest, or where that may be another chat's, with the one the person chooses from the list. Always in the harness
+    /// the row ran in, whichever one the project uses now: a chat opened from the list may be of another. Two chats in
+    /// one folder each get their own back that way.
     /// A chat that moved from the Chat view starts again in the mode and at the effort the move gave it.
     func resume(in chat: OpenChat) {
         let own = resumes(chat) ? chat.session : nil, tool = chat.tool, words = chat.moveWords
         guard adopt(chat) else { return }
+        if own == nil, !newestIsOwn(chat) { return pick(for: chat) }
         // It keeps its name until the harness gives its terminal one.
         let topic = SidebarWords.own(chat) ?? ""
         if let own { launch("resume", chat: own, tool: tool, topic: topic, words: words, replacing: chat) } else { launch("continue", tool: tool, topic: topic, replacing: chat) }
+    }
+    /// Whether the folder's newest conversation can be taken for the chat's own: no other chat of its harness is open
+    /// there, or was since this one began.
+    func newestIsOwn(_ chat: OpenChat) -> Bool { !chat.mixed && terminals.beside(chat).isEmpty }
+    /// The project's earlier chats, for the person to choose the one that goes on in the chat's place.
+    private func pick(for chat: OpenChat) {
+        show(.chats)
+        guard screen == .chats else { return }
+        requestedReplacing = chat.id
+        notice = "The app does not know which conversation ran in this chat, and there is more than one \(harness(chat.tool).name) chat here. Choose it from the list."
     }
     /// Whether Resume under an ended chat can start anything: its own conversation, or the folder's newest of its harness,
     /// with the harness's own way to continue or by its id.
@@ -2863,7 +2888,7 @@ final class PickerState {
     /// stopped or that may be going in circles while its program runs, when the project's harness can go on with a
     /// conversation.
     func resumesElsewhere(_ chat: OpenChat) -> Bool {
-        guard !chat.dormant, goesOn(chat) else { return false }
+        guard !chat.dormant, goesOn(chat), resumes(chat) || newestIsOwn(chat) else { return false }
         return chat.running ? chat.trouble != nil || chat.stuck != nil : chat.stop != nil
     }
     /// Resume with Another Model: the model sheet, and with the model chosen there the chat's conversation goes on

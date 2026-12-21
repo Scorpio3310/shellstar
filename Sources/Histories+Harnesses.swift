@@ -244,6 +244,31 @@ enum QwenStore {
         return chats
     }
 
+    /// The conversation that the Qwen Code under a chat's shell is on. It writes a small file beside each conversation it
+    /// opens, `<id>.runtime.json`, with its own process, and leaves it there when it quits or goes on to another
+    /// (packages/core/src/utils/runtimeStatus.ts, Qwen Code 0.30.3): of those its process wrote, the newest says it. Nil
+    /// until something of the conversation is written down.
+    static func session(of leader: ProcessEntry, in path: String, at root: URL = QwenStore.root,
+                        table: [ProcessEntry] = ProcessTree.table()) -> String? {
+        guard table.contains(leader) else { return nil }
+        let own = Dictionary(([leader] + ProcessTree.members(of: leader.pid, in: table)).map { ($0.pid, $0.started) }, uniquingKeysWith: { a, _ in a })
+        let folders = Histories.spellings(path).map(Sessions.folderName).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            .map { root.appendingPathComponent("projects/\($0)/chats", isDirectory: true) }
+        var newest: (id: String, began: Double)?
+        for file in folders.flatMap({ Histories.entries(in: $0) { $0.hasSuffix(".runtime.json") } }) {
+            // Files of processes that have gone stay there: only the ones written since the chat began are read.
+            guard file.time.timeIntervalSince1970 * 1_000_000 + 2_000_000 >= Double(leader.started), let record = Histories.object(at: file.url), let id = record["session_id"] as? String, UUID(uuidString: id) != nil,
+                  file.url.lastPathComponent == id + ".runtime.json",
+                  let pid = (record["pid"] as? NSNumber)?.int32Value, let started = own[pid],
+                  let began = (record["started_at"] as? NSNumber)?.doubleValue,
+                  // An earlier process may have had the same number. Two seconds allow for clocks read at different moments.
+                  began * 1_000_000 + 2_000_000 >= Double(started), began > newest?.began ?? 0 else { continue }
+            newest = (id, began)
+        }
+        guard let id = newest?.id, folders.contains(where: { fm.fileExists(atPath: $0.appendingPathComponent(id + ".jsonl").path) }) else { return nil }
+        return id
+    }
+
     /// Nil for a conversation that an agent host began rather than someone in a terminal, and one without a prompt.
     static func summary(_ url: URL, time: Date) -> FoundChat? {
         let id = url.deletingPathExtension().lastPathComponent

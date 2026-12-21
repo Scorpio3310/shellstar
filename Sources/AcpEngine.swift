@@ -374,9 +374,10 @@ actor AcpEngine: ChatEngine {
     private func take(offer next: Acp.Offer, merge: Bool = false) {
         var next = next
         if merge || (next.modes.isEmpty && next.models.isEmpty && !next.options.isEmpty && !offer.options.isEmpty) {
-            // An update of the options alone keeps the modes and models the session said.
-            if next.modes.isEmpty { next.modes = offer.modes; next.mode = next.mode ?? offer.mode }
-            if next.models.isEmpty { next.models = offer.models; next.model = next.model ?? offer.model }
+            // An update of the options alone keeps the modes and models the session said, and the ones it runs in
+            // now: Hermes Agent says its options after every turn and change, with its edit policy's own words.
+            if next.modes.isEmpty { next.modes = offer.modes; next.mode = next.mode ?? mode ?? offer.mode }
+            if next.models.isEmpty { next.models = offer.models; next.model = next.model ?? model ?? offer.model }
         }
         offer = next
         let modeOption = next.option("mode"), modelOption = next.option("model"), effortOption = next.option("thought_level")

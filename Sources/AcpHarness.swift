@@ -92,11 +92,11 @@ enum AcpHarness {
             if model.hasSuffix(")"), let open = model.lastIndex(of: "(") { model = String(model[..<open]) }
             return model.isEmpty ? nil : model
         default:
-            for prefix in [Recipe.provider + "/", "omlx/", "custom:", "omlx:", Recipe.provider + ":"] where id.hasPrefix(prefix) {
-                let model = String(id.dropFirst(prefix.count))
-                return model.isEmpty ? nil : model
-            }
-            return nil
+            // Hermes Agent 1.0 names a model of a named custom provider by both: "custom:omlx:<model>".
+            let prefixes = [Recipe.provider + "/", "omlx/", "custom:", "omlx:", Recipe.provider + ":"]
+            var model = Substring(id), stripped = false
+            while let prefix = prefixes.first(where: { model.hasPrefix($0) }) { model = model.dropFirst(prefix.count); stripped = true }
+            return stripped && !model.isEmpty ? String(model) : nil
         }
     }
 

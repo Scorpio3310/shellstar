@@ -37,6 +37,8 @@ actor AcpEngine: ChatEngine {
     static let errorLines = 20
     /// What the launcher writes to standard error before the words it left out (see `acp_folder_words` there).
     static let leftOutMark = "shellstar-left-out:"
+    /// The helper's line on the agent's output for an agent it did not start (see `OpenCodeRules.refusalMark`).
+    static let refusalMark = Data(OpenCodeRules.refusalMark.utf8)
     /// The largest picture sent with a message.
     static let imageLimit = 20 << 20
 
@@ -141,6 +143,8 @@ actor AcpEngine: ChatEngine {
     private var errors: [String] = []
     private var stopping = false, ended = false
     private var reason: String?
+    /// Why the helper did not start the agent, when it said so.
+    private var refused: ChatSetupProblem?
 
     /// `connect` starts the program with the harness's words, `words`, for the chat that `start` describes.
     /// `messages` is what the ids of the person's messages begin with: one of the engine's own unless it is given.
@@ -547,7 +551,11 @@ actor AcpEngine: ChatEngine {
     private func take(_ piece: ChatPipe.Output, of program: Int) {
         guard !ended, program == generation else { return }
         switch piece {
-        case .line(let data): read(Acp.read(data))
+        case .line(let data):
+            // The helper's word that it did not start the agent, whose setup it could not make safe. It is on the
+            // agent's output, which ends before the program's end is heard.
+            if data.elementsEqual(Self.refusalMark) { refused = OpenCodeRules.shellUnreadable; return }
+            read(Acp.read(data))
         case .errorLine(let text):
             // The launcher's word that it left out the folder's own words for the harness's terminal.
             if text.hasPrefix(Self.leftOutMark) {
@@ -781,9 +789,17 @@ actor AcpEngine: ChatEngine {
             tools[id]?.done = true
             let output = text ?? Acp.output(update["rawOutput"])
             emit(.toolFinished(id: id, output: output, failed: status == .failed))
-            // A call the person stopped, said again as a session loads: the agent keeps it as one that failed, as its
-            // records do (Goose's "Tool call was interrupted before completing"), and it reads Stopped as it did live.
-            if loading, status == .failed, let output, AcpHistory.stopped(output) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
+            // A call the person or the mode refused reads Denied, also said again as a session loads, where no question
+            // came with it (Oh My Pi's "Tool call rejected by user"). One the person stopped, said again, comes as one
+            // that failed, as the records keep it (Goose's "Tool call was interrupted before completing"), and reads
+            // Stopped as it did live.
+            if status == .failed, let output {
+                if AcpHistory.refused(output) {
+                    emit(.toolUpdated(id: id, ChatToolUpdate(denied: true)))
+                } else if loading, AcpHistory.stopped(output) {
+                    emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
+                }
+            }
         }
     }
 
@@ -952,17 +968,18 @@ actor AcpEngine: ChatEngine {
 
     private func exited(_ status: Int32) {
         guard !quiet else { return }
+        if let refused, !stopping { return finish(error: refused.words, failure: .setup(refused)) }
         guard !stopping, status != 0 else { return finish(error: nil) }
         if !errors.isEmpty { emit(.notice(id: nil, ChatNote(level: .error, text: errors.joined(separator: "\n")))) }
         let name = Harness.named(harness).name
         finish(error: ChatStop.ended(status, harness: name))
     }
 
-    private func finish(error: String?) {
+    private func finish(error: String?, failure given: ChatEngineError? = nil) {
         guard !ended else { return }
         ended = true
         reason = error
-        let failure = error.map(ChatEngineError.refused) ?? ChatEngineError.notRunning
+        let failure = given ?? error.map(ChatEngineError.refused) ?? ChatEngineError.notRunning
         for waiter in waiters.values { waiter.resume(throwing: failure) }
         waiters = [:]
         approvals = [:]

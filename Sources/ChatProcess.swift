@@ -67,6 +67,8 @@ enum ChatEnvironment {
         "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS", "SHELLSTAR_HOOK_PRINT",
         // And the proxy's from this app's own watch, or none.
         "SHELLSTAR_NET_PROXY", "SHELLSTAR_NET_NO_PROXY",
+        // And OpenCode's configuration of the Chat view from this app, for its own chats on pipes.
+        OpenCodeRules.ownVariable,
     ])
     // And Block Internet's profile and Quiet's switches, which a chat gets only when they are on for it.
     .union(NetworkQuiet.foreign)
@@ -244,6 +246,23 @@ enum TerminalText {
         }
         guard result.count > limit else { return result }
         return String(result.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+}
+
+extension TerminalText {
+    /// A line a program wrote to its standard error, as plain text: its escape sequences (colours, the cursor's and the
+    /// mouse's modes, titles) and other control and invisible characters out, cut to `limit`. The launcher's banner is
+    /// coloured, and a start that failed showed its codes over the card (QA round 6, S6). Empty when nothing of it is text.
+    static func output(_ line: String, limit: Int = 500) -> String {
+        let bare = DevServerWatch.plain(line).unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .format: scalar.value == 0x200D || scalar.value == 0x200C
+            case .privateUse, .surrogate, .unassigned: false
+            default: true
+            }
+        }
+        let text = String(String.UnicodeScalarView(bare)).trimmingCharacters(in: .whitespaces)
+        return text.count > limit ? String(text.prefix(limit - 1)) + "…" : text
     }
 }
 

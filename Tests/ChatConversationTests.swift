@@ -20,6 +20,7 @@ extension Tests {
         try await chatConversationPlans()
         chatConversationProblems()
         try await chatConversationGiveBack()
+        try await chatConversationSetup()
         chatConversationAnswers()
         try await chatConversationRefusals()
         chatConversationFiles()
@@ -423,6 +424,9 @@ extension Tests {
               && ChatProblem.exited("thread 'main' panicked\nat src/main.rs").said("Codex") == nil
               && ChatProblem.cut.title("Codex") == "The reply hit the model’s length limit",
               "The card's title names the harness, and says the app's own line of how it ended once, without a well under it")
+        check(["Qwen Code", "Codex", "OpenCode"].allSatisfy { ChatProblem.failed("502").title($0) == "\($0) ran into an error" }
+              && ChatProblem.failed(nil).title("Goose") == "Goose ran into an error",
+              "A turn that ended with an error names its harness, as a program that stopped does: \(ChatProblem.failed(nil).title("Qwen Code"))")
         chat.apply(.turnStarted(id: "t3"))
         chat.apply(.user(id: "u3", ChatUserMessage(text: "Once more")))
         chat.apply(.ended(error: "Codex stopped (exit code 1)."))
@@ -456,6 +460,37 @@ extension Tests {
         check(answered.draft.isEmpty, "A message that was answered stays in the conversation")
         await conversation.end()
         await answered.end()
+    }
+
+    /// A chat that its setup keeps from starting, as OpenCode's with a configuration the app cannot read, has a card that
+    /// says what is wrong and how to put it right, with nothing to Restart or open in the terminal; the next start
+    /// forgets it.
+    static func chatConversationSetup() async throws {
+        let problem = ChatSetupProblem(title: "OpenCode can’t start", words: "OPENCODE_CONFIG_CONTENT can’t be read: it is not JSON.",
+                                       advice: "Correct it, then open Shellstar again.")
+        var refuse = true
+        let conversation = ChatSessionController(harness: "opencode", folder: "/p", model: large, session: nil) { _ in
+            if refuse { throw ChatEngineError.setup(problem) }
+            return FakeChatEngine(harness: "opencode")
+        }
+        conversation.draft = "Hello"
+        try? await conversation.submit()
+        _ = await waitFor { if case .ended = conversation.phase { true } else { false } }
+        let ended = ChatBlock.ending([], phase: conversation.phase, setup: conversation.setup)
+        check(conversation.setup == problem && ended.last?.block == .problem(turn: ChatProblem.program, .setup(problem))
+              && conversation.draft == "Hello",
+              "A start its setup refused has the card of that, and the message goes back to the composer: \(ended.map(\.block))")
+        let card = ChatProblem.setup(problem)
+        check(card.title("OpenCode") == "OpenCode can’t start" && card.words == problem.words && card.prose && card.serious
+              && card.said("OpenCode") == nil,
+              "The setup's card has its own title, its words for Copy Error, said as a sentence rather than a program's output")
+        check(ChatBlock.ending([], phase: .ended(error: "OpenCode stopped (exit code 1).")).last?.block
+                == .problem(turn: ChatProblem.program, .exited("OpenCode stopped (exit code 1).")),
+              "A program that went by itself keeps the card with Restart")
+        refuse = false
+        conversation.begin()
+        check(conversation.setup == nil, "The next start forgets what kept the last one from starting")
+        await conversation.end()
     }
 
     /// The approval card's answers: the app's for Claude Code and Codex, the harness's own by their labels for ACP's,

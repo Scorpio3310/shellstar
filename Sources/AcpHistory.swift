@@ -60,6 +60,17 @@ enum AcpHistory {
 
     // MARK: Events
 
+    /// Whether a failed call's words say the person, or the mode, refused it, rather than that it went wrong: "Tool call
+    /// rejected by user (bash)" (Oh My Pi), "The user rejected permission to use this specific tool call." (OpenCode),
+    /// "The user rejected this tool call." (Copilot CLI), "The user has declined to run this tool." (Goose), "Tool
+    /// execution denied by approval callback" (Mistral Vibe). Qwen Code's "was canceled by the user" is said of a
+    /// stopped call too, and is not taken for one.
+    static func refused(_ output: String) -> Bool {
+        let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= 1000 else { return false }
+        return text.firstMatch(of: /(?i)\b(user (has )?(rejected|declined|denied)|(rejected|declined|denied) by (the )?(user|approval))\b/) != nil
+    }
+
     /// Whether a failed call's few words say it was cancelled or interrupted, rather than that it went wrong.
     static func stopped(_ output: String) -> Bool {
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,8 +130,14 @@ enum AcpHistory {
             calls.remove(at: index)
             let output = output.flatMap { $0.isEmpty ? nil : $0 }
             events.append(.toolFinished(id: "\(tag)-tool-\(id)", output: output, failed: failed))
-            // A call the person stopped, which the records keep as one that failed (Goose's "Tool call cancelled").
-            if failed, let output, AcpHistory.stopped(output) { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled))) }
+            // A call the person refused, or stopped, which the records keep as one that failed (Goose's "Tool call
+            // cancelled"): it reads Denied, or Stopped, as it did live.
+            guard failed, let output else { return }
+            if AcpHistory.refused(output) {
+                events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(denied: true)))
+            } else if AcpHistory.stopped(output) {
+                events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled)))
+            }
         }
         /// The turn was stopped before it ended.
         mutating func stopped() { if open { stop = .cancelled } }

@@ -360,7 +360,7 @@ extension Tests {
     /// a write outside the project stays on the turn's card and in Review, marked so, and is not put back from there.
     /// The paths are compared as the disk has them: "..", links, and /private.
     static func chatViewProjectChanges(_ root: URL) throws {
-        let folder = CartScript().folder, plan = ("~/.claude/plans/quiet-otter.md" as NSString).expandingTildeInPath
+        let folder = CartScript().folder, plan = ChatChanges.plans() + "/quiet-otter.md"
         let inside = folder + "/src/lib/cart.ts", other = folder + "/src/lib/cart.test.ts"
         var chat = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: folder, model: large, permission: .plan))
         chat.apply(.turnStarted(id: "turn-1"))
@@ -374,10 +374,22 @@ extension Tests {
         let turn = chat.turns[0]
         check(ChatChanges.of(turn, in: folder).map(\.path) == [inside, other, "/etc/hosts"] && ChatChanges.of(turn).count == 4,
               "Of what the turn wrote, Claude Code's plan is left out, and a file outside the project stays: \(ChatChanges.of(turn, in: folder).map(\.path))")
-        check(ChatChanges.own(plan, folder: "") && ChatChanges.own(plan, folder: NSHomeDirectory()) && ChatChanges.own("~/.claude/plans/a.md", folder: folder)
-              && !ChatChanges.own("~/.claude/plans/../../.zshrc", folder: folder) && !ChatChanges.own("~/.claude/settings.json", folder: folder)
+        let account = ("~/.claude/plans" as NSString).expandingTildeInPath
+        check(ChatChanges.own(plan, folder: "") && ChatChanges.own(plan, folder: NSHomeDirectory())
+              && ChatChanges.own("~/.claude/plans/a.md", folder: folder, plans: home + "/.claude/plans")
+              && !ChatChanges.own("~/.claude/plans/../../.zshrc", folder: folder, plans: home + "/.claude/plans")
+              && !ChatChanges.own("~/.claude/settings.json", folder: folder, plans: home + "/.claude/plans")
               && !ChatChanges.own(inside, folder: folder),
               "The plans folder is the harness's own, even for a chat in the home folder; a path that goes out of it with .. is not")
+        // QA round 6, S9: Claude Code's folder is CLAUDE_CONFIG_DIR, else .claude in $HOME, which need not be the account's.
+        check(ChatChanges.plans(["CLAUDE_CONFIG_DIR": "/x/claude-config/", "HOME": "/x/home"]) == "/x/claude-config/plans"
+              && ChatChanges.plans(["CLAUDE_CONFIG_DIR": "", "HOME": "/x/home"]) == "/x/home/.claude/plans"
+              && ChatChanges.plans(["HOME": "/x/home"]) == "/x/home/.claude/plans"
+              && ChatChanges.plans() == Sessions.root.deletingLastPathComponent().appendingPathComponent("plans").path,
+              "The plans are in Claude Code's folder as its transcripts are: \(ChatChanges.plans())")
+        check(ChatChanges.own("/x/home/.claude/plans/a.md", folder: folder, plans: "/x/home/.claude/plans")
+              && (plan == account + "/quiet-otter.md" || !ChatChanges.own(account + "/a.md", folder: folder)),
+              "A plan in the throwaway home's folder is the harness's own, and one in the account's folder is not, where Claude Code's is another")
 
         // A project with a link out of it, and a link to it, on the disk.
         let base = root.appendingPathComponent("outside-project"), shop = base.appendingPathComponent("shop").path
@@ -494,6 +506,23 @@ extension Tests {
         check(calls.map(\.status) == [.cancelled, .failed] && AcpHistory.stopped("Execution cancelled") && !AcpHistory.stopped(String(repeating: "cancelled ", count: 40)),
               "A call the records keep as cancelled reads Stopped after a relaunch; one that went wrong still failed: \(calls.map(\.status))")
 
+        // QA round 6, S3: the words of a call the person refused, as the agents keep them, read Denied after a relaunch.
+        check(["Tool call rejected by user (bash)", "The user rejected permission to use this specific tool call.", "The user rejected this tool call.",
+               "The user has declined to run this tool. DO NOT attempt to call this tool again.", "Tool execution denied by approval callback"]
+                .allSatisfy(AcpHistory.refused)
+              && !AcpHistory.refused("Tool call cancelled by user") && !AcpHistory.refused(#"Tool "run_shell_command" was canceled by the user."#)
+              && !AcpHistory.refused("npm ERR! missing script: test") && !AcpHistory.refused(String(repeating: "rejected by user ", count: 80)),
+              "A refusal is known by the agents' words for it, and a stop or a failure is not one")
+        var omp = AcpHistory.Builder("omp")
+        omp.prompt("Run this one too")
+        omp.call("echo", name: "bash", input: ["command": "echo omp"])
+        omp.result("echo", output: "Tool call rejected by user (bash)", failed: true)
+        let refusedCalls = ChatHistory.of(omp.end(), harness: "omp", folder: "/p").turns.flatMap(\.items)
+            .compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+        check(refusedCalls.map { $0.status == .failed && $0.denied } == [true] && refusedCalls.first.map(ChatToolWords.verb) == "Run"
+              && refusedCalls.first.flatMap(ChatToolSummary.of)?.text == "Denied",
+              "Read from the records, a call the person refused reads Run … Denied, not Ran … Failed")
+
         // QA round 5, R7: a denied call says what it would have done, not that it did.
         var edit = ChatToolCall(name: "Edit", kind: .edit, title: "src/a.ts", status: .failed)
         edit.denied = true
@@ -581,6 +610,20 @@ extension Tests {
         codex.items.insert(answered("call_test-approval", "call_test", "Run ./test.sh", .deny), at: 4)
         let notes = ChatSessionController.carried(shown, into: [codex]).turns[0].items.filter { if case .approval = $0.content { true } else { false } }
         check(notes.map(\.id) == ["ask-sleep", "ask-touch", "call_test-approval"], "A call with a note of its own keeps that one: \(notes.map(\.id))")
+        // QA round 6, S1 and S3: an ACP agent's records name a call by the agent's id after their own tag, under another
+        // title; and Qwen Code says a denied call again as one that was stopped.
+        let recorded = [ChatTurn(id: "qwen-turn-1", items: [
+            asked("qwen-user-1", "Run the slow ones"),
+            tool("qwen-tool-live-sleep", "Shell: sleep 25 (A canned call)", .failed), tool("qwen-tool-call_touch", "Shell: touch second.txt", .done),
+            tool("qwen-tool-call_test", "Shell: ./test.sh", .cancelled),
+            ChatItem(id: "qwen-said", content: .assistant(ChatText(text: "Stopped there.", streaming: false)))], stop: .endTurn)]
+        let read = ChatSessionController.carried(shown, into: recorded).turns[0]
+        let readCalls = read.items.compactMap { item -> (String, ChatToolCall)? in if case .tool(let call) = item.content { (item.id, call) } else { nil } }
+        check(read.items.map(\.id) == ["qwen-user-1", "qwen-tool-live-sleep", "ask-sleep", "qwen-tool-call_touch", "ask-touch", "qwen-tool-call_test", "ask-test",
+                                         "qwen-said"],
+              "A call the records name after their tag is the same one, whatever its title: \(read.items.map(\.id))")
+        check(readCalls.map(\.1.status) == [.cancelled, .done, .failed] && readCalls.map(\.1.denied) == [false, false, true],
+              "A denied call said again as stopped reads Denied again, and a stopped one Stopped")
     }
 
     /// QA round 5, R1 and R2: what a quit keeps of the column's turns that the records may not, and how it goes back over

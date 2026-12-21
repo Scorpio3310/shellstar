@@ -111,6 +111,11 @@ struct Launcher {
             withExtendedLifetime(delegate) { app.run() }
             return
         }
+        // The Chat view's OpenCode on oMLX, which omlx-cli starts: the helper makes it ask after the person's shell
+        // files ran, then becomes omlx-cli. It needs nothing of the app's settings. See `OpenCodeRules.guarded`.
+        if first == "--asks", args.count >= 2 {
+            EngineRun.perform(OpenCodeRules.guarding(Array(args.dropFirst()), environment: env, folder: fm.currentDirectoryPath))
+        }
         let store = Store()
         do {
             switch first {

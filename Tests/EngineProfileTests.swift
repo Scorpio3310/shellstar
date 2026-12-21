@@ -99,6 +99,22 @@ extension Tests {
         check(opencodeModel?["attachment"] as? Bool == true && (opencodeModel?["modalities"] as? [String: Any])?["input"] as? [String] == ["text", "image"]
               && opencodeModel?["reasoning"] as? Bool == true && opencodeModel?["tool_call"] as? Bool == true,
               "OpenCode: pictures and thinking for a model that has them")
+        // OpenCode takes the last rule that matches: the person's rules keep their order, and so does every other key.
+        let rules = #"{"permission":{"bash":{"*":"ask","git *":"allow","git push *":"deny","rm *":"deny"},"edit":"allow"},"#
+            + #""mcp":{"z-server":{"type":"local"},"a-server":{"type":"local"}},"model":"mine/m","provider":{"z-own":{"npm":"x"}}}"#
+        let ordered = try Recipe.plan(EngineRun.Launch(tool: "opencode", model: "Qwen3-VL-8B", words: []), target: target, context: 65536,
+                                      models: omlx.models.map { ($0.id, $0.limit) }, folder: folder,
+                                      environment: [BrowserWiring.opencodeVariable: rules], profiles: profiles)
+        let written = ordered.environment[BrowserWiring.opencodeVariable] ?? ""
+        let members: [String] = if case .object(let all)? = OrderedJSON.parse(written) { all.map(\.key) } else { [] }
+        let providers: [String] = if case .object(let all)? = OrderedJSON.parse(written), case .object(let listed)? = all[member: "provider"] {
+            listed.map(\.key)
+        } else { [] }
+        check(written.hasPrefix(#"{"permission":{"bash":{"*":"ask","git *":"allow","git push *":"deny","rm *":"deny"},"edit":"allow"},"#
+                                + #""mcp":{"z-server":{"type":"local"},"a-server":{"type":"local"}},"model":"shellstar/Qwen3-VL-8B","#)
+              && members == ["permission", "mcp", "model", "provider"] && providers == ["z-own", "shellstar"]
+              && written.contains(#""limit":{"context":65536,"output":"#),
+              "OpenCode: the recipe puts its provider and model in, and the person's rules and every other key keep their order")
         let vibe = (try? JSONSerialization.jsonObject(with: Data((try plan("vibe", "gpt-oss-20b").environment["VIBE_MODELS"] ?? "").utf8))) as? [[String: Any]]
         check(vibe?.first?["supports_images"] as? Bool == false, "Mistral Vibe is told whether the model sees")
 

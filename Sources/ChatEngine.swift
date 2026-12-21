@@ -25,6 +25,8 @@ enum ChatEngineError: LocalizedError, Equatable {
     case refused(String)
     /// Nothing waits for an answer by this id.
     case unknown(String)
+    /// The chat's setup keeps the program from starting, and starting it again cannot help until that is put right.
+    case setup(ChatSetupProblem)
 
     var errorDescription: String? {
         switch self {
@@ -32,8 +34,16 @@ enum ChatEngineError: LocalizedError, Equatable {
         case .unsupported(let what): "This harness cannot \(what)."
         case .refused(let words): words
         case .unknown(let id): "Nothing waits for an answer to \(id)."
+        case .setup(let problem): problem.words
         }
     }
+}
+
+/// What keeps a chat's program from starting, in the app's words: what is wrong, and how to put it right.
+struct ChatSetupProblem: Equatable, Sendable {
+    var title: String
+    var words: String
+    var advice: String
 }
 
 /// A harness driven with structured messages instead of a terminal, one engine to a chat. What its program says

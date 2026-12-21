@@ -19,6 +19,8 @@ enum ChatProblem: Equatable, Sendable {
     case exited(String)
     /// The program went with no error: it was stopped, or ended well. The next message starts it again.
     case stopped
+    /// The chat's setup kept the program from starting (`ChatEngineError.setup`): no Restart helps until it is put right.
+    case setup(ChatSetupProblem)
 
     /// The problem a turn's end says, if any.
     static func of(_ stop: ChatTurn.Stop?) -> ChatProblem? {
@@ -42,12 +44,13 @@ enum ChatProblem: Equatable, Sendable {
     /// The card's title, with the harness by its name (`name`).
     func title(_ name: String) -> String {
         switch self {
-        case .failed: "The turn ended with an error"
+        case .failed: "\(name) ran into an error"
         case .cut: "The reply hit the model’s length limit"
         case .tooLarge: "The conversation no longer fits the model’s context"
         case .refused: "The model would not answer"
         case .exited: said(name) ?? "\(name) stopped"
         case .stopped: "\(name) stopped. The next message starts it again."
+        case .setup(let problem): problem.title
         }
     }
 
@@ -68,6 +71,7 @@ enum ChatProblem: Equatable, Sendable {
         switch self {
         case .failed(let words): words
         case .tooLarge(let words), .exited(let words): words
+        case .setup(let problem): problem.words
         case .cut, .refused, .stopped: nil
         }
     }
@@ -79,12 +83,16 @@ enum ChatProblem: Equatable, Sendable {
         case .refused: "hand.raised"
         case .stopped: "stop.circle"
         case .failed, .exited, .tooLarge: "xmark.octagon.fill"
+        case .setup: "exclamationmark.triangle.fill"
         }
     }
+    /// Whether its words are the app's own, said under the title as a sentence, and not a program's output in a well.
+    var prose: Bool { if case .setup = self { true } else { false } }
+
     /// A problem to put right, in red, or a stop to know of.
     var serious: Bool {
         switch self {
-        case .failed, .tooLarge, .exited: true
+        case .failed, .tooLarge, .exited, .setup: true
         case .cut, .refused, .stopped: false
         }
     }
@@ -113,8 +121,12 @@ extension ChatBlock {
     /// The column's blocks with the program's end: a turn that the program's going ended says so, and a program that went
     /// with no turn open has a card of its own at the end. One that went with no error says so in a line, after a
     /// conversation that has something in it.
-    static func ending(_ placed: [Placed], phase: ChatSessionController.Phase) -> [Placed] {
+    /// A run that its setup kept from starting (`setup`) has the card of that instead, with no Restart.
+    static func ending(_ placed: [Placed], phase: ChatSessionController.Phase, setup: ChatSetupProblem? = nil) -> [Placed] {
         guard case .ended(let said) = phase else { return placed }
+        if let setup, said == setup.words {
+            return placed + [Placed(block: .problem(turn: ChatProblem.program, .setup(setup)), turn: ChatProblem.program)]
+        }
         guard let error = said else {
             guard !placed.isEmpty else { return placed }
             return placed + [Placed(block: .problem(turn: ChatProblem.program, .stopped), turn: ChatProblem.program)]
@@ -183,7 +195,7 @@ struct ChatProblemCard: View {
         switch problem {
         case .failed: return newest && conversation.prompt(of: turn) != nil
         case .cut, .tooLarge: return newest
-        case .refused, .stopped: return false
+        case .refused, .stopped, .setup: return false
         case .exited: return true
         }
     }
@@ -199,7 +211,8 @@ struct ChatProblemCard: View {
                     if let advice { Text(advice).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
             }
-            if let words = problem.words?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty, problem.said(chat.harness.name) == nil {
+            if let words = problem.words?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty, problem.said(chat.harness.name) == nil,
+               !problem.prose {
                 Text(words)
                     .font(.system(.caption, design: .monospaced)).foregroundStyle(ChatInk.secondary)
                     .lineLimit(6).textSelection(.enabled)
@@ -237,6 +250,8 @@ struct ChatProblemCard: View {
                 : "Go on in \(name)’s terminal, which can compact the conversation, or begin a new chat."
         case .refused, .stopped: return nil
         case .exited: return "Restart it to go on here, or open the conversation in \(name)’s terminal."
+        // The app's own words, as prose rather than a program's output, and how to put it right.
+        case .setup(let setup): return setup.words + " " + setup.advice
         }
     }
 
@@ -261,7 +276,7 @@ struct ChatProblemCard: View {
                         .buttonStyle(.borderedProminent)
                 }
             }
-        case .refused, .stopped:
+        case .refused, .stopped, .setup:
             EmptyView()
         case .exited:
             Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }

@@ -28,6 +28,8 @@ extension Tests {
         try await chatStateShownKept(root)
         try await chatStateRecordTimes(root)
         try await chatStateKeptTurns(root)
+        try await chatStateRoundTripNotes(root)
+        try await chatStateStoppedTimes(root)
         try await chatStateRefused()
         try await chatStateCodex(root)
         try chatStateClaudeHistory(root)
@@ -392,7 +394,7 @@ extension Tests {
             DiffModel.Line(kind: .removed, text: "const total = subtotal;"), DiffModel.Line(kind: .added, text: "const total = subtotal - discount;")])])
         try await first.send("Take the discount off")
         // Claude Code's plan in plan mode is written outside the project, in its own folder: no change of the project's.
-        let plan = ("~/.claude/plans/quiet-otter.md" as NSString).expandingTildeInPath
+        let plan = ChatChanges.plans() + "/quiet-otter.md"
         await engine.say(.toolStarted(id: "plan-1", name: "Write", kind: .edit, title: plan))
         await engine.say(.toolUpdated(id: "plan-1", ChatToolUpdate(diffs: [DiffModel.writing("# Plan\n", path: plan)])))
         await engine.say(.toolFinished(id: "plan-1", output: "", failed: false))
@@ -574,6 +576,115 @@ extension Tests {
               "Once it has, the stopped reply is back: \(asleep.turns.map { ($0.id, ChatCopy.reply($0) ?? "") })")
         agents.close(agent)
         _ = await until { !agents.busy }
+    }
+
+    /// QA round 6, S1 and S3: back from the terminal, an ACP agent's records name its calls in words and ids of their
+    /// own (Mistral Vibe's), and the agent says them again under the ids they had live, a denied one as failed. The
+    /// notes of how the person answered, and the denial, go back over what the agent says.
+    static func chatStateRoundTripNotes(_ root: URL) async throws {
+        let (chats, _, _) = watched()
+        let first = FakeChatEngine(harness: "vibe")
+        let again = SayingAgainEngine(harness: "vibe", turns: [
+            .turnStarted(id: "load-1"), .user(id: "load-1-user", ChatUserMessage(text: "Run them")),
+            .toolStarted(id: "effect-1", name: "bash", kind: .execute, title: "bash: touch second.txt"), .toolFinished(id: "effect-1", output: "", failed: false),
+            .toolStarted(id: "effect-2", name: "bash", kind: .execute, title: "bash: echo refused"),
+            .toolFinished(id: "effect-2", output: "Tool execution denied", failed: true),
+            .text(id: "load-1-text", "Done."), .turnEnded(.endTurn, usage: nil)])
+        var engines: [any ChatEngine] = [first, again]
+        chats.chatMode.engine = { _, _ in engines.isEmpty ? FakeChatEngine(harness: "vibe") : engines.removeFirst() }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in }
+        chats.chatMode.resume = { _, _, _ in }
+        let chat = OpenChat.still(folder: root.appendingPathComponent("round-trip-notes").path, model: "m", tool: "vibe", mode: .resume,
+                                  phase: .running, activity: .idle)
+        chat.note(session: "7e6f1860-f0fe-4d6e-91ea-1822725548e7")
+        chats.add(chat)
+        _ = await chat.switchToChat()
+        guard let before = chat.conversation else { check(false, "The chat moves to the Chat view"); return }
+        _ = await until { chat.running }
+        try await before.send("Run them")
+        for event: ChatEvent in [
+            .toolStarted(id: "effect-1", name: "bash", kind: .execute, title: "bash: touch second.txt"),
+            .approval(id: "ask-1", ChatApproval(tool: "effect-1", kind: .execute, summary: "Run touch second.txt", options: [.once, .deny])),
+            .approvalResolved(id: "ask-1", .chosen(.once)), .toolFinished(id: "effect-1", output: "", failed: false),
+            .toolStarted(id: "effect-2", name: "bash", kind: .execute, title: "bash: echo refused"),
+            .approval(id: "ask-2", ChatApproval(tool: "effect-2", kind: .execute, summary: "Run echo refused", options: [.once, .deny])),
+            .approvalResolved(id: "ask-2", .chosen(.deny)), .toolFinished(id: "effect-2", output: "Tool execution denied", failed: true),
+            .textDelta(id: "said", "Done."), .turnEnded(.endTurn, usage: nil),
+        ] { await first.say(event) }
+        func calls(_ turn: ChatTurn?) -> [String: ChatToolCall] {
+            Dictionary((turn?.items ?? []).compactMap { item in if case .tool(let call) = item.content { (item.id, call) } else { nil } }) { $1 }
+        }
+        let live = await until { before.status == .idle && calls(before.turns.last)["effect-2"]?.denied == true }
+        check(live, "Live, the refused call reads Denied")
+
+        _ = await chat.switchToTerminal()
+        // Mistral Vibe's records: its own ids for the calls, and its own words for them.
+        let records = [ChatTurn(id: "vibe-turn-1", items: [
+            ChatItem(id: "vibe-user-1", content: .user(ChatUserMessage(text: "Run them"))),
+            ChatItem(id: "vibe-tool-call_fake0027", content: .tool(ChatToolCall(name: "file_system.bash", kind: .execute, title: "touch second.txt",
+                                                                                inputState: .whole, status: .done))),
+            ChatItem(id: "vibe-tool-call_fake0028", content: .tool(ChatToolCall(name: "file_system.bash", kind: .execute, title: "echo refused",
+                                                                                inputState: .whole, status: .failed))),
+            ChatItem(id: "vibe-said-1", content: .assistant(ChatText(text: "Done.", streaming: false)))], stop: .endTurn)]
+        chats.chatMode.history = { _, _, _ in ChatHistory(turns: records) }
+        _ = await chat.switchToChat()
+        guard let after = chat.conversation, after !== before else { check(false, "It moves to the Chat view again"); return }
+        func notes(_ turn: ChatTurn?) -> [String] {
+            (turn?.items ?? []).compactMap { item in if case .approval(let approval) = item.content { "\(item.id) \(approval.tool ?? "")" } else { nil } }
+        }
+        let back = await until { after.turns.last?.id == "load-1" && notes(after.turns.last) == ["ask-1 effect-1", "ask-2 effect-2"] }
+        let ids = after.turns.last?.items.map(\.id) ?? []
+        check(back && ids.firstIndex(of: "ask-1") == ids.firstIndex(of: "effect-1").map { $0 + 1 }
+              && ids.firstIndex(of: "ask-2") == ids.firstIndex(of: "effect-2").map { $0 + 1 },
+              "Said again by the agent, each call has the note of the person's answer under it: \(ids)")
+        let refused = calls(after.turns.last)["effect-2"]
+        check(refused.map { $0.status == .failed && $0.denied } == true && refused.map(ChatToolWords.verb) == "Run"
+              && refused.flatMap(ChatToolSummary.of)?.text == "Denied",
+              "And the refused one reads Run … Denied, not Ran … Failed")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+    }
+
+    /// QA round 6, S5: Oh My Pi keeps the reply the person stopped, with its times, but does not say it again as it
+    /// goes on. Reopened after a quit, the stopped reply has its time, before its program runs and after.
+    static func chatStateStoppedTimes(_ root: URL) async throws {
+        let asked = Date(timeIntervalSince1970: 1_797_847_684), stopped = asked.addingTimeInterval(1)
+        func record(_ role: String, _ at: Date, _ text: String, stop: String? = nil) -> Substring {
+            var message: [String: Any] = ["role": role, "timestamp": at.timeIntervalSince1970 * 1000, "content": [["type": "text", "text": text]]]
+            if let stop { message["stopReason"] = stop }
+            let line: [String: Any] = ["type": "message", "timestamp": at.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)), "message": message]
+            return Substring(String(decoding: (try? JSONSerialization.data(withJSONObject: line)) ?? Data(), as: UTF8.self))
+        }
+        let lines = [record("user", asked.addingTimeInterval(-60), "Say hello"), record("assistant", asked.addingTimeInterval(-59), "Hello", stop: "stop"),
+                     record("user", asked, "[slow] Write a long story"), record("assistant", stopped, "word0 word1 ", stop: "aborted")]
+        let history = ChatHistory.of(AcpHistory.pi(lines, harness: "omp"), harness: "omp", folder: root.path)
+        check(history.turns.last?.began == asked && history.turns.last?.ended == stopped && history.turns.last?.stop == .cancelled,
+              "Oh My Pi's records give the stopped turn its times: \(history.turns.map { ($0.began, $0.ended, $0.stop) })")
+        // As the quit kept it, with the times the app saw.
+        let kept = KeptTurn(prompt: "[slow] Write a long story", reply: "word0 word1", stop: "cancelled", began: asked.addingTimeInterval(0.2),
+                            ended: stopped.addingTimeInterval(0.2))
+        let replay = SayingAgainEngine(harness: "omp", turns: [
+            .turnStarted(id: "acp-1-turn-1"), .user(id: "acp-1-1", ChatUserMessage(text: "Say hello")), .text(id: "acp-1-2", "Hello"), .turnEnded(.endTurn, usage: nil),
+            .turnStarted(id: "acp-1-turn-2"), .user(id: "acp-1-3", ChatUserMessage(text: "[slow] Write a long story")), .turnEnded(.endTurn, usage: nil)])
+        let (chats, _, _) = watched()
+        chats.chatMode.engine = { _, _ in replay }
+        chats.chatMode.history = { _, _, _ in history }
+        chats.chatMode.retire = { _ in }
+        chats.restore([KeptChat(folder: root.appendingPathComponent("stopped-times").path, harness: "omp", model: "m",
+                                session: "01a29812-8d10-73c3-9e69-2f61c7501b08", surface: .chat, turns: [kept])])
+        guard let chat = chats.chats.first, let opened = chat.conversation else { check(false, "The chat comes back in the Chat view"); return }
+        let read = await until { opened.loaded && opened.turns.count == 2 }
+        let first = opened.turns.last
+        check(read && first?.stop == .cancelled && first.flatMap(ChatCopy.reply) == "word0 word1" && first.flatMap { opened.seen[$0.id] } == asked
+              && first.flatMap { opened.took[$0.id] } == 1,
+              "Reopened, the stopped reply has the time its records keep: \(opened.turns.map { ($0.id, opened.seen[$0.id], opened.took[$0.id]) })")
+        opened.begin()
+        let said = await until { opened.turns.last?.id == "acp-1-turn-2" && opened.turns.last.flatMap(ChatCopy.reply) == "word0 word1" }
+        check(said && opened.turns.last?.stop == .cancelled && opened.seen["acp-1-turn-2"] == asked && opened.took["acp-1-turn-2"] == 1,
+              "Said again by Oh My Pi without the words, it still has them, and its time: \(opened.turns.map { ($0.id, opened.seen[$0.id], opened.took[$0.id]) })")
+        chats.close(chat)
+        _ = await until { !chats.busy }
     }
 
     /// A chat that cannot move says why, and stays as it was.
@@ -1893,6 +2004,33 @@ extension Tests {
             await conversation.end()
         }
         check(drafts == ["First\n\nSecond\n\nStill typing | queued 0"], "When the start fails, nothing that was sent is lost: \(drafts)")
+        // A chat whose program never started is not kept for the next start when nothing of it would come back: without
+        // its conversation's id, not what its composer has either. It came back as an empty "From last time" row (QA
+        // round 6, S7). Claude Code's has its id from the start, and is kept while something is typed.
+        func row(_ harness: String, session: String?, fails: Bool, typed: String) async -> (OpenChat, ChatSessionController) {
+            let engine = SlowEngine(fails: fails)
+            let conversation = ChatSessionController(harness: harness, folder: "/p", model: "m", session: session) { _ in engine }
+            conversation.recorded = false
+            conversation.draft = "Hi"
+            let tried = Task { try await conversation.submit() }
+            _ = await until { conversation.queued.count == 1 }
+            await engine.go()
+            _ = try? await tried.value
+            if !fails { _ = await until { conversation.everStarted } }
+            conversation.draft = typed
+            let chat = OpenChat.still(folder: "/p", model: "m", tool: harness, mode: .new, phase: .running)
+            chat.enterChat(conversation, resting: true)
+            return (chat, conversation)
+        }
+        let claudeID = "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e75"
+        let (failed, gaveBack) = await row("opencode", session: nil, fails: true, typed: "Hi")
+        let (emptyClaude, _) = await row("claude", session: claudeID, fails: true, typed: " ")
+        let (typedClaude, _) = await row("claude", session: claudeID, fails: true, typed: "Hi")
+        let (started, ran) = await row("opencode", session: nil, fails: false, typed: "")
+        check(!gaveBack.everStarted && PickerState.unstarted(failed) && PickerState.unstarted(emptyClaude) && !PickerState.unstarted(typedClaude)
+              && ran.everStarted && !PickerState.unstarted(started),
+              "A chat that never started is kept only with something that comes back with it; one that started is kept as before")
+        for chat in [failed, emptyClaude, typedClaude, started] { await chat.conversation?.end() }
         let engine = SlowEngine()
         let conversation = ChatSessionController(harness: "opencode", folder: "/p", model: "m") { _ in engine }
         conversation.draft = "Fix the cart"

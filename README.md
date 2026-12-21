@@ -29,7 +29,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat in the Chat view that made the dark primary button readable, with its steps folded into rows, the new colours in a code block, the two files it changed with Review, and the composer with the model; the sidebar with four projects, two chats waiting with a bell and two done; and the status bar with the engine, the model, the context and the Mac's load" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat in the Chat view that made the dark primary button readable, with its steps folded into rows, the new colours in a code block, the two files it changed with Review, and the composer with the model; the sidebar with four projects, one chat at work with a cup, two done and one waiting with a bell; and the status bar with the engine, the model, the context and the Mac's load" width="840">
 </picture></p>
 
 ## Why Shellstar
@@ -56,8 +56,8 @@
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-sidebar-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-sidebar-light.png">
-  <img src="docs/images/why-sidebar-light.png" alt="The sidebar: four projects and their chats, one at work with a cup, one done, one on a worktree's branch, one waiting with a bell and one stopped" width="400">
-</picture><br><b>Every chat at a glance</b><br>Your projects and their chats in one list: which one works, which waits for you and what it asks, which stopped and why.</td>
+  <img src="docs/images/why-sidebar-light.png" alt="The sidebar: four projects and their chats, one at work with a cup, one going in circles that says Same failing command 5×, two done and one waiting with a bell to run npm test -- auth" width="400">
+</picture><br><b>Every chat at a glance</b><br>Your projects and their chats in one list: which one works, which waits for you and what it asks, which goes in circles.</td>
 </tr></tbody>
 <tbody><tr>
 <td valign="top" width="50%"><picture>
@@ -68,7 +68,7 @@
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
-  <img src="docs/images/why-network-light.png" alt="The Network tab: Online, 3 hosts, Block Internet and Quiet, the filters, and the hosts the chat reached, each with why" width="400">
+  <img src="docs/images/why-network-light.png" alt="The Network tab: Online, 3 hosts, Block Internet and Quiet, the filters, and the hosts the chat reached, each with why: git ls-remote, npm view and WebFetch" width="400">
 </picture><br><b>See what goes online</b><br>Each chat lists the hosts it reaches and why. Block Internet keeps a chat on your Mac, and Quiet asks each harness not to send telemetry or look for updates.</td>
 </tr></tbody>
 <tbody><tr>
@@ -188,7 +188,7 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
-  <img src="docs/images/browser-light.png" alt="A chat beside its browser: the agent's steps in the terminal, and its pointer on Add to Cart in a shop on this Mac" width="840">
+  <img src="docs/images/browser-light.png" alt="A Claude Code chat in the Chat view beside its browser: the browser steps it took, folded into rows, and its pointer on Add to Cart in a shop on this Mac, with the capsule Clicking Add Notebook to Cart" width="840">
 </picture></p>
 
 ### Network
@@ -197,7 +197,7 @@ The Network button in the toolbar shows what the shown chat has reached, beside 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
-  <img src="docs/images/network-light.png" alt="A chat beside its Network tab: the hosts it reached, each with why, a web page it read or a command it ran, and how much went each way, with Block Internet and Quiet on top and the local model apart" width="840">
+  <img src="docs/images/network-light.png" alt="A Claude Code chat in the Chat view that read WCAG 2.2 and looked for a newer wcag-contrast, beside its Network tab: the hosts it reached, each with why, a web page it read or a command it ran, and how much went each way, with Block Internet and Quiet on top and the local model apart" width="840">
 </picture></p>
 
 ### Worktrees

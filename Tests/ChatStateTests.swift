@@ -36,6 +36,7 @@ extension Tests {
         try await chatStateMoving(root)
         try await chatStateLateStart(root)
         try await chatStateQueuedWhileStarting()
+        try await chatStateContinue(root)
         try await chatStateReplay(root)
         try await chatStateJoined(root)
         try await chatStateCodexRestored(root)
@@ -1641,6 +1642,7 @@ extension Tests {
                 continuation.yield(.user(id: "slow-user-\(asked.count)", message))
             }
             func interrupt() async { continuation.yield(.turnEnded(.cancelled, usage: nil)) }
+            func answered() { continuation.yield(.turnEnded(.endTurn, usage: nil)) }
             func respond(to approval: String, with option: ChatApproval.Option) async throws {}
             func answer(_ question: String, with answers: [[String]]) async throws {}
             func setModel(_ model: String) async throws {}
@@ -1650,6 +1652,33 @@ extension Tests {
                 continuation.finish()
             }
         }
+        // Two messages sent while it starts go in the order sent, the second once the first one's turn has ended, as a
+        // turn's queue does: OpenCode had the second, then the first pushed into its turn (QA round 4, N1). Each waits on
+        // its own, and which wakes first varies, so a few rounds.
+        var orders: [[String]] = []
+        for _ in 0..<12 {
+            let engine = SlowEngine()
+            let conversation = ChatSessionController(harness: "opencode", folder: "/p", model: "m") { _ in engine }
+            conversation.draft = "Hi OpenCode, what is here?"
+            let first = Task { try await conversation.submit() }
+            _ = await until { conversation.queued.count == 1 }
+            conversation.draft = "[cmd] echo made"
+            let second = Task { try await conversation.submit() }
+            _ = await until { conversation.queued.count == 2 }
+            await engine.go()
+            try await first.value
+            try await second.value
+            _ = await until { conversation.turns.count == 1 }
+            var order = await engine.asked
+            order.append("queued " + conversation.queued.map(\.text).joined(separator: ", "))
+            await engine.answered()
+            _ = await until { conversation.turns.count == 2 }
+            order += await engine.asked.dropFirst(2)
+            orders.append(order)
+            await conversation.end()
+        }
+        let expected = ["start", "send Hi OpenCode, what is here?", "queued [cmd] echo made", "send [cmd] echo made"]
+        check(orders.allSatisfy { $0 == expected }, "Messages sent while it starts go one by one, in the order sent: \(Set(orders.map { $0.joined(separator: " | ") }))")
         let engine = SlowEngine()
         let conversation = ChatSessionController(harness: "opencode", folder: "/p", model: "m") { _ in engine }
         conversation.draft = "Fix the cart"
@@ -1669,6 +1698,65 @@ extension Tests {
         let asked = await engine.asked
         check(asked == ["start", "send Fix the cart"], "Once, and a message taken out of the queue meanwhile does not go: \(asked)")
         await conversation.end()
+    }
+
+    /// Continue on a project page goes on with the folder's last chat. Claude Code's own `--continue` takes only a chat
+    /// begun in its terminal: a folder whose only chat was in the Chat view left a row "Continued chat · Stopped (exit
+    /// code 1)" (QA round 4, N9).
+    static func chatStateContinue(_ root: URL) async throws {
+        let base = root.appendingPathComponent("continues"), project = base.appendingPathComponent("coffee-store")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        var setup = ChatSetup()
+        setup.script = { "/usr/bin/true" }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": base.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        setup.browser = { nil }
+        setup.hooks = { nil }
+        setup.network = { nil }
+        let listed = Shared<[Chat]>([])
+        let store = Store(base.appendingPathComponent("settings"))
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") },
+                                chats: { _ in listed.get() }, fetch: { _, _ in result }, services: inert, setup: setup)
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        state.terminals.chatMode.engine = { chat, _ in FakeChatEngine(harness: chat.tool) }
+        state.catalog = result
+        state.choose(project.path)
+        state.pickModel(large)
+        state.optionHeld = { false }
+        await state.settled()
+
+        state.continueLast()
+        await state.settled()
+        check(state.terminals.chats.isEmpty && state.notice == "There is no earlier Claude Code chat in this folder to continue.",
+              "With no chat of Claude Code's own in the folder, Continue says so and leaves no row that failed: \(state.notice)")
+        state.notice = ""
+
+        listed.set([Chat(id: "0b6f3d2e-8a41-4c5e-9f7a-2d1c3b4a5e60", title: "Fix the cart", time: Date())])
+        state.continueLast()
+        await state.settled()
+        let continued = state.terminals.chats.first
+        check(state.terminals.chats.count == 1 && continued?.mode == .continue && continued?.subtitle == "Fix the cart" && state.notice.isEmpty,
+              "With one, its own way goes on with it, under its name until Claude Code names the chat: \(continued?.subtitle ?? "none")")
+
+        // The Chat view's own chat, from last time: Continue opens it, and nothing else starts.
+        let session = "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e70"
+        state.terminals.chatMode.history = { _, _, _ in ChatHistory.of([], harness: "claude", folder: project.path) }
+        state.terminals.chatMode.recorded = { _, _, _ in true }
+        state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
+        let kept = state.terminals.chats.last
+        if let continued { state.show(continued) }
+        check(kept?.surface == .chat && state.knownLast(in: project.path, harness: Harness.named("claude")) === kept
+              && state.knownLast(in: project.path, harness: Harness.named("codex")) == nil,
+              "The window knows the folder's last Claude Code chat, by its conversation; the one its terminal continued has none")
+        let count = state.terminals.chats.count
+        state.continueLast()
+        await state.settled()
+        check(state.terminals.shown === kept && state.terminals.chats.count == count && state.notice.isEmpty,
+              "Continue shows the Chat view's chat that the window has, rather than start Claude Code's own continue")
+        state.terminals.endAll()
+        _ = await until { !state.terminals.busy }
     }
 
     /// Codex says the past turns of a conversation as it goes on with it. What it says just after its start returned is

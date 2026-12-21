@@ -870,14 +870,18 @@ extension ChatSessionController {
                 }
                 throw error
             }
-            // Taken out, changed or sent with Send Now meanwhile.
-            guard let index = queued.firstIndex(where: { $0.id == waiting.id }) else { return }
-            queued.remove(at: index)
+            // Taken out, changed or sent with Send Now meanwhile. The messages sent while it started go in the order
+            // sent: the first now, the rest as a turn's queue goes, once the turn the first began has ended. Each one
+            // waited on its own, and the one that woke first was not always the first sent (QA round 4, N1).
+            guard queued.first?.id == waiting.id, !opening else { return }
+            queued.removeFirst()
+            opening = true
         }
         do {
             if let editing { try await rewind(editing) }
             try await send(text, attachments: files)
         } catch {
+            opening = false
             if draft.isEmpty { draft = text }
             if attachments.isEmpty { attachments = files }
             throw error
@@ -942,6 +946,7 @@ extension ChatSessionController {
     /// A turn has ended. The queued messages go then as one, as the terminals send them; a turn the person stopped,
     /// or that the program's end cut short, gives them back to the composer instead, to be sent again or not.
     func turnOver(_ stop: ChatTurn.Stop) {
+        opening = false
         // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
         if sendJumping() { return }
         guard !queued.isEmpty else { return }

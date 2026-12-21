@@ -94,6 +94,9 @@ final class ChatSessionController {
     var untold: [String] = []
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
+    /// The first of the messages sent while the program started has gone, and its turn has not ended: the others wait
+    /// for it in the queue (see `submit`).
+    @ObservationIgnored var opening = false
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
     private(set) var efforts: [String] = []
     private(set) var effort: String?
@@ -308,6 +311,7 @@ final class ChatSessionController {
     func begin() {
         guard engine == nil else { return }
         runs += 1
+        opening = false
         // A message the last run had has the conversation written down.
         if !recorded, transcript.turns.contains(where: Self.prompted) { recorded = true }
         let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: recorded ? session : nil,

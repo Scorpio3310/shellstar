@@ -586,8 +586,7 @@ extension Tests {
               && !ended.compact.enabled && ended.note == "Compact works while the chat runs."
               && !bare.memory.enabled && bare.memory.help == "This project has no CLAUDE.md" && !bare.mcp.enabled
               && bare.mcp.help == "Claude Code has no file of MCP servers for this project" && bare.compact.enabled,
-              "Compact waits for an idle chat, in its terminal or in a Chat view whose harness compacts (whose program starts for it "
-              + "if it rests), and a file that is not there cannot be opened")
+              "Compact waits for an idle chat in its terminal, and a file that is not there cannot be opened")
         check(ContextPanel.busy(.working) && ContextPanel.busy(.waiting(ChatCall(headline: "Asks", text: "approve")))
               && !ContextPanel.busy(.done) && !ContextPanel.busy(.idle) && !ContextPanel.busy(nil),
               "A chat at work, or waiting for the person, is not idle")

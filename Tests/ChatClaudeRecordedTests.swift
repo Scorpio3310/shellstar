@@ -474,6 +474,20 @@ extension Tests {
               && ClaudeStreamTools.rememberable(bash) == [.session, .always] && ClaudeStreamTools.rememberable(write) == [.session]
               && ClaudeStreamTools.rememberable([]) == [],
               "A command's rules are remembered without the mode Claude Code suggests beside them, and an edit's mode only for the session")
+        // QA round 6, S10: a write outside the project, which Claude Code asks about with the folder to add, is
+        // remembered for this chat only: a rule in the project's settings would read "in This Project" of it.
+        func asked(_ json: String) throws -> ClaudeStreamPermission { try JSONDecoder().decode(ClaudeStreamPermission.self, from: Data(json.utf8)) }
+        let outside = try asked(#"{"tool_name":"Write","input":{"file_path":"/q/outside/notes.txt","content":"x"},"blocked_path":"/q/outside/notes.txt","permission_suggestions":[{"type":"addDirectories","directories":["/q/outside"],"destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}]}"#)
+        let inside = try asked(#"{"tool_name":"Edit","input":{"file_path":"src/a.ts","old_string":"a","new_string":"b"}}"#)
+        let command = try asked(#"{"tool_name":"Bash","input":{"command":"ls"}}"#)
+        let sibling = try asked(#"{"tool_name":"Write","input":{"file_path":"/p-other/notes.txt","content":"x"}}"#)
+        check(ClaudeStreamTools.outside(outside, within: ["/p"]) && ClaudeStreamTools.outside(sibling, within: ["/p"])
+              && !ClaudeStreamTools.outside(outside, within: ["/p", "/q"]) && !ClaudeStreamTools.outside(inside, within: ["/p"])
+              && !ClaudeStreamTools.outside(command, within: ["/p"]) && !ClaudeStreamTools.outside(outside, within: []),
+              "A call is about a path outside the project where its file, or the path Claude Code names, is in none of the chat's folders")
+        check(ClaudeStreamTools.rememberable(outside.suggestions, outside: true) == [.session]
+              && ClaudeStreamTools.rememberable(bash, outside: false) == [.session, .always],
+              "Outside the project it is remembered for this chat only; inside, also in the project")
 
         let replay = try await replayed("permission")
         let chat = replay.chat

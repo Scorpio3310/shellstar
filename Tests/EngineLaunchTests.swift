@@ -140,7 +140,7 @@ extension Tests {
         let free = kept.appendingPathComponent("free")
         check(try started("ollama", "codex", wrap: under(free.path)) == "status 78\n" && fm.fileExists(atPath: free.path),
               "A sandbox that does not hold starts no harness, and says so with its status")
-        try fm.removeItem(at: free)
+        try? fm.removeItem(at: free)
         for (engine, name, words) in [("omlx", "vibe", ["--agent", "acp"]), ("ollama", "vibe-acp", [])] {
             let said = try started(engine, "vibe", as: name, wrap: under(outside.path), piped: true, words: words)
             check(said == "vibe-acp|KEEP=starter GONE=starter OWN=starter\npath in\nstatus 0\n", "\(engine): Mistral Vibe's agent, a program of its own, is under it too: \(said)")

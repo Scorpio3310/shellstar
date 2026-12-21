@@ -2048,13 +2048,14 @@ drop_stand_in() {
 # The tool gets the signal the script got, and a second and a half to finish. The app, which closes a chat, sends SIGTERM
 # after the first second and ends everything after the second one: the tool has time for both signals, and the script to
 # clear up before that. Then the tool is killed: the script does not wait for one that will not go, or leave it behind.
+# The looks get rarer, as on a busy Mac each costs time of its own.
 stop_tool() {  # SIGNAL
   local pid=$! n
   ((TOOL_RUNS)) && [ -n "$pid" ] || return 0
   trap ':' HUP TERM   # the app may send both: the first one decides
   exec 2>/dev/null    # bash would report the tool's end as an error in this file
   kill -s "$1" "$pid"
-  for ((n=0; n<15; n++)); do kill -0 "$pid" || return 0; sleep 0.1; done
+  for n in .1 .1 .1 .1 .1 .25 .25 .25 .25; do kill -0 "$pid" || return 0; sleep $n; done
   kill -s KILL "$pid"
 }
 

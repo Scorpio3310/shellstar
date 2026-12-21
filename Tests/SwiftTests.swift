@@ -6676,7 +6676,7 @@ extension Tests {
               "Closing the chat ends the script and the tool that hangs")
         let lasted = ContinuousClock().now - closing
         check(lasted > .seconds(1.4) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
-              "The script gives the tool time for both of the app's signals and then kills it, sooner than the app would have. Nothing was opened")
+              "The script gives the tool time for both of the app's signals and then kills it, sooner than the app would have. Nothing was opened: \(lasted)")
 
         // MARK: Terminal as the place for chats
 

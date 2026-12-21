@@ -15,12 +15,12 @@ This is the short version. [Every change, in full](https://github.com/Scorpio331
 **The Chat view**
 
 - **A conversation instead of a terminal.** Your messages are bubbles, the model's words are formatted text, and tool calls fold into short lines with what each came to: "84 lines", "1 failed".
-- **You decide on a card.** Approvals show the command, or the edit's diff, with Deny, Allow Once and the answer the harness can remember. Questions show their choices. ⌘↩ allows once, Esc denies.
+- **You decide on a card.** Approvals show the whole command, or the edit's diff, with Deny, Allow Once and the answer the harness can remember. Questions show their choices. ⌘↩ allows once, after a long command's end was in view, and Esc denies.
 - **A composer with everything at hand.** The model, the mode and the effort, `/` for commands, `@` for files, and pictures by paste or drop. What you send while a turn runs waits in a queue you can edit.
 - **Changes you can review.** A strip counts the changed files and lines. **Review** shows the diffs and takes back a part, a file or everything.
 - **Made for local models.** While a slow model loads or reads the prompt, the chat says which, and how far it is. A finished turn has its speed and tokens under it, and a note says when a model writes a tool call as text or goes round in circles.
 - **Room in the context.** From 85%, a strip offers **Compact Now** and **New Chat from Summary**, which takes your messages, the plan and the changed files to a fresh chat.
-- **It asks before it trusts a folder.** Before a harness first starts in a folder that can run code of its own (hooks, MCP servers, plugins), a card says what is there and waits for your yes.
+- **It asks before it trusts a folder.** Before a harness starts in a folder that can run code of its own (hooks, MCP servers, plugins), a card says what is there and waits for your yes. A click on a file or a link in the chat never runs or installs anything.
 - **One conversation, one program.** A conversation that another chat or a terminal has open is not opened a second time, so neither loses messages.
 
 **Around it**
@@ -30,7 +30,7 @@ This is the short version. [Every change, in full](https://github.com/Scorpio331
 - **A quieter toolbar.** The engine and the model lead the status bar as one menu. The toolbar keeps **Chat | Terminal**, **Keep Mac Awake**, **Network** and the browser.
 - **Next Chat Needing You** (⌥⌘A) goes round the chats that wait, finished or stopped.
 - **The first start goes by what is on your Mac.** With Ollama and no oMLX, projects run on Ollama at once. Where a model is missing or too small, the window says why and what to do.
-- **The benchmark** has a **Hard** suite in preview, no longer reports its regression-test task as "done while red", and moves a deleted result to the Trash.
+- **The benchmark** has a **Hard** suite in preview: six tasks that a local model often fails. It offers only models on this Mac and asks before it mixes versions of a harness. When the engine is gone it waits, then pauses, and the time the Mac sleeps doesn't count.
 
 ### New since 0.6.1
 

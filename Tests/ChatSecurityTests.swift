@@ -208,14 +208,16 @@ extension Tests {
             if case .app = opening($0) { false } else { true }
         }
         check(documents.isEmpty, "Documents open in their own apps: \(documents)")
-        final class Log { var asked: [String] = [], left: [String] = [], yes = false }
+        final class Log { var asked: [String] = [], left: [String] = [], shown: [String] = [], yes = false }
         let log = Log()
         let links = ChatLinks(folder: folder.path, local: { _ in true }, ask: { log.asked.append($0.absoluteString); return log.yes },
-                              leave: { log.left.append($0.absoluteString) })
+                              leave: { log.left.append($0.absoluteString) },
+                              show: { file, _, _ in log.shown.append(file.path) })
         func click(_ address: String) -> Bool { links.open(URL(string: address)!) }
         let taken = ["https://example.com/a", "http://localhost:3000/", "mailto:a@example.com", "x-probe:run?x=1", "smb://example.com/a", "file:///no/such/file",
                      "no/such/file.ts", "shellstar-file:/no/such/file"].map(click)
-        check(taken.allSatisfy { $0 } && log.left == ["https://example.com/a", "mailto:a@example.com"] && log.asked == ["x-probe:run?x=1", "smb://example.com/a"],
+        check(taken.allSatisfy { $0 } && log.left == ["https://example.com/a", "mailto:a@example.com"] && log.asked == ["x-probe:run?x=1", "smb://example.com/a"]
+              && log.shown == ["/no/such/file"],
               "Pages and mail addresses open, any other address is asked about whole, and none is left to the text view")
         log.yes = true
         _ = click("x-probe:run?x=1")

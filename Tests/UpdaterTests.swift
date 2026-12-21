@@ -854,6 +854,30 @@ extension Tests {
         check(older as? UpdateFailure == .older, "And one that is not newer")
         let empty = await failure(release("/empty.dmg"), setup)
         check(empty as? UpdateFailure == .missing, "An image without Shellstar.app is refused")
+        // A copy on a disk with no room for another: the failure says so, and the copy stays as it was.
+        let small = root.appendingPathComponent("small.dmg"), volume = root.appendingPathComponent("small")
+        try fm.createDirectory(at: volume, withIntermediateDirectories: true)
+        check(UpdateInstaller.run("/usr/bin/hdiutil", ["create", "-quiet", "-size", "4m", "-fs", "HFS+", "-volname", "Small", small.path], within: .seconds(60))?.status == 0
+              && UpdateInstaller.run("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", volume.path, small.path], within: .seconds(60))?.status == 0,
+              "A small disk is there for the next check")
+        defer { _ = UpdateInstaller.run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", volume.path], within: .seconds(60)) }
+        var crowded = setup
+        crowded.app = volume.appendingPathComponent("Shellstar.app")
+        try tinyApp(crowded.app, version: "1.0.0")
+        // Filled to the last blocks, a small write at a time, as a large one is refused whole.
+        fm.createFile(atPath: volume.appendingPathComponent("filler").path, contents: nil)
+        let filler = open(volume.appendingPathComponent("filler").path, O_WRONLY | O_APPEND)
+        let block = [UInt8](repeating: 1, count: 4096)
+        while write(filler, block, block.count) > 0 {}
+        close(filler)
+        let full = await failure(release("/Shellstar-1.0.1.dmg"), crowded)
+        check(full as? UpdateFailure == .full && version(of: crowded.app) == "1.0.0" && UpdateFailure.full.text.contains("not enough room"),
+              "An update that the disk has no room for says so, and the installed app stays: \(full.map { "\($0)" } ?? "installed")")
+        func under(_ error: NSError) -> NSError { NSError(domain: NSURLErrorDomain, code: URLError.cannotWriteToFile.rawValue, userInfo: [NSUnderlyingErrorKey: error]) }
+        check(UpdateFailure.of(under(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))), or: .download) == .full
+              && UpdateFailure.of(CocoaError(.fileWriteOutOfSpace), or: .copy) == .full
+              && UpdateFailure.of(under(NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))), or: .download) == .download && UpdateFailure.of(nil, or: .copy) == .copy,
+              "So does a download that the disk has no room for, and another failure keeps its own words")
         let before = server.requests.count
         var plain = setup
         plain.trust = .developer

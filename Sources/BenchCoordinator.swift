@@ -153,6 +153,34 @@ struct BenchPlan: Equatable, Sendable {
     }
 }
 
+/// What is not as it was when a result's runs were made, asked about before more runs join them.
+struct BenchChange: Equatable, Identifiable {
+    var result: BenchResult
+    var plan: BenchPlan
+    /// The shown project's engine, where it is another than the result's: the result can't go on then.
+    var engine: String?
+    /// Each harness, and the engine, whose version changed.
+    struct Version: Equatable {
+        /// The harness's id. Nil for the engine.
+        var harness: String?
+        var name: String
+        var then: String
+        var now: String
+    }
+    var versions: [Version] = []
+    var id: String { result.id }
+
+    var title: String { engine == nil ? "Go on with other versions?" : "This result ran on \(result.setup.engine)" }
+    var text: String {
+        if let engine {
+            return "The project shown runs on \(engine), and runs on two engines can't be compared as one result. "
+                + "Show a project that runs on \(result.setup.engine) to go on with it, or run it again on \(engine)."
+        }
+        return BenchAdvisor.list(versions.map { "\($0.name) is now \($0.now), and was \($0.then) in this result" }) + ". "
+            + "If you go on, the new runs are marked, but the figures are of both versions together. Run it again to measure the new one alone."
+    }
+}
+
 /// A switch that the main thread sets and a run reads from its own.
 final class BenchSwitch: Sendable {
     private let value = Mutex(false)
@@ -185,6 +213,8 @@ final class BenchCoordinator {
     private(set) var plan: BenchPlan?
     /// The model being loaded, warmed up on or run, for a run on several models.
     private(set) var model: String?
+    /// What changed since the result that was to go on, until the person has said whether it goes on all the same.
+    var changed: BenchChange?
 
     @ObservationIgnored var runner: BenchRunner
     @ObservationIgnored let archive: BenchArchive
@@ -194,6 +224,8 @@ final class BenchCoordinator {
     @ObservationIgnored var versions: @Sendable (String) async -> String? = { _ in nil }
     /// Where the self-test tries to connect, which must fail.
     @ObservationIgnored var outside: (host: String, port: Int) = ("1.1.1.1", 443)
+    /// How long to wait for an engine that went away to come back, as it does after an update, before the run pauses.
+    @ObservationIgnored var enginePatience: Duration = .seconds(120)
     /// How long to wait for the engine to finish other requests before each cell, and how often to look.
     @ObservationIgnored var idlePatience: Duration = .seconds(300)
     @ObservationIgnored var idleStep: Duration = .seconds(2)
@@ -246,9 +278,16 @@ final class BenchCoordinator {
         begin(plan, resuming: nil)
     }
 
-    /// Goes on with a result that was paused, stopped, or left behind when the app quit.
-    func resume(_ earlier: BenchResult, plan: BenchPlan) {
+    /// Goes on with a result that was paused, stopped, or left behind when the app quit, or adds runs to one that is
+    /// done. Where a harness or the engine is another version than the result's runs were made with, it asks first,
+    /// in `changed`; `mixing` is the answer that it goes on all the same.
+    func resume(_ earlier: BenchResult, plan: BenchPlan, mixing: Bool = false) {
         guard !phase.busy else { return }
+        changed = nil
+        guard runner.engine.name == earlier.setup.engine else {
+            changed = BenchChange(result: earlier, plan: plan, engine: runner.engine.name)
+            return
+        }
         guard runner.engine.local else {
             phase = .failed(BenchCoordinator.remote(runner.engine.name))
             return
@@ -259,7 +298,7 @@ final class BenchCoordinator {
         }
         self.plan = plan
         result = earlier
-        begin(plan, resuming: earlier)
+        begin(plan, resuming: earlier, mixing: mixing)
     }
 
     /// Ends the run after the cell under way, which is kept. Resume goes on with the next.
@@ -271,7 +310,7 @@ final class BenchCoordinator {
         phase = .stopping
     }
 
-    private func begin(_ plan: BenchPlan, resuming earlier: BenchResult?) {
+    private func begin(_ plan: BenchPlan, resuming earlier: BenchResult?, mixing: Bool = false) {
         stopping.set(false)
         pausing = false
         live = BenchLive()
@@ -279,7 +318,7 @@ final class BenchCoordinator {
         var runner = runner
         runner.keeping = plan.keeping
         work = Task { [weak self] in
-            await self?.perform(plan, earlier: earlier, runner: runner)
+            await self?.perform(plan, earlier: earlier, mixing: mixing, runner: runner)
         }
     }
 
@@ -315,10 +354,43 @@ final class BenchCoordinator {
         }
     }
 
-    private func perform(_ plan: BenchPlan, earlier: BenchResult?, runner: BenchRunner) async {
+    /// A cell's name with its model, as `BenchResult.cell(of:)` names a run's.
+    private static func key(_ cell: BenchRunner.Cell) -> String { "\(cell.model)|\(cell.task.id)/\(cell.harness.id)/\(cell.repeat)" }
+    /// What is another version now than in the last runs of a result: harnesses update themselves, and the engine may
+    /// have been updated since. A version that was not known then, or is not now, says nothing.
+    static func versions(since earlier: BenchResult, harnesses: [String: String], engine: String?) -> [BenchChange.Version] {
+        var found: [BenchChange.Version] = []
+        for harness in earlier.harnesses {
+            guard let now = harnesses[harness.id], let then = earlier.runs.last(where: { $0.harness == harness.id }).flatMap(earlier.version(of:)) ?? harness.version,
+                  now != then else { continue }
+            found.append(.init(harness: harness.id, name: harness.name, then: then, now: now))
+        }
+        if let engine, let then = earlier.runs.last.flatMap(earlier.engineVersion(of:)) ?? earlier.setup.version, engine != then {
+            found.append(.init(harness: nil, name: earlier.setup.engine, then: then, now: engine))
+        }
+        return found
+    }
+
+    private func perform(_ plan: BenchPlan, earlier: BenchResult?, mixing: Bool, runner: BenchRunner) async {
         let engine = runner.engine
+        var now: [String: String] = [:]
+        for harness in plan.harnesses { now[harness.id] = await versions(harness.id) }
+        let engineNow = await engine.version()
+        // The harnesses whose version is not the one the result's runs were made with: warmed up again below.
+        var renewed: Set<String> = []
         var value: BenchResult
         if let earlier {
+            // Of the harnesses that have runs to come: another's new version changes nothing here.
+            let made = Set(earlier.counted.map(earlier.cell(of:))), skipped = Set(earlier.skipped.map(\.task))
+            let open = Set(plan.cells(run: earlier.id, skipping: skipped).filter { !made.contains(Self.key($0)) }.map(\.harness.id))
+            let versions = Self.versions(since: earlier, harnesses: now.filter { open.contains($0.key) }, engine: engineNow)
+            // Asked before anything of the result changes: it stays as it is until the person has answered.
+            guard mixing || versions.isEmpty || stopping.on else {
+                phase = .idle
+                changed = BenchChange(result: earlier, plan: plan, versions: versions)
+                return
+            }
+            renewed = Set(versions.compactMap(\.harness))
             value = earlier
             value.state = .running
             value.finished = nil
@@ -328,12 +400,12 @@ final class BenchCoordinator {
             var records: [BenchHarnessRecord] = []
             for harness in plan.harnesses {
                 let words = harness.arguments(prompt: "<prompt>", model: engine.reference(harness.id, plan.model), turns: plan.suite.tasks.first?.maxTurns ?? 80)
-                records.append(BenchHarnessRecord(id: harness.id, name: harness.name, version: await versions(harness.id), args: words))
+                records.append(BenchHarnessRecord(id: harness.id, name: harness.name, version: now[harness.id], args: words))
             }
             let first = plan.lineup[0]
             value = BenchResult(
                 id: id, started: Date(), mac: BenchMac.current(),
-                setup: BenchSetup(engine: engine.name, version: await engine.version(), model: first.id, window: first.window,
+                setup: BenchSetup(engine: engine.name, version: engineNow, model: first.id, window: first.window,
                                   sizeBytes: first.sizeBytes, unloadedOthers: plan.unloadOthers && !plan.others.isEmpty,
                                   models: plan.lineup.count > 1 ? plan.lineup : nil),
                 suite: .init(id: plan.suite.id, version: plan.suite.version, title: plan.suite.title, tasks: plan.suite.tasks.map(\.id),
@@ -379,12 +451,14 @@ final class BenchCoordinator {
         let cells = plan.cells(run: value.id, skipping: skipped)
         let several = plan.lineup.count > 1
         var loaded: String?
-        /// A cell's name with its model, as `BenchResult.cell(of:)` names a run's.
-        func key(_ cell: BenchRunner.Cell) -> String { "\(cell.model)|\(cell.task.id)/\(cell.harness.id)/\(cell.repeat)" }
+        /// The cells given up after two setup problems. A result that is gone on with tries them again: what was wrong
+        /// then may be right now.
+        var given: Set<String> = []
+        /// How many cells in a row were given up.
+        var lost = 0
         func left(_ cell: BenchRunner.Cell) -> Bool {
-            let runs = value.runs.filter { value.cell(of: $0) == key(cell) }
-            // A cell already scored is not run again; one that met a setup problem gets one more try.
-            return !runs.contains { $0.outcome.counts } && runs.filter { $0.outcome == .infra }.count < 2
+            // A cell already scored is not run again.
+            !given.contains(Self.key(cell)) && !value.runs.contains { $0.outcome.counts && value.cell(of: $0) == Self.key(cell) }
         }
         for (place, chosen) in plan.lineup.enumerated() {
             let mine = cells.filter { $0.model == chosen.id }
@@ -395,13 +469,13 @@ final class BenchCoordinator {
             phase = .loading
             if let loaded, loaded != chosen.id { _ = await engine.unload(loaded) }
             if case .failed(let why) = await engine.load(chosen.id) {
-                return finish(value, state: .failed, problem: "Can't load \(chosen.id): \(why)")
+                return finish(value, state: value.runs.isEmpty ? .failed : .paused, problem: "Can't load \(chosen.id): \(why)")
             }
             loaded = chosen.id
 
             for harness in plan.harnesses {
                 guard let index = value.harnesses.firstIndex(where: { $0.id == harness.id }),
-                      value.coldStart(of: harness.id, model: chosen.id)?.ok != true else { continue }
+                      value.coldStart(of: harness.id, model: chosen.id)?.ok != true || renewed.contains(harness.id) else { continue }
                 if stopping.on { return finish(value, state: .stopped) }
                 phase = .warming(harness.name)
                 await idle(engine)
@@ -416,7 +490,8 @@ final class BenchCoordinator {
             }
 
             for cell in mine where left(cell) {
-                var tries = value.runs.filter { value.cell(of: $0) == key(cell) && $0.outcome == .infra }.count
+                // A cell that met a setup problem gets one more try.
+                var tries = 0
                 while tries < 2 {
                     if stopping.on { return finish(value, state: .stopped) }
                     if pausing { return finish(value, state: .paused) }
@@ -433,10 +508,41 @@ final class BenchCoordinator {
                     })
                     if stopping.on { return finish(value, state: .stopped) }
                     if run.model == nil { run.model = cell.model }
+                    run.version = now[cell.harness.id]
+                    run.engineVersion = engineNow
+                    // An engine that went away during a run failed it, not the harness. Once: an engine that goes away
+                    // at the same task again may do so for what the harness asks of it.
+                    let gone = run.outcome != .passed ? await Self.gone(engine) : false
+                    if gone, run.outcome.counts, !value.runs.contains(where: { $0.outcome == .infra && value.cell(of: $0) == Self.key(cell) }) {
+                        run.error = "\(engine.name) stopped answering during the run." + (run.error.map { " " + $0 } ?? "")
+                        run.outcome = .infra
+                    }
                     value.runs.append(run)
                     if ["serious", "critical"].contains(run.thermal) { value.hot = true }
                     guard store(value) else { awake.hold(false); return }
-                    tries = run.outcome == .infra ? tries + 1 : 2
+                    if gone {
+                        // It is waited for a while, as it comes back by itself after an update; then the run pauses, so that
+                        // the cells that are left are not used up on an engine that is not there.
+                        phase = .waiting
+                        current = nil
+                        guard await back(engine) else {
+                            return stopping.on ? finish(value, state: .stopped)
+                                : finish(value, state: .paused, problem: "\(engine.name) stopped answering. Start it, then choose Resume to go on.")
+                        }
+                        if case .failed(let why) = await engine.load(chosen.id) {
+                            return finish(value, state: .paused, problem: "\(engine.name) went away and can't load \(chosen.id): \(why)")
+                        }
+                    }
+                    if run.outcome != .infra { lost = 0; break }
+                    tries += 1
+                    guard tries == 2 else { continue }
+                    given.insert(Self.key(cell))
+                    lost += 1
+                    // Two in a row: whatever is wrong is not of one task, and the rest would go the same way.
+                    if lost == 2, mine.contains(where: left) {
+                        return finish(value, state: .paused, problem: "Two runs in a row could not start: \(BenchFormat.sentence(run.error ?? "a setup problem")) "
+                                      + "When that is right again, choose Resume to go on.")
+                    }
                 }
             }
         }
@@ -447,11 +553,22 @@ final class BenchCoordinator {
     /// Waits until the engine answers nothing else, for a while. Another client's requests would slow the run and
     /// count against it; a run that met them anyway is marked contended.
     private func idle(_ engine: BenchEngine) async {
-        let clock = ContinuousClock(), began = clock.now
+        let clock = SuspendingClock(), began = clock.now
         while clock.now - began < idlePatience, !stopping.on {
             guard let busy = await engine.busy(), busy > 0 else { return }
             try? await Task.sleep(for: idleStep)
         }
+    }
+    /// Whether nothing answers where the engine is.
+    private static func gone(_ engine: BenchEngine) async -> Bool { !Catalog.answered(await engine.catalog("claude").state) }
+    /// Waits for an engine that went away. False when it did not come back in time, or the run was stopped or paused.
+    private func back(_ engine: BenchEngine) async -> Bool {
+        let clock = SuspendingClock(), began = clock.now
+        while clock.now - began < enginePatience, !stopping.on, !pausing {
+            try? await Task.sleep(for: idleStep)
+            if await !Self.gone(engine) { return true }
+        }
+        return false
     }
 
     /// Waits for the run to end, for the checks.

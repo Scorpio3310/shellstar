@@ -82,13 +82,15 @@ struct ChatComposer: View {
                     return .handled
                 }
                 // The arrows choose in the `/` menu. Up in an empty field brings back the last message, to change it.
+                // While an input method composes, they and Tab are its own.
                 // The keys read the lists as they are when pressed (`self.menu`), not as this body drew them.
                 .onKeyPress(.upArrow, phases: [.down, .repeat]) { _ in
+                    guard !ChatComposerKeys.composing() else { return .ignored }
                     if let count = self.menu?.rows.count ?? self.mentions?.rows.count {
                         chosen = ChatComposerKeys.moved(chosen, by: -1, count: count)
                         return .handled
                     }
-                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty, !ChatComposerKeys.composing() else { return .ignored }
+                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty else { return .ignored }
                     // Up in an empty field writes the last message again (Edit, where the harness can go back to
                     // before it); elsewhere it brings back its words, to send as a new message.
                     if let last = conversation.messages.last, conversation.editable(last.item.id) {
@@ -100,12 +102,13 @@ struct ChatComposer: View {
                     return .handled
                 }
                 .onKeyPress(.downArrow, phases: [.down, .repeat]) { _ in
-                    guard let count = self.menu?.rows.count ?? self.mentions?.rows.count else { return .ignored }
+                    guard !ChatComposerKeys.composing(), let count = self.menu?.rows.count ?? self.mentions?.rows.count else { return .ignored }
                     chosen = ChatComposerKeys.moved(chosen, by: 1, count: count)
                     return .handled
                 }
                 // Tab puts the chosen command's name in the field, for the words that follow it.
                 .onKeyPress(.tab, phases: .down) { _ in
+                    guard !ChatComposerKeys.composing() else { return .ignored }
                     if let file = self.mentions.flatMap({ row(chosen, of: $0) }) { mention(file); return .handled }
                     guard let row = self.menu.flatMap({ row(chosen, of: $0) }) else { return .ignored }
                     insert(row.command)
@@ -293,11 +296,12 @@ struct ChatComposer: View {
         }
     }
 
-    /// Runs what a command does. What fails goes back into the field, and the notice line says why.
+    /// Runs what a command does. What fails goes back into the field, before what is written there since, and the notice
+    /// line says why.
     private func act(_ command: ChatCommand, _ words: String, _ work: @escaping @MainActor () async throws -> Void) {
         Task {
             do { try await work() } catch {
-                if conversation.draft.isEmpty { conversation.draft = command.line(words) }
+                conversation.draft = [command.line(words), conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
                 state.notice = chatWords(error)
             }
         }
@@ -322,6 +326,11 @@ struct ChatComposer: View {
     /// Sends the message, or queues it while a turn runs. A message that is a command of the menu's does what the
     /// command does, with the words after it: `/rename Cart fix`.
     private func enter() {
+        // A picture just pasted goes with it.
+        if ChatAdding.busy(conversation) {
+            Task { if await ChatAdding.done(conversation) { enter() } }
+            return
+        }
         if conversation.attachments.isEmpty, let typed = ChatSlashMenu.split(conversation.draft),
            let command = conversation.commands.first(where: { $0.named(typed.name) }) {
             perform(command, arguments: typed.arguments)
@@ -348,7 +357,34 @@ struct ChatComposer: View {
         panel.prompt = "Add"
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
-        Task { await conversation.attach(urls) }
+        ChatAdding.add(to: conversation) { await conversation.attach(urls) }
+    }
+}
+
+/// Files and pictures on their way into a composer. A picture takes a moment to be made ready, a screenshot of a large
+/// screen a quarter of a second, and Return in that moment waits for it: the message went without the picture.
+@MainActor enum ChatAdding {
+    /// How many are on their way, by conversation. The work holds its conversation, so none takes another's place.
+    private static var running: [ObjectIdentifier: Int] = [:]
+
+    /// Begins to add to the conversation's composer.
+    static func add(to conversation: ChatSessionController, _ work: @escaping @MainActor () async -> Void) {
+        let id = ObjectIdentifier(conversation)
+        running[id, default: 0] += 1
+        Task {
+            await work()
+            running[id] = running[id].flatMap { $0 > 1 ? $0 - 1 : nil }
+            withExtendedLifetime(conversation) {}
+        }
+    }
+    static func busy(_ conversation: ChatSessionController) -> Bool { running[ObjectIdentifier(conversation)] != nil }
+
+    /// Waits until everything on its way is there. Whether the message can go then: not when something could not be
+    /// added, which the composer says, nor when the person went on writing.
+    static func done(_ conversation: ChatSessionController) async -> Bool {
+        let draft = conversation.draft
+        while busy(conversation) { try? await Task.sleep(for: .milliseconds(20)) }
+        return conversation.attachmentNote == nil && conversation.draft == draft
     }
 }
 
@@ -455,14 +491,14 @@ enum ChatComposerKeys {
         return ((row + step) % count + count) % count
     }
 
+    /// The text that has the keyboard. The checks, whose windows never have it, say which.
+    @MainActor static var writing: () -> NSTextView? = { NSApp.keyWindow?.firstResponder as? NSTextView }
     /// Whether an input method composes in the field that has the keyboard.
-    @MainActor static func composing() -> Bool {
-        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
-    }
+    @MainActor static func composing() -> Bool { writing()?.hasMarkedText() ?? false }
 
     /// A new line where the text is being written, or at its end when the field cannot say where that is.
     @MainActor static func newline(in draft: Binding<String>) {
-        if let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable, text.string == draft.wrappedValue {
+        if let text = writing(), text.isEditable, text.string == draft.wrappedValue {
             text.insertNewlineIgnoringFieldEditor(nil)
         } else {
             draft.wrappedValue += "\n"
@@ -484,7 +520,7 @@ struct ChatModelMenu: View {
     let conversation: ChatSessionController
 
     var body: some View {
-        let current = conversation.model, models = Self.models(state, conversation)
+        let current = conversation.model, models = Self.models(state, chat, conversation)
         let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
         let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
         // Beside the name only what tells: a model that can't see pictures, one that reasons, and its window. The menu
@@ -514,7 +550,7 @@ struct ChatModelMenu: View {
     }
 
     private var efforts: some View {
-        Section("Effort") {
+        Section(ChatEffort.heading(turns: conversation.turns.count, local: (chat.engine ?? state.engine).local)) {
             ForEach(conversation.efforts, id: \.self) { effort in
                 Toggle(ChatEffort.title(effort), isOn: Binding(get: { conversation.effort == effort }, set: { if $0 { choose(effort: effort) } }))
             }
@@ -533,11 +569,13 @@ struct ChatModelMenu: View {
         }
     }
 
-    /// The engine's models the chat can have: all of them, or those the harness offers when it names its own.
-    static func models(_ state: PickerState, _ conversation: ChatSessionController) -> [Model] {
-        let offered = ChatModelOption.local(conversation.models)
+    /// The engine's models the chat can have: all of them, or those the harness offers when it names its own. With Block
+    /// Internet on, only this Mac's: the engine, which no block of the chat's holds back, would send a cloud model's
+    /// prompts out, and a change here needs no new start that could refuse it.
+    static func models(_ state: PickerState, _ chat: OpenChat, _ conversation: ChatSessionController) -> [Model] {
+        let offered = ChatModelOption.local(conversation.models), fenced = state.network.switches(of: chat.id).blocked
         return state.catalog.models.filter { model in
-            !model.blocked && (offered.isEmpty || offered.contains { $0.engineModel == model.id })
+            !model.blocked && !(model.cloud && fenced) && (offered.isEmpty || offered.contains { $0.engineModel == model.id })
         }
     }
 
@@ -562,6 +600,15 @@ struct ChatModelMenu: View {
                 state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
         }
+    }
+}
+
+extension ChatEffort {
+    /// What the efforts stand under in the model's menu. Models' templates put the effort at the head of the prompt, so
+    /// that after a change nothing the engine kept of the prompt fits any more. On a model that runs on this Mac,
+    /// reading a long conversation again takes minutes, and the menu says so before.
+    static func heading(turns: Int, local: Bool) -> String {
+        turns > 0 && local ? "Effort · a change makes the model read the conversation again" : "Effort"
     }
 }
 

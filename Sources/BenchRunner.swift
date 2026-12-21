@@ -445,6 +445,10 @@ struct BenchRun: Equatable, Sendable, Codable, Identifiable {
     var sampling: [BenchSampling]?
     /// "battery" when the Mac ran on its battery at the run's start or end, else "ac". Nil where not recorded.
     var power: String?
+    /// The harness's version and the engine's when it ran, which may not be those the result began with: harnesses
+    /// update themselves. Nil where they were not known, and in a result from before runs kept their own.
+    var version: String?
+    var engineVersion: String?
 
     var id: String { "\(task)/\(harness)/\(self.repeat)" }
     var score: Double? { verdict.score }
@@ -528,14 +532,16 @@ final class BenchStream: Sendable {
     private let stopping = Mutex(false)
     private let descriptor: Int32
     private let log: FileHandle?
-    private let began: ContinuousClock.Instant
+    private let clock: BenchClock
+    private let began: Duration
 
-    init(harness: String, tests: [String] = [], reading descriptor: Int32, log: URL) {
+    init(harness: String, tests: [String] = [], reading descriptor: Int32, log: URL, clock: BenchClock = .awake) {
         state = Mutex((BenchParser(harness: harness, tests: tests), Data()))
         self.descriptor = descriptor
         fm.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
         self.log = FileHandle(forWritingAtPath: log.path)
-        began = ContinuousClock.now
+        self.clock = clock
+        began = clock.now()
         let flags = fcntl(descriptor, F_GETFL)
         _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
         Thread.detachNewThread { [self] in loop() }
@@ -568,7 +574,7 @@ final class BenchStream: Sendable {
     }
 
     private func take(_ chunk: Data?) {
-        let seconds = Double((ContinuousClock.now - began).components.seconds) + Double((ContinuousClock.now - began).components.attoseconds) / 1e18
+        let seconds = clock.seconds(since: began)
         var kept = Data()
         state.withLock { state in
             if let chunk { state.partial.append(chunk) } else if !state.partial.isEmpty { state.partial.append(10) }
@@ -602,6 +608,7 @@ final class BenchStream: Sendable {
 /// The highest figures seen while a run works.
 final class BenchPeaks: Sendable {
     private let values = Mutex(BenchMemory())
+    private let heat = Mutex("nominal")
     private let swapStart: UInt64?
     init() { swapStart = BenchProcess.swap() }
 
@@ -614,6 +621,12 @@ final class BenchPeaks: Sendable {
             if (order.firstIndex(of: now) ?? 0) > (order.firstIndex(of: memory.pressure) ?? 0) { memory.pressure = now }
         }
     }
+    /// The Mac's thermal state. The worst one counts: a run that was slowed down halfway may end on a cool Mac.
+    func thermal(_ state: String) {
+        let order = ["nominal", "fair", "serious", "critical"]
+        heat.withLock { if (order.firstIndex(of: state) ?? 0) > (order.firstIndex(of: $0) ?? 0) { $0 = state } }
+    }
+    var thermal: String { heat.withLock { $0 } }
     func model(_ bytes: Int?) {
         guard let bytes else { return }
         values.withLock { $0.modelPeak = max($0.modelPeak ?? 0, bytes) }
@@ -641,6 +654,9 @@ struct BenchRunner: Sendable {
     var settle = BenchLedger.still
     /// Seconds a harness has to end of itself once the proxy has refused a request past its run's limit of turns.
     var grace = 30.0
+    /// What a run's time and its limit are measured by. Checks give it a clock of their own, as they do the Mac's heat.
+    var clock = BenchClock.awake
+    var heat: @Sendable () -> String = { BenchRunner.thermal() }
     /// The options of a harness's headless command that its installed version has. Checks give it a stand-in.
     var options: @Sendable (_ harness: String, _ shell: ChatShell, _ environment: [String: String]) async -> Set<String> = {
         await BenchHarness.options($0, shell: $1, environment: $2)
@@ -676,6 +692,8 @@ struct BenchRunner: Sendable {
         var served: Int?
         /// The program that started the harness: the engine's launcher, or the app's helper. Nil for the oracle.
         var launcher: String? = nil
+        /// The worst thermal state of the Mac while it ran.
+        var thermal = "nominal"
     }
 
     /// Starts a harness in its cell's copy, inside the sandbox, and watches it until it ends or its time is up.
@@ -726,9 +744,10 @@ struct BenchRunner: Sendable {
         }
         close(ends[1])
         close(errors)
-        let stream = BenchStream(harness: harness.id, tests: tests, reading: ends[0], log: folders.events)
+        let stream = BenchStream(harness: harness.id, tests: tests, reading: ends[0], log: folders.events, clock: clock)
         let peaks = BenchPeaks()
-        let clock = ContinuousClock(), began = clock.now
+        let clock = clock, began = clock.now()
+        peaks.thermal(heat())
         // The model's memory is asked of the engine over HTTP, every two seconds, beside the run.
         let engine = engine
         let watch = Task {
@@ -737,10 +756,11 @@ struct BenchRunner: Sendable {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
-        let ending = await BenchProcess.wait(process, limit: limit, stop: stop, tick: {
+        let ending = await BenchProcess.wait(process, limit: limit, clock: clock, stop: stop, tick: { [heat] in
             peaks.sample(harness: BenchProcess.footprint(of: process), mac: LoadReader.used(), pressure: LoadReader.pressure())
+            peaks.thermal(heat())
             let trace = stream.trace
-            let seconds = clock.now - began
+            let seconds = clock.now() - began
             live(BenchLive(elapsed: Double(seconds.components.seconds), steps: Array(trace.steps.suffix(12)),
                            calls: trace.reported.calls, harnessMemory: peaks.harness))
         }, spent: { [grace] in
@@ -748,13 +768,14 @@ struct BenchRunner: Sendable {
             guard let refused = proxy?.budget.exhausted else { return false }
             return Date().timeIntervalSince(refused) > grace
         })
-        let wall = clock.now - began
+        let wall = clock.now() - began
+        peaks.thermal(heat())
         watch.cancel()
         let trace = await stream.finish()
         for folder in harness.unpacked(home: folders.home) { BenchSandbox.remove(folder) }
         var result = Execution(ending: ending, trace: trace, wall: Self.seconds(wall), memory: peaks.memory, server: nil,
                                errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "",
-                               launcher: Self.launcher(launch, of: harness.id))
+                               launcher: Self.launcher(launch, of: harness.id), thermal: peaks.thermal)
         if let proxy = engine.proxy {
             // A reply's usage comes in its last events: the requests under way are let finish first.
             await proxy.settled()
@@ -794,11 +815,11 @@ struct BenchRunner: Sendable {
         let files = try BenchSandbox.overlay(task.solution, on: folders.work, root: root)
         var parser = BenchParser(harness: BenchHarness.oracle.id, tests: task.testCommands ?? [])
         var events: [String] = []
-        let clock = ContinuousClock(), began = clock.now
+        let began = clock.now()
         func say(_ event: [String: Any]) {
             let line = BenchHarness.oracleEvent(event)
             events.append(line)
-            parser.feed(line[...], at: BenchRunner.seconds(clock.now - began))
+            parser.feed(line[...], at: clock.seconds(since: began))
         }
         say(["type": "edit", "files": files])
         var ending = BenchProcess.Ending(status: 0), errors = ""
@@ -815,7 +836,7 @@ struct BenchRunner: Sendable {
         try? Data((events.joined(separator: "\n") + "\n").utf8).write(to: folders.events)
         try? Data(errors.utf8).write(to: folders.errors)
         // What the tests printed is the record of the run, not a complaint: it is not handed on as errors.
-        return Execution(ending: ending, trace: parser.finished(), wall: Self.seconds(clock.now - began), memory: BenchMemory(),
+        return Execution(ending: ending, trace: parser.finished(), wall: clock.seconds(since: began), memory: BenchMemory(),
                          server: nil, errors: "")
     }
 
@@ -853,7 +874,7 @@ struct BenchRunner: Sendable {
         let folders = BenchSandbox.Cell(run: cell.run, task: cell.task.id, harness: cell.harness.id, repeat: cell.repeat, root: root)
         var record = BenchRun(task: cell.task.id, harness: cell.harness.id, repeat: cell.repeat, order: cell.order, outcome: .infra,
                               verdict: BenchVerdict(), wall: 0, reported: BenchTokens(), tools: BenchTools(), retries: 0, compactions: 0,
-                              exit: -1, memory: BenchMemory(), thermal: BenchRunner.thermal(), contended: false,
+                              exit: -1, memory: BenchMemory(), thermal: heat(), contended: false,
                               files: BenchFiles(folder: folders.folder.path, events: folders.events.path, errors: folders.errors.path,
                                                 verify: folders.verifyLog.path),
                               steps: [], nonce: cell.nonce, started: Date())
@@ -877,7 +898,7 @@ struct BenchRunner: Sendable {
         record.exit = ending.status
         record.memory = execution.memory
         record.server = execution.server
-        record.thermal = BenchRunner.thermal()
+        record.thermal = execution.thermal
         let ended = BenchMac.power()
         if power != nil || ended != nil { record.power = power == "battery" || ended == "battery" ? "battery" : "ac" }
         record.sampling = BenchSampling.distinct(execution.requests)
@@ -919,7 +940,8 @@ struct BenchRunner: Sendable {
         record.limit = ending.timedOut ? "time" : (turnsOut ? "turns" : nil)
         let (outcome, problem) = BenchRunner.outcome(trace: trace, ending: ending, verdict: verdict, errors: execution.errors,
                                                      requests: engine.proxy == nil ? nil : execution.requests,
-                                                     turns: turnsOut ? cell.task.maxTurns : nil, launcher: execution.launcher)
+                                                     turns: turnsOut ? cell.task.maxTurns : nil, launcher: execution.launcher,
+                                                     harness: cell.harness.id)
         record.outcome = outcome
         record.error = problem
         if let tests = cell.task.testCommands, !tests.isEmpty, !trace.summary {
@@ -971,7 +993,7 @@ struct BenchRunner: Sendable {
                 let fake = BenchVerdict()
                 let judged = BenchRunner.outcome(trace: trace, ending: execution.ending, verdict: fake, errors: execution.errors,
                                                  requests: engine.proxy == nil ? nil : execution.requests,
-                                                 launcher: execution.launcher)
+                                                 launcher: execution.launcher, harness: harness.id)
                 cold.error = execution.ending.stopped ? "Stopped." : execution.ending.timedOut ? "Ran out of time." : judged.1 ?? "Ended without a result."
                 cold.setup = judged.0 == .infra
             }
@@ -995,29 +1017,43 @@ struct BenchRunner: Sendable {
         var errorDescription: String? { text }
     }
 
-    /// The outcome, and what went wrong in a line. The infrastructure's failures come first: they are not the harness's.
+    /// The outcome, and what went wrong in a line. Work that passes the hidden tests is solved, whatever was printed on
+    /// the way. Else the infrastructure's failures come first: they are not the harness's.
     /// `requests` are the proxy's records of the run, nil where it reached the engine directly; they say whether the
     /// engine answered, and whether the harness asked it anything. `turns` is the run's limit of turns, where it ran
-    /// out of them. `launcher` is the engine's program that starts the harness, as oMLX's `omlx-cli`.
+    /// out of them. `launcher` is the engine's program that starts the harness, as oMLX's `omlx-cli`, and `harness` the
+    /// harness's own name.
+    ///
+    /// A harness starts through the account's shell, whose own files may print anything first, such as "command not
+    /// found" of a program that is no longer installed. So what was printed only says why a run did not start where
+    /// nothing else says that it did, and only a line that names the program itself.
     static func outcome(trace: BenchTrace, ending: BenchProcess.Ending, verdict: BenchVerdict, errors: String,
-                        requests: [BenchProxy.Record]? = nil, turns: Int? = nil, launcher: String? = nil) -> (BenchOutcome, String?) {
+                        requests: [BenchProxy.Record]? = nil, turns: Int? = nil, launcher: String? = nil,
+                        harness: String? = nil) -> (BenchOutcome, String?) {
+        if verdict.passed { return (.passed, nil) }
         let said = trace.error
         let words = (trace.notes + errors.split(whereSeparator: \.isNewline).map(String.init)).filter { !$0.isEmpty }
         let complaint = words.joined(separator: "\n").lowercased()
         let last = words.last { !$0.hasPrefix("Launching ") }.map { BenchParser.line($0, 200) }
-        // oMLX's launcher says so when the server is not there, before any harness starts; and the app's own sandbox
-        // or the engine's launcher may fail to start.
-        let offline = trace.events == 0 && (complaint.contains("server is not running") || complaint.contains("connection refused"))
-        let noLauncher = launcher.map { missing($0, in: words) } ?? false
-        if complaint.contains("sandbox-exec:") || offline || noLauncher {
-            return (.infra, last ?? "The harness did not start.")
+        // Whether the harness was there: behind the proxy, it asked the model something; without it, its stream has events.
+        let ran = requests.map { $0.contains { BenchProxy.generating.contains($0.path) } } ?? (trace.events > 0)
+        /// The line that says the shell could not start a program, where nothing says that it ran.
+        func absent(_ program: String?) -> String? {
+            guard let program, ending.status == 127 || !ran else { return nil }
+            return words.last { missing(program, in: [$0]) }.map { BenchParser.line($0, 200) }
         }
+        // The launcher is not there; or the harness, its own failure, which counts.
+        if let line = absent(launcher) { return (.infra, line) }
+        if let line = absent(harness) { return (.unstarted, line) }
+        // oMLX's launcher says so when the server is not there, before any harness starts.
+        let offline = trace.events == 0 && (complaint.contains("server is not running")
+                                            || requests == nil && complaint.contains("connection refused"))
+        if offline { return (.infra, last ?? "The harness did not start.") }
         // The engine as the proxy saw it: not there, without the model, or never answering a request for a reply.
         if let requests, let fault = BenchProxy.engineFault(requests) { return (.infra, fault) }
-        // The harness that is not there, or would not start: its own failure, which counts.
-        if ending.status == 127 || complaint.contains("command not found") {
-            return (.unstarted, last ?? "The harness did not start.")
-        }
+        // The app's own sandbox did not start. Once the harness runs, the words are of a sandbox it tried to make itself.
+        if !ran && complaint.contains("sandbox-exec:") { return (.infra, last ?? "The harness did not start.") }
+        if ending.status == 127 { return (.unstarted, last ?? "The harness did not start.") }
         // Nothing reached the model, which says nothing of the harness when the engine was not there or had no such
         // model. Behind the proxy, its records say so, above; where it has none at all, the proxy itself was not there.
         if let said, (trace.reported.calls ?? 0) == 0, requests?.isEmpty ?? true {
@@ -1029,17 +1065,13 @@ struct BenchRunner: Sendable {
             }
         }
         if trace.memory { return (.memory, said) }
-        if verdict.passed { return (.passed, nil) }
         if ending.timedOut { return (.timeout, "Ran out of time.") }
         if let turns { return (.failed, "Ran out of turns: the task allows \(turns) requests to the model.") }
         if trace.failed || !trace.finished || ending.status != 0 {
             // What the harness said last, where its trace says nothing: most often why it stopped.
             let status = trace.finished ? "Exited with status \(ending.status)." : "Ended without a result."
             let why = said ?? last.map { status + " It said: " + $0 } ?? status
-            // It ended before it asked the model anything: behind the proxy, no request for a reply came; without it,
-            // not one event of its stream.
-            let asked = requests.map { $0.contains { BenchProxy.generating.contains($0.path) } } ?? (trace.events > 0)
-            return (asked ? .crashed : .unstarted, asked ? why : "It ended before it asked the model anything. " + why)
+            return (ran ? .crashed : .unstarted, ran ? why : "It ended before it asked the model anything. " + why)
         }
         return (.failed, verdict.problem)
     }
@@ -1051,7 +1083,8 @@ struct BenchRunner: Sendable {
         launch.first == harness ? nil : launch.first
     }
 
-    /// Whether a shell said it could not find or run a program, by its path or its name, as zsh and bash say it.
+    /// Whether a shell said it could not find or run a program, by its path or its name, as zsh and bash say it, or
+    /// the sandbox it was to start in.
     static func missing(_ program: String, in lines: [String]) -> Bool {
         let path = program.lowercased(), name = (path as NSString).lastPathComponent
         return lines.contains { line in
@@ -1059,6 +1092,7 @@ struct BenchRunner: Sendable {
             return [name, path].contains { word in
                 line.hasSuffix("command not found: " + word) || line.hasSuffix("no such file or directory: " + word)
                     || line.hasSuffix(": " + word + ": command not found") || line.hasSuffix(": " + word + ": no such file or directory")
+                    || line.hasPrefix("sandbox-exec: execvp() of '" + word + "' failed")
             }
         }
     }
@@ -1085,11 +1119,8 @@ enum BenchVerifier {
     @concurrent static func verify(_ task: BenchTask, cell: BenchSandbox.Cell, shell: ChatShell = .account,
                                    environment: [String: String] = env, sandboxed: Bool = true) async -> BenchVerdict {
         var verdict = BenchVerdict()
-        let clock = ContinuousClock(), began = clock.now
-        defer {
-            let spent = clock.now - began
-            verdict.seconds = Double(spent.components.seconds) + Double(spent.components.attoseconds) / 1e18
-        }
+        let clock = BenchClock.awake, began = clock.now()
+        defer { verdict.seconds = clock.seconds(since: began) }
         do {
             try? fm.removeItem(at: cell.verify)
             try fm.copyItem(at: cell.work, to: cell.verify)

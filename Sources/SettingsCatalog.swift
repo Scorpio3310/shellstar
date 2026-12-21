@@ -156,7 +156,7 @@ enum SettingsCatalog {
                     keywords: ["Terminal.app", "built-in terminal", "window"]),
         SettingText(id: "new-chats", pane: .chats, section: "Chats", title: "Open New Chats In",
                     detail: "Where a new chat begins: in the Chat view or in its terminal.",
-                    help: "Chat View begins a new Claude Code or Codex chat as a conversation, with the harness's hooks, the browser and Network as in its terminal. A harness without a Chat view begins in its terminal. Hold ⌥ as you start a chat to begin it in the other place. Chat | Terminal in the toolbar moves it later, and chats you continue or resume open in their terminal.",
+                    help: "Chat View begins a new chat as a conversation, with the harness's hooks, the browser and Network as in its terminal. Every harness but OpenClaw has a Chat view; OpenClaw begins in its terminal. Hold ⌥ as you start a chat to begin it in the other place. Chat | Terminal in the toolbar moves it later. Continue and Resume open a chat in its terminal, and a conversation of the Chat view's there again.",
                     keywords: ["Chat View", "conversation", "terminal", "default", "option", "new chat"]),
         SettingText(id: "restore-chats", pane: .general, section: "Startup", title: "Reopen Chats After Quitting",
                     detail: "Lists open chats again at the next start. None runs by itself.",

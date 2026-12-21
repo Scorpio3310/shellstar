@@ -118,6 +118,8 @@ extension Tests {
         try chatViewProjectChanges(root)
         chatViewRefusals()
         chatViewCarried()
+        chatViewCarriedCalls()
+        chatViewKeptTurns()
         chatViewAnswers()
         chatViewMarkdown()
         chatViewReports()
@@ -491,6 +493,15 @@ extension Tests {
         let calls = read.turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
         check(calls.map(\.status) == [.cancelled, .failed] && AcpHistory.stopped("Execution cancelled") && !AcpHistory.stopped(String(repeating: "cancelled ", count: 40)),
               "A call the records keep as cancelled reads Stopped after a relaunch; one that went wrong still failed: \(calls.map(\.status))")
+
+        // QA round 5, R7: a denied call says what it would have done, not that it did.
+        var edit = ChatToolCall(name: "Edit", kind: .edit, title: "src/a.ts", status: .failed)
+        edit.denied = true
+        var fetch = ChatToolCall(name: "WebFetch", kind: .fetch, title: "https://example.com", status: .failed)
+        fetch.denied = true
+        check(denied.map(ChatToolWords.verb) == "Run" && ChatToolWords.verb(edit) == "Edit" && ChatToolWords.verb(fetch) == "Fetch"
+              && call("bash-4", chat).map(ChatToolWords.verb) == "Ran" && call("bash-2", chat).map(ChatToolWords.verb) == "Ran",
+              "A denied call reads Run, Edit or Fetch; one that ran, failed or was stopped, Ran")
     }
 
     /// The turns said again, by the records or the harness as it goes on, keep what the column showed of them that
@@ -526,6 +537,97 @@ extension Tests {
         // A turn shown that is said again under other words is not matched to another.
         let other = ChatSessionController.carried([shown[1]], into: [said[0]])
         check(other.turns == [said[0]] && other.places.isEmpty, "A turn is the same only by its message")
+    }
+
+    /// QA round 5, R3 and R4: said again by the records or the harness, a turn keeps what the column showed of its calls:
+    /// a call the person stopped or denied that comes back failed, as Goose's does, and the notes of how the person
+    /// answered each call's question, which no harness keeps. A call is the same by its id, else by its kind and title.
+    static func chatViewCarriedCalls() {
+        func asked(_ id: String, _ text: String) -> ChatItem { ChatItem(id: id, content: .user(ChatUserMessage(text: text))) }
+        func tool(_ id: String, _ title: String, _ status: ChatToolCall.Status, denied: Bool = false) -> ChatItem {
+            var call = ChatToolCall(name: "shell", kind: .execute, title: title, inputState: .whole, status: status)
+            call.denied = denied
+            return ChatItem(id: id, content: .tool(call))
+        }
+        func answered(_ id: String, _ tool: String, _ summary: String, _ option: ChatApproval.Option) -> ChatItem {
+            var approval = ChatApproval(tool: tool, kind: .execute, summary: summary, options: [.once, .deny])
+            approval.resolution = .chosen(option)
+            return ChatItem(id: id, content: .approval(approval))
+        }
+        let shown = [ChatTurn(id: "live-1", items: [
+            asked("live-user", "Run the slow ones"),
+            tool("live-sleep", "sleep 25", .cancelled), answered("ask-sleep", "live-sleep", "Run sleep 25", .once),
+            tool("call_touch", "touch second.txt", .done), answered("ask-touch", "call_touch", "Run touch second.txt", .once),
+            tool("call_test", "./test.sh", .failed, denied: true), answered("ask-test", "call_test", "Run ./test.sh", .deny),
+            ChatItem(id: "said", content: .assistant(ChatText(text: "Stopped there.", streaming: false)))], stop: .cancelled)]
+        // Goose's ids say the records' tag; the others keep the program's own.
+        let said = [ChatTurn(id: "again-1", items: [
+            asked("again-user", "Run the slow ones"),
+            tool("goose-tool-sleep", "sleep 25", .failed), tool("call_touch", "touch second.txt", .done), tool("call_test", "./test.sh", .failed),
+            ChatItem(id: "again-said", content: .assistant(ChatText(text: "Stopped there.", streaming: false)))], stop: .endTurn)]
+        let turn = ChatSessionController.carried(shown, into: said).turns[0]
+        func call(_ id: String) -> ChatToolCall? { turn.items.first { $0.id == id }.flatMap { if case .tool(let call) = $0.content { call } else { nil } } }
+        check(call("goose-tool-sleep")?.status == .cancelled && call("call_test").map { $0.status == .failed && $0.denied } == true
+              && call("call_touch")?.status == .done,
+              "A call shown stopped or denied that is said again as failed reads Stopped or Denied again: \(turn.items.map(\.id))")
+        check(turn.items.map(\.id) == ["again-user", "goose-tool-sleep", "ask-sleep", "call_touch", "ask-touch", "call_test", "ask-test", "again-said"],
+              "Each note of the person's answer is back under its call: \(turn.items.map(\.id))")
+        let tools = turn.items.compactMap { if case .approval(let approval) = $0.content { approval.tool } else { nil } }
+        check(tools == ["goose-tool-sleep", "call_touch", "call_test"] && turn.stop == .cancelled, "And names the call by its id as said again")
+        let twice = ChatSessionController.carried(shown, into: [turn]).turns[0]
+        check(twice == turn, "Carried twice, a turn is as after once")
+        // Notes the records already have, as Codex's for a declined call, are not said twice.
+        var codex = said[0]
+        codex.items.insert(answered("call_test-approval", "call_test", "Run ./test.sh", .deny), at: 4)
+        let notes = ChatSessionController.carried(shown, into: [codex]).turns[0].items.filter { if case .approval = $0.content { true } else { false } }
+        check(notes.map(\.id) == ["ask-sleep", "ask-touch", "call_test-approval"], "A call with a note of its own keeps that one: \(notes.map(\.id))")
+    }
+
+    /// QA round 5, R1 and R2: what a quit keeps of the column's turns that the records may not, and how it goes back over
+    /// what they say: a reply stopped part way after what the records have of its turn, an error, the times.
+    static func chatViewKeptTurns() {
+        let began = Date(timeIntervalSince1970: 1_797_800_000)
+        func asked(_ id: String, _ text: String) -> ChatItem { ChatItem(id: id, content: .user(ChatUserMessage(text: text))) }
+        func words(_ id: String, _ text: String) -> ChatItem { ChatItem(id: id, content: .assistant(ChatText(text: text, streaming: false))) }
+        var ran = ChatToolCall(name: "commandExecution", kind: .execute, title: "ls", inputState: .whole, status: .done)
+        ran.output = "a.txt"
+        let shown = [
+            ChatTurn(id: "t-1", items: [asked("u-1", "Say hello"), words("w-1", "Hello.")], stop: .endTurn),
+            ChatTurn(id: "t-2", items: [asked("u-2", "Write a long story"), ChatItem(id: "c-2", content: .tool(ran)), words("w-2", "word0 word1")],
+                     stop: .cancelled),
+            ChatTurn(id: "t-3", items: [asked("u-3", "Is the server up?")], stop: .error("502: ECONNREFUSED")),
+            ChatTurn(id: "t-4", items: [asked("u-4", String(repeating: "pasted ", count: 400))], stop: .cancelled),
+            ChatTurn(id: "t-5", items: [asked("u-5", "Go on")], stop: nil),
+        ]
+        let kept = KeptTurn.of(shown, seen: ["t-2": began], took: ["t-2": 10])
+        check(kept == [KeptTurn(prompt: "Write a long story", reply: "word0 word1", stop: "cancelled", began: began, ended: began.addingTimeInterval(10)),
+                       KeptTurn(prompt: "Is the server up?", stop: "error", error: "502: ECONNREFUSED")],
+              "A quit keeps the turns that ended other than whole, with the reply as far as it came, the error and the times; not one begun by a long paste: \(kept)")
+        let many = (0 ..< 9).map { ChatTurn(id: "s-\($0)", items: [asked("a-\($0)", "Try \($0)")], stop: .cancelled) }
+        check(KeptTurn.of(many).map(\.prompt) == (3 ..< 9).map { "Try \($0)" } && kept.allSatisfy(\.sound)
+              && !KeptTurn(prompt: "x", stop: "gone").sound && !KeptTurn(prompt: "", stop: "error").sound,
+              "The newest few are kept, and only what the app could have written is read back")
+
+        // Codex's records after a relaunch: the stopped turn has its command and no words; the failed one, no error.
+        let records = [
+            ChatTurn(id: "r-1", items: [asked("ru-1", "Say hello"), words("rw-1", "Hello.")], stop: .endTurn),
+            ChatTurn(id: "r-2", items: [asked("ru-2", "Write a long story"), ChatItem(id: "rc-2", content: .tool(ran))], stop: .cancelled),
+            ChatTurn(id: "r-3", items: [asked("ru-3", "Is the server up?")], stop: .endTurn),
+        ]
+        let (turns, places) = ChatSessionController.carried(KeptTurn.turns(kept), into: records)
+        check(turns.map(\.id) == ["r-1", "r-2", "r-3"] && turns[0] == records[0]
+              && turns[1].items.map(\.id) == ["ru-2", "rc-2", "kept-0-reply"] && ChatCopy.reply(turns[1]) == "word0 word1"
+              && turns[1].began == began && turns[1].ended == began.addingTimeInterval(10),
+              "The stopped reply goes back after what the records have of its turn, with its time: \(turns[1].items.map(\.id))")
+        check(turns[2].stop == .error("502: ECONNREFUSED") && ChatBlock.of([turns[2]]).contains { if case .problem = $0 { true } else { false } }
+              && places["kept-1"] == "r-3",
+              "The failed turn ends in its error again, and its card shows")
+        check(ChatSessionController.carried(KeptTurn.turns(kept), into: turns).turns == turns, "Put back twice, the turns are as after once")
+        // A turn the records ended without a stop, as a replay can leave it, takes the kept one.
+        var open = records[2]
+        open.stop = nil
+        check(ChatSessionController.carried(KeptTurn.turns(kept), into: [open]).turns[0].stop == .error("502: ECONNREFUSED"),
+              "A turn said with no stop takes the error kept")
     }
 
     static func chatViewAnswers() {

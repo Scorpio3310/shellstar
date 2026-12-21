@@ -4,8 +4,9 @@ extension AcpHistory {
     /// Mistral Vibe's conversation: its folder in `unified` (`VibeStore.root`), a store of JSON files that its
     /// `CURRENT` file names the newest snapshot of (mistral.vibe.unified-session-store/v1, Mistral Vibe 3.2). The
     /// snapshot's manifest lists the chunks of its projection, files named by their SHA-256 that hold the entries the
-    /// app shows: messages, and "effect" entries for the tools it ran. What came after the snapshot, in its recovery
-    /// journal, is not read: a conversation that ended has its last turn in the snapshot.
+    /// app shows: messages, and "effect" entries for the tools it ran, each with when it was made and last changed
+    /// (`createdAt`, `updatedAt`, in milliseconds). What came after the snapshot, in its recovery journal, is not read: a
+    /// conversation that ended has its last turn in the snapshot.
     static func vibe(_ session: String, in root: URL) -> [ChatEvent]? {
         guard UUID(uuidString: session) != nil else { return nil }
         let folder = root.appendingPathComponent("unified/\(session)", isDirectory: true)
@@ -22,6 +23,10 @@ extension AcpHistory {
         }
         var built = Builder("vibe")
         for entry in entries {
+            defer {
+                built.at(epoch: entry["createdAt"] as? Double)
+                built.at(epoch: entry["updatedAt"] as? Double)
+            }
             switch entry["type"] as? String {
             case "message":
                 let content = entry["content"]

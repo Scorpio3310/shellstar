@@ -67,6 +67,10 @@ final class ChatSessionController {
     @ObservationIgnored private var shown: [ChatTurn] = []
     /// The turns the chat showed before it went to its terminal, until the records are read (see `keep`).
     @ObservationIgnored private var kept: [ChatTurn] = []
+    /// What the column showed of the turns that ended other than whole, kept across a quit (`KeptTurn`): a reply stopped
+    /// part way, an error, the times. Never shown alone, only put over the turns the records or the harness say, each
+    /// time they say them.
+    @ObservationIgnored private(set) var marks: [ChatTurn] = []
     /// The earlier turns were read from the harness's records: the column marks where they end ("Earlier, from the last
     /// session").
     private(set) var restored = false
@@ -291,7 +295,7 @@ final class ChatSessionController {
             if !kept.isEmpty { earlier = kept; restored = true }
             return
         }
-        earlier = carry(kept, into: history.turns)
+        earlier = carry(marks, into: carry(kept, into: history.turns))
         restored = !earlier.isEmpty
         before = history.usage
         // The conversation goes on in the mode and at the effort its records say it was last in, as in its terminal.
@@ -302,6 +306,7 @@ final class ChatSessionController {
     /// records, or the harness as it goes on, say the turns again, and may leave out some of it (see `carried`).
     func keep(_ left: ChatLeft) {
         kept = left.turns
+        marks = left.marks
         seen.merge(left.seen) { mine, _ in mine }
         took.merge(left.took) { mine, _ in mine }
         thought.merge(left.thought) { mine, _ in mine }
@@ -349,13 +354,27 @@ final class ChatSessionController {
             next = index + 1
             places[old.id] = turns[index].id
             var turn = turns[index]
-            if let stop = old.stop, stop != .endTurn, turn.stop == .endTurn { turn.stop = stop }
-            // The reply stopped part way, which the harness did not keep: the turn as it was shown, under its new id,
+            let others = Set(turns.enumerated().lazy.filter { $0.offset != index }.flatMap(\.element.items).map(\.id))
+            if let stop = old.stop, stop != .endTurn, turn.stop == nil || turn.stop == .endTurn { turn.stop = stop }
+            // The reply stopped part way, which the harness did not keep. Words alone, as a quit keeps them (`KeptTurn`),
+            // go after what the records say of the turn; a turn shown whole is put back as it was, under its new id,
             // unless its items' ids are taken by others.
             if old.stop == .cancelled, ChatCopy.reply(old) != nil, ChatCopy.reply(turn) == nil {
-                let others = Set(turns.enumerated().lazy.filter { $0.offset != index }.flatMap(\.element.items).map(\.id))
-                if !old.items.contains(where: { others.contains($0.id) }) { turn.items = old.items }
+                let words = old.items.filter { item in
+                    switch item.content {
+                    case .user, .assistant, .thinking: true
+                    default: false
+                    }
+                }
+                if words.count == old.items.count {
+                    let taken = others.union(turn.items.map(\.id))
+                    turn.items += words.filter { if case .user = $0.content { false } else { true } }
+                        .map { taken.contains($0.id) ? ChatItem(id: "kept-" + $0.id, content: $0.content, parent: $0.parent) : $0 }
+                } else if !old.items.contains(where: { others.contains($0.id) }) {
+                    turn.items = old.items
+                }
             }
+            carryCalls(from: old, into: &turn, others: others)
             if turn.began == nil { turn.began = old.began; turn.ended = old.ended }
             if let before = asking(old)?.id, let now = asking(turn)?.id { places[before] = now }
             turns[index] = turn
@@ -363,12 +382,49 @@ final class ChatSessionController {
         return (turns, places)
     }
 
+    /// What the column showed of a turn's calls that the records or the harness say otherwise or not at all: a call the
+    /// person stopped or denied, which comes back failed, as Goose's does; and the note of how the person answered a
+    /// call's question ("Allowed once", "Denied"), which no harness keeps. A call is the same one by its id, else the
+    /// next one of the same kind and title.
+    private static func carryCalls(from old: ChatTurn, into turn: inout ChatTurn, others: Set<String>) {
+        func calls(_ items: [ChatItem]) -> [(id: String, call: ChatToolCall)] {
+            items.compactMap { if case .tool(let call) = $0.content { ($0.id, call) } else { nil } }
+        }
+        let now = calls(turn.items)
+        var same: [String: String] = [:], used = Set<String>()
+        for (id, call) in calls(old.items) {
+            if now.contains(where: { $0.id == id }), !used.contains(id) {
+                same[id] = id
+            } else if let match = now.first(where: { !used.contains($0.id) && same[$0.id] == nil && $0.call.kind == call.kind && $0.call.title == call.title }) {
+                same[id] = match.id
+            } else { continue }
+            used.insert(same[id]!)
+        }
+        for (id, call) in calls(old.items) {
+            guard let place = same[id], call.status == .cancelled || call.denied,
+                  let index = turn.items.firstIndex(where: { $0.id == place }), case .tool(var told) = turn.items[index].content,
+                  told.status == .failed, !told.denied else { continue }
+            told.status = call.status
+            told.denied = call.denied
+            turn.items[index].content = .tool(told)
+        }
+        let taken = others.union(turn.items.map(\.id))
+        for item in old.items {
+            guard case .approval(var approval) = item.content, approval.resolution != nil, let tool = approval.tool, let place = same[tool],
+                  !turn.items.contains(where: { if case .approval(let there) = $0.content { there.tool == place } else { false } }),
+                  !taken.contains(item.id), let index = turn.items.firstIndex(where: { $0.id == place }) else { continue }
+            approval.tool = place
+            // After the call, and after what came of it, as the column placed it (`ChatBlock.placed`).
+            turn.items.insert(ChatItem(id: item.id, content: .approval(approval), parent: turn.items[index].parent), at: index + 1)
+        }
+    }
+
     /// The harness has said the turns again as it went on: what the column showed before that they leave out is put
     /// back (see `carried`).
     private func replayed() {
         defer { shown = [] }
-        guard !shown.isEmpty, !transcript.turns.isEmpty else { return }
-        let turns = carry(shown, into: transcript.turns)
+        guard !shown.isEmpty || !marks.isEmpty, !transcript.turns.isEmpty else { return }
+        let turns = carry(marks, into: carry(shown, into: transcript.turns))
         if turns != transcript.turns { transcript.carry(turns) }
     }
 

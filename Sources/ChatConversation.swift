@@ -288,6 +288,17 @@ enum ChatToolWords {
     static func verb(_ call: ChatToolCall) -> String {
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
+        // Nor did one the person denied: it says what it would have done, as a card asks it.
+        if call.denied {
+            switch call.kind {
+            case .execute: return "Run"
+            case .edit: return change(call)
+            case .search: return "Search"
+            case .fetch: return searches.contains(call.name) ? "Search" : "Fetch"
+            case .other where delegates.contains(call.name): return "Delegate"
+            case .read, .other: break
+            }
+        }
         let done = call.status != .pending && call.status != .running
         switch call.kind {
         case .execute: return done ? "Ran" : "Running"

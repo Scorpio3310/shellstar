@@ -56,7 +56,8 @@ extension OpenChat {
         moving = true
         defer { moving = false }
         await controller.end()
-        leftChatView = ChatLeft(session: id, permission: controller.permission, reverted: controller.reverted, untold: controller.untold,
+        leftChatView = ChatLeft(session: id, permission: controller.permission, marks: controller.marks,
+                                reverted: controller.reverted, untold: controller.untold,
                                 turns: controller.turns, seen: controller.seen, took: controller.took, thought: controller.thought,
                                 figures: controller.meter.figures)
         let written = await recorded(id)
@@ -130,8 +131,8 @@ extension OpenChat {
         let read = chatMode.history, harness = tool, place = folder
         var history = await Task.detached { read(harness, place, id) }.value
         guard conversation === controller else { return }
-        if let left = leftChatView, left.session == id, let said = history?.permission {
-            history?.permission = ChatSurface.returning(said, left: left.permission, harness: harness)
+        if let left = leftChatView, left.session == id, let mode = left.permission, let said = history?.permission {
+            history?.permission = ChatSurface.returning(said, left: mode, harness: harness)
         }
         controller.load(history)
     }

@@ -27,6 +27,7 @@ extension Tests {
         try await chatStateRevertsKept(root)
         try await chatStateShownKept(root)
         try await chatStateRecordTimes(root)
+        try await chatStateKeptTurns(root)
         try await chatStateRefused()
         try await chatStateCodex(root)
         try chatStateClaudeHistory(root)
@@ -485,6 +486,94 @@ extension Tests {
               "Said again by the harness, the turns still say they were stopped or failed, with their times: \(controller.turns.map { ($0.id, $0.stop) })")
         check(ChatBlock.of(controller.turns).contains { if case .problem = $0 { true } else { false } }, "The failed turn keeps its error card")
         await controller.end()
+    }
+
+    /// QA round 5, R1 and R2: Codex and Copilot keep no reply the person stopped, and Qwen no error, so after a relaunch
+    /// only the mark was left. A quit keeps them with the chat (`KeptTurn`), and they go back over what the records and
+    /// the harness say: as the chat opens, as the harness says the turns again, and for an agent whose turns only its
+    /// program says, once it has.
+    static func chatStateKeptTurns(_ root: URL) async throws {
+        let (chats, _, _) = watched()
+        let live = FakeChatEngine(harness: "codex")
+        chats.chatMode.engine = { _, _ in live }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in }
+        let folder = root.appendingPathComponent("kept-turns").path, session = "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c70"
+        let chat = OpenChat.still(folder: folder, model: "codex-model", tool: "codex", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: session)
+        chats.add(chat)
+        _ = await chat.switchToChat()
+        guard let before = chat.conversation else { check(false, "The chat moves to the Chat view"); return }
+        _ = await until { chat.running }
+        try await before.send("Write a long story")
+        await live.say(.textDelta(id: "story", "word0 word1 word2"))
+        await live.interrupt()
+        _ = await until { before.status == .idle }
+        try await before.send("Is the server up?")
+        await live.say(.turnEnded(.error("502 fake-chat: connect ECONNREFUSED"), usage: nil))
+        _ = await until { before.status == .idle && before.turns.count == 2 }
+        let kept = PickerState.lasting(chat) ?? []
+        check(kept.map(\.prompt) == ["Write a long story", "Is the server up?"] && kept.first?.reply == "word0 word1 word2"
+              && kept.first?.stop == "cancelled" && kept.first?.began != nil && kept.first?.ended != nil
+              && kept.last?.stop == "error" && kept.last?.error == "502 fake-chat: connect ECONNREFUSED",
+              "A quit keeps the stopped reply, the error and the times: \(kept)")
+        let item = KeptChat(folder: folder, harness: "codex", model: "codex-model", session: session, surface: .chat, turns: kept)
+        let store = Store(root.appendingPathComponent("kept-turns-store"))
+        try store.keep(chats: [item])
+        check(store.openChats() == [item], "They are written with the chat and read back")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+
+        // After the relaunch: Codex's records have the stopped turn's command and no words, and the failed one no error.
+        let (again, _, _) = watched()
+        var ran = ChatToolCall(name: "commandExecution", kind: .execute, title: "ls", inputState: .whole, status: .done)
+        ran.output = "notes.md"
+        let records = [
+            ChatTurn(id: "r-1", items: [ChatItem(id: "ru-1", content: .user(ChatUserMessage(text: "Write a long story"))),
+                                        ChatItem(id: "rc-1", content: .tool(ran))], stop: .cancelled),
+            ChatTurn(id: "r-2", items: [ChatItem(id: "ru-2", content: .user(ChatUserMessage(text: "Is the server up?")))], stop: .endTurn)]
+        // Codex says the turns again as it goes on, the same way.
+        let saying = SayingAgainEngine(harness: "codex", turns: [
+            .turnStarted(id: "s-1"), .user(id: "su-1", ChatUserMessage(text: "Write a long story")),
+            .toolStarted(id: "sc-1", name: "commandExecution", kind: .execute, title: "ls"), .toolFinished(id: "sc-1", output: "notes.md", failed: false),
+            .turnEnded(.cancelled, usage: nil),
+            .turnStarted(id: "s-2"), .user(id: "su-2", ChatUserMessage(text: "Is the server up?")), .turnEnded(.endTurn, usage: nil)])
+        again.chatMode.engine = { _, _ in saying }
+        again.chatMode.history = { _, _, _ in ChatHistory(turns: records) }
+        again.chatMode.retire = { _ in }
+        again.restore(store.openChats())
+        guard let restored = again.chats.first, let opened = restored.conversation else { check(false, "The chat comes back in the Chat view"); return }
+        func reply(_ turns: [ChatTurn]) -> String? { turns.first.flatMap(ChatCopy.reply) }
+        func failed(_ turns: [ChatTurn]) -> Bool { turns.last?.stop == .error("502 fake-chat: connect ECONNREFUSED") }
+        check(await until { opened.loaded } && opened.turns.map(\.id) == ["r-1", "r-2"] && reply(opened.turns) == "word0 word1 word2"
+              && failed(opened.turns) && opened.seen["r-1"] == kept.first?.began,
+              "Reopened, the stopped reply is back after its command, the failed turn ends in its error, with the times: \(opened.turns.map { ($0.id, $0.stop) })")
+        check(ChatBlock.of(opened.turns).contains { if case .problem = $0 { true } else { false } }, "The error card shows")
+        opened.begin()
+        check(await until { opened.turns.map(\.id) == ["s-1", "s-2"] && reply(opened.turns) == "word0 word1 word2" } && failed(opened.turns)
+              && opened.turns[0].items.count == 3,
+              "Said again by Codex, they still are: \(opened.turns.map { ($0.id, $0.items.map(\.id)) })")
+        check(PickerState.lasting(restored) == kept, "And the next quit keeps the same")
+        again.close(restored)
+        _ = await until { !again.busy }
+
+        // An agent whose records the app does not read, as Copilot's here: nothing shows until its program says the
+        // turns, and then what was kept goes over them.
+        let (agents, _, _) = watched()
+        let copilot = SayingAgainEngine(harness: "copilot", turns: [
+            .turnStarted(id: "p-1"), .user(id: "pu-1", ChatUserMessage(text: "Write a long story")), .turnEnded(.cancelled, usage: nil)])
+        agents.chatMode.engine = { _, _ in copilot }
+        agents.chatMode.history = { _, _, _ in nil }
+        agents.chatMode.retire = { _ in }
+        agents.restore([KeptChat(folder: folder, harness: "copilot", model: "m", session: "5c64551e-270e-4b2d-b02b-597ce3b2c9a1",
+                                 surface: .chat, turns: [kept[0]])])
+        guard let agent = agents.chats.first, let asleep = agent.conversation else { check(false, "The agent's chat comes back"); return }
+        check(await until { asleep.loaded } && asleep.turns.isEmpty && asleep.asleep, "Nothing shows before its program says the turns")
+        agent.wakeInChat()
+        check(await until { asleep.turns.map(\.id) == ["p-1"] && reply(asleep.turns) == "word0 word1 word2" },
+              "Once it has, the stopped reply is back: \(asleep.turns.map { ($0.id, ChatCopy.reply($0) ?? "") })")
+        agents.close(agent)
+        _ = await until { !agents.busy }
     }
 
     /// A chat that cannot move says why, and stays as it was.

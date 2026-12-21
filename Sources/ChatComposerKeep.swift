@@ -184,3 +184,85 @@ extension KeptComposer.Message {
         }
     }
 }
+
+/// What the column showed of a turn that ended other than whole, which the harness's records may not keep: a reply the
+/// person stopped part way (Codex and Copilot write down only the whole one), how it ended, with an error's words (Qwen
+/// keeps no error), and when. Kept with a chat in the Chat view (`KeptChat.turns`), the last few such turns, and put
+/// over the turns the records or the harness say when it opens again (`ChatSessionController.marks`), as a title is
+/// kept with the chat. The turn is found again by the person's message that began it.
+struct KeptTurn: Codable, Equatable, Sendable {
+    /// The person's message, as the records have it.
+    var prompt: String
+    /// The reply as far as it came, for a turn the person stopped.
+    var reply: String?
+    /// How it ended: "cancelled", "maxTokens", "refusal" or "error".
+    var stop: String
+    /// The error's words, where it gave any.
+    var error: String?
+    var began: Date?
+    var ended: Date?
+
+    /// No more turns of a chat than this are kept, the newest.
+    static let most = 6
+    /// The longest message a kept turn is found by, and the most of a reply and of an error kept.
+    static let longestPrompt = 2000
+    static let longestReply = 8000
+    static let longestError = 2000
+
+    /// The turns of `turns` that ended other than whole, the newest `most`, with the times the app saw (`seen`, `took`)
+    /// where the turn has none of its own. One begun by a longer message than `longestPrompt` is not kept.
+    static func of(_ turns: [ChatTurn], seen: [String: Date] = [:], took: [String: TimeInterval] = [:]) -> [KeptTurn] {
+        let kept = turns.compactMap { turn -> KeptTurn? in
+            guard let stop = turn.stop, stop != .endTurn,
+                  let asked = turn.items.first(where: { if $0.parent == nil, case .user = $0.content { true } else { false } }),
+                  case .user(let message) = asked.content else { return nil }
+            let prompt = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty, prompt.count <= longestPrompt else { return nil }
+            let began = turn.began ?? seen[turn.id] ?? seen[asked.id]
+            let ended = turn.ended ?? began.flatMap { start in took[turn.id].map { start.addingTimeInterval($0) } }
+            switch stop {
+            case .cancelled:
+                return KeptTurn(prompt: prompt, reply: ChatCopy.reply(turn).map { String($0.prefix(longestReply)) }, stop: "cancelled",
+                                began: began, ended: ended)
+            case .maxTokens: return KeptTurn(prompt: prompt, stop: "maxTokens", began: began, ended: ended)
+            case .refusal: return KeptTurn(prompt: prompt, stop: "refusal", began: began, ended: ended)
+            case .error(let words):
+                return KeptTurn(prompt: prompt, stop: "error", error: words.map { String($0.prefix(longestError)) }, began: began, ended: ended)
+            case .endTurn: return nil
+            }
+        }
+        return Array(kept.suffix(most))
+    }
+
+    /// The turns to put over what the records say: the person's message, the reply as far as it came, how it ended.
+    static func turns(_ kept: [KeptTurn]) -> [ChatTurn] {
+        kept.filter(\.sound).enumerated().map { index, kept in
+            var items = [ChatItem(id: "kept-\(index)-user", content: .user(ChatUserMessage(text: kept.prompt)))]
+            if let reply = kept.reply, !reply.isEmpty {
+                items.append(ChatItem(id: "kept-\(index)-reply", content: .assistant(ChatText(text: reply, streaming: false))))
+            }
+            let stop: ChatTurn.Stop = switch kept.stop {
+            case "maxTokens": .maxTokens
+            case "refusal": .refusal
+            case "error": .error(kept.error)
+            default: .cancelled
+            }
+            return ChatTurn(id: "kept-\(index)", items: items, stop: stop, began: kept.began, ended: kept.ended)
+        }
+    }
+
+    /// Whether it is something the app could have written.
+    var sound: Bool {
+        !prompt.isEmpty && prompt.count <= Self.longestPrompt && (reply?.count ?? 0) <= Self.longestReply
+            && (error?.count ?? 0) <= Self.longestError && ["cancelled", "maxTokens", "refusal", "error"].contains(stop)
+    }
+}
+
+extension ChatSessionController {
+    /// What a quit keeps of the column's turns that the records may not (see `KeptTurn`): read from the turns shown, or,
+    /// before the harness has said them, the ones kept last time.
+    var lasting: [KeptTurn] {
+        let shown = turns
+        return KeptTurn.of(shown.isEmpty ? marks : shown, seen: seen, took: took)
+    }
+}

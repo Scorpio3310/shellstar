@@ -194,8 +194,40 @@ extension ChatCommand {
         }
         for command in engine { add(command) }
         for command in terminal(harness) where !engine.contains(where: { $0.named(command.name) }) { add(command) }
-        return list
+        // The harnesses' own commands in the app's words, short enough for the row (`shortest`).
+        return list.map { command in
+            guard command.source == .builtIn, command.kind != .terminal, let words = Self.own(command.name, harness: harness) else { return command }
+            var command = command
+            command.description = words
+            return command
+        }
     }
+
+    /// The most characters a description of the app's own has, so that it fits its row.
+    static let shortest = 32
+
+    /// The app's words for a harness's built-in command, nil for one it has none for.
+    static func own(_ name: String, harness: String) -> String? {
+        if name == "init" { return harness == "codex" ? "Write AGENTS.md for this project" : "Write CLAUDE.md for this project" }
+        return descriptions[name]
+    }
+    static let descriptions: [String: String] = [
+        "compact": "Summarize to free up context", "clear": "Start a new conversation", "new": "Start a new conversation",
+        "goal": "Work until a condition is met", "usage": "Cost and plan usage", "code-review": "Review the diff or a PR for bugs",
+        "loop": "Repeat a prompt on an interval", "reload-skills": "Pick up new or changed skills",
+        "dataviz": "Chart and dashboard guidance", "update-config": "Change settings and hooks", "verify": "Try your change and report",
+        "debug": "Turn on debug logging", "simplify": "Clean up the changed code", "batch": "Plan a large change in parallel",
+        "fewer-permission-prompts": "Pre-approve safe commands", "doctor": "Check your setup and fix issues",
+        "claude-api": "Build apps with the Claude API", "workflow-authoring": "Reference for workflow scripts",
+        "run": "Run the app to see your change", "run-skill-generator": "Make a skill that runs the app",
+        "plugin-authoring": "Write a Claude Code mod", "auto-mode-setup": "Teach auto mode your setup",
+        "autocompact": "When to summarize on its own", "color": "Color of the prompt bar", "config": "Set a setting by key",
+        "output-style": "Choose an output style", "effort": "Set the model's effort", "fast": "Turn fast mode on or off",
+        "focus": "Show only prompt and answer", "reload-plugins": "Turn on changed plugins",
+        "security-review": "Review the branch for security", "insights": "Report on your sessions",
+        "recap": "A one-line recap of the session", "list-agents": "Agents and sessions to message",
+        "team-onboarding": "A guide for teammates", "deep-research": "Research a question in depth",
+    ]
 
     /// Commands a harness lists that are no use in the Chat view: internal ones, and ones it says are gone.
     static let hidden: Set<String> = ["heapdump", "workflow-launch-exec", "agents"]
@@ -210,14 +242,14 @@ extension ChatCommand {
             list.append(ChatCommand(name: "permissions", description: own ? "Allow, Ask and Deny rules" : "How far it goes without asking",
                                     aliases: harness == "codex" ? ["approvals"] : [], kind: .app(.permissions)))
         }
-        if own { list.append(ChatCommand(name: "mcp", description: "MCP servers: status, reconnect", kind: .app(.mcp))) }
+        if own { list.append(ChatCommand(name: "mcp", description: "MCP servers and their status", kind: .app(.mcp))) }
         if own || skills { list.append(ChatCommand(name: "skills", description: "Skills you can run", kind: .app(.skills))) }
         list.append(ChatCommand(name: "status", description: "Harness, version, model and mode", kind: .app(.status)))
         list.append(ChatCommand(name: "context", description: "What fills the context window", kind: .app(.usage)))
         if can.sessionList { list.append(ChatCommand(name: "resume", description: "Earlier conversations", kind: .app(.resume))) }
         list.append(ChatCommand(name: "rename", description: "Rename the conversation", argumentHint: "[name]", kind: .app(.rename)))
         if harness == "codex" {
-            list.insert(ChatCommand(name: "review", description: "Review changes: uncommitted, a branch, a commit", kind: .app(.review)), at: 0)
+            list.insert(ChatCommand(name: "review", description: "Review changes, branch or commit", kind: .app(.review)), at: 0)
         }
         return list
     }

@@ -397,7 +397,9 @@ final class ChatPipeRun: Sendable {
 
     /// Starts the chat's launch on pipes, with the harness's `words` and `extra` variables (see `ChatLaunch.piped`).
     /// A run that is over starts nothing: the chat was closed or moved meanwhile. What the launch holds, its proxy and
-    /// its pass, goes with a program that could not start, or with a run that ended while it started.
+    /// its pass, goes with a program that could not start, or with a run that ended while it started. An engine that
+    /// starts its program again in the same run, as an ACP agent does on another model, has ended the one before: its
+    /// proxy and pass go as the next one starts.
     func start(_ launch: ChatLaunch, words: [String], adding extra: [String: String] = [:]) throws -> ChatPipe {
         let pipe: ChatPipe
         do {
@@ -407,15 +409,18 @@ final class ChatPipeRun: Sendable {
             Self.release(launch.network, launch.browserPass)
             throw error
         }
-        let late = state.withLock { state -> Bool in
-            guard !state.over else { return true }
+        let (late, before) = state.withLock { state -> (Bool, (ChatNetwork?, HermesBrowser.Pass?)) in
+            guard !state.over else { return (true, (nil, nil)) }
+            let before = (state.network, state.pass)
             state.leader = pipe.leader
             state.network = launch.network
             state.pass = launch.browserPass
             // Within the lock, so that a run that ends meanwhile never leaves a proxy that counts as begun.
             if let leader = pipe.leader { launch.network?.begin(chat: chat, leader: leader) }
-            return false
+            return (false, before)
         }
+        // The program before it in this run has ended: what it held goes.
+        Self.release(before.0 === launch.network ? nil : before.0, before.1 == launch.browserPass ? nil : before.1)
         // The engine ends the program, as whatever ended the run ends the engine.
         if late { Self.release(launch.network, launch.browserPass) }
         return pipe

@@ -49,7 +49,7 @@ struct ContextShortfall: Equatable, Sendable {
     static func of(model: String, context: Int?, estimated: Bool = false, harness tool: String, engine: any Engine) -> ContextShortfall? {
         guard let context, context > 0, let needs = HarnessStart.needs(tool), context < needs else { return nil }
         let harness = Harness.named(tool)
-        // Under the harness's own floor the model cannot be chosen at all, and its row says why already.
+        // Under the harness's own floor its row says so already, and the model cannot be chosen once the window is known.
         if let floor = harness.minimum, context < floor { return nil }
         return ContextShortfall(model: model, harness: harness.name, context: context, needs: needs, estimated: estimated,
                                 place: place(engine))
@@ -70,7 +70,45 @@ struct ContextShortfall: Equatable, Sendable {
     }
 }
 
+/// A model that runs with less context than its chat's harness counts on, as LM Studio may load one again after a while,
+/// or Ollama when memory is short. The engine then refuses a longer prompt, or cuts it without a word.
+struct ContextGap: Equatable, Sendable {
+    var model: String
+    var engine: String
+    var harness: String
+    /// What the engine says it gives the model, and what the harness counts on.
+    var given: Int
+    var told: Int
+    /// What to do about it on this engine.
+    var remedy: String
+
+    /// "LM Studio runs qwen3 with 8K of context, but Claude Code counts on 64K, so longer prompts are refused or cut.
+    /// Unload the model, then start a new chat."
+    var text: String {
+        "\(engine) runs \(model) with \(StatusItem.window(given)) of context, but \(harness) counts on \(StatusItem.window(told)), "
+            + "so longer prompts are refused or cut. \(remedy)"
+    }
+
+    /// Nil when either is not known, and for less than a tenth of difference, which a harness keeps free anyway. The app
+    /// loads a model anew with its own window on LM Studio, and reads the one Ollama gives it; the others have a setting.
+    static func of(model: Model?, told: Int?, harness: String, engine: any Engine) -> ContextGap? {
+        guard let model, model.loaded || model.served, !model.estimated, let given = model.limit, given > 0, let told, given < told / 10 * 9 else { return nil }
+        let preset = (engine as? EndpointEngine)?.settings.preset
+        return ContextGap(model: model.id, engine: preset?.name ?? engine.name, harness: Harness.named(harness).name, given: given, told: told,
+                          remedy: engine.kind == .ollama || preset == .lmstudio ? "Unload the model, then start a new chat." : "Raise its context \(ContextShortfall.place(engine)), then start a new chat.")
+    }
+}
+
 extension PickerState {
+    /// Once a chat in the Chat view has had a reply in this run: whether its model runs with what its harness said it
+    /// counts on.
+    func contextGap(of chat: OpenChat) -> ContextGap? {
+        guard let conversation = chat.conversation, !conversation.busy, let told = conversation.transcript.usage?.window,
+              let engine = chat.engine, engine.identity == self.engine.identity else { return nil }
+        let id = conversation.model ?? chat.model
+        return ContextGap.of(model: catalog.model(id), told: told, harness: chat.tool, engine: engine)
+    }
+
     /// The project's model and harness, before a chat starts.
     var contextShortfall: ContextShortfall? {
         guard let model = chosen, !model.blocked else { return nil }
@@ -100,17 +138,21 @@ struct ContextShortNote: View {
 }
 
 /// Over the composer of a chat in the Chat view that has had no turn yet: the same, with Choose Model…, which opens
-/// the model's panel over the composer as `/model` does, and a way to put it away.
+/// the model's panel over the composer as `/model` does, and a way to put it away. After a reply, that the model runs
+/// with less context than the harness counts on (`ContextGap`).
 struct ChatContextNote: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
     @State private var dismissed = false
+    @State private var gapDismissed = false
 
     var body: some View {
         if !dismissed, conversation.turns.isEmpty, let short = state.contextShortfall(of: chat) {
             ChatAttachmentNote(symbol: "exclamationmark.triangle.fill", text: short.text, warning: true,
                                choice: ("Choose Model…", { conversation.requestedPanel = .model })) { dismissed = true }
+        } else if !gapDismissed, let gap = state.contextGap(of: chat) {
+            ChatAttachmentNote(symbol: "exclamationmark.triangle.fill", text: gap.text, warning: true) { gapDismissed = true }
         }
     }
 }

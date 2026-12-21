@@ -217,13 +217,15 @@ struct ChatLinks {
     var ask: @MainActor (URL) -> Bool = { ChatLinks.confirm($0) }
     /// Opens an address in the app that takes its kind.
     var leave: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Opens a file, at a line, in the person's editor or the app that opens it.
+    var show: @MainActor (URL, Int?, String?) -> Void = { ChatFiles.open($0, line: $1, editor: $2) }
 
     /// Opens what a link names: a file, a page, an address to write to. Any other address, which an app would act on, is
     /// asked about first. Always takes the link: what it leaves, the text view would open itself, whatever it is.
     @MainActor @discardableResult
     func open(_ link: URL) -> Bool {
         if let found = ChatFiles.file(link, folder: folder) {
-            ChatFiles.open(found.url, line: found.line, editor: editor)
+            show(found.url, found.line, editor)
             return true
         }
         // A file that is not there, or a path in words that name none.

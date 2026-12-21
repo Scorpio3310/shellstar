@@ -934,7 +934,10 @@ actor AcpEngine: ChatEngine {
             emit(.toolStarted(id: id, name: name ?? given, kind: kind ?? .other, title: shown))
         }
         tools[id]?.turn = turn
-        if let input = update["rawInput"], input != .null, input != .object([:]), tools[id]?.input != input {
+        // While the person is asked, what the call is to do stays what the request said: the answer is about that.
+        let asked = approvals.contains { $0.value.tool == id }
+        if let input = update["rawInput"], input != .null, input != .object([:]), let known = tools[id], known.input != input,
+           !asked || Self.asked(input, after: known.input, was: known.kind, kind: known.kind)?.other != true {
             tools[id]?.input = input
             emit(.toolInput(id: id, Acp.plain(input)))
             if let todos = AcpHarness.todos(tool: tools[id]?.name ?? "", input: input) {
@@ -1037,21 +1040,8 @@ actor AcpEngine: ChatEngine {
             }
             tool(said)
             tools[toolID]?.asked = true
-        } else if let input = call["rawInput"], input != .null, input != .object([:]), let known = tools[toolID] {
-            // What the call is to do, which some agents say first here (Qwen Code), and OpenCode for a call that it asks
-            // about before it says the call runs: its call said only where, and the request says the command.
-            if known.input == nil {
-                tools[toolID]?.input = input
-                emit(.toolInput(id: toolID, Acp.plain(input)))
-            } else if Self.said(known.kind, input: known.input, locations: nil, folder: begun?.folder) == nil,
-                      case .object(var members)? = known.input, case .object(let more) = input {
-                for (key, value) in more where members[key] == nil { members[key] = value }
-                let merged = AcpJSON.object(members)
-                if Self.said(known.kind, input: merged, locations: nil, folder: begun?.folder) != nil {
-                    tools[toolID]?.input = merged
-                    emit(.toolInput(id: toolID, Acp.plain(merged)))
-                }
-            }
+        } else {
+            renew(toolID, call)
         }
         // A call whose title was only its tool's name ("bash") has the request's, which says what it does.
         if let known = tools[toolID], !known.title.isEmpty, known.title.lowercased() == known.name.lowercased(),
@@ -1100,16 +1090,59 @@ actor AcpEngine: ChatEngine {
         emit(.approval(id: id, approval))
     }
 
+    /// What a call is to do as the request to allow it says, which is what the answer allows. Some agents say it first
+    /// here (Qwen Code), OpenCode the command of a call that had said only where. One that says another input than its
+    /// call did has the request's shown, and nothing that was made from the earlier one.
+    private func renew(_ id: String, _ call: AcpJSON) {
+        guard let input = call["rawInput"], input != .null, input != .object([:]), var known = tools[id] else { return }
+        let kind = Acp.kind(call["kind"]?.string).flatMap { $0 == .other ? nil : $0 } ?? known.kind
+        guard let asked = Self.asked(input, after: known.input, was: known.kind, kind: kind) else { return }
+        known.input = asked.input
+        if asked.other {
+            known.kind = kind
+            known.diffed = false
+            // The row names what is asked about: the command, the file or the page.
+            let said = Self.said(kind, input: asked.input, locations: call["locations"], folder: begun?.folder)?.split(separator: " ", maxSplits: 1).last
+            known.title = said.map(String.init) ?? call["title"]?.string.flatMap {
+                AcpHarness.title($0, harness: harness, tool: known.name, input: asked.input)
+            } ?? known.title
+            emit(.toolUpdated(id: id, ChatToolUpdate(title: known.title, kind: kind, diffs: [], locations: Acp.locations(call["locations"]) ?? [])))
+        }
+        tools[id] = known
+        emit(.toolInput(id: id, Acp.plain(asked.input)))
+    }
+    /// A call's input once a request says `input` of it, and whether that is another than `known`, which the call said
+    /// before of a call of the kind `was`: another kind, command, file or page, or another value of anything in it. Nil
+    /// when the request says nothing new that the card shows, as with the copies of an edit's file and diff that OpenCode
+    /// and Copilot CLI add.
+    static func asked(_ input: AcpJSON, after known: AcpJSON?, was: ChatToolCall.Kind,
+                      kind: ChatToolCall.Kind) -> (input: AcpJSON, other: Bool)? {
+        guard case .object(let before)? = known, case .object(let more) = input else {
+            return known == input ? nil : (input, known != nil)
+        }
+        func says(_ input: AcpJSON?) -> String? { said(kind, input: input, locations: nil, folder: nil) }
+        // Said under another name, the request's word is the one that counts.
+        var now = AcpJSON.object(before.merging(more) { _, new in new })
+        if let own = says(input), own != says(now) { now = input }
+        let had = says(known)
+        let other = was != kind && was != .other || had != nil && had != says(now)
+            || more.contains { key, value in before[key].map { $0 != value } ?? false }
+        return other || had != says(now) || more.keys.contains { before[$0] == nil && circumstances.contains($0) } ? (now, other) : nil
+    }
+    /// How a call would run, which its card says as well (`ChatToolWords.circumstances`).
+    private static let circumstances: Set<String> = ["cwd", "dangerouslyDisableSandbox", "run_in_background"]
+
     /// The change an edit asks to make, shown before it is allowed. Qwen Code says it as a diff in the request alone,
     /// its call having said only "Edit" with no input; an agent that sends no diff has one from its input, which the
     /// call's end makes again from what it wrote (see `tool`).
     private func proposed(_ id: String, _ call: AcpJSON) {
-        guard let known = tools[id], !known.done, !known.diffed else { return }
+        guard let known = tools[id], !known.done else { return }
         let existed = known.existed
+        // The request's own diff is what is asked about, also after one that the call said.
         var diffs = Acp.diffs(call["content"]) { existed[$0] }
         if !diffs.isEmpty {
             tools[id]?.diffed = true
-        } else if known.kind == .edit {
+        } else if known.kind == .edit, !known.diffed {
             diffs = AcpHarness.diffs(input: known.input, output: nil) { existed[$0] }
         }
         guard !diffs.isEmpty else { return }

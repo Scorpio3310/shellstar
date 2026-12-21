@@ -197,6 +197,12 @@ final class ChatTurnMeter {
     /// Seconds spent writing over the turn's requests, and the characters written.
     @ObservationIgnored private var writing: TimeInterval = 0
     @ObservationIgnored private var characters = 0
+    /// Seconds the turn's requests waited for their first token, together.
+    @ObservationIgnored private var waited: TimeInterval = 0
+    /// What the harness counted of the turn's requests: the current one, the one before it, and all but the current one.
+    @ObservationIgnored private var counted: ChatUsage?
+    @ObservationIgnored private var earlier: ChatUsage?
+    @ObservationIgnored private var total = ChatUsage()
     /// What the engine said during the turn: the prompt it read last, and the last speeds.
     @ObservationIgnored private var read: EngineTurnActivity.Reading?
     @ObservationIgnored private var prefill: Double?
@@ -217,6 +223,10 @@ final class ChatTurnMeter {
         case .toolFinished, .approvalResolved, .questionResolved:
             close(at: now)
             if turn != nil { asked = now }
+        case .usage(let usage):
+            // Said again as a request goes on, and once more after a compaction: the last word on each request counts.
+            let request = ChatUsage(input: usage.input, cachedInput: usage.cachedInput, output: usage.output)
+            if turn != nil, request != ChatUsage(), request != earlier { counted = request }
         case .turnEnded(_, let usage):
             finish(usage, at: now)
         case .ended:
@@ -252,6 +262,10 @@ final class ChatTurnMeter {
         wrote = nil
         writing = 0
         characters = 0
+        waited = 0
+        counted = nil
+        earlier = nil
+        total = ChatUsage()
         read = nil
         prefill = nil
         generation = nil
@@ -262,6 +276,8 @@ final class ChatTurnMeter {
         guard turn != nil else { return }
         if answering == nil {
             answering = now
+            settle()
+            if let asked { waited += max(0, now.timeIntervalSince(asked)) }
             if firstToken == nil, let began { firstToken = now.timeIntervalSince(began) }
         }
         wrote = now
@@ -273,24 +289,38 @@ final class ChatTurnMeter {
         answering = nil
         wrote = nil
     }
-    private func finish(_ usage: ChatUsage?, at now: Date) {
+    /// The count of the request before goes to the turn's, once the next one is answered or the turn is over.
+    private func settle() {
+        guard let request = counted else { return }
+        func sum(_ a: Int?, _ b: Int?) -> Int? { a == nil && b == nil ? nil : (a ?? 0) + (b ?? 0) }
+        total = ChatUsage(input: sum(total.input, request.input), cachedInput: sum(total.cachedInput, request.cachedInput),
+                          output: sum(total.output, request.output))
+        earlier = request
+        counted = nil
+    }
+    private func finish(_ said: ChatUsage?, at now: Date) {
         close(at: now)
+        settle()
         defer {
             turn = nil
             asked = nil
             if engine != nil { engine = nil }
         }
         guard let turn else { return }
+        // Claude Code's result adds up the turn's requests, Pi's end has the last one's alone, and Codex's none.
+        func most(_ a: Int?, _ b: Int?) -> Int? { a.map { max($0, b ?? 0) } ?? b }
+        let usage = ChatUsage(input: most(said?.input, total.input), cachedInput: most(said?.cachedInput, total.cachedInput),
+                              output: most(said?.output, total.output))
         // A first token in no time is one whose wait the meter did not see, as words said all at once.
         var result = ChatTurnFigures(firstToken: firstToken.flatMap { $0 >= 0.1 ? $0 : nil })
-        let output = usage?.output.flatMap { $0 > 0 ? $0 : nil } ?? tokens ?? (characters > 0 ? max(1, characters / 4) : nil)
+        let output = usage.output.flatMap { $0 > 0 ? $0 : nil } ?? tokens ?? (characters > 0 ? max(1, characters / 4) : nil)
         result.output = output
         result.generation = generation ?? output.flatMap { writing >= 1 ? Double($0) / writing : nil }
-        let input = usage?.input ?? 0, cached = usage?.cachedInput ?? 0
-        if input + cached > 0, usage?.cachedInput != nil { result.cached = Double(cached) / Double(input + cached) }
+        let input = usage.input ?? 0, cached = usage.cachedInput ?? 0
+        if input + cached > 0, usage.cachedInput != nil { result.cached = Double(cached) / Double(input + cached) }
         else if let read, let held = read.cached, read.total > 0 { result.cached = Double(held) / Double(read.total) }
-        // The engine's own speed, else the new tokens of the prompt over the wait for the first token.
-        result.prefill = prefill ?? (input > 0 ? firstToken.flatMap { $0 >= 0.5 ? Double(input) / $0 : nil } : nil)
+        // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens.
+        result.prefill = prefill ?? (input > 0 && waited >= 0.5 ? Double(input) / waited : nil)
         if !result.empty { figures[turn] = result }
     }
 }

@@ -1,0 +1,11 @@
+{"type":"session","version":3,"id":"01a29678-2d72-74e3-b3d9-809c27c176fc","cwd":"/Users/someone/shellstar-check/acp-live/proj"}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"Say hello"}]}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Hello from the canned model."}],"model":"demo-model","stopReason":"stop"}}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"[cmd echo made-by-the-harness > made.txt && echo made] Run it"}]}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_fake0032","name":"bash","arguments":{"command":"echo made-by-the-harness > made.txt && echo made"}}],"model":"demo-model","stopReason":"toolUse"}}
+{"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"made\n"}],"toolCallId":"call_fake0032","toolName":"bash","isError":false}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"The command said: made "}],"model":"demo-model","stopReason":"stop"}}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"[slow] Write a long story"}]}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"word0 word1 word2 word3 "}],"model":"demo-model","stopReason":"aborted"}}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"After resuming, say hello"}]}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Hello from the canned model."}],"model":"demo-model","stopReason":"stop"}}

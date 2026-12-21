@@ -1,0 +1,21 @@
+{"type":"user.message","data":{"content":"Say hello"}}
+{"type":"assistant.turn_start","data":{"turnId":"0"}}
+{"type":"assistant.message","data":{"model":"demo-model","content":"Hello from the canned model."}}
+{"type":"assistant.turn_end","data":{"turnId":"0"}}
+{"type":"user.message","data":{"content":"[cmd echo made-by-the-harness > made.txt && echo made] Run it"}}
+{"type":"assistant.turn_start","data":{"turnId":"0"}}
+{"type":"assistant.message","data":{"model":"demo-model","content":""}}
+{"type":"tool.execution_start","data":{"toolCallId":"call_fake0003","toolName":"bash","arguments":{"command":"echo made-by-the-harness > made.txt && echo made","description":"A canned call"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"call_fake0003","success":true,"result":{"content":"made\n<shellId: 0 completed with exit code 0>"}}}
+{"type":"assistant.turn_end","data":{"turnId":"0"}}
+{"type":"assistant.turn_start","data":{"turnId":"1"}}
+{"type":"assistant.message","data":{"model":"demo-model","content":"The command said: made <shellId: 0 completed with exit code 0>"}}
+{"type":"assistant.turn_end","data":{"turnId":"1"}}
+{"type":"user.message","data":{"content":"[slow] Write a long story"}}
+{"type":"assistant.turn_start","data":{"turnId":"0"}}
+{"type":"assistant.turn_end","data":{"turnId":"0"}}
+{"type":"abort","data":{"reason":"user_abort"}}
+{"type":"user.message","data":{"content":"After resuming, say hello"}}
+{"type":"assistant.turn_start","data":{"turnId":"0"}}
+{"type":"assistant.message","data":{"model":"demo-model","content":"Hello from the canned model."}}
+{"type":"assistant.turn_end","data":{"turnId":"0"}}

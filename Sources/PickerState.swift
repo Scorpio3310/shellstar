@@ -358,6 +358,8 @@ final class PickerState {
     var onScreen = true
     /// The chat that "End this chat?" is asking about.
     private(set) var closeRequest: OpenChat.ID?
+    /// The question before a chat moves away from a reply that is being written (see `requestMove`).
+    var moveRequest: MoveRequest?
     /// Closes the window. Set by whoever owns it.
     var closeWindow: () -> Void = {}
     private(set) var appearance = Appearance.current
@@ -1856,7 +1858,7 @@ final class PickerState {
             // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
             KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session,
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
-                     composer: $0.surface == .chat && $0.session != nil ? KeptComposer($0.conversation) : nil,
+                     composer: $0.surface == .chat ? $0.session != nil ? KeptComposer($0.conversation) : nil : $0.heldComposer,
                      title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
                      mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
                      turns: $0.surface == .chat && $0.session != nil ? Self.lasting($0) : nil).mended
@@ -2849,6 +2851,7 @@ final class PickerState {
     /// one folder each get their own back that way.
     /// A chat that moved from the Chat view starts again in the mode and at the effort the move gave it.
     func resume(in chat: OpenChat) {
+        guard settled(chat) else { return }
         let own = resumes(chat) ? chat.session : nil, tool = chat.tool, words = chat.moveWords
         guard adopt(chat) else { return }
         if own == nil, !newestIsOwn(chat) { return pick(for: chat) }
@@ -2872,7 +2875,14 @@ final class PickerState {
         let harness = harness(chat.tool)
         return chat.mode != .update && (resumes(chat) || harness.continuesItself || harness.continuesByID)
     }
-    func restart(_ chat: OpenChat) { if adopt(chat) { launch("new", replacing: chat) } }
+    func restart(_ chat: OpenChat) { if settled(chat), adopt(chat) { launch("new", replacing: chat) } }
+    /// Whether the chat can take another run. One that is being moved goes on by itself once what ran in it has gone,
+    /// and a second start would open its conversation twice. The notice says so.
+    private func settled(_ chat: OpenChat) -> Bool {
+        guard chat.moving != nil else { return true }
+        notice = OpenChat.stillMoving
+        return false
+    }
 
     // MARK: After a chat stopped
 
@@ -2894,7 +2904,7 @@ final class PickerState {
     /// Resume with Another Model: the model sheet, and with the model chosen there the chat's conversation goes on
     /// in its place, as Resume does. A program that still runs in it ends then, not before.
     func resumeElsewhere(_ chat: OpenChat) {
-        guard resumesElsewhere(chat) else { return }
+        guard resumesElsewhere(chat), settled(chat) else { return }
         let own = resumes(chat) ? chat.session : nil
         guard adopt(chat) else { return }
         show(.models)
@@ -3128,7 +3138,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         switch command {
@@ -3139,6 +3149,7 @@ final class PickerState {
         case .statusBar where !statusBar: "Show Status Bar"
         case .close where closesTab: "Close Tab"
         case .close where terminals.shown != nil: "Close Chat"
+        case .chatView where terminals.shown?.movesLater == true: terminals.shown?.surface == .chat ? "Stay in Chat View" : "Stay in Terminal"
         case .chatView where terminals.shown?.surface == .chat: "Show in Terminal"
         case .updateHarness where selected != nil: "Update \(harness.name)…"
         default: command.title
@@ -3188,7 +3199,7 @@ final class PickerState {
         case .reopenTab: if let chat { browsers.reopenClosedTab(chat) }
         case .previousTab: if let chat { switchTab(chat, by: -1) }
         case .nextTab: if let chat { switchTab(chat, by: 1) }
-        case .chatView: if let chat { Task { await move(chat, to: chat.surface.other) } }
+        case .chatView: if let chat { requestMove(chat, to: chat.surface.other) }
         }
     }
     /// ⌘W closes the browser's front tab while the keyboard is in the browser and the chat has two tabs or more;
@@ -3274,7 +3285,7 @@ final class PickerState {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
-        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil else { return false }
+        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil else { return false }
         // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
         // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
         // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.

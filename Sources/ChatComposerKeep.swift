@@ -118,6 +118,16 @@ struct KeptComposer: Codable, Equatable, Sendable {
         self.untold = untold.isEmpty ? nil : Array(untold)
     }
 
+    /// What the person wrote and added, without what they took back in the Review sheet, which belongs to a conversation
+    /// (`ChatLeft`). Nil when there is nothing.
+    var words: KeptComposer? {
+        guard !draft.empty || !queued.isEmpty else { return nil }
+        var words = self
+        words.reverted = nil
+        words.untold = nil
+        return words
+    }
+
     /// The text's first characters, in no more than `bytes` bytes of UTF-8.
     static func prefix(_ text: String, bytes: Int) -> String {
         let text = String(text.prefix(longest))

@@ -180,6 +180,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.phase = .ended(nil)
         chat.dormant = true
         chat.session = item.session
+        if item.surface != .chat { chat.heldComposer = item.composer?.words }
         // What it was called, and the mode it was in in the Chat view, which only some harnesses' records say.
         if let title = item.title { chat.name(topic: title) }
         // And what its column showed that the harness's records may not keep (`KeptTurn`).
@@ -466,6 +467,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Takes the terminal down for good and returns what is left to do about it.
     /// The chat itself is done after this, unless `restart` gives it a new run.
     func discard() -> Retired {
+        stay()
         let conversation = leaveChat()
         var targets = ProcessTree.Targets(leftovers: leftovers)
         // Running when last heard of. SwiftTerm may still be reading the terminal, or closing it.
@@ -509,11 +511,15 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// What Chat mode needs of the app. `OpenChats` sets it.
     @ObservationIgnored var chatMode = ChatModeHost()
     var surface: ChatSurface { conversation == nil ? .terminal : .chat }
-    /// A move to the other mode is under way: what ran is being ended. Another move waits until it is over
-    /// (see `switchToChat`).
-    @ObservationIgnored var moving = false
+    /// The mode the chat is being moved to, while what ran in the other is being ended. Another move, Resume and New
+    /// Chat wait until it is over (see `switchToChat`), and the window says that the chat is moving.
+    var moving: ChatSurface?
     /// The conversation that last moved from the Chat view to the terminal, and what it had there (see `ChatLeft`).
     @ObservationIgnored var leftChatView: ChatLeft?
+    /// What the composer held when the chat went to its terminal, which has no place for it: words not sent, files and
+    /// queued messages. They are the person's, whichever conversation the terminal goes on to, and are there again when
+    /// the chat comes back. A quit keeps them with the chat (`KeptChat.composer`).
+    @ObservationIgnored var heldComposer: KeptComposer?
 
     /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
     /// with nothing running, until a message is sent; another is about to start its run.
@@ -556,24 +562,30 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         piped?.end()
         piped = nil
     }
-    /// Takes the chat out of Chat mode, and returns what ran it, for the caller to end. The chat has ended.
-    func leaveChat() -> ChatSessionController? {
+    /// Takes the chat out of Chat mode, and returns what ran it, for the caller to end. The chat has ended, unless it
+    /// goes on in its terminal: then it is about to run there.
+    func leaveChat(for next: ChatSurface? = nil) -> ChatSessionController? {
         guard let controller = conversation else { return nil }
+        // Before the program ends: a turn that is cut short gives its queue back to the composer as one message.
+        if next == .terminal { heldComposer = KeptComposer(controller)?.words }
         conversation = nil
-        controller.heard = { _ in }
+        controller.leave()
         endPipeRun()
         if let id = controller.session, KeptChat.named(id) { session = id }
         activity = nil
         trouble = nil
-        if !over { phase = .ended(0) }
+        if next != nil { phase = .starting } else if !over { phase = .ended(0) }
         refreshStuck()
         return controller
     }
+    /// What ran in the Chat view has gone, and the terminal's run may take its place. Until that begins the chat is over.
+    func leftChat() { phase = .ended(0) }
     /// Starts the program in Chat mode again on the same conversation, once the one that runs has gone: after Block
     /// Internet or Quiet was switched, which its next engine is made with, or on another model, which the chat runs on
     /// from then on. A chat whose program does not run takes them with its next message.
     func restartChat(model next: String? = nil, engine runs: (any Engine)? = nil) async {
         guard let controller = conversation else { return }
+        stay()
         if let next {
             model = next
             if let runs { engine = runs }

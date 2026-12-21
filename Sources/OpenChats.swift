@@ -135,6 +135,7 @@ final class OpenChats {
     func add(_ chat: OpenChat) {
         var host = chatMode
         if host.retire == nil { host.retire = { [weak self] in await self?.end($0)?.value } }
+        if host.release == nil { host.release = { [weak self] in await self?.end(OpenChat.Retired(conversation: $0))?.value } }
         if host.writing == nil {
             host.writing = { [weak self] chat, id in self?.writing(id, tool: chat.tool, harness: chat.harness.name, for: chat) }
         }
@@ -196,7 +197,8 @@ final class OpenChats {
         }
         mix(chat)
         if notifies { effects.prepare() }
-        show(chat, focus: true)
+        // One that moves once its reply has ended leaves the person where they are by then.
+        if chat.moving == nil || shownID == chat.id { show(chat, focus: true) }
         startSoon(chat)
     }
     /// Lists the chats of the last run again, under the ones that are open. None of them is shown

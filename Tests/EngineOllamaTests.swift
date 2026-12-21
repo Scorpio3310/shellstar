@@ -44,6 +44,18 @@ extension Tests {
         check(list.model("gemma4:31b")?.limit == 65536 && list.model("gemma4:31b")?.blocked == false
               && list.model("qwen3:0.6b")?.limit == 40960 && list.model("qwen3:0.6b")?.blocked == true && list.issue.isEmpty,
               "A server the app started has the window it was given, and a model trained for less keeps its own")
+        // A model's own num_ctx is what Ollama runs it at, whatever the server's window (QA round 7, R7-2).
+        check(OllamaEngine.ownContext("num_ctx                        8192\nstop                           \"<|im_end|>\"") == 8192
+              && OllamaEngine.ownContext("stop \"<|im_end|>\"") == nil && OllamaEngine.ownContext(nil) == nil,
+              "A model's own num_ctx is read from the parameters /api/show lists")
+        list = try OllamaEngine.read(tags: tags, running: Data(#"{"models":[]}"#.utf8), tool: "opencode", server: 65536,
+                                     own: ["gemma4:31b": 8192, "qwen3:0.6b": 500_000], memory: 16 << 30)
+        check(list.model("gemma4:31b")?.limit == 8192 && list.model("gemma4:31b")?.estimated == false
+              && list.model("qwen3:0.6b")?.limit == 40960 && list.model("qwen3:0.6b")?.estimated == false,
+              "A model that sets its own context has it, no more than it was trained for, also before it loads")
+        list = try OllamaEngine.read(tags: tags, running: running, tool: "opencode", server: nil, own: ["qwen3:0.6b": 16384], memory: 16 << 30)
+        check(list.model("qwen3:0.6b")?.limit == 16384 && list.model("gemma4:31b")?.limit == 4096 && list.model("gemma4:31b")?.estimated == true,
+              "A loaded model that runs at its own context says nothing of the server's window")
         check(OllamaEngine.standardContext(memory: 16 << 30) == 4096 && OllamaEngine.standardContext(memory: 48 << 30) == 32768
               && OllamaEngine.standardContext(memory: 128 << 30) == 262144, "Ollama's default window follows the memory")
 
@@ -59,13 +71,19 @@ extension Tests {
             $0["GET /api/version"] = (200, #"{"version":"0.40.22"}"#)
             $0["GET /api/tags"] = (200, ollamaTags)
             $0["GET /api/ps"] = (200, ollamaRunning)
+            $0["POST /api/show"] = (200, #"{"parameters":"num_ctx                        8192\nstop                           \"<|im_end|>\""}"#)
             $0["POST /api/generate"] = (200, #"{"model":"gemma4:31b","done":true,"done_reason":"load"}"#)
         }
         stub.asked.withLock { $0 = [] }
         let found = await engine.catalog(for: "opencode")
         check(found.state == .ready && found.models.count == 2 && found.engine == "Ollama"
-              && stub.asked.withLock { $0 } == ["GET /api/version", "GET /api/tags", "GET /api/ps"],
-              "Ollama is asked for its version, its models and the loaded ones, and for nothing that only oMLX has")
+              && stub.asked.withLock { $0 } == ["GET /api/version", "GET /api/tags", "GET /api/ps", "POST /api/show", "POST /api/show"]
+              && found.model("gemma4:31b")?.limit == 8192,
+              "Ollama is asked for its version, its models, the loaded ones and each chat model's own context, and for nothing that only oMLX has")
+        stub.asked.withLock { $0 = [] }
+        _ = await engine.catalog(for: "opencode")
+        check(stub.asked.withLock { $0 } == ["GET /api/version", "GET /api/tags", "GET /api/ps"],
+              "A model's own context is asked once, until the model changes")
         try Data("\(getpid()) 65536 \(stub.port)\n".utf8).write(to: dir.appendingPathComponent(OllamaEngine.note))
         check(engine.started() == 65536, "A server this app started is known by its note while its process runs")
         try Data("999999 65536 \(stub.port)\n".utf8).write(to: dir.appendingPathComponent(OllamaEngine.note))
@@ -166,9 +184,14 @@ extension Tests {
         stub.queued.withLock {
             $0["GET /api/ps"] = [(200, #"{"models":[]}"#), (200, #"{"models":[{"name":"qwen3:0.6b","size":1937778933,"context_length":16384}]}"#)]
         }
+        // The model has changed since, with a digest of its own, and sets no context now: it is asked about again.
+        stub.answers.withLock {
+            $0["GET /api/tags"] = (200, ollamaTags.replacingOccurrences(of: #""name":"qwen3:0.6b","#, with: #""name":"qwen3:0.6b","digest":"sha256:b2","#))
+            $0["POST /api/show"] = (200, #"{"parameters":"stop                           \"<|im_end|>\""}"#)
+        }
         let first = await EngineRun.step(["launch", "opencode", "--model", "qwen3:0.6b"], engine: engine, store: Store(dir), environment: values)
         guard case .become(_, _, let given) = first else { check(false, "OpenCode starts on Ollama"); return }
-        check(stub.asked.withLock { $0 }.contains("POST /api/generate") && stub.bodies.withLock { $0 }.contains { $0.contains(#""keep_alive":-1"#) }
+        check(stub.asked.withLock { $0 }.contains("POST /api/show") && stub.asked.withLock { $0 }.contains("POST /api/generate") && stub.bodies.withLock { $0 }.contains { $0.contains(#""keep_alive":-1"#) }
               && given[BrowserWiring.opencodeVariable]?.contains(#""context":16384"#) == true,
               "A model whose window is an estimate is loaded before the harness starts, which is told the window Ollama gave it")
     }

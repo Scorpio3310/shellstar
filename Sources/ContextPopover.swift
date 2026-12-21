@@ -161,7 +161,10 @@ extension ContextPanel {
         var footer: [String] = []
         if let window {
             let engine = chat.engineWindow
-            if let usable = report?.usable {
+            if let claimed = report?.claimed {
+                // The engine refuses past its own window, which is smaller than the one the harness counts against.
+                footer.append("Window \(number(window)) tokens, the most \(chat.engine) takes; \(harness.name) counts against \(number(claimed)).")
+            } else if let usable = report?.usable {
                 // Codex fills only part of the model's window: the status bar's window, with Codex's part of it.
                 footer.append("Window \(number(window)) tokens from \(chat.engine); \(harness.name) uses \(number(usable)).")
             } else if report?.harnessWindow == true {

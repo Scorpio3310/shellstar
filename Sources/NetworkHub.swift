@@ -151,7 +151,11 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// How many were let go per chat, past the limit.
     private(set) var dropped: [UUID: Int] = [:]
     /// The chats that run with Block Internet: only the Mac itself and the local model are reachable.
-    var blocked: Set<UUID> = []
+    var blocked: Set<UUID> = [] {
+        didSet { if blocked != oldValue { blocks?(blocked) } }
+    }
+    /// Told of the chats with Block Internet each time that changes. Set by the window, for the browser beside them.
+    @ObservationIgnored var blocks: (@MainActor (Set<UUID>) -> Void)?
     /// The chats that run with Quiet: the harness was told, by its own settings, not to send telemetry or look for
     /// updates.
     var quiet: Set<UUID> = []

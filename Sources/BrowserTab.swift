@@ -76,6 +76,8 @@ final class BrowserWebView: WKWebView {
     fileprivate var sending = 0
     /// The tab's own window, which nobody sees: there the web view may have the focus whenever WebKit asks.
     fileprivate weak var home: NSWindow?
+    /// The page is kept on this Mac (`BrowserWall`): WebKit's menu offers no download, which its rules do not reach.
+    fileprivate var walled = false
     /// When the person last pressed a key or a button in the page: a window the page opens right after is theirs.
     fileprivate(set) var lastPersonEvent: ContinuousClock.Instant?
     /// A ⌘-click or a middle-click, held back for a moment: one that opens a tab does not take the browser over.
@@ -124,6 +126,10 @@ final class BrowserWebView: WKWebView {
     fileprivate func openedTab() {
         held?.cancel()
         held = nil
+    }
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        if walled { menu.items.removeAll { $0.identifier?.rawValue.hasPrefix("WKMenuItemIdentifierDownload") == true } }
     }
     override func mouseDown(with event: NSEvent) { if noticed(event) { super.mouseDown(with: event) } }
     override func rightMouseDown(with event: NSEvent) { if noticed(event) { super.rightMouseDown(with: event) } }
@@ -478,6 +484,8 @@ private struct Unchecked: @unchecked Sendable {
     private var signing = false
     /// Whether the page that is about to load is the person's own step.
     var persons: (() -> Bool)?
+    /// Block Internet kept a load of the page's back.
+    var keptOut: ((URL) -> Void)?
     /// The tab a page opened this one from. Such a tab may close itself.
     private(set) var openedByPage = false
     /// The history and scroll position, kept by `close` for Reopen Closed Tab.
@@ -556,6 +564,10 @@ private struct Unchecked: @unchecked Sendable {
     private var watches: [Watch] = []
     /// The main-frame navigation in progress.
     private var current: WKNavigation?
+    /// Set while the chat has Block Internet: the tab's pages reach this Mac alone. See `BrowserWall`.
+    private(set) var wall: BrowserWall?
+    /// Whether the wall's rules are on the web view, and what they do not reach is off.
+    private var ruled = false, sealed = false
     /// Navigations waiting for `admit`: the person may be asked, and that is not loading time.
     private var deciding = 0
     private var lastActivity = ContinuousClock.now
@@ -759,6 +771,72 @@ private struct Unchecked: @unchecked Sendable {
         ending = true
         webView.perform(selector)
         return true
+    }
+
+    // MARK: Block Internet
+
+    /// Block Internet for the tab's pages: on with a wall, off with nil. It counts for the next page; for the one that
+    /// is open, see `enclose`.
+    func setWall(_ wall: BrowserWall?) {
+        guard !closed, wall !== self.wall else { return }
+        self.wall = wall
+        sealed = BrowserWall.seal(webView.configuration.preferences, wall != nil)
+        surface.walled = wall != nil
+        // A hard press on a link shows its page in a view of the system's.
+        surface.allowsLinkPreview = wall == nil
+        let scripts = webView.configuration.userContentController
+        scripts.removeAllContentRuleLists()
+        ruled = false
+        if let list = wall?.list {
+            scripts.add(list)
+            ruled = true
+        }
+    }
+    /// Whether the wall stands, once its rules have been made. Without it no page loads.
+    private func stands(_ wall: BrowserWall) async -> Bool {
+        if !ruled {
+            deciding += 1
+            let list = await wall.rules()
+            deciding -= 1
+            guard let list, !closed, self.wall === wall else { return false }
+            if !ruled { webView.configuration.userContentController.add(list) }
+            ruled = true
+        }
+        return sealed
+    }
+    /// The page that was open as Block Internet was switched on ends, with all it had begun: one of this Mac opens
+    /// again, one from elsewhere does not, and its address comes back. The way back stays, but not the earlier pages
+    /// that WebKit keeps whole for it, which still have what is off now.
+    func enclose() -> URL? {
+        guard wall != nil, !closed, let there = webView.url ?? url else { return nil }
+        let stays = BrowserWall.allows(there), state = webView.interactionState
+        webView.stopLoading()
+        let ended = endProcess()
+        Task { [weak self] in
+            await self?.until(.seconds(1)) { self?.ending != true }
+            guard let self, !self.closed else { return }
+            self.ending = false
+            if !stays {
+                // Without WebKit's way to end a page, an empty one takes its place.
+                if !ended { try? await self.open(URL(string: "about:blank")!) }
+            } else if !ended {
+                try? await self.reload()
+            } else if there.isFileURL {
+                try? await self.open(there)
+            } else {
+                if let state { try? await self.restore(state) }
+            }
+            guard !self.closed else { return }
+            await self.webView.configuration.websiteDataStore.removeData(ofTypes: [WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+        }
+        return stays ? nil : there
+    }
+    /// WebKit kept a load of the page's back: the console says so, in place of the element's own word.
+    private func withheld(_ address: URL) {
+        guard !closed, wall != nil else { return }
+        policyRefused(address.absoluteString, level: "error",
+                      text: "Not loaded, as Block Internet is on for this chat: \(BrowserNetwork.shown(address.absoluteString))")
+        keptOut?(address)
     }
 
     /// Waits until the page has loaded and its network has been quiet for a moment, at most `timeout`.
@@ -1163,6 +1241,7 @@ private struct Unchecked: @unchecked Sendable {
         closing = nil
         asks = nil
         leaves = nil
+        keptOut = nil
         persons = nil
         chooses = nil
         offers = nil
@@ -1466,10 +1545,26 @@ private struct Unchecked: @unchecked Sendable {
 // MARK: - WebKit's questions
 
 extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
+    /// WebKit's word that a rule kept a load back. Private, so where WebKit no longer says it, the console does not.
+    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
+    func webView(_ webView: WKWebView, ruledBy identifier: String, _ action: NSObject, _ url: URL) {
+        guard identifier == BrowserWall.identifier, action.responds(to: NSSelectorFromString("blockedLoad")),
+              action.value(forKey: "blockedLoad") as? Bool == true else { return }
+        withheld(url)
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard !closed, let url = action.request.url else { return .cancel }
+        if let wall, url.scheme?.lowercased() != "about", await !stands(wall) {
+            for watch in watches { watch.refusal = "Block Internet is on for this chat, and WebKit does not take the rules that keep its browser on this Mac." }
+            return .cancel
+        }
         if action.shouldPerformDownload {
             let main = action.targetFrame?.isMainFrame ?? true
+            if wall != nil, !BrowserWall.allows(url) {
+                withheld(url)
+                return .cancel
+            }
             if ["http", "https", "blob", "data"].contains(url.scheme?.lowercased() ?? ""), takesDownload(main: main) { return .download }
             refuseDownload(url.lastPathComponent, main: main)
             return .cancel
@@ -1490,12 +1585,14 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             if main { for watch in watches { watch.refusal = Self.schemeWords(url) } }
             return .cancel
         }
-        guard action.targetFrame?.isMainFrame == true, scheme != "javascript", let admit else { return .allow }
+        guard action.targetFrame?.isMainFrame == true, scheme != "javascript" else { return .allow }
+        let outside = wall != nil && !BrowserWall.allows(url)
+        guard let admit else { return outside ? .cancel : .allow }
         deciding += 1
-        let allowed = await admit(url)
+        let allowed = await admit(url) && !outside
         deciding -= 1
         guard !closed else { return .cancel }
-        if !allowed { for watch in watches { watch.refusal = "Not allowed to open \(Self.short(url))." } }
+        if !allowed { for watch in watches { watch.refusal = outside ? BrowserWall.reason : "Not allowed to open \(Self.short(url))." } }
         return allowed ? .allow : .cancel
     }
 
@@ -1697,6 +1794,11 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard !closed else { return nil }
+        // No tab for a page that will not open in it.
+        if wall != nil, let url = action.request.url, !url.absoluteString.isEmpty, !BrowserWall.allows(url) {
+            Task { _ = await admit?(url) }
+            return nil
+        }
         // A new tab, which keeps its opener. At the most tabs the window opens here instead.
         if let made = opening?(configuration, action) { return made }
         if let url = action.request.url, url.absoluteString != "about:blank", !url.absoluteString.isEmpty {

@@ -255,6 +255,8 @@ final class PickerState {
         }
         // Switching Block Internet or Quiet starts the chat again with them.
         network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
+        // The browser beside a chat with Block Internet opens only this Mac, too.
+        network.blocks = { [browsers] in browsers.offline = $0 }
         terminals.chatMode = countingContext(chatModeHost())
     }
     var projects: [Project] = [] {

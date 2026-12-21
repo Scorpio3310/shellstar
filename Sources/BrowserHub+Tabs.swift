@@ -287,7 +287,12 @@ extension BrowserHub {
             guard let self, let record else { return true }
             return self.agents(record)
         }
+        tab.keptOut = { [weak self, weak record] address in
+            guard let self, let record else { return }
+            self.keptOut(record, address)
+        }
         tab.persons = { [weak record] in record?.isPersonal == true }
+        if offline.contains(chat) { tab.setWall(wall) }
         tab.leaves = { [weak self, weak record] in
             guard let self, let record else { return }
             self.dismissDialogs(record)
@@ -385,6 +390,10 @@ extension BrowserHub {
     /// The person's ⌘-click or middle-click on a link: a tab after the one it was in, in the background unless
     /// Shift was down. It opens as the person's step.
     private func linked(_ opener: Record, _ url: URL, front: Bool) -> Bool {
+        guard !barred(opener.chat, url) else {
+            refuse(opener, url, .internet)
+            return false
+        }
         guard roomForTab(opener.chat) else {
             tabProblems[opener.chat] = "\(Self.display(url)) did not open in a new tab: " + Self.limitWords
             return false

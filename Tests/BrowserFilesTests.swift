@@ -206,6 +206,21 @@ extension Tests {
         check(await until { asked.last == "endless.zip" && hub.downloads.count == 1 }, "A long download is on its way")
         outside.heard.withLock { $0 = [] }
         asked = []
+
+        hub.offline = [id]
+        check(await until { hub.downloads.isEmpty } && !FileManager.default.fileExists(atPath: saves.appendingPathComponent("endless.zip").path)
+              && hub.tabProblems[id]?.contains("Block Internet") == true, "Switched on, Block Internet stops it, and nothing of it is saved: \(hub.tabProblems[id] ?? "nothing")")
+        check(await until { tab.url == server.url("/") && !tab.loading }, "The page of this Mac is there again")
+        record.stepped = .now
+        hub.tabProblems[id] = nil
+        try await click(tab, "#outside")
+        try await click(tab, "#away")
+        try await Task.sleep(for: .milliseconds(600))
+        check(outside.heard.withLock { $0.isEmpty } && asked.isEmpty && hub.tabProblems[id]?.contains("Block Internet is on") == true,
+              "Neither a link beyond this Mac nor one that is sent on there loads: \(outside.heard.withLock { $0 })")
+        record.stepped = .now
+        try await click(tab, "#zip")
+        check(await until { words(saves.appendingPathComponent("report.zip")) == "zip of /report.zip" }, "A file of this Mac is saved as ever")
     }
 
     private static func signingIn(_ project: URL) async throws {

@@ -99,6 +99,19 @@ struct BrowserDoing: Sendable, Equatable {
     /// The chats whose person chose "Any site, until this chat closes": a web site the policy would ask about opens
     /// without a question there. What the policy refuses stays refused. Kept in memory only, and gone with the chat.
     private(set) var anySite: Set<UUID> = []
+    /// The chats with Block Internet: their browser opens and loads only this Mac. Set by the window, which knows what
+    /// each chat runs with. See `BrowserWall`.
+    var offline: Set<UUID> = [] {
+        didSet {
+            for chat in offline.subtracting(oldValue) { enclose(chat) }
+            for chat in oldValue.subtracting(offline) { release(chat) }
+        }
+    }
+    /// The rules that hold those pages, the same for every chat.
+    @ObservationIgnored lazy var wall = BrowserWall(folder: filesFolder?.appendingPathComponent("rules", isDirectory: true)
+        ?? fm.temporaryDirectory.appendingPathComponent("shellstar-rules-\(getpid())", isDirectory: true))
+    /// The chats whose pane has said once that a page asked for something beyond this Mac.
+    @ObservationIgnored var withheld: Set<UUID> = []
     /// What the pane says about tabs it could not open, per chat, such as at the most tabs. The pane clears it.
     var tabProblems: [UUID: String] = [:]
     /// Raised when the person opens a tab, so that the pane puts the keyboard into the address field.
@@ -343,6 +356,7 @@ struct BrowserDoing: Sendable, Equatable {
         calls[chat] = nil
         tabProblems[chat] = nil
         savedNotes[chat] = nil
+        withheld.remove(chat)
         addressFocus[chat] = nil
         notes[chat] = nil
         concludeClear(chat, false)
@@ -463,7 +477,8 @@ struct BrowserDoing: Sendable, Equatable {
     /// A line in the pane about a page that did not open.
     func unopened(_ record: Record, _ url: URL, _ why: String) {
         guard isOpen(record) else { return }
-        tabProblems[record.chat] = "\(Self.display(url)) did not open. " + (why.hasSuffix(".") ? why : why + ".")
+        tabProblems[record.chat] = barred(record.chat, url) ? BrowserWall.refused(url)
+            : "\(Self.display(url)) did not open. " + (why.hasSuffix(".") ? why : why + ".")
     }
     /// Reload in a tab's menu: the person's own step, in that tab.
     func reload(_ chat: UUID, _ name: String) {
@@ -582,6 +597,11 @@ struct BrowserDoing: Sendable, Equatable {
     /// Asked by a tab before every main-frame navigation, the page's own ones too.
     func admit(_ url: URL, _ record: Record) async -> Bool {
         let project = record.tab.project
+        // Block Internet comes before the person's own choice as well: it was theirs too.
+        if barred(record.chat, url) {
+            refuse(record, url, .internet)
+            return false
+        }
         // The person drives: what they open is their choice.
         if owner(of: record.chat) == .user || record.isPersonal { return true }
         let site = Self.site(url)
@@ -643,6 +663,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// so that the person's time to answer does not count against the page's time to load.
     private func clear(_ url: URL, _ record: Record, _ say: Speech) async throws {
         let site = Self.site(url)
+        if barred(record.chat, url) { throw Stop(.blocked, refuse(record, url, .internet).words(say, own: true), logged: true) }
         if Self.web(url), record.visit == site { return }
         switch verdict(url, record.tab.project, in: record.chat) {
         case .allow: return
@@ -668,6 +689,7 @@ struct BrowserDoing: Sendable, Equatable {
         var list = refusals[chat] ?? []
         list.append(refusal)
         refusals[chat] = Array(list.suffix(10))
+        if reason == .internet { tabProblems[chat] = BrowserWall.refused(url) }
         if ![.closed, .off].contains(reason) { step(chat, .open, "Blocked \(Self.clip(refusal.site, 60))", ok: false, tab: record.name) }
         return refusal
     }
@@ -929,7 +951,9 @@ struct BrowserDoing: Sendable, Equatable {
         for approval in questions[chat.id] ?? [] {
             lines.append("Waiting for the person to allow \(approval.site)" + (several ? " in \(approval.tab)." : "."))
         }
-        if anySite.contains(chat.id) {
+        if offline.contains(chat.id) {
+            lines.append(BrowserWall.agent)
+        } else if anySite.contains(chat.id) {
             lines.append("The person allowed any site for this chat: sites beyond this Mac open without asking until the chat closes.")
         } else if policy.anySite {
             lines.append("The person's settings let sites beyond this Mac open without asking.")
@@ -2043,7 +2067,7 @@ extension BrowserHub {
     }
     /// A navigation that was not let through.
     struct Refusal {
-        enum Reason: Sendable { case policy, person, unanswered, superseded, off, closed }
+        enum Reason: Sendable { case policy, person, unanswered, superseded, off, closed, internet }
         let serial: Int
         let url: URL
         /// The site, or for a file its path.
@@ -2077,6 +2101,9 @@ extension BrowserHub {
             case .unanswered:
                 return own ? "Nobody answered the question to allow \(site) within \(BrowserHub.span(patience)), so it was not opened. Ask the person in the chat to allow it, then try again."
                            : "The page tried to open \(site), but nobody allowed it in time. It stayed where it was."
+            case .internet:
+                return own ? "Block Internet is on for this chat, so its browser opens only this Mac (localhost, 127.0.0.1). \(site) was not opened, and the person was not asked. Go on without it, or say in the chat that you need it."
+                           : "The page tried to open \(site). Block Internet is on for this chat, so its browser opens only this Mac. It stayed where it was."
             case .off: return "The browser was switched off in Shellstar's Settings before \(site) could open. Go on without the browser."
             case .closed: return "The chat's browser closed before \(site) could open."
             }

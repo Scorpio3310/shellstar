@@ -67,6 +67,10 @@ extension BrowserHub {
         download.delegate = file
     }
     func saved(_ download: WKDownload) { downloads[ObjectIdentifier(download)] = nil }
+    /// Block Internet is on: what still comes from elsewhere stops.
+    func stopDownloads(_ chat: UUID) {
+        for (_, file) in downloads where file.chat == chat { file.stop { barred(chat, $0) } }
+    }
 }
 
 /// One file on its way from a page to the place the person chose. It is written to a temporary folder first, so that
@@ -107,6 +111,13 @@ extension BrowserHub {
         return name.isEmpty ? "Download" : name
     }
 
+    /// Stops when `where` says so of the address the file comes from.
+    func stop(_ whether: (URL) -> Bool) {
+        guard let source = source ?? download.originalRequest?.url, whether(source) else { return }
+        end("Block Internet is on for this chat, so the download from \(BrowserHub.site(source)) stopped.")
+        download.cancel { _ in }
+        clean()
+    }
     private func end(_ words: String?) {
         guard !quiet else { return }
         quiet = true
@@ -121,6 +132,10 @@ extension BrowserHub {
         source = response.url
         name = Self.name(suggestedFilename)
         guard let hub, let record, let url = response.url else { return nil }
+        if hub.barred(chat, url) {
+            end(BrowserWall.refused(url))
+            return nil
+        }
         if let status = (response as? HTTPURLResponse)?.statusCode, status >= 400 {
             end("\(name) was not downloaded: \(BrowserHub.site(url)) answered with error \(status).")
             return nil
@@ -139,6 +154,11 @@ extension BrowserHub {
             quiet = true
             return nil
         }
+        // Switched on while the person was choosing.
+        if hub.barred(chat, url) {
+            end(BrowserWall.refused(url))
+            return nil
+        }
         do {
             let folder = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: place, create: true)
             (self.folder, self.place, name) = (folder, place, place.lastPathComponent)
@@ -153,6 +173,10 @@ extension BrowserHub {
     func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> WKDownload.RedirectPolicy {
         guard let url = request.url else { return .cancel }
         source = url
+        guard hub?.barred(chat, url) != true else {
+            end(BrowserWall.refused(url))
+            return .cancel
+        }
         return .allow
     }
 

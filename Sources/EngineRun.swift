@@ -156,6 +156,14 @@ enum EngineRun {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    /// The variables with the launcher script's stand-in for the harness off the `PATH`: what is kept of a harness's program
+    /// is kept by the program itself, and a stand-in is a new one at every start (`stand_in` in Shellstar.command).
+    static func beyondStandIn(_ values: [String: String]) -> [String: String] {
+        guard let path = values["PATH"] else { return values }
+        let rest = path.split(separator: ":", omittingEmptySubsequences: false).filter { !($0.split(separator: "/").last ?? "").hasPrefix("shellstar-start.") }
+        return values.merging(["PATH": rest.joined(separator: ":")]) { $1 }
+    }
+
     /// A program on the `PATH`, by its whole path.
     static func find(_ name: String, in values: [String: String] = env) -> String? {
         if name.hasPrefix("/") { return fm.isExecutableFile(atPath: name) ? name : nil }
@@ -246,7 +254,7 @@ enum EngineRun {
             // Codex learns of the engine's models from a catalog, which needs its own instructions: read once for each
             // Codex, and kept in the app's folder (see `CodexCatalog`). Not for a benchmark run, which writes its own.
             var codex: String?
-            if launch.tool == "codex", !benchmark, let program = find("codex", in: environment) {
+            if launch.tool == "codex", !benchmark, let program = find("codex", in: beyondStandIn(environment)) {
                 codex = await CodexCatalog.instructions(program: program, folder: store.dir, environment: environment)
             }
             switch plan(launch, on: engine, context: model?.limit, models: catalog.models.map { ($0.id, $0.limit) },

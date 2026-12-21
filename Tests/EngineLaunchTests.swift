@@ -91,6 +91,89 @@ extension Tests {
         check(clock.now - began < .seconds(3), "and are read in no time: \(clock.now - began)")
     }
 
+    /// The harness's stand-in: what it hands on, what the harness runs under, and that nothing starts without it when it has to.
+    static func launchStandIn(_ temp: URL) async throws {
+        let fm = FileManager.default, made = temp.appendingPathComponent("stand-in")
+        try fm.createDirectory(at: made, withIntermediateDirectories: true)
+        // A profile knows a file by its real path alone.
+        let dir = URL(fileURLWithPath: try made.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath ?? made.path)
+        let bin = dir.appendingPathComponent("bin"), kept = dir.appendingPathComponent("kept"), outside = dir.appendingPathComponent("outside")
+        for folder in [bin, kept] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        func program(_ name: String, _ text: String) throws {
+            try Data(("#!/bin/sh\n" + text).utf8).write(to: bin.appendingPathComponent(name))
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.appendingPathComponent(name).path)
+        }
+        // A harness says its name, its words and what it was given, and tries to write outside. One that starts it gives it variables.
+        for name in ["claude", "codex", "vibe", "vibe-acp"] {
+            try program(name, #"""
+            printf '%s|' "${0##*/}" "$@"; printf 'KEEP=%s GONE=%s OWN=%s\n' "$KEEP" "${GONE-none}" "$OWN"
+            [ "$PATH" = "$GIVEN" ] && printf 'path '; ( : > "$OUTSIDE" ) 2>/dev/null && echo out || echo in
+            """#)
+        }
+        try program("starter", "KEEP=starter GONE=starter OWN=starter exec \"$@\"\n")
+        let profile = dir.appendingPathComponent("a profile.sb"), path = bin.path + ":/usr/bin:/bin"
+        try Data("(version 1)(allow default)(deny file-write* (literal \"\(outside.path)\"))".utf8).write(to: profile)
+        let trial = #"if { : > "$1" } 2>/dev/null; then echo 'does not hold' >&2; exit 78; fi; shift; exec "$@""#
+        func under(_ target: String) -> [String] { ["/usr/bin/sandbox-exec", "-f", profile.path, "/bin/zsh", "-fc", trial, "zsh", target] }
+        func started(_ engine: String, _ tool: String, as name: String? = nil, wrap: [String] = [], sets: [String] = [], piped: Bool = false,
+                     words: [String] = [], temporary: String? = nil) throws -> String {
+            func list(_ words: [String]) -> String { "(" + words.map(TerminalApp.quoted).joined(separator: " ") + ")" }
+            let body = """
+            OMLX_CLI=/x/omlx-cli; ENGINE=\(engine); PIPED=\(piped ? 1 : 0); PIPE_WORDS=(\(piped ? "acp" : "")); STAND_IN=""
+            LAUNCHER=(\(engine == "omlx" ? "/x/omlx-cli" : "/x/Launcher --run \(engine)")); STAND_WRAP=\(list(wrap)); STAND_SETS=\(list(sets))
+            if ! stand_in \(tool); then echo refused; exit; fi
+            ( clear_of_project /x; starter \(([name ?? tool] + words).map(TerminalApp.quoted).joined(separator: " ")); echo "status $?" )
+            drop_stand_in
+            """
+            return try scriptPart(["runs_omlx() {", "whole_paths() {", "clear_of_project() {", "stand_in() {", "drop_stand_in() {"], body,
+                                  environment: ["PATH": path, "GIVEN": path, "TMPDIR": temporary ?? kept.path, "KEEP": "person", "OUTSIDE": outside.path]).output
+        }
+        let awkward = "a 'b' \"c\" \\ čš $HOME `x`\n two\n"
+        for engine in ["omlx", "ollama", "endpoint"] {
+            check(try started(engine, "claude", words: ["-p", "a  b", ""]) == "claude|-p|a  b||KEEP=starter GONE=starter OWN=starter\npath out\nstatus 0\n",
+                  "\(engine): the harness gets its words, the variables it was given and the person's own PATH")
+            try? fm.removeItem(at: outside)
+            let said = try started(engine, "claude", wrap: under(outside.path), sets: ["KEEP=" + awkward, "GONE", "OWN="], words: ["-p", "a  b", ""])
+            check(said == "claude|-p|a  b||KEEP=\(awkward) GONE=none OWN=\npath in\nstatus 0\n" && !fm.fileExists(atPath: outside.path),
+                  "\(engine): under a profile, with variables of its own, whatever they hold, that win over the launcher's: \(said)")
+        }
+        let free = kept.appendingPathComponent("free")
+        check(try started("ollama", "codex", wrap: under(free.path)) == "status 78\n" && fm.fileExists(atPath: free.path),
+              "A sandbox that does not hold starts no harness, and says so with its status")
+        try fm.removeItem(at: free)
+        for (engine, name, words) in [("omlx", "vibe", ["--agent", "acp"]), ("ollama", "vibe-acp", [])] {
+            let said = try started(engine, "vibe", as: name, wrap: under(outside.path), piped: true, words: words)
+            check(said == "vibe-acp|KEEP=starter GONE=starter OWN=starter\npath in\nstatus 0\n", "\(engine): Mistral Vibe's agent, a program of its own, is under it too: \(said)")
+        }
+        check(try started("ollama", "goose", wrap: under(outside.path)) == "status 127\n", "A harness that isn't there is not looked for elsewhere, out of the sandbox")
+        check(try started("omlx", "claude", wrap: under(outside.path), temporary: "/nowhere") == "refused\n"
+              && started("ollama", "claude", sets: ["A=1"], temporary: "/nowhere") == "refused\n", "One that cannot get what it is to start with is not started")
+        check(try fm.contentsOfDirectory(atPath: kept.path).isEmpty, "and no stand-in stays behind")
+
+        // The app's helper keeps Codex's own instructions by its program, so it asks the program and not a stand-in.
+        let stand = dir.appendingPathComponent("shellstar-start.abc"), asked = dir.appendingPathComponent("asked")
+        let values = EngineRun.beyondStandIn(["PATH": stand.path + ":" + path, "HOME": dir.path])
+        check(values == ["PATH": path, "HOME": dir.path] && EngineRun.beyondStandIn(["HOME": "x"]) == ["HOME": "x"], "The stand-in's folder is known by its name")
+        let stub = try StubServer()
+        defer { stub.stop() }
+        stub.answers.withLock {
+            $0["GET /api/version"] = (200, #"{"version":"0.40.22"}"#)
+            $0["GET /api/tags"] = (200, #"{"models":[{"name":"small:latest","size":5000000000,"capabilities":["completion","tools"],"details":{"family":"llama","context_length":131072}}]}"#)
+            $0["GET /api/ps"] = (200, #"{"models":[{"name":"small:latest","size":5000000000,"context_length":65536}]}"#)
+        }
+        try fm.createDirectory(at: stand, withIntermediateDirectories: true)
+        try program("codex", "echo program >> '\(asked.path)'\n")
+        try Data("#!/bin/sh\necho stand-in >> '\(asked.path)'\n".utf8).write(to: stand.appendingPathComponent("codex"))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stand.appendingPathComponent("codex").path)
+        let step = await EngineRun.step(["launch", "codex", "--model", "small:latest"],
+                                        engine: OllamaEngine(base: URL(string: "http://127.0.0.1:\(stub.port)")!, helper: "/nowhere", folder: dir),
+                                        store: Store(dir), environment: ["PATH": stand.path + ":" + path, "HOME": dir.path], here: dir.path)
+        guard case .become(let becomes, _, _) = step else { return check(false, "Codex starts through its stand-in: \(step)") }
+        let who = (try? String(contentsOf: asked, encoding: .utf8)) ?? ""
+        check(becomes == stand.appendingPathComponent("codex").path && who.contains("program") && !who.contains("stand-in"),
+              "The helper starts Codex through its stand-in, and reads its instructions from the program: \(becomes) \(who)")
+    }
+
     /// Ollama's cloud models with Block Internet, what a chat's start tells Ollama and Claude Code, and Ollama's log.
     static func launchFenced(_ temp: URL) async throws {
         let fm = FileManager.default, dir = temp.appendingPathComponent("launch-fenced"), bin = dir.appendingPathComponent("bin")

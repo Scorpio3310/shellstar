@@ -64,8 +64,9 @@ BROWSER_WORDS=()
 # What gives the harness the app's hooks, which tell the app what the chat is doing. Also only in its window.
 HOOK_WORDS=()
 # Block Internet, from the app: what starts the harness, sandbox-exec with the chat's profile, or nothing. NET_UNFENCED:
-# the chat is to be kept off the internet and this Mac cannot, so nothing starts. Also only in its window.
-NET_FENCE=(); NET_UNFENCED=0
+# the chat is to be kept off the internet and this Mac cannot, so nothing starts. NET_BLOCKED: it is kept off, by NET_FENCE
+# or by a profile in STAND_WRAP that does the same, since sandboxes do not nest. Also only in its window.
+NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
 # The project's instructions for the harness, from the app: the person's own, and CLAUDE.md for one that does not read
@@ -78,8 +79,8 @@ PIPE_WORDS=()
 # ClaudeSettings.providers, which the helper uses on the other engines and the app's warning names.
 CLAUDE_PROVIDERS=(CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE
   CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_GATEWAY)
-# The folder of the harness's stand-in, which omlx-cli starts in its place (stand_in), while it is there.
-STAND_IN=""
+# The harness's stand-in: its folder while it is there, and what the harness starts under and with. See stand_in.
+STAND_IN=""; STAND_WRAP=(); STAND_SETS=()
 # The mode and effort a chat had in the app's Chat view, as the harness's words, from the app. Only in its window.
 MOVE_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
@@ -700,10 +701,10 @@ hook_words() {  # → HOOK_WORDS
 # Block Internet's profile, from the app (see NetworkBlock there): the harness, and everything it starts, runs under it
 # and reaches only this Mac. The terminal, this script and the person's shell stay outside it. Like the words, it is the
 # app's word to this script, which the tool has no use for.
-net_fence() {  # → NET_FENCE NET_UNFENCED
-  NET_FENCE=(); NET_UNFENCED=0
+net_fence() {  # → NET_FENCE NET_UNFENCED NET_BLOCKED
+  NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
   if ((EMBEDDED)) && [ -n "${SHELLSTAR_BLOCK_PROFILE:-}" ]; then
-    if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); else NET_UNFENCED=1; fi
+    if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); NET_BLOCKED=1; else NET_UNFENCED=1; fi
   fi
   # SHELLSTAR_FENCED tells the app's helper of the sandbox (embedded_tool). What a shell file says of it counts for nothing.
   unset SHELLSTAR_BLOCK_PROFILE SHELLSTAR_FENCED
@@ -1793,9 +1794,9 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     set_launcher "$TOOL"
     RUN_STAMP=$(date +%s); RUN_T0=$SECONDS; t0=$RUN_T0; RUN_DIR=$dir
     ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
+    stand_in "$TOOL" || { TOAST="Could not prepare the start. Nothing was started."; return 1; }
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
-    stand_in "$TOOL"
     ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && network_proxy &&
       engine_only && clear_of_project "$dir" && exec "${LAUNCHER[@]}" "${args[@]}" )
     rc=$?
@@ -1837,8 +1838,11 @@ embedded_chat() {  # DIR ARGS… — does not return
     printf '\n  %sBlock Internet is on, and this Mac has no sandbox-exec to keep the chat off the internet. Nothing was started.%s\n' "$WARN" "$RST"
     exit 78
   fi
+  if ! stand_in "$TOOL"; then
+    printf '\n  %sThe chat could not be set up as it is to start. Nothing was started.%s\n' "$WARN" "$RST"
+    exit 78
+  fi
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
-  stand_in "$TOOL"
   TOOL_RUNS=1
   if ((PIPED)); then embedded_tool "$@" <&3 >&4 3<&- 4>&- &
   else embedded_tool "$@" <&0 &
@@ -1855,7 +1859,7 @@ embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
   # The engine runs outside the chat's sandbox, and would send a cloud model's prompts out all the same. The helper refuses
   # such a model when it is told, and tells the harness nothing of it. oMLX has none.
-  if ((${#NET_FENCE[@]})) && ! runs_omlx; then export SHELLSTAR_FENCED=1; fi
+  if ((NET_BLOCKED)) && ! runs_omlx; then export SHELLSTAR_FENCED=1; fi
   network_proxy
   engine_only
   clear_of_project "$1"
@@ -1958,9 +1962,10 @@ whole_paths() {  # LIST [DIR]
 # the harness asks whether to trust the folder, and an honest one would break the chat. PYTHONSAFEPATH keeps the folder
 # out. PYTHONPATH and PATH may name it as well, with an entry that is not a whole path: omlx-cli gets those without.
 # The harness gets the person's own back from its stand-in (oMLX itself takes PYTHONPATH from every harness).
-clear_of_project() {  # DIR — in the subshell that becomes omlx-cli
+# The app's helper takes whole paths alone from the PATH by itself, and gets the stand-in in front when there is one.
+clear_of_project() {  # DIR — in the subshell that becomes omlx-cli or the helper
   local kept
-  runs_omlx || return 0
+  if ! runs_omlx; then [ -z "$STAND_IN" ] || export PATH="$STAND_IN:$PATH"; return 0; fi
   kept=$(whole_paths "$PATH")
   export PYTHONSAFEPATH=1 PATH="${STAND_IN:+$STAND_IN:}${kept:-/usr/bin:/bin:/usr/sbin:/sbin}"
   [ -n "${PYTHONPATH:-}" ] || return 0
@@ -1968,40 +1973,72 @@ clear_of_project() {  # DIR — in the subshell that becomes omlx-cli
   if [ -n "$kept" ]; then export PYTHONPATH=$kept; else unset PYTHONPATH; fi
 }
 
-# What omlx-cli finds first on the PATH as the harness's program: it puts back what clear_of_project changed, takes its
-# own folder off the PATH, so that nothing the harness runs meets it, and becomes the program. A harness that is not
-# there has none, and oMLX says so.
+# The harness's stand-in: a folder with a program of the harness's name, first on the PATH of whoever starts the harness
+# by that name: omlx-cli, the app's helper on another engine, or `ollama launch` after it. It puts back what
+# clear_of_project changed, takes its own folder off the PATH, so that nothing the harness runs meets it, and becomes the
+# harness's program, in the same process.
 #
-# It also starts what omlx-cli has no word for: on oMLX, Mistral Vibe and Hermes Agent are their terminal programs,
-# `vibe` and `hermes chat --tui`, and the app's Chat view speaks with their ACP agents. A chat on pipes asks for those
-# with the word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last, with what it set up for the
-# terminal program (Vibe's variables, Hermes Agent's config.yaml). Called any other way, as for its version, the
-# stand-in is the program itself. The script makes the folder before the tool runs, and takes it away once it is over
-# or the script ends (drop_stand_in).
+# To start the harness under or with something, fill these before stand_in is called. Any engine then has a stand-in, and
+# without them only oMLX has one. A word may hold anything but a NUL byte.
+#   STAND_WRAP  the command the harness runs under, which must end by becoming the words after it, for example
+#               (/usr/bin/sandbox-exec -f FILE /bin/zsh -fc '…; exec "$@"' zsh). Only the harness is under it: omlx-cli and
+#               the helper, which write the harness's settings in the home folder, are not. It runs each time the harness
+#               is called, for its version too, so it should be quick, and write to standard error alone: standard output
+#               may be the chat's pipe. Status 78 says that nothing was started.
+#   STAND_SETS  the harness's own variables, as NAME=value, after all that omlx-cli or the helper gave it; a NAME alone is
+#               taken away. STAND_WRAP gets them too. omlx-cli and the helper do not.
+# With NET_FENCE set the harness is in a sandbox already, and a second one fails: a profile in STAND_WRAP has to block the
+# internet itself then, with NET_FENCE empty and NET_BLOCKED left at 1.
+#
+# stand_in returns 1 when the harness is to have one of these and cannot. Nothing may be started then. The folder is called
+# shellstar-start.*, for a profile to shut, and is there from before the tool runs until it is over or the script ends
+# (drop_stand_in). A file for the harness's start may be put in it once stand_in has made it.
+#
+# The stand-in also starts what omlx-cli has no word for: on oMLX, Mistral Vibe and Hermes Agent are their terminal
+# programs, `vibe` and `hermes chat --tui`, and the app's Chat view speaks with their ACP agents. A chat on pipes asks for
+# those with the word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last, with what it set up for the
+# terminal program (Vibe's variables, Hermes Agent's config.yaml). Called any other way, as for its version, the stand-in is
+# the program itself. The helper starts Vibe's agent by its own name, so that one has a stand-in as well.
 stand_in() {  # TOOL → STAND_IN
-  local dir safe lines
+  local dir safe lines asked=0
   STAND_IN=""
-  runs_omlx || return 0
+  ((${#STAND_WRAP[@]} + ${#STAND_SETS[@]})) && asked=1
+  runs_omlx || ((asked)) || return 0
   safe=$(whole_paths "$PATH")
-  # omlx-cli also finds Claude Code where its own installer once put it, off the PATH.
-  [ -n "$(PATH=$safe type -P "$1")" ] || { [ "$1" = claude ] && [ -x "$HOME/.claude/local/claude" ]; } || return 0
-  dir=$(mktemp -d "${TMPDIR:-/tmp}/shellstar-start.XXXXXX") || return 0
+  # omlx-cli also finds Claude Code where its own installer once put it, off the PATH. A harness that is not there has no
+  # stand-in, and who starts it says so. One that is to run under something says it itself, so that none is found elsewhere.
+  ((asked)) || [ -n "$(PATH=$safe type -P "$1")" ] || { [ "$1" = claude ] && [ -x "$HOME/.claude/local/claude" ]; } || return 0
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/shellstar-start.XXXXXX") || return $asked
   STAND_IN=$dir
-  printf '%s' "$PATH" > "$dir/.path"
-  [ -z "${PYTHONSAFEPATH+set}" ] || printf '%s' "$PYTHONSAFEPATH" > "$dir/.safepath"
-  lines=('#!/bin/zsh -f' 'here=${0:h}; path=(${path:#$here})' "program=\$(whence -p $1)")
+  lines=('#!/bin/zsh -f' 'here=${0:h}; name=${0:t}; path=(${path:#$here}); program=$(whence -p $name)')
   [ "$1" != claude ] || lines+=('program=${program:-$HOME/.claude/local/claude}')
-  lines+=('run=("$program" "$@")')
+  lines+=('[[ -x $program ]] || { print -ru2 -- "$name is not installed."; exit 127 }' 'run=("$program" "$@")')
   if ((PIPED)) && [ "${PIPE_WORDS[0]:-}" = acp ]; then
     case $1 in
-      vibe) lines+=('[[ ${@[-1]:-} != acp ]] || run=("$(whence -p vibe-acp || echo vibe-acp)")') ;;
+      vibe) lines+=('[[ $name != vibe || ${@[-1]:-} != acp ]] || run=("$(whence -p vibe-acp || echo vibe-acp)")') ;;
       hermes) lines+=('[[ ${@[-1]:-} != acp ]] || run=("$program" acp)') ;;
     esac
   fi
   lines+=('PATH=$(<$here/.path)'
-          'if [[ -e $here/.safepath ]]; then export PYTHONSAFEPATH=$(<$here/.safepath); else unset PYTHONSAFEPATH; fi'
-          'exec -a ${run[1]:t} "${run[@]}"')
-  printf '%s\n' "${lines[@]}" > "$dir/$1" && chmod 700 "$dir/$1"
+          'if [[ -e $here/.safepath ]]; then export PYTHONSAFEPATH=$(<$here/.safepath); else unset PYTHONSAFEPATH; fi')
+  if ((${#STAND_SETS[@]})); then
+    lines+=('sets=("${(@0)$(<$here/.sets)}") && (($#sets > 1)) || exit 78'
+            'for one in "${(@)sets[1,-2]}"; do if [[ $one == *=* ]]; then export "$one"; else unset "$one"; fi; done')
+  fi
+  if ((${#STAND_WRAP[@]})); then
+    lines+=('wrap=("${(@0)$(<$here/.wrap)}") && (($#wrap > 1)) || exit 78' 'exec "${(@)wrap[1,-2]}" "${run[@]}"')
+  else
+    lines+=('exec -a ${run[1]:t} "${run[@]}"')
+  fi
+  if ! { printf '%s' "$PATH" > "$dir/.path" &&
+         { [ -z "${PYTHONSAFEPATH+set}" ] || printf '%s' "$PYTHONSAFEPATH" > "$dir/.safepath"; } &&
+         { ((${#STAND_SETS[@]} == 0)) || printf '%s\0' "${STAND_SETS[@]}" > "$dir/.sets"; } &&
+         { ((${#STAND_WRAP[@]} == 0)) || printf '%s\0' "${STAND_WRAP[@]}" > "$dir/.wrap"; } &&
+         printf '%s\n' "${lines[@]}" > "$dir/$1" && chmod 700 "$dir/$1" &&
+         { [ "$1" != vibe ] || cp -p "$dir/$1" "$dir/vibe-acp"; }; }; then
+    drop_stand_in
+    return $asked
+  fi
 }
 drop_stand_in() {
   [[ $STAND_IN == */shellstar-start.* ]] && rm -rf -- "$STAND_IN"

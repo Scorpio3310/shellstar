@@ -253,7 +253,7 @@ actor ClaudeStreamEngine: ChatEngine {
         guard running, let turn else { return }
         // What waits for the person now will not be answered: Claude Code is told so, and the turn ends.
         for (id, ask) in asked {
-            _ = write(.permission(requestID: id, ask.permission.deny("The person stopped the turn.", interrupt: true)))
+            _ = write(.permission(requestID: id, ask.permission.deny(ClaudeStreamTools.stopped, interrupt: true)))
             say(ask.question ? .questionResolved(id: id, .cancelled) : .approvalResolved(id: id, .cancelled))
         }
         asked = [:]
@@ -807,6 +807,7 @@ actor ClaudeStreamEngine: ChatEngine {
         guard var call = calls[id] else {
             // A call from before this run, as when a chat is resumed in the middle of one.
             item(.toolFinished(id: id, output: result.text, failed: result.isError), parent: user.parentToolUseID)
+            if result.isError, let refused = ClaudeStreamTools.refused(result.text) { item(.toolUpdated(id: id, refused), parent: user.parentToolUseID) }
             return
         }
         guard !call.finished else { return }
@@ -834,6 +835,7 @@ actor ClaudeStreamEngine: ChatEngine {
             item(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs, locations: [ChatLocation(path: patch.filePath, line: line)])), parent: call.parent)
         }
         item(.toolFinished(id: id, output: result.text, failed: result.isError), parent: call.parent)
+        if result.isError, let refused = ClaudeStreamTools.refused(result.text) { item(.toolUpdated(id: id, refused), parent: call.parent) }
     }
 
     // MARK: Claude Code's requests
@@ -1104,6 +1106,21 @@ struct ClaudeStreamTasks: Equatable, Sendable {
 enum ClaudeStreamTools {
     /// Tools that are shown as something else than a tool call: the plan, and a question.
     static let hidden: Set<String> = Set(["TodoWrite", "AskUserQuestion"]).union(ClaudeStreamTasks.tools)
+
+    /// What the app answers Claude Code for a call it asked about when the person stops the turn.
+    static let stopped = "The person stopped the turn."
+    /// A failed call's result that says it never ran: refused, by the app's answer (`ClaudeStreamPermission.deny`), by
+    /// the mode, or in Claude Code's own terminal, it reads Denied; one whose turn was stopped first reads Stopped.
+    static func refused(_ text: String) -> ChatToolUpdate? {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("Error: ") { text.removeFirst("Error: ".count) }
+        if text == stopped || text.hasPrefix("[Request interrupted by user") { return ChatToolUpdate(status: .cancelled) }
+        if text.hasPrefix("Permission to use "), text.contains(" has been denied") { return ChatToolUpdate(denied: true) }
+        if text.hasPrefix("The user doesn't want to proceed with this tool use") || text.hasPrefix("The user doesn't want to take this action") {
+            return ChatToolUpdate(denied: true)
+        }
+        return nil
+    }
 
     static func kind(_ name: String) -> ChatToolCall.Kind {
         switch name {

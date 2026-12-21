@@ -56,7 +56,9 @@ extension OpenChat {
         moving = true
         defer { moving = false }
         await controller.end()
-        leftChatView = (id, controller.permission, controller.reverted, controller.untold)
+        leftChatView = ChatLeft(session: id, permission: controller.permission, reverted: controller.reverted, untold: controller.untold,
+                                turns: controller.turns, seen: controller.seen, took: controller.took, thought: controller.thought,
+                                figures: controller.meter.figures)
         let written = await recorded(id)
         chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
         return .switched(note: written ? ChatSurface.prefill(harness) : nil)
@@ -97,7 +99,8 @@ extension OpenChat {
 
     /// A controller for the conversation, whose engines the app makes. One back from its terminal begins in the mode it
     /// left the Chat view in, until its records say another: an ACP agent's records are read by the agent alone. What
-    /// the person took back in the Review sheet stays taken back, and the harness is still told of it.
+    /// the person took back in the Review sheet stays taken back, and the harness is still told of it; and what the
+    /// column showed stays, where the records or the harness say less of it.
     private func conversation(_ id: String?) -> ChatSessionController {
         let left = leftChatView.flatMap { $0.session == id ? $0 : nil }
         let controller = ChatSessionController(harness: tool, folder: folder, model: model, permission: left?.permission, session: id) { [weak self] start in
@@ -114,6 +117,7 @@ extension OpenChat {
         if let left {
             controller.reverted = left.reverted
             controller.untold = left.untold
+            controller.keep(left)
         }
         return controller
     }

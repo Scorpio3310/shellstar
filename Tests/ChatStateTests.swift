@@ -25,6 +25,8 @@ extension Tests {
         try await chatStateFresh(root)
         try await chatStateCodexAskFirst(root)
         try await chatStateRevertsKept(root)
+        try await chatStateShownKept(root)
+        try await chatStateRecordTimes(root)
         try await chatStateRefused()
         try await chatStateCodex(root)
         try chatStateClaudeHistory(root)
@@ -247,11 +249,12 @@ extension Tests {
               "A turn the person stopped tells nobody")
         try await conversation.send("Add a file")
         _ = await until { chat.activity == .working }
+        let written = chat.folder + "/a.swift"
         await engine.say(.toolStarted(id: "edit", name: "Write", kind: .edit, title: "a.swift"),
-                         .toolUpdated(id: "edit", ChatToolUpdate(diffs: [DiffModel.writing("let a = 1\n", path: "/p/a.swift")])),
+                         .toolUpdated(id: "edit", ChatToolUpdate(diffs: [DiffModel.writing("let a = 1\n", path: written)])),
                          .toolFinished(id: "edit", output: nil, failed: false))
-        check(await until { conversation.turnDiff.count == 1 } && conversation.turnDiff.first?.path == "/p/a.swift"
-              && conversation.changes.map(\.files.count) == [1] && conversation.chatDiff.map(\.path) == ["/p/a.swift"],
+        check(await until { conversation.turnDiff.count == 1 } && conversation.turnDiff.first?.path == written
+              && conversation.changes.map(\.files.count) == [1] && conversation.chatDiff.map(\.path) == [written],
               "The Changes pane has this turn's files and the whole chat's")
         let draft = chat.insert("@a.swift")
         check(draft && conversation.draft == "@a.swift", "What the browser points at goes into the message being written")
@@ -386,10 +389,17 @@ extension Tests {
         let cart = DiffModel(path: folder + "/src/cart.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [
             DiffModel.Line(kind: .removed, text: "const total = subtotal;"), DiffModel.Line(kind: .added, text: "const total = subtotal - discount;")])])
         try await first.send("Take the discount off")
+        // Claude Code's plan in plan mode is written outside the project, in its own folder: no change of the project's.
+        let plan = ("~/.claude/plans/quiet-otter.md" as NSString).expandingTildeInPath
+        await engine.say(.toolStarted(id: "plan-1", name: "Write", kind: .edit, title: plan))
+        await engine.say(.toolUpdated(id: "plan-1", ChatToolUpdate(diffs: [DiffModel.writing("# Plan\n", path: plan)])))
+        await engine.say(.toolFinished(id: "plan-1", output: "", failed: false))
         await engine.say(.toolStarted(id: "edit-1", name: "Edit", kind: .edit, title: "src/cart.ts"))
         await engine.say(.toolUpdated(id: "edit-1", ChatToolUpdate(diffs: [cart])))
         await engine.say(.toolFinished(id: "edit-1", output: "", failed: false))
-        check(await until { ChatChangesStrip.files(of: first).map(\.path) == [cart.path] }, "While the turn runs, the strip shows its change")
+        check(await until { ChatChangesStrip.files(of: first).map(\.path) == [cart.path] } && first.standing.map(\.path) == [cart.path]
+              && first.turnDiff.map(\.path) == [cart.path],
+              "While the turn runs, the strip shows its change, and neither it nor Review the plan outside the project: \(first.standing.map(\.path))")
         // Taken back as Review's Revert File does, while the turn still runs: the strip leaves it out.
         first.reverted.insert(ChatRevert.whole(cart.path))
         first.untold.append("src/cart.ts")
@@ -408,6 +418,72 @@ extension Tests {
               "Back from the terminal, what was taken back stays taken back, and the harness is still to be told: \(second.reverted) \(second.untold)")
         chats.close(chat)
         _ = await until { !chats.busy }
+    }
+
+    /// A Codex reply the person stopped goes with the chat to its terminal and back: Codex says the turn again without
+    /// the words that came, and the column keeps them, with when the turn ended and how long it took (QA round 4, LM4
+    /// and N7).
+    static func chatStateShownKept(_ root: URL) async throws {
+        let (chats, _, _) = watched()
+        let first = FakeChatEngine(harness: "codex")
+        let again = SayingAgainEngine(harness: "codex", turns: [
+            .turnStarted(id: "again-1"), .user(id: "again-1-user", ChatUserMessage(text: "Write a long story")), .turnEnded(.cancelled, usage: nil)])
+        var engines: [any ChatEngine] = [first, again]
+        chats.chatMode.engine = { _, _ in engines.isEmpty ? FakeChatEngine(harness: "codex") : engines.removeFirst() }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in }
+        chats.chatMode.resume = { _, _, _ in }
+        let chat = OpenChat.still(folder: root.appendingPathComponent("shown-kept").path, model: "codex-model", tool: "codex", mode: .resume,
+                                  phase: .running, activity: .idle)
+        chat.note(session: "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6e")
+        chats.add(chat)
+        _ = await chat.switchToChat()
+        guard let before = chat.conversation else { check(false, "The chat moves to the Chat view"); return }
+        _ = await until { chat.running }
+        try await before.send("Write a long story")
+        await first.say(.textDelta(id: "story", "word0 word1 word2"))
+        await first.interrupt()
+        let quiet = await until { before.status == .idle && before.turns.last.flatMap(ChatCopy.reply) == "word0 word1 word2" }
+        guard quiet, let stopped = before.turns.last else { check(false, "The reply is stopped part way"); return }
+        let ended = before.seen[stopped.id], took = before.took[stopped.id]
+        check(ended != nil && took != nil, "The stopped turn has its time")
+
+        _ = await chat.switchToTerminal()
+        _ = await chat.switchToChat()
+        guard let after = chat.conversation, after !== before else { check(false, "It moves to the Chat view again"); return }
+        check(await until { after.turns.last?.id == "again-1" && after.turns.last.flatMap(ChatCopy.reply) == "word0 word1 word2" },
+              "Back from the terminal, the stopped reply Codex did not keep is still there: \(after.turns.map { ($0.id, ChatCopy.reply($0) ?? "") })")
+        check(after.turns.last?.stop == .cancelled && after.seen["again-1"] == ended && after.took["again-1"] == took,
+              "It still says it was stopped, with its time under it")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+    }
+
+    /// The times the records keep go under the replies read from them; and a turn the records say was stopped or failed
+    /// still says so after the harness has said the turns again as it goes on (QA round 4, N7).
+    static func chatStateRecordTimes(_ root: URL) async throws {
+        let began = Date(timeIntervalSince1970: 1_797_800_000), ended = began.addingTimeInterval(41)
+        let story = ChatTurn(id: "history-vibe-turn-1", items: [
+            ChatItem(id: "history-vibe-1", content: .user(ChatUserMessage(text: "Write a long story"))),
+            ChatItem(id: "history-vibe-2", content: .assistant(ChatText(text: "word0 word1", streaming: false)))], stop: .cancelled, began: began, ended: ended)
+        let failed = ChatTurn(id: "history-vibe-turn-2", items: [
+            ChatItem(id: "history-vibe-3", content: .user(ChatUserMessage(text: "Is the server up?")))], stop: .error("502: ECONNREFUSED"))
+        // Mistral Vibe says the turns again as it goes on, as done ones.
+        let engine = SayingAgainEngine(harness: "vibe", turns: [
+            .turnStarted(id: "load-1"), .user(id: "load-1-user", ChatUserMessage(text: "Write a long story")),
+            .text(id: "load-1-text", "word0 word1"), .turnEnded(.endTurn, usage: nil),
+            .turnStarted(id: "load-2"), .user(id: "load-2-user", ChatUserMessage(text: "Is the server up?")), .turnEnded(.endTurn, usage: nil)])
+        let controller = ChatSessionController(harness: "vibe", folder: root.path, model: "m", session: "7e6f1860-f0fe-4d6e-91ea-1822725548e6") { _ in engine }
+        controller.load(ChatHistory(turns: [story, failed]))
+        check(controller.seen[story.id] == began && controller.took[story.id] == 41 && controller.seen["history-vibe-1"] == began
+              && controller.seen[failed.id] == nil,
+              "A reply read from the records has the time they keep, and how long its turn took: \(String(describing: controller.seen[story.id]))")
+        controller.begin()
+        check(await until { controller.turns.map(\.id) == ["load-1", "load-2"] && controller.turns[0].stop == .cancelled }
+              && controller.turns[1].stop == .error("502: ECONNREFUSED") && controller.seen["load-1"] == began && controller.took["load-1"] == 41,
+              "Said again by the harness, the turns still say they were stopped or failed, with their times: \(controller.turns.map { ($0.id, $0.stop) })")
+        check(ChatBlock.of(controller.turns).contains { if case .problem = $0 { true } else { false } }, "The failed turn keeps its error card")
+        await controller.end()
     }
 
     /// A chat that cannot move says why, and stays as it was.
@@ -494,7 +570,8 @@ extension Tests {
             check(!compaction.automatic && compaction.before == 1060 && compaction.done, "A compaction reads back")
         }
         if case .tool(let bash) = turns[1].items.last?.content {
-            check(bash.name == "Bash" && bash.status == .failed, "A call the person stopped did not finish")
+            check(bash.name == "Bash" && bash.status == .cancelled && ChatToolSummary.of(bash)?.text == "Stopped",
+                  "A call the person stopped did not finish, and reads Stopped, not Failed (QA round 4, N8)")
         }
         check(history.model == "demo-model" && history.usage?.context == nil && history.usage?.input == 30 && history.usage?.cachedInput == 1000,
               "The newest reply's model and tokens come with it; what the context held before the compaction after it does not")
@@ -1963,5 +2040,38 @@ actor TrustingChatEngine: ChatEngine {
     func trustHooks(_ hooks: [ChatHookTrust.Hook]) async throws {
         trusted.append(hooks)
         waiting.removeAll { hook in hooks.contains(hook) }
+    }
+}
+
+/// An engine that says the conversation's turns again as it goes on with it (`ChatCapabilities.replays`), as Codex and
+/// the ACP agents do: `turns` when it is started on one.
+actor SayingAgainEngine: ChatEngine {
+    nonisolated let harness: String
+    nonisolated let events: AsyncStream<ChatEvent>
+    private let continuation: AsyncStream<ChatEvent>.Continuation
+    private let turns: [ChatEvent]
+    private var sent = 0
+    init(harness: String, turns: [ChatEvent]) {
+        self.harness = harness
+        self.turns = turns
+        (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
+    }
+    func start(_ start: ChatStart) async throws {
+        continuation.yield(.session(id: start.resume ?? "019a0000-0000-7000-8000-00000000000b", model: start.model, permission: start.permission))
+        if start.resume != nil { for event in turns { continuation.yield(event) } }
+    }
+    func send(_ message: ChatUserMessage) async throws {
+        sent += 1
+        continuation.yield(.turnStarted(id: "sent-\(sent)"))
+        continuation.yield(.user(id: "sent-user-\(sent)", message))
+    }
+    func interrupt() async { continuation.yield(.turnEnded(.cancelled, usage: nil)) }
+    func respond(to approval: String, with option: ChatApproval.Option) async throws {}
+    func answer(_ question: String, with answers: [[String]]) async throws {}
+    func setModel(_ model: String) async throws {}
+    func setPermission(_ permission: ChatPermission) async throws {}
+    func stop() async {
+        continuation.yield(.ended(error: nil))
+        continuation.finish()
     }
 }

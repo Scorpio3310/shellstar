@@ -167,7 +167,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.session = item.session
         // What it was called, and the mode it was in in the Chat view, which only some harnesses' records say.
         if let title = item.title { chat.name(topic: title) }
-        if let session = item.session, let mode = item.mode { chat.leftChatView = (session, ChatPermission(rawValue: mode), [], []) }
+        if let session = item.session, let mode = item.mode { chat.leftChatView = ChatLeft(session: session, permission: ChatPermission(rawValue: mode)) }
         // The terminal would be blank otherwise, and a blank terminal looks like a fault.
         chat.view.feed(text: "\r\n  \u{1B}[2mThis chat was open when \(appName) last quit.\r\n"
                        + "  Nothing runs here until you continue it or start a new one.\u{1B}[0m\r\n")
@@ -485,10 +485,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A move to the other mode is under way: what ran is being ended. Another move waits until it is over
     /// (see `switchToChat`).
     @ObservationIgnored var moving = false
-    /// The conversation that last moved from the Chat view to the terminal, the mode it had there, and the changes the
-    /// person took back in its Review sheet, with the files the harness is still to be told of: back in the Chat view
-    /// they stay taken back.
-    @ObservationIgnored var leftChatView: (session: String, permission: ChatPermission, reverted: Set<String>, untold: [String])?
+    /// The conversation that last moved from the Chat view to the terminal, and what it had there (see `ChatLeft`).
+    @ObservationIgnored var leftChatView: ChatLeft?
 
     /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
     /// with nothing running, until a message is sent; another is about to start its run.
@@ -906,4 +904,20 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         default: break
         }
     }
+}
+
+/// What a conversation had in the Chat view as it moved to its terminal, for when it comes back: the mode it was in; the
+/// changes the person took back in its Review sheet, with the files the harness is still to be told of, which stay taken
+/// back; and the turns as the column showed them, with when each part came, which go in where the records or the
+/// harness say less of them (`ChatSessionController.carried`).
+struct ChatLeft {
+    var session: String
+    var permission: ChatPermission
+    var reverted: Set<String> = []
+    var untold: [String] = []
+    var turns: [ChatTurn] = []
+    var seen: [String: Date] = [:]
+    var took: [String: TimeInterval] = [:]
+    var thought: [String: TimeInterval] = [:]
+    var figures: [String: ChatTurnFigures] = [:]
 }

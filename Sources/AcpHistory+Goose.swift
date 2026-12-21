@@ -11,13 +11,16 @@ extension AcpHistory {
         return Usage.consult(url) { database -> [ChatEvent]? in
             let has = Histories.columns(of: "messages", in: database)
             guard has.isSuperset(of: ["id", "session_id", "role", "content_json"]) else { return nil }
-            let query = "SELECT role, content_json FROM messages WHERE session_id = ?1 ORDER BY id DESC LIMIT \(rows)"
-            guard let found = Histories.rows(database, query, [session], { row -> (String, [[String: Any]])? in
+            // When each message was, in seconds, where the table has it.
+            let when = has.contains("created_timestamp") ? "created_timestamp" : "NULL"
+            let query = "SELECT role, content_json, \(when) FROM messages WHERE session_id = ?1 ORDER BY id DESC LIMIT \(rows)"
+            guard let found = Histories.rows(database, query, [session], { row -> (String, [[String: Any]], Double?)? in
                 guard let role = Histories.text(row, 0), let parts = list(Histories.text(row, 1)) else { return nil }
-                return (role, parts)
+                return (role, parts, sqlite3_column_type(row, 2) == SQLITE_NULL ? nil : sqlite3_column_double(row, 2))
             }) else { return nil }
             var built = Builder("goose")
-            for (role, parts) in found.reversed() {
+            for (role, parts, time) in found.reversed() {
+                defer { built.at(epoch: time) }
                 for part in parts {
                     switch part["type"] as? String {
                     case "text":

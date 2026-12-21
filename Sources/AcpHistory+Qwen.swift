@@ -4,7 +4,8 @@ extension AcpHistory {
     /// Qwen Code's conversation: a JSONL file named by its id, in the `chats` folder of its working folder's own
     /// folder (`QwenStore`), looked for in the chat's folder first and then in any. Its records keep Gemini's shape: a
     /// "user" record that a person wrote (`real_user`), an "assistant" one whose parts are text, thoughts and calls, and
-    /// a "tool_result" with the call's result, and a turn that was stopped ends in a "turn_result" that says "cancelled".
+    /// a "tool_result" with the call's result, and a turn that was stopped or failed ends in a "turn_result" that says
+    /// "cancelled" or "error". Each record says when it was written.
     static func qwen(_ session: String, folder: String?, in root: URL) -> [ChatEvent]? {
         guard UUID(uuidString: session) != nil else { return nil }
         let projects = root.appendingPathComponent("projects", isDirectory: true), name = session + ".jsonl"
@@ -16,8 +17,13 @@ extension AcpHistory {
         for line in read.lines {
             guard let record = object(line), let type = record["type"] as? String else { continue }
             if let subtype = record["subtype"] as? String {
-                let state = (record["systemPayload"] as? [String: Any])?["state"] as? String
-                if subtype == "turn_result", state == "cancelled" { built.stopped() }
+                let payload = record["systemPayload"] as? [String: Any], state = payload?["state"] as? String
+                if subtype == "turn_result" {
+                    if state == "cancelled" { built.stopped() }
+                    // A turn that failed, as the request to the model did: the words where Qwen kept them.
+                    if state == "error" { built.failed(payload?["resultText"] as? String ?? payload?["error"] as? String) }
+                    built.at(epoch: payload?["endedAt"] as? Double)
+                }
                 continue
             }
             let parts = (record["message"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
@@ -46,6 +52,7 @@ extension AcpHistory {
             default:
                 break
             }
+            built.at(record["timestamp"] as? String)
         }
         return built.end()
     }

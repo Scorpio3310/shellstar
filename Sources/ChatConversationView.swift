@@ -72,7 +72,7 @@ struct ChatConversationView: View {
     var body: some View {
         let pinnedPlan = conversation.pinnedPlan
         // The plan of steps that shows over the composer is not shown in the column too.
-        let placed = ChatBlock.ending(ChatBlock.placed(conversation.turns).filter { $0.id != pinnedPlan?.id }, phase: conversation.phase)
+        let placed = ChatBlock.ending(ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted).filter { $0.id != pinnedPlan?.id }, phase: conversation.phase)
         let blocks = placed.map(\.block)
         let looking = conversation.find.looking
         let matches = looking.map { ChatFinding.matches(blocks, $0) } ?? []

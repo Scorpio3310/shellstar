@@ -82,6 +82,43 @@ struct ChatHistory: Equatable, Sendable {
     }
 }
 
+/// When a turn of the records began and ended, for the time under its reply: its first record's moment and its
+/// newest's, as the records write them, read only as the turn ends (`Histories.moment`, or a number of seconds or
+/// milliseconds since 1970).
+struct ChatRecordTimes {
+    private var first: Moment?, latest: Moment?
+
+    private enum Moment {
+        case text(String)
+        case date(Date)
+        var date: Date? {
+            switch self {
+            case .text(let text): Histories.moment(text)
+            case .date(let date): date
+            }
+        }
+    }
+
+    /// A record of the open turn, at the moment it gives.
+    mutating func saw(_ text: String?) {
+        guard let text, !text.isEmpty else { return }
+        if first == nil { first = .text(text) }
+        latest = .text(text)
+    }
+    /// One at a number: seconds since 1970, or milliseconds where it is that large.
+    mutating func saw(epoch number: Double?) {
+        guard let number, number.isFinite, number > 0 else { return }
+        let date = Date(timeIntervalSince1970: number > 1e11 ? number / 1000 : number)
+        if first == nil { first = .date(date) }
+        latest = .date(date)
+    }
+    /// The events that say the turn's times, to go before it ends, and none for the next turn.
+    mutating func said() -> [ChatEvent] {
+        defer { self = ChatRecordTimes() }
+        return [first?.date, latest?.date].compactMap { $0 }.map(ChatEvent.time)
+    }
+}
+
 // MARK: Claude Code
 
 /// Claude Code's transcript of a conversation, `~/.claude/projects/<folder>/<id>.jsonl`, as the events the stream gives
@@ -147,6 +184,7 @@ enum ClaudeHistory {
         /// The task list, as the task tools said it (see `ClaudeStreamTasks`), and the open turn's id, which its plan is named by.
         var tasks = ClaudeStreamTasks()
         var turn = ""
+        var times = ChatRecordTimes()
 
         init(folders: [String], waiting: Bool, pictures: URL?) {
             self.folders = folders
@@ -165,6 +203,7 @@ enum ClaudeHistory {
             case "system": system(record)
             default: break
             }
+            if open { times.saw(record["timestamp"]?.string) }
         }
 
         mutating func user(_ record: ClaudeStreamJSON, _ line: Substring) {
@@ -303,6 +342,7 @@ enum ClaudeHistory {
                                                                   locations: [ChatLocation(path: patch.filePath, line: line)])))
             }
             events.append(.toolFinished(id: id, output: result.text, failed: result.isError))
+            if result.isError, let refused = ClaudeStreamTools.refused(result.text) { events.append(.toolUpdated(id: id, refused)) }
         }
 
         /// The result of a tool the API runs itself, such as web search, which comes in the reply beside its call.
@@ -323,6 +363,7 @@ enum ClaudeHistory {
         /// Ends the open turn.
         mutating func close(_ stop: ChatTurn.Stop) {
             guard open else { return }
+            events += times.said()
             events.append(.turnEnded(stop, usage: nil))
             open = false
             replied = false
@@ -422,6 +463,7 @@ enum CodexHistory {
         var described: Set<String> = []
         /// The project's folder, for the names of the files a change makes.
         var folder = ""
+        var times = ChatRecordTimes()
 
         let pictures: URL?
 
@@ -448,6 +490,7 @@ enum CodexHistory {
                 events.append(.compaction(id: "compaction-\(made)", ChatCompaction(automatic: turn != nil, done: true)))
             default: break
             }
+            if turn != nil, !waiting { times.saw(record["timestamp"]?.string) }
         }
 
         mutating func event(_ payload: CodexAppServer.JSON) {
@@ -703,6 +746,7 @@ enum CodexHistory {
 
         mutating func close(_ stop: ChatTurn.Stop) {
             guard turn != nil else { return }
+            events += times.said()
             events.append(.turnEnded(stop, usage: nil))
             turn = nil
             replied = false

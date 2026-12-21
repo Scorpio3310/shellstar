@@ -69,7 +69,7 @@ struct ChatToolRow: View {
                             ForEach(Array(call.diffs.enumerated()), id: \.offset) { _, diff in ChatDiffView(diff: diff) }
                         }
                     case .shown, .output:
-                        ChatOutputView(output: call.output, failed: call.status == .failed, tail: call.kind == .execute,
+                        ChatOutputView(output: call.output, failed: call.status == .failed && !call.denied, tail: call.kind == .execute,
                                        command: ChatToolWords.command(call, harness: conversation.harness))
                     case .input:
                         ChatOutputView(output: ChatToolTab.input(call))

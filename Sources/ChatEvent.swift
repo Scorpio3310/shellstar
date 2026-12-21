@@ -166,6 +166,9 @@ struct ChatToolCall: Equatable, Sendable {
     private var kept = 0
     var diffs: [DiffModel] = []
     var locations: [ChatLocation] = []
+    /// A call that failed because it was refused: the person said no, or the mode did. It reads "Denied", in quiet
+    /// ink, and not "Failed".
+    var denied = false
 
     init(name: String, kind: Kind, title: String, input: String = "", inputState: Input = .streaming, status: Status = .pending) {
         self.name = name; self.kind = kind; self.title = title
@@ -216,6 +219,7 @@ struct ChatToolUpdate: Equatable, Sendable {
     var status: ChatToolCall.Status?
     var diffs: [DiffModel]?
     var locations: [ChatLocation]?
+    var denied: Bool?
 }
 
 /// One step of the model's plan, from Claude Code's to-do list or Codex's plan.
@@ -357,6 +361,10 @@ struct ChatTurn: Identifiable, Equatable, Sendable {
     var usage: ChatUsage?
     /// What the turn changed in the project, file by file, when the program says it as a whole (Codex does).
     var diffs: [DiffModel] = []
+    /// When it began and ended, where the harness's records say (`ChatEvent.time`): the row under a reply read from them
+    /// shows it. This app's runs keep their own times (`ChatSessionController.seen`).
+    var began: Date?
+    var ended: Date?
 
     var open: Bool { stop == nil }
 }
@@ -375,6 +383,8 @@ enum ChatEvent: Equatable, Sendable {
     /// A turn begins. Items that come while no turn is open begin one of their own.
     case turnStarted(id: String)
     case turnEnded(ChatTurn.Stop, usage: ChatUsage?)
+    /// When the records say a step of the newest turn was: it began at the first, and ended at the last.
+    case time(Date)
     /// The latest usage, while a turn runs or after it.
     case usage(ChatUsage)
     /// What the open turn has changed in the project, as a whole. It replaces what was said before.

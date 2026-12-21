@@ -115,6 +115,9 @@ extension Tests {
     static func chatView(_ root: URL) async throws {
         chatViewBlocks()
         chatViewWords()
+        chatViewProjectChanges()
+        chatViewRefusals()
+        chatViewCarried()
         chatViewAnswers()
         chatViewMarkdown()
         chatViewReports()
@@ -348,6 +351,138 @@ extension Tests {
         check(styled.runs.contains { $0.foregroundColor == ChatColumn.removed && String(styled[$0.range].characters).contains("1 failed") }
               && styled.runs.contains { $0.foregroundColor == ChatColumn.added && String(styled[$0.range].characters) == "11 passed" },
               "A test runner's counts are coloured in the output")
+    }
+
+    /// What a turn changed is the project's: Claude Code's plan file in plan mode, outside the project, is not, and a
+    /// file the person took back in Review leaves the turn's card too (QA round 4, N2 and N3).
+    static func chatViewProjectChanges() {
+        let folder = CartScript().folder, plan = ("~/.claude/plans/quiet-otter.md" as NSString).expandingTildeInPath
+        let inside = folder + "/src/lib/cart.ts", other = folder + "/src/lib/cart.test.ts"
+        var chat = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: folder, model: large, permission: .plan))
+        chat.apply(.turnStarted(id: "turn-1"))
+        chat.apply(.user(id: "user-1", ChatUserMessage(text: "Plan the discount, then make it")))
+        for (id, path) in [("plan", plan), ("edit-a", inside), ("edit-b", other), ("hosts", "/etc/hosts")] {
+            chat.apply(.toolStarted(id: id, name: "Write", kind: .edit, title: path))
+            chat.apply(.toolUpdated(id: id, ChatToolUpdate(diffs: [DiffModel.writing("one\ntwo\n", path: path, previous: "one\n")])))
+            chat.apply(.toolFinished(id: id, output: "", failed: false))
+        }
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        let turn = chat.turns[0]
+        check(ChatChanges.of(turn, in: folder).map(\.path) == [inside, other] && ChatChanges.of(turn).count == 4,
+              "Of what the turn wrote, the project's files count; Claude Code's plan and a file outside the project do not")
+        check(!ChatChanges.project(plan, folder: "") && !ChatChanges.project(plan, folder: NSHomeDirectory())
+              && ChatChanges.project("src/lib/cart.ts", folder: folder) && ChatChanges.project("/tmp/x.txt", folder: "")
+              && !ChatChanges.project(folder + "-old/a.ts", folder: folder) && ChatChanges.project(folder + "/a/../b.ts", folder: folder)
+              && !ChatChanges.project(folder + "/../elsewhere.ts", folder: folder)
+              && ChatChanges.project("/private/tmp/shop/a.ts", folder: "/tmp/shop") && ChatChanges.project("/tmp/shop/a.ts", folder: "/private/tmp/shop/"),
+              "The plans folder is never the project's, even for a chat in the home folder; a path in the project is, written either way")
+        func card(_ reverted: Set<String>) -> [String]? {
+            for block in ChatBlock.placed(chat.turns, folder: folder, reverted: reverted).map(\.block) {
+                if case .changes(_, let files) = block { return files.map(\.path) }
+            }
+            return nil
+        }
+        check(card([]) == [inside, other], "The turn's card lists the project's files alone")
+        check(card([ChatRevert.whole(other)]) == [inside] && card([ChatRevert.whole(other), ChatRevert.whole(inside)]) == nil,
+              "A file taken back in Review leaves the card, and a card left with none goes: \(String(describing: card([ChatRevert.whole(other)])))")
+        let part = ChatRevert.keyed(ChatChanges.of(turn, in: folder)[0])[0].key
+        check(card([part]) == [other], "So does a file whose every part was taken back")
+    }
+
+    /// A call the person said no to reads Denied, and one whose question went unanswered because the turn was stopped
+    /// reads Stopped, both quietly, not Failed in red: live, and read back from the records (QA round 4, N8).
+    static func chatViewRefusals() {
+        var chat = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: "/p", model: large, permission: .ask))
+        chat.apply(.turnStarted(id: "turn-1"))
+        chat.apply(.user(id: "user-1", ChatUserMessage(text: "Run the tests")))
+        chat.apply(.toolStarted(id: "bash-1", name: "Bash", kind: .execute, title: "./test.sh"))
+        chat.apply(.toolUpdated(id: "bash-1", ChatToolUpdate(status: .pending)))
+        chat.apply(.approval(id: "ask-1", ChatApproval(tool: "bash-1", kind: .execute, summary: "Run ./test.sh")))
+        chat.apply(.approvalResolved(id: "ask-1", .chosen(.deny)))
+        chat.apply(.toolFinished(id: "bash-1", output: "The tool was refused by the person's own words.", failed: true))
+        func call(_ id: String, _ transcript: ChatTranscript) -> ChatToolCall? {
+            guard case .tool(let call)? = transcript.item(id)?.content else { return nil }
+            return call
+        }
+        let denied = call("bash-1", chat)
+        check(denied.map { $0.status == .failed && $0.denied } == true && denied.flatMap(ChatToolSummary.of) == ChatToolSummary(text: "Denied", tone: .plain),
+              "A call the person denied reads Denied, in quiet ink: \(String(describing: denied.flatMap(ChatToolSummary.of)))")
+        check(ChatFolds.standard(chat.turns[0].items) == nil, "A denied call does not open by itself as a failure does")
+        chat.apply(.toolStarted(id: "bash-2", name: "Bash", kind: .execute, title: "./build.sh"))
+        chat.apply(.approval(id: "ask-2", ChatApproval(tool: "bash-2", kind: .execute, summary: "Run ./build.sh")))
+        // The person stops the turn while it asks: the engine says so first, and Claude Code then gives the call back failed.
+        chat.apply(.approvalResolved(id: "ask-2", .cancelled))
+        chat.apply(.toolFinished(id: "bash-2", output: ClaudeStreamTools.stopped, failed: true))
+        chat.apply(.turnEnded(.cancelled, usage: nil))
+        check(call("bash-2", chat).map { $0.status == .cancelled } == true && call("bash-2", chat).flatMap(ChatToolSummary.of)?.text == "Stopped",
+              "A call whose question the stop left unanswered reads Stopped")
+        // The other way round: failed first, then the turn ends with the question open.
+        chat.apply(.turnStarted(id: "turn-2"))
+        chat.apply(.toolStarted(id: "bash-3", name: "Bash", kind: .execute, title: "./deploy.sh"))
+        chat.apply(.approval(id: "ask-3", ChatApproval(tool: "bash-3", kind: .execute, summary: "Run ./deploy.sh")))
+        chat.apply(.toolFinished(id: "bash-3", output: "No.", failed: true))
+        chat.apply(.turnEnded(.cancelled, usage: nil))
+        check(call("bash-3", chat)?.status == .cancelled, "Also when the call fails before the turn ends")
+        // A failure with nothing asked stays a failure.
+        chat.apply(.turnStarted(id: "turn-3"))
+        chat.apply(.toolStarted(id: "bash-4", name: "Bash", kind: .execute, title: "false"))
+        chat.apply(.toolFinished(id: "bash-4", output: "exit 1", failed: true))
+        check(call("bash-4", chat).flatMap(ChatToolSummary.of) == ChatToolSummary(text: "Failed", tone: .bad), "A call that failed still says so in red")
+
+        // What Claude Code gives back for a refused call, live or in its transcript.
+        check(ClaudeStreamTools.refused("Permission to use Bash has been denied.") == ChatToolUpdate(denied: true)
+              && ClaudeStreamTools.refused("Error: Permission to use Write has been denied.") == ChatToolUpdate(denied: true)
+              && ClaudeStreamTools.refused("The user doesn't want to proceed with this tool use. The tool use was rejected.") == ChatToolUpdate(denied: true)
+              && ClaudeStreamTools.refused(ClaudeStreamTools.stopped) == ChatToolUpdate(status: .cancelled)
+              && ClaudeStreamTools.refused("[Request interrupted by user for tool use]") == ChatToolUpdate(status: .cancelled)
+              && ClaudeStreamTools.refused("npm ERR! missing script: test") == nil,
+              "Claude Code's words for a refused or stopped call are known")
+        // Goose keeps a call stopped with the turn as one that failed, in a few words.
+        var built = AcpHistory.Builder("goose")
+        built.prompt("Sleep a while")
+        built.call("sleep", name: "shell", input: ["command": "sleep 40"])
+        built.result("sleep", output: "Tool call cancelled by user", failed: true)
+        built.call("cat", name: "shell", input: ["command": "cat missing.txt"])
+        built.result("cat", output: "cat: missing.txt: No such file or directory", failed: true)
+        let read = ChatHistory.of(built.end(), harness: "goose", folder: "/p")
+        let calls = read.turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+        check(calls.map(\.status) == [.cancelled, .failed] && AcpHistory.stopped("Execution cancelled") && !AcpHistory.stopped(String(repeating: "cancelled ", count: 40)),
+              "A call the records keep as cancelled reads Stopped after a relaunch; one that went wrong still failed: \(calls.map(\.status))")
+    }
+
+    /// The turns said again, by the records or the harness as it goes on, keep what the column showed of them that
+    /// they leave out: a reply the person stopped, how a turn ended, and its times (QA round 4, LM4 and N7).
+    static func chatViewCarried() {
+        let began = Date(timeIntervalSince1970: 1_797_800_000), ended = began.addingTimeInterval(12)
+        func asked(_ text: String) -> ChatItem { ChatItem(id: "user-" + text, content: .user(ChatUserMessage(text: text))) }
+        let shown = [
+            ChatTurn(id: "live-1", items: [asked("Say hello"), ChatItem(id: "hi", content: .assistant(ChatText(text: "Hello.", streaming: false)))],
+                     stop: .endTurn),
+            ChatTurn(id: "live-2", items: [asked("Write a long story"), ChatItem(id: "story", content: .assistant(ChatText(text: "word0 word1", streaming: false)))],
+                     stop: .cancelled, began: began, ended: ended),
+            ChatTurn(id: "live-3", items: [asked("Is the server up?")], stop: .error("502: ECONNREFUSED")),
+        ]
+        let said = [
+            ChatTurn(id: "again-1", items: [ChatItem(id: "a1", content: .user(ChatUserMessage(text: "Say hello"))),
+                                            ChatItem(id: "a2", content: .assistant(ChatText(text: "Hello.", streaming: false)))], stop: .endTurn),
+            ChatTurn(id: "again-2", items: [ChatItem(id: "a3", content: .user(ChatUserMessage(text: "Write a long story")))], stop: .cancelled),
+            ChatTurn(id: "again-3", items: [ChatItem(id: "a4", content: .user(ChatUserMessage(text: "Is the server up?")))], stop: .endTurn),
+            ChatTurn(id: "again-4", items: [ChatItem(id: "a5", content: .user(ChatUserMessage(text: "Typed in the terminal")))], stop: .endTurn),
+        ]
+        let (turns, places) = ChatSessionController.carried(shown, into: said)
+        check(turns.map(\.id) == ["again-1", "again-2", "again-3", "again-4"] && turns[0] == said[0] && turns[3] == said[3],
+              "The turns said again keep their ids, and the ones from the terminal follow as they are")
+        check(ChatCopy.reply(turns[1]) == "word0 word1" && turns[1].stop == .cancelled && turns[1].began == began && turns[1].ended == ended,
+              "A reply the person stopped, which the harness did not keep, stays, with its times: \(turns[1])")
+        check(turns[2].stop == .error("502: ECONNREFUSED") && turns[2].items == said[2].items,
+              "A turn that failed still ends in its error, so its card stays")
+        check(places["live-2"] == "again-2" && places["user-Say hello"] == "a1" && places["live-1"] == "again-1",
+              "Each turn shown, and the message that begins it, has the one in its place: \(places)")
+        let none = ChatSessionController.carried([], into: said), alone = ChatSessionController.carried(shown, into: [])
+        check(none.turns == said && none.places.isEmpty && alone.turns.isEmpty, "With nothing shown, or nothing said, it is as it is")
+        // A turn shown that is said again under other words is not matched to another.
+        let other = ChatSessionController.carried([shown[1]], into: [said[0]])
+        check(other.turns == [said[0]] && other.places.isEmpty, "A turn is the same only by its message")
     }
 
     static func chatViewAnswers() {

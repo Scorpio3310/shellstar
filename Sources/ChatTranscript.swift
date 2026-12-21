@@ -82,6 +82,11 @@ struct ChatTranscript: Equatable, Sendable {
             guard openTurn != nil else { return }
             if let usage { turns[turns.count - 1].usage = usage }
             close(stop)
+        case .time(let date):
+            guard parent == nil, !turns.isEmpty else { return }
+            let last = turns.count - 1
+            if turns[last].began == nil { turns[last].began = date }
+            turns[last].ended = max(turns[last].ended ?? date, date)
         case .usage(let usage):
             guard parent == nil else { return }
             self.usage = usage
@@ -193,6 +198,7 @@ struct ChatTranscript: Equatable, Sendable {
                     call.status = failed ? .failed : .done
                 }
             }
+            if failed { refused(id) }
 
         case .plan(let id, let todos):
             put(id, parent: parent, .plan(todos)) { content in
@@ -210,6 +216,7 @@ struct ChatTranscript: Equatable, Sendable {
                 approval.resolution = resolution
                 content = .approval(approval)
             }
+            if case .approval(let approval)? = item(id)?.content, let tool = approval.tool { refused(tool) }
         case .question(let id, let question):
             put(id, parent: parent, .question(question)) { content in
                 guard case .question = content else { return }
@@ -264,6 +271,22 @@ struct ChatTranscript: Equatable, Sendable {
         change(&turns[place.turn].items[place.item].content)
     }
 
+    /// A call that failed after the person was asked about it: one they said no to was denied, and one whose question
+    /// went unanswered because the turn was stopped was stopped. The harness gives both back as failures.
+    private mutating func refused(_ tool: String) {
+        guard let place = places[tool], case .tool(let call) = turns[place.turn].items[place.item].content,
+              call.status == .failed else { return }
+        let asked = turns[place.turn].items.lazy.compactMap { item -> ChatApproval? in
+            guard case .approval(let approval) = item.content, approval.tool == tool else { return nil }
+            return approval
+        }.last
+        switch asked?.resolution {
+        case .chosen(.deny)?: change(tool) { $0.changeTool { $0.denied = true } }
+        case .cancelled?: change(tool) { $0.changeTool { $0.status = .cancelled } }
+        default: break
+        }
+    }
+
     /// Ends the open turn, and what was still open in it.
     private mutating func close(_ stop: ChatTurn.Stop) {
         guard openTurn != nil else { return }
@@ -271,6 +294,7 @@ struct ChatTranscript: Equatable, Sendable {
         for index in turns[last].items.indices {
             Self.close(&turns[last].items[index].content)
         }
+        for item in turns[last].items { if case .approval(let approval) = item.content, let tool = approval.tool { refused(tool) } }
         turns[last].stop = stop
         retrying = false
     }
@@ -333,6 +357,17 @@ struct ChatTranscript: Equatable, Sendable {
         settle()
     }
 
+    /// Puts `next` in the place of the turns, as they were said again with what the column showed before (see
+    /// `ChatSessionController.carried`). Nothing else changes.
+    mutating func carry(_ next: [ChatTurn]) {
+        turns = next
+        places = [:]
+        for (turn, made) in turns.enumerated() {
+            for (item, entry) in made.items.enumerated() { places[entry.id] = Place(turn: turn, item: item) }
+        }
+        settle()
+    }
+
     private func unique(turn id: String) -> String {
         guard turns.contains(where: { $0.id == id }) else { return id }
         var number = 2
@@ -378,5 +413,6 @@ extension ChatToolCall {
         if let status = update.status { self.status = status }
         if let diffs = update.diffs { self.diffs = diffs }
         if let locations = update.locations { self.locations = locations }
+        if let denied = update.denied { self.denied = denied }
     }
 }

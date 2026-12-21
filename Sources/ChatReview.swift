@@ -269,7 +269,7 @@ struct ChatChangesStrip: View {
     /// back or a relaunch: the turn's card in the column says it then.
     @MainActor static func files(of conversation: ChatSessionController) -> [DiffModel] {
         guard conversation.editing == nil, let open = conversation.transcript.openTurn else { return [] }
-        return ChatRevert.remaining(ChatChanges.of(open), reverted: conversation.reverted)
+        return ChatRevert.remaining(ChatChanges.of(open, in: conversation.folder), reverted: conversation.reverted)
     }
 
     /// The files' names, the first few.

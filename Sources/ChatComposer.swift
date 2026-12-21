@@ -45,22 +45,16 @@ struct ChatComposer: View {
         let menu = menu, mentions = mentions
         let mentioned = ChatMention.paths(in: conversation.draft, folder: chat.folder)
         VStack(alignment: .leading, spacing: 10) {
-            // What waits for the turn to end, oldest first, each to be taken back.
+            // What waits for the turn to end, oldest first: each can be taken back to change it, sent now, moved or
+            // taken out.
             if !conversation.queued.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(conversation.queued) { message in
-                        HStack(spacing: 6) {
-                            Image(systemName: "clock").foregroundStyle(.tertiary)
-                            Text(ChatComposerKeys.line(message)).lineLimit(1).truncationMode(.tail)
-                            Spacer(minLength: 4)
-                            Text("Queued").foregroundStyle(.tertiary)
-                            Button("Remove", systemImage: "xmark.circle.fill") { conversation.unqueue(message.id) }
-                                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                                .help("Don't send this message")
-                        }
-                        .font(.callout).foregroundStyle(.secondary)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("Queued: " + ChatComposerKeys.line(message))
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(conversation.queued.enumerated()), id: \.element.id) { place, message in
+                        ChatQueuedRow(message: message, place: place, count: conversation.queued.count,
+                                      edit: { conversation.editQueued(message.id); focused = true },
+                                      sendNow: { sendNow(message.id) },
+                                      move: { conversation.moveQueued(message.id, to: $0) },
+                                      remove: { conversation.unqueue(message.id) })
                     }
                 }
             }
@@ -333,6 +327,12 @@ struct ChatComposer: View {
         }
     }
 
+    private func sendNow(_ id: UUID) {
+        Task {
+            do { try await conversation.sendNow(id) } catch { state.notice = chatWords(error) }
+        }
+    }
+
     private func attach() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
@@ -344,6 +344,61 @@ struct ChatComposer: View {
             let image = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
             conversation.attachments.append(ChatAttachment(path: url.path, kind: image ? .image : .file))
         }
+    }
+}
+
+/// A message that waits for the turn to end, over the composer: a handle to drag it elsewhere in the queue, its words,
+/// and Edit, Send Now and Remove.
+struct ChatQueuedRow: View {
+    let message: ChatQueuedMessage
+    let place: Int
+    let count: Int
+    let edit: () -> Void
+    let sendNow: () -> Void
+    let move: (Int) -> Void
+    let remove: () -> Void
+    @State private var dragged: CGFloat = 0
+
+    static let height: CGFloat = 24
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: count > 1 ? "line.3.horizontal" : "clock")
+                .foregroundStyle(.tertiary)
+                .frame(width: 14, height: Self.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2)
+                    .onChanged { dragged = $0.translation.height }
+                    .onEnded { value in
+                        dragged = 0
+                        let steps = Int((value.translation.height / Self.height).rounded())
+                        if steps != 0 { move(place + steps) }
+                    }, including: count > 1 ? .all : .none)
+                .help(count > 1 ? "Drag to send it earlier or later" : "Waits for the turn to end")
+            Text(ChatComposerKeys.line(message)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            Text("Queued").foregroundStyle(.tertiary)
+            Button("Edit", systemImage: "pencil", action: edit).help("Take it back into the field to change it")
+            Button("Send Now", systemImage: "arrow.up.circle", action: sendNow).help("Stop the turn and send this now")
+            Button("Remove", systemImage: "xmark.circle.fill", action: remove).help("Don't send this message")
+        }
+        .labelStyle(.iconOnly).buttonStyle(.borderless)
+        .font(.callout).foregroundStyle(.secondary)
+        .frame(height: Self.height)
+        .background(dragged == 0 ? AnyShapeStyle(.clear) : AnyShapeStyle(ChatColumn.well), in: RoundedRectangle(cornerRadius: 6))
+        .offset(y: dragged)
+        .zIndex(dragged == 0 ? 0 : 1)
+        .contextMenu {
+            Button("Edit", action: edit)
+            Button("Send Now", action: sendNow)
+            Divider()
+            Button("Move Up") { move(place - 1) }.disabled(place == 0)
+            Button("Move Down") { move(place + 1) }.disabled(place >= count - 1)
+            Divider()
+            Button("Remove", action: remove)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Queued: " + ChatComposerKeys.line(message))
     }
 }
 

@@ -70,6 +70,8 @@ final class ChatSessionController {
     var attachments: [ChatAttachment] = []
     /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`).
     var queued: [ChatQueuedMessage] = []
+    /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
+    var jumping: ChatQueuedMessage?
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
     private(set) var efforts: [String] = []
     private(set) var effort: String?

@@ -30,6 +30,7 @@ extension Tests {
         await chatMentions(root)
         chatCommandCapabilities()
         await chatComposerMenuKeys(root)
+        try await chatQueue(root)
     }
 
     /// The line a command makes for the harness, with what follows its name, trimmed.
@@ -464,7 +465,13 @@ extension Tests {
         cart.draft = "Compare @src/cart.js with @src/checkout/total.js and tell me why the totals differ."
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         try render(window, "Mention-Chips-" + suffix, Self.chatViewSize)
+        // Messages queued while a turn runs, each with Edit, Send Now and Remove, and a handle to move it.
         cart.draft = ""
+        cart.queued = [ChatQueuedMessage(text: "Then check it on a phone-sized window too."),
+                       ChatQueuedMessage(text: "And run the cart tests once more.")]
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "Queue-" + suffix, Self.chatViewSize)
+        cart.queued = []
         terminals.close(claude)
 
         let skills = [ChatCommand(name: "greet", description: "Greets the person in the project’s style", kind: .skill, source: .project, path: "/p/greet"),

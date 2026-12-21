@@ -3436,8 +3436,9 @@ struct Tests {
         let question = surveys.withLock { $0.last }
         check(question?.command == ["/bin/sh", "-c", "exec \"$@\"", "sh", temp.appendingPathComponent("omlx-cli").path, "launch", "list"]
               && question?.environment["SHELLSTAR_EMBEDDED"] == nil && question?.environment["TERM_PROGRAM"] == "Shellstar"
-              && question?.environment["SHELLSTAR_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin",
-              "oMLX is asked through the shell a chat starts in, with a chat's environment")
+              && question?.environment["SHELLSTAR_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin"
+              && question?.environment["PYTHONSAFEPATH"] == "1",
+              "oMLX is asked through the shell a chat starts in, with a chat's environment, and takes no module from the folder")
         check(window.harnesses.map(\.id) == Harness.known.map(\.id), "When oMLX cannot be asked, the known ones stay")
         let listing = ["  claude  Claude Code (installed)", "  codex  Codex CLI (installed)", "  opencode  OpenCode (not installed)",
                        "  openclaw  OpenClaw (installed)", "  hermes  Hermes Agent (installed)", "  vibe  Mistral Vibe (not installed)"]
@@ -4318,7 +4319,7 @@ struct Tests {
     /// "Start oMLX" runs oMLX's command-line tool. Here a stand-in is at the place the environment names.
     static func server(_ temp: URL) async throws {
         let note = temp.appendingPathComponent("omlx-cli-ran").path
-        try "#!/bin/sh\n{ echo \"$@\"; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
+        try "#!/bin/sh\n{ echo \"$@\"; /bin/pwd; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
             .write(to: URL(fileURLWithPath: env["SHELLSTAR_OMLX_CLI"]!), atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env["SHELLSTAR_OMLX_CLI"]!)
         let window = PickerState(store: Store(temp.appendingPathComponent("server-settings")), handoff: { _ in }, chats: { _ in [] },
@@ -4327,8 +4328,8 @@ struct Tests {
         window.startServer()
         check(window.starting, "Start oMLX says that it is starting")
         for _ in 0 ..< 400 where window.starting { try await Task.sleep(for: .milliseconds(10)) }
-        check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\nend\n" && !window.starting,
-              "It runs oMLX's own tool once, with nothing for it to read from the app's input")
+        check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\n/\nend\n" && !window.starting,
+              "It runs oMLX's own tool once, in no project's folder, with nothing for it to read from the app's input")
     }
 
     // MARK: Git

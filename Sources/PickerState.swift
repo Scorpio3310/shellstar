@@ -1479,6 +1479,8 @@ final class PickerState {
         let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         values["SHELLSTAR_EMBEDDED"] = nil
+        // omlx-cli ends in python -m, which would take modules from the folder it is asked in: the home folder here.
+        if asked.kind == .omlx { values["PYTHONSAFEPATH"] = "1" }
         var found = await services.harnesses(command, values)
         // On oMLX the app's helper lists the harnesses that oMLX has no integration for, which it starts itself. Only
         // once oMLX has answered: a list says that oMLX is there.
@@ -2561,6 +2563,9 @@ final class PickerState {
             : [setup.shell.path] + setup.shell.arguments(target.runner + ["start"])
         process.executableURL = URL(fileURLWithPath: command[0])
         process.arguments = Array(command.dropFirst())
+        // Not in the folder the app was started from, which can be a project: omlx-cli ends in python -m, which takes
+        // modules from there.
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
         if target.kind != .omlx {
             var values = ChatEnvironment.make(setup.environment, version: setup.release)
             values["SHELLSTAR_EMBEDDED"] = nil

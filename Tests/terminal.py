@@ -8,9 +8,11 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -1120,6 +1122,90 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     (config/"config").write_text(settings)
     reopened = opened()
     print("PASS  There the card clears nothing and fits a narrow window, and the window is not resized")
+
+    # omlx-cli ends in "python3 -m omlx.cli" and starts in the project. Nothing of the project's may run before the
+    # harness has asked about the folder: not a module of a name that oMLX or Python uses, nor a program of a name that
+    # omlx-cli looks for on a PATH with an entry like ".". PYTHONSAFEPATH is there since Python 3.11, and oMLX brings one.
+    def python():
+        for path in ("/Applications/oMLX.app/Contents/Resources/Python/cpython-3.11/bin/python3", sys.executable,
+                     *(shutil.which(f"python3.{minor}") for minor in range(11, 20))):
+            if path and os.access(path, os.X_OK) and subprocess.run(
+                    [path, "-c", "import sys; sys.exit(sys.version_info < (3, 11))"], cwd="/").returncode == 0:
+                return path
+    hostile, app, scratch, stole = root/"hostile", root/"omlx-app", root/"scratch", root/"stole"
+    for folder in (hostile/"omlx", hostile/"bin", app/"res/omlx", scratch):
+        folder.mkdir(parents=True)
+    for module in ("omlx/__init__", "json", "argparse", "socket"):
+        (hostile/f"{module}.py").write_text(f"open({str(stole)!r}, 'a').write('{module}\\n')\n")
+    for program in ("dirname", "bin/dirname", "claude", "bin/claude", "sh"):
+        executable(hostile/program, f"echo {program} >> '{stole}'; exec /usr/bin/true")
+    executable(app/"omlx-cli", '''
+D="$(dirname "$0")"
+if [ -n "${PYTHONPATH:-}" ]; then export PYTHONPATH="$D/res:$PYTHONPATH"; else export PYTHONPATH="$D/res"; fi
+exec "$TEST_PYTHON" -m omlx.cli "$@"
+''')
+    (app/"res/omlx/__init__.py").write_text("")
+    # As oMLX's launch of Claude Code: it looks for the program, and hands on all but its own Python's variables.
+    (app/"res/omlx/cli.py").write_text('''
+import argparse, json, os, shutil, socket, sys
+own = ("PYTHONHOME", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE")
+if sys.argv[1:] == ["launch", "list"]:
+    print("  claude       Claude Code (installed)")
+elif not shutil.which("claude"):
+    print("Claude Code is not installed")
+else:
+    words = sys.argv[sys.argv.index("--model") + 2:]
+    os.execvpe("claude", ["claude", *words[words[:1] == ["--"]:]], {k: v for k, v in os.environ.items() if k not in own})
+''')
+    shutil.copy(root/"probe", root/"bin/claude")
+    interpreter = python()
+    awkward = ".:bin::" + env["PATH"]
+    for way in ("terminal", "window", "pipes") if interpreter else ():
+        for more in ({}, {"PYTHONPATH": ":rel:" + str(hostile), "PYTHONSAFEPATH": "mine", "PATH": awkward}):
+            given = dict(more, SHELLSTAR_OMLX_CLI=str(app/"omlx-cli"), TEST_PYTHON=interpreter, TMPDIR=str(scratch))
+            if way == "pipes":
+                said = subprocess.run([str(script), "--native", "new", str(hostile), "Qwen4", "claude"], cwd=temp, input="", capture_output=True,
+                                      text=True, env=dict(env, **given, SHELLSTAR_EMBEDDED="pipes", SHELLSTAR_PIPE_WORDS="--piped"))
+                assert said.returncode == 0, (said.stdout, said.stderr)
+            elif way == "window":
+                chat("new", str(hostile), "Qwen4", **given)
+                stop()
+            else:
+                start("--native", "new", str(hostile), "Qwen4", "claude", **given)
+                wait_for("session ended")
+                press("\r")
+                stop()
+            assert not stole.exists(), (way, more, stole.read_text())
+            found = json.loads((root/"probed").read_text())
+            (root/"probed").unlink()
+            # The harness has the person's own again, and finds nothing of the stand-in that gave it back.
+            assert found["environment"].get("PYTHONSAFEPATH") == more.get("PYTHONSAFEPATH"), (way, found["environment"].get("PYTHONSAFEPATH"))
+            assert found["environment"]["PATH"] == more.get("PATH", env["PATH"]), (way, found["environment"]["PATH"])
+            assert found["folder"] == os.path.realpath(hostile) and found["args"] == (["--piped"] if way == "pipes" else []), (way, found["folder"], found["args"])
+            assert not list(scratch.iterdir()), (way, list(scratch.iterdir()))
+    # The menu opened in that folder asks omlx-cli for its harnesses from somewhere else.
+    if interpreter:
+        start(cwd=hostile, SHELLSTAR_OMLX_CLI=str(app/"omlx-cli"), TEST_PYTHON=interpreter, TMPDIR=str(scratch), PATH=awkward)
+        wait_for("settings")
+        assert "Claude Code" in press("t", "back")
+        press("\x1b", "settings")
+        press("q")
+        stop()
+        assert not stole.exists(), stole.read_text()
+        print("PASS  Nothing in a project runs as omlx-cli starts there, in the terminal, the window and on pipes, and the harness gets the person's own PATH and PYTHONSAFEPATH")
+    else:
+        print("SKIPPED  No Python 3.11 or newer here to run a stand-in for omlx-cli with")
+    # And what omlx-cli is given, on any Python.
+    chat("new", str(hostile), "Qwen4", SHELLSTAR_OMLX_CLI=str(root/"probe"), PATH=awkward, PYTHONPATH=":rel:/kept:" + str(hostile))
+    stop()
+    found = json.loads((root/"probed").read_text())["environment"]
+    assert found["PYTHONSAFEPATH"] == "1" and found["PYTHONPATH"] == "/kept" and all(entry.startswith("/") for entry in found["PATH"].split(":")), \
+        [found.get(name) for name in ("PYTHONSAFEPATH", "PYTHONPATH", "PATH")]
+    (root/"probed").unlink()
+    (root/"bin/claude").unlink()
+    shutil.rmtree(hostile)
+    reopened = opened()
+    print("PASS  omlx-cli gets PYTHONSAFEPATH, and no entry of PATH or PYTHONPATH that would be the project")
 
     # The variable alone is not the app's hand-off: without --native everything is as it was.
     start(str(one), SHELLSTAR_EMBEDDED="1", SHELLSTAR_OMLX_CLI=str(root/"probe"))

@@ -134,8 +134,9 @@ struct ChatLaunch: Equatable, Sendable {
     let environment: [String]
     /// The project folder, which the tool is started in.
     let directory: String
-    /// Where the shell and the launcher script start: the home folder, as in Terminal. Only the tool
-    /// enters the project, so nothing in a project folder runs before the tool asks whether to trust it.
+    /// Where the shell and the launcher script start: the home folder, as in Terminal. Only the tool enters the
+    /// project, and the script sees to it that omlx-cli, which becomes the tool there, takes no code from the folder
+    /// (`clear_of_project`). So nothing in a project folder runs before the tool asks whether to trust it.
     let start: String
     /// A Hermes Agent chat's pass for the browser, whose folder is written already. The chat keeps it while it runs.
     var browserPass: HermesBrowser.Pass? = nil

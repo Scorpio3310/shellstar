@@ -21,6 +21,7 @@ VERSION="1.0.0-beta.8"
 APP_TITLE="Shellstar"
 
 # ── paths ───────────────────────────────────────────────────────────────────
+case ${SHELLSTAR_CONFIG_DIR:-/} in /*) ;; *) SHELLSTAR_CONFIG_DIR=$PWD/$SHELLSTAR_CONFIG_DIR ;; esac
 CONFIG_DIR="${SHELLSTAR_CONFIG_DIR:-$HOME/.config/shellstar}"
 CONFIG_FILE="$CONFIG_DIR/config"
 RECENTS_FILE="$CONFIG_DIR/recent-folders"
@@ -29,12 +30,16 @@ MODELS_FILE="$CONFIG_DIR/project-models.json"
 STATE_LOCK="$CONFIG_DIR/state.lock"
 START_DIR=$PWD   # a relative folder argument means "from where I ran this", not from home
 SELF=$0
-# Started through a symlink (say ~/bin/shellstar): the helper sits next to the real file.
-if [ -L "$SELF" ]; then SELF=$(realpath "$SELF" 2>/dev/null) || SELF=$0; fi
-HERE="$(cd "$(dirname "$SELF")" && pwd)"
+# Started through a symlink (say ~/bin/shellstar): the helper sits next to the real file. macOS's own programs by their
+# whole paths: this may run in a project, and a PATH with "." in it would find the project's.
+if [ -L "$SELF" ]; then SELF=$(/bin/realpath "$SELF" 2>/dev/null) || SELF=$0; fi
+HERE="$(cd "$(/usr/bin/dirname "$SELF")" && pwd)"
 APP_DIR="$(cd "$HERE/../.." && pwd)"
 if [ ! -x "$APP_DIR/Contents/MacOS/Launcher" ]; then APP_DIR="$HERE/build/Shellstar-$VERSION.app"; fi
 HELPER="$APP_DIR/Contents/MacOS/Launcher"
+# Only a harness enters a project (start_session). What this script runs itself starts where nobody else keeps files,
+# wherever it was called from: python -m, for one, which omlx-cli ends in, runs what lies in the folder it starts in.
+cd /
 LEGACY_MODEL=""
 SAVED_PATHS=(); SAVED_IDS=()
 # The harness is what oMLX starts in a folder: claude, codex, opencode… TOOL is the one the model
@@ -66,8 +71,8 @@ QUIET_WORDS=()
 INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
-# The folder of the stand-in for an ACP agent omlx-cli has no word for (acp_stand_in), while it is there.
-ACP_STAND_IN=""
+# The folder of the harness's stand-in, which omlx-cli starts in its place (stand_in), while it is there.
+STAND_IN=""
 # The mode and effort a chat had in the app's Chat view, as the harness's words, from the app. Only in its window.
 MOVE_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
@@ -1763,8 +1768,11 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
-    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && network_proxy && exec "${LAUNCHER[@]}" "${args[@]}" )
+    stand_in "$TOOL"
+    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && network_proxy &&
+      clear_of_project "$dir" && exec "${LAUNCHER[@]}" "${args[@]}" )
     rc=$?
+    drop_stand_in
     trap on_int INT; trap 'exit 131' QUIT
     set_title "$APP_TITLE"
     record_run "$rc" || printf '  Could not save history.\n'
@@ -1803,7 +1811,7 @@ embedded_chat() {  # DIR ARGS… — does not return
     exit 78
   fi
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
-  acp_stand_in "$TOOL"
+  stand_in "$TOOL"
   TOOL_RUNS=1
   if ((PIPED)); then embedded_tool "$@" <&3 >&4 3<&- 4>&- &
   else embedded_tool "$@" <&0 &
@@ -1819,16 +1827,10 @@ embedded_chat() {  # DIR ARGS… — does not return
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
   network_proxy
+  clear_of_project "$1"
   exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}"
 }
 
-# On oMLX, omlx-cli starts Mistral Vibe and Hermes Agent as their terminal programs, `vibe` and `hermes chat --tui`,
-# and has no word for their ACP agents, which the app's Chat view speaks with. A chat on pipes asks for those with the
-# word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last: then omlx-cli finds, first on the
-# PATH, a stand-in that starts the agent instead, with what omlx-cli set up for the terminal program (Vibe's variables,
-# Hermes Agent's config.yaml). Called any other way, as for its version, it is the program itself. The stand-in takes
-# its folder off the PATH and away as the agent starts, so nothing the agent runs meets it. The script makes the folder
-# before the tool runs beside it, and takes it away as it ends (drop_stand_in), for an agent that never started.
 # A chat in the Chat view of a harness that speaks ACP gets the folder's own words for the harness (Launch Options) only
 # where its agent takes them. Goose's and OpenCode's agents are commands of their own with a few options, and Mistral
 # Vibe's and Hermes Agent's take none. Copilot CLI, Qwen Code and Oh My Pi are their terminal programs, which take all
@@ -1897,24 +1899,76 @@ acp_asks() {  # TOOL
   return 0
 }
 
-acp_stand_in() {  # TOOL
-  local dir agent
-  ((PIPED)) && [ "$ENGINE" = omlx ] && [ "${LAUNCHER[0]}" = "$OMLX_CLI" ] && [ "${PIPE_WORDS[0]:-}" = acp ] || return 0
-  case $1 in
-    vibe) agent='vibe-acp' ;;
-    hermes) agent='hermes acp' ;;
-    *) return 0 ;;
-  esac
-  dir=$(mktemp -d "${TMPDIR:-/tmp}/shellstar-acp.XXXXXX") || return 0
-  ACP_STAND_IN=$dir
-  printf '%s\n' '#!/bin/zsh -f' \
-    'here=${0:h}; path=(${path:#$here})' \
-    "if [ \"\${@[-1]:-}\" = acp ]; then rm -rf -- \"\$here\"; exec $agent; fi" \
-    "exec $1 \"\$@\"" > "$dir/$1" && chmod 700 "$dir/$1" && export PATH="$dir:$PATH"
+# omlx-cli starts the harness, and nothing else: whether LAUNCHER ends in it, alone or after the helper's --asks.
+runs_omlx() { [ "$ENGINE" = omlx ] && [ "${LAUNCHER[${#LAUNCHER[@]}-1]}" = "$OMLX_CLI" ]; }
+
+# The entries of a list such as PATH that are whole paths. An empty entry, "." or "bin" is the folder a program happens
+# to be in. With DIR those in it are left out as well.
+whole_paths() {  # LIST [DIR]
+  local IFS=: entry kept=""
+  set -f
+  for entry in $1; do
+    [[ $entry == /* ]] || continue
+    [ -z "${2:-}" ] || [[ $entry/ != "${2%/}"/* ]] || continue
+    kept+=${kept:+:}$entry
+  done
+  set +f
+  printf '%s' "$kept"
+}
+
+# omlx-cli is a shell script that ends in "python3 -m omlx.cli", and it starts in the project, as the harness it becomes
+# has to. Python then takes modules from the project first: an omlx, a json.py or an argparse.py there would run before
+# the harness asks whether to trust the folder, and an honest one would break the chat. PYTHONSAFEPATH keeps the folder
+# out. PYTHONPATH and PATH may name it as well, with an entry that is not a whole path: omlx-cli gets those without.
+# The harness gets the person's own back from its stand-in (oMLX itself takes PYTHONPATH from every harness).
+clear_of_project() {  # DIR — in the subshell that becomes omlx-cli
+  local kept
+  runs_omlx || return 0
+  kept=$(whole_paths "$PATH")
+  export PYTHONSAFEPATH=1 PATH="${STAND_IN:+$STAND_IN:}${kept:-/usr/bin:/bin:/usr/sbin:/sbin}"
+  [ -n "${PYTHONPATH:-}" ] || return 0
+  kept=$(whole_paths "$PYTHONPATH" "$1")
+  if [ -n "$kept" ]; then export PYTHONPATH=$kept; else unset PYTHONPATH; fi
+}
+
+# What omlx-cli finds first on the PATH as the harness's program: it puts back what clear_of_project changed, takes its
+# own folder off the PATH, so that nothing the harness runs meets it, and becomes the program. A harness that is not
+# there has none, and oMLX says so.
+#
+# It also starts what omlx-cli has no word for: on oMLX, Mistral Vibe and Hermes Agent are their terminal programs,
+# `vibe` and `hermes chat --tui`, and the app's Chat view speaks with their ACP agents. A chat on pipes asks for those
+# with the word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last, with what it set up for the
+# terminal program (Vibe's variables, Hermes Agent's config.yaml). Called any other way, as for its version, the
+# stand-in is the program itself. The script makes the folder before the tool runs, and takes it away once it is over
+# or the script ends (drop_stand_in).
+stand_in() {  # TOOL → STAND_IN
+  local dir safe lines
+  STAND_IN=""
+  runs_omlx || return 0
+  safe=$(whole_paths "$PATH")
+  # omlx-cli also finds Claude Code where its own installer once put it, off the PATH.
+  [ -n "$(PATH=$safe type -P "$1")" ] || { [ "$1" = claude ] && [ -x "$HOME/.claude/local/claude" ]; } || return 0
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/shellstar-start.XXXXXX") || return 0
+  STAND_IN=$dir
+  printf '%s' "$PATH" > "$dir/.path"
+  [ -z "${PYTHONSAFEPATH+set}" ] || printf '%s' "$PYTHONSAFEPATH" > "$dir/.safepath"
+  lines=('#!/bin/zsh -f' 'here=${0:h}; path=(${path:#$here})' "program=\$(whence -p $1)")
+  [ "$1" != claude ] || lines+=('program=${program:-$HOME/.claude/local/claude}')
+  lines+=('run=("$program" "$@")')
+  if ((PIPED)) && [ "${PIPE_WORDS[0]:-}" = acp ]; then
+    case $1 in
+      vibe) lines+=('[[ ${@[-1]:-} != acp ]] || run=("$(whence -p vibe-acp || echo vibe-acp)")') ;;
+      hermes) lines+=('[[ ${@[-1]:-} != acp ]] || run=("$program" acp)') ;;
+    esac
+  fi
+  lines+=('PATH=$(<$here/.path)'
+          'if [[ -e $here/.safepath ]]; then export PYTHONSAFEPATH=$(<$here/.safepath); else unset PYTHONSAFEPATH; fi'
+          'exec -a ${run[1]:t} "${run[@]}"')
+  printf '%s\n' "${lines[@]}" > "$dir/$1" && chmod 700 "$dir/$1"
 }
 drop_stand_in() {
-  [[ $ACP_STAND_IN == */shellstar-acp.* ]] && rm -rf -- "$ACP_STAND_IN"
-  ACP_STAND_IN=""
+  [[ $STAND_IN == */shellstar-start.* ]] && rm -rf -- "$STAND_IN"
+  STAND_IN=""
 }
 
 # The tool gets the signal the script got, and a second to finish. Then it is killed: the script

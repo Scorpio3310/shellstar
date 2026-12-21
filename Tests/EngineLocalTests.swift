@@ -20,6 +20,86 @@ extension Tests {
         try localWindows()
         try await localKeep(temp)
         try await localCloud(temp)
+        try await localLook()
+        try await localStudio(temp)
+        try await localKey(temp)
+    }
+
+    /// Settings' look at each server: what it is and which ways it has, from the server's own answers.
+    private static func localLook() async throws {
+        /// A server that answers as recorded: each request the way it did for the look's empty list.
+        func look(_ server: String, _ change: (inout [String: (Int, String)]) -> Void = { _ in }) async throws -> (EndpointExamination, [String]) {
+            let stub = try StubServer()
+            defer { stub.stop() }
+            var answers: [String: (Int, String)] = [:]
+            for entry in try serverAnswers(server) where answers[entry.ask] == nil && ["", "[]"].contains(entry.body) { answers[entry.ask] = (entry.code, entry.answer) }
+            change(&answers)
+            stub.answers.withLock { $0 = answers }
+            let found = await EndpointEngine.examine(EndpointSettings(url: "http://127.0.0.1:\(stub.port)"), key: "")
+            return (found, stub.bodies.withLock { $0 })
+        }
+        let all: Recipe.Wires = [.messages, .responses, .chat]
+        for (server, preset, wires) in [("llama-server", EndpointPreset.llama, all), ("llama-router", .llama, all), ("lm-studio", .lmstudio, all),
+                                        ("ollama", .generic, all), ("mlx-lm", .generic, [.chat])] {
+            let (found, bodies) = try await look(server) {
+                // Neither lists models here: mlx-lm was started on a folder, and Ollama's own list was recorded.
+                if ["mlx-lm", "ollama"].contains(server) { $0["GET /v1/models"] = (200, #"{"object":"list","data":[{"id":"mlx-community/Qwen3-0.6B-8bit","object":"model"}]}"#) }
+            }
+            check(found.state == .ready && found.preset == preset && found.wires == wires && found.unsure.isEmpty && bodies.allSatisfy { $0 == "[]" }
+                  && !EndpointEngine.finding(found).contains("can't") && !EndpointEngine.harnesses(found).isEmpty,
+                  "\(server) refuses the empty list on each way it has and says 404 or its own words on the others: \(found.wires.names), \(EndpointEngine.finding(found))")
+        }
+        // The look before this one, a request without a model or messages.
+        let old = try serverAnswers("llama-server").filter { $0.note.contains("without a model") } + serverAnswers("mlx-lm").filter { $0.note.contains("without a model") }
+        check(old.count == 4 && old[0 ..< 3].allSatisfy { $0.code == 200 && $0.answer.contains(#"tokens":1"#) } && old[3].code == 404,
+              "A request without a model made llama-server write, and mlx-lm say that it lacks the one way it has")
+        check(EndpointEngine.way(old[0].code, Data(old[0].answer.utf8)) == .unsure, "An answer in place of a refusal says nothing for certain")
+
+        let (loading, _) = try await look("llama-loading")
+        check(loading.state == .loading && EndpointEngine.finding(loading) == "The server is still loading its model",
+              "llama-server says 503 while it reads its model from the disk, and Settings says that")
+        for (code, text, way) in [(401, "", EndpointEngine.Way.refusedKey), (403, "", .refusedKey), (404, "", .missing), (405, "", .missing), (501, "", .missing),
+                                  (200, #"{"error":"Unexpected endpoint or method. (POST /v1/x)"}"#, .missing), (400, "", .there), (415, "", .there),
+                                  (422, "", .there), (500, "", .there), (200, "{}", .unsure), (302, "", .unsure), (408, "", .unsure), (429, "", .unsure),
+                                  (502, "", .unsure), (503, "", .unsure), (504, "", .unsure)] {
+            check(EndpointEngine.way(code, Data(text.utf8)) == way, "An answer of \(code) to the empty list: \(way)")
+        }
+        let (taken, _) = try await look("mlx-lm") {
+            $0 = ["GET /v1/models": (200, #"{"data":[{"id":"m"}]}"#), "POST /v1/messages": (200, "{}"), "POST /v1/responses": (200, "{}"), "POST /v1/chat/completions": (200, "{}")]
+        }
+        check(taken.state == .ready && taken.wires == all && taken.unsure == all && EndpointEngine.finding(taken).hasSuffix(" · 1 model · can't tell which harnesses work"),
+              "A server that takes the empty list is not said to work, nor that no harness can use it: \(EndpointEngine.finding(taken))")
+        let (refused, _) = try await look("llama-server") { $0["POST /v1/messages"] = (401, "{}"); $0["POST /v1/responses"] = (403, "{}") }
+        check(refused.state == .auth && EndpointEngine.finding(refused) == "The server refused the key",
+              "A server that lists its models to anyone and refuses the key on a request has refused the key")
+        let asleep = try StubServer()
+        defer { asleep.stop() }
+        asleep.answers.withLock { answers in for entry in (try? serverAnswers("llama-loading")) ?? [] { answers[entry.ask] = (entry.code, entry.answer) } }
+        let waking = EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:\(asleep.port)", preset: .llama), key: "", helper: "", live: EndpointLive())
+        let list = await waking.catalog(for: "claude").state, health = await waking.health()
+        check(list == .loading && health == .loading, "The window waits for it as for any engine that is loading")
+        // Busy with a long prompt, a server may let a request wait: that says nothing of the way.
+        let stub = try StubServer()
+        defer { stub.stop() }
+        stub.answers.withLock {
+            $0["GET /v1/models"] = (200, #"{"data":[{"id":"m"}]}"#)
+            for path in ["messages", "responses", "chat/completions"] { $0["POST /v1/" + path] = (400, "{}") }
+        }
+        stub.delays.withLock { $0["POST /v1/messages"] = 6 }
+        let busy = await EndpointEngine.examine(EndpointSettings(url: "http://127.0.0.1:\(stub.port)"), key: "")
+        check(busy.state == .ready && busy.wires == all && busy.unsure == [.messages], "A way that does not answer in time stays usable, and is not called sure")
+
+        // Why nothing was reached.
+        let lan = EndpointSettings(url: "https://studio.lan:8443"), home = EndpointSettings(url: "http://127.0.0.1:8080")
+        func words(_ code: URLError.Code, _ settings: EndpointSettings) -> String {
+            EndpointEngine.finding(EndpointExamination(state: .offline, trouble: EndpointEngine.trouble(URLError(code), settings)))
+        }
+        check(words(.serverCertificateUntrusted, lan) == "This Mac does not trust the server's certificate" && words(.notConnectedToInternet, lan).contains("Local Network")
+              && words(.cannotConnectToHost, lan) == "Nothing answers at this address" && words(.notConnectedToInternet, home) == "Nothing answers at this address",
+              "Settings says when it is the certificate or macOS that is in the way")
+        for code in [URLError.Code.serverCertificateUntrusted, .secureConnectionFailed, .notConnectedToInternet] {
+            check(Catalog.failure(URLError(code)) == .offline, "The state of a look that ended so has room for why (\(code.rawValue))")
+        }
     }
 
     /// The windows Ollama's own lists come to.
@@ -39,6 +119,32 @@ extension Tests {
                                         tool: "claude", server: nil, graphics: 96 << 30)
         check(cut.model("big:70b")?.blocked == true && cut.model("small:8b")?.blocked == false && cut.model("small:8b")?.estimated == true
               && cut.issue.contains("most likely"), "One model cut on load leaves the others to choose, with a warning")
+    }
+
+    /// A chat on an LM Studio model that is not loaded: it is loaded first, with the window its harness is told.
+    private static func localStudio(_ temp: URL) async throws {
+        let studio = try serverAnswers("lm-studio").filter { $0.ask == "GET /api/v1/models" }
+        let lists = studio.map { EndpointEngine.read(lmstudio: Data($0.answer.utf8), tool: "opencode").model("qwen3-0.6b") }
+        check(lists.count == 3 && lists[0]?.loaded == false && lists[0]?.estimated == true && lists[1]?.limit == 8192 && lists[1]?.estimated == false
+              && lists[2]?.limit == 32768 && lists[2]?.loaded == true,
+              "LM Studio gives a model it loads for a request 8K, and one the app loads what it asks for: until then the window is an estimate")
+        let dir = temp.appendingPathComponent("local-studio"), bin = dir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let program = bin.appendingPathComponent("claude")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
+        let stub = try StubServer()
+        defer { stub.stop() }
+        stub.answers.withLock { $0["GET /api/v1/models"] = (200, lmstudioModels); $0["POST /api/v1/models/load"] = (200, #"{"status":"loaded"}"#) }
+        let engine = EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:\(stub.port)", preset: .lmstudio, wires: ["messages", "responses", "chat"]),
+                                    key: "", helper: "/nowhere", live: EndpointLive())
+        let step = await EngineRun.step(["launch", "claude", "--model", "gemma-4-31b"], engine: engine, store: Store(dir),
+                                        environment: ["PATH": bin.path + ":/usr/bin:/bin", "HOME": dir.path])
+        guard case .become(_, _, let values) = step else { return check(false, "Claude Code starts on LM Studio: \(step)") }
+        let sent = stub.bodies.withLock { $0 }.first { $0.contains("context_length") } ?? ""
+        check(stub.asked.withLock { $0 }.contains { $0.contains("models/load") } && sent.contains(#""context_length":\#(OllamaEngine.context)"#)
+              && values["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == String(OllamaEngine.context),
+              "LM Studio is asked to load the model with the window Claude Code is told, before it starts: \(sent)")
     }
 
     /// Load on a model's row keeps it in Ollama until Unload. A load for a chat leaves Ollama's own time as it is.
@@ -87,5 +193,31 @@ extension Tests {
               "In the window it has no Load, and says that chats go elsewhere")
         window.fallback = "small:8b"
         check(window.modelsQuestion?.models == ["small:8b"], "Compare Models does not suggest it")
+    }
+
+    /// A new key for the endpoint, on a server that otherwise stays the same.
+    @MainActor private static func localKey(_ temp: URL) async throws {
+        EndpointKeys.current = MemoryKeys()
+        defer { EndpointKeys.current = MemoryKeys() }
+        let store = Store(temp.appendingPathComponent("local-key"))
+        let stub = try StubServer()
+        defer { stub.stop() }
+        stub.answers.withLock { $0["GET /v1/models"] = (200, #"{"data":[{"id":"served-model"}]}"#); $0["POST /v1/chat/completions"] = (400, "{}") }
+        try store.setEngine(.endpoint)
+        let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: inert, engines: { kind, store in
+            if kind == .endpoint { return EndpointEngine.make(store: store) }
+            return FakeEngine(kind: kind, answer: { _ in Catalog(state: .offline) })
+        })
+        window.reload()
+        _ = window.setEndpoint(address: "127.0.0.1:\(stub.port)", key: "sk-old")
+        await window.settled()
+        let before = window.engine.identity
+        window.setEndpointKey("sk-new")
+        await window.settled()
+        stub.asked.withLock { $0 = [] }
+        await window.refresh()
+        check(stub.asked.withLock { $0 } == ["GET /v1/models | Authorization: Bearer sk-new"] && (window.engine as? EndpointEngine)?.key == "sk-new"
+              && window.engine.identity != before && !window.engine.identity.contains("sk-"),
+              "A key replaced in Settings is the one the window and new chats use at once, and no identity spells it: \(stub.asked.withLock { $0 })")
     }
 }

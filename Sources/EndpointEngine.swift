@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import Synchronization
@@ -153,8 +154,13 @@ enum EndpointKeys {
 struct EndpointExamination: Equatable, Sendable {
     var state: Catalog.State
     var preset = EndpointPreset.generic
+    /// The ways harnesses may use: all but those the server said it does not have.
     var wires: Recipe.Wires = []
+    /// Of those, the ones it neither refused nor said it lacks: whether they work shows only in a chat.
+    var unsure: Recipe.Wires = []
     var models: [String] = []
+    /// Why nothing was reached, where more is known than that.
+    var trouble = ""
 }
 
 /// A server the person names by its address. The app asks it for model ids, and where it recognizes the server
@@ -179,9 +185,11 @@ struct EndpointEngine: Engine {
     var source: URL { URL(string: "https://github.com/ggml-org/llama.cpp")! }
     var runner: [String] { [helper, "--run", kind.rawValue] }
     var local: Bool { settings.loopback }
+    /// With a digest of the key, so that a new key makes a new engine: the window and new chats ask with it at once.
     var identity: String {
-        [kind.rawValue, settings.url, settings.confirmed, settings.preset.rawValue, settings.wires.joined(separator: ","),
-         key.isEmpty ? "" : "key"].joined(separator: " ")
+        let mark = key.isEmpty ? "" : SHA256.hash(data: Data(key.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return [kind.rawValue, settings.url, settings.confirmed, settings.preset.rawValue, settings.wires.joined(separator: ","), mark]
+            .joined(separator: " ")
     }
     func present() -> Bool { true }
     func port() -> Int? { settings.address.flatMap { $0.port ?? ($0.scheme == "https" ? 443 : 80) } }
@@ -217,9 +225,23 @@ struct EndpointEngine: Engine {
 
     // MARK: Looking at it
 
-    /// Finds what the server at an address is and which ways of asking it answers. Each way is asked with a
-    /// request that names no model and has no message, which every server refuses without starting a reply:
-    /// one that does not have the way says so with 404, or as LM Studio does, in words.
+    /// What one way of asking came to.
+    enum Way: Equatable { case there, missing, refusedKey, unsure }
+
+    /// Each way is sent an empty list, valid JSON that is no request: a server that has the way refuses it as it reads
+    /// it, before it looks for a model or waits for its turn, and one that lacks the way says so with 404, or as
+    /// LM Studio does, in words. (Seen on llama-server and its router, LM Studio, mlx-lm and Ollama, and in vLLM's
+    /// source. A request without a model or messages made llama-server write a token, and mlx-lm drop its model and
+    /// answer 404.) An answer that is neither says nothing, and neither does none.
+    static let question = Data("[]".utf8)
+    static func way(_ code: Int, _ answer: Data) -> Way {
+        let text = String(decoding: answer.prefix(2048), as: UTF8.self)
+        if [401, 403].contains(code) { return .refusedKey }
+        if [404, 405, 501].contains(code) || text.contains("Unexpected endpoint") { return .missing }
+        return code == 500 || (400 ..< 500).contains(code) && ![408, 429].contains(code) ? .there : .unsure
+    }
+
+    /// Finds what the server at an address is and which ways of asking it answers.
     static func examine(_ settings: EndpointSettings, key: String) async -> EndpointExamination {
         guard settings.address != nil else { return EndpointExamination(state: .invalid) }
         guard settings.allowed, let link = ServerLink(base: settings.address, token: key, wait: 4, total: 8, remote: !settings.loopback)
@@ -228,6 +250,7 @@ struct EndpointEngine: Engine {
         do {
             let (code, data) = try await link.send("/v1/models")
             if [401, 403].contains(code) { return EndpointExamination(state: .auth) }
+            if code == 503 { return EndpointExamination(state: .loading) }
             guard code == 200, let ids = modelIDs(data) else { return EndpointExamination(state: .invalid) }
             var result = EndpointExamination(state: ids.isEmpty ? .empty : .ready, models: ids)
             if let props = try? await link.send("/props"), let found = object(props.1),
@@ -236,17 +259,33 @@ struct EndpointEngine: Engine {
             } else if let listed = try? await link.send("/api/v1/models"), listed.0 == 200, object(listed.1)?["models"] is [Any] {
                 result.preset = .lmstudio
             }
-            let empty = Data(#"{"model":"","max_tokens":1,"messages":[],"input":[]}"#.utf8)
             for (path, wire) in [("/v1/messages", Recipe.Wires.messages), ("/v1/responses", .responses), ("/v1/chat/completions", .chat)] {
-                guard let answer = try? await link.send(path, method: "POST", body: empty) else { continue }
-                let text = String(decoding: answer.1.prefix(2048), as: UTF8.self)
-                if ![404, 405, 501].contains(answer.0) && !text.contains("Unexpected endpoint") { result.wires.insert(wire) }
+                let answer = try? await link.send(path, method: "POST", body: question)
+                switch answer.map({ way($0.0, $0.1) }) ?? .unsure {
+                case .there: result.wires.insert(wire)
+                case .missing: break
+                // Some servers list their models to anyone and ask for the key only here.
+                case .refusedKey: return EndpointExamination(state: .auth)
+                case .unsure: result.wires.insert(wire); result.unsure.insert(wire)
+                }
             }
             return result
-        } catch { return EndpointExamination(state: Catalog.failure(error)) }
+        } catch { return EndpointExamination(state: Catalog.failure(error), trouble: trouble(error, settings)) }
     }
 
-    /// What a look found, in a line for Settings.
+    /// What keeps this Mac from a server that may well be there: its certificate, or macOS, which asks before an app may
+    /// reach the local network and then says only that there is no connection.
+    static func trouble(_ error: Error, _ settings: EndpointSettings) -> String {
+        switch (error as? URLError)?.code {
+        case .serverCertificateUntrusted?, .serverCertificateHasUnknownRoot?, .serverCertificateHasBadDate?, .serverCertificateNotYetValid?:
+            "This Mac does not trust the server's certificate"
+        case .secureConnectionFailed?: "The server does not answer https at this address"
+        case .notConnectedToInternet? where !settings.loopback:
+            "No connection. For a computer on your network, allow \(appName) in System Settings › Privacy & Security › Local Network"
+        default: ""
+        }
+    }
+
     /// The harnesses the app can start on what was found, by name.
     static func harnesses(_ found: EndpointExamination) -> [String] {
         guard found.state == .ready else { return [] }
@@ -258,11 +297,13 @@ struct EndpointEngine: Engine {
         case .ready:
             let count = harnesses(found).count
             let models = found.models.count == 1 ? "1 model" : "\(found.models.count) models"
+            if !found.unsure.isEmpty { return "\(found.preset.name) · \(models) · can't tell which harnesses work" }
             return "\(found.preset.name) · \(models) · " + (count == 0 ? "no harness can use it" : count == 1 ? "1 harness" : "\(count) harnesses")
         case .empty: return "\(found.preset.name) lists no models"
         case .auth: return "The server refused the key"
         case .timeout: return "The server is not responding"
-        case .offline: return "Nothing answers at this address"
+        case .loading: return "The server is still loading its model"
+        case .offline: return found.trouble.isEmpty ? "Nothing answers at this address" : found.trouble
         case .localOnly: return "Not asked: chats may not go to this computer"
         default: return "No model list at this address"
         }
@@ -282,7 +323,7 @@ struct EndpointEngine: Engine {
         defer { link.close() }
         do {
             let (code, _) = try await link.send("/v1/models")
-            return [401, 403].contains(code) ? .auth : code == 200 ? .ready : .invalid
+            return [401, 403].contains(code) ? .auth : code == 200 ? .ready : code == 503 ? .loading : .invalid
         } catch { return Catalog.failure(error) }
     }
 
@@ -299,6 +340,8 @@ struct EndpointEngine: Engine {
             }
             let (code, data) = try await link.send("/v1/models")
             if [401, 403].contains(code) { return Catalog(state: .auth, engine: name) }
+            // llama-server answers so while it reads its model from the disk.
+            if code == 503 { return Catalog(state: .loading, engine: name) }
             guard code == 200 else { return Catalog(state: .invalid, engine: name) }
             return EndpointEngine.read(models: data, tool: tool, preset: settings.preset)
         } catch { return Catalog(state: Catalog.failure(error), engine: name) }
@@ -375,12 +418,14 @@ struct EndpointEngine: Engine {
             let instances = entry["loaded_instances"] as? [[String: Any]] ?? []
             let given = (instances.first?["config"] as? [String: Any])?["context_length"] as? Int
             let most = entry["max_context_length"] as? Int
-            // A model it loads is given the app's window, as far as it takes one that long.
+            // A model the app loads is given the app's window, as far as it takes one that long. One that LM Studio loads
+            // for a request gets a window of LM Studio's own, often 8K: so the launch has to load it first, as it does
+            // for every window that is only an estimate.
             let limit = given ?? most.map { min($0, OllamaEngine.context) }
             var reason = "", blocked = false
             if let floor = harness.minimum, let limit, limit < floor { blocked = true; reason = "Requires " + Catalog.size(floor) }
             items.append(Model(id: id, alias: "", loaded: !instances.isEmpty, loading: false, favorite: false, limit: limit, reason: reason,
-                               blocked: blocked, estimated: false, size: (entry["size_bytes"] as? Int).flatMap { $0 > 0 ? $0 : nil },
+                               blocked: blocked, estimated: instances.isEmpty, size: (entry["size_bytes"] as? Int).flatMap { $0 > 0 ? $0 : nil },
                                traits: ModelTraits.listed(entry)))
         }
         return Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: name)

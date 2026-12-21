@@ -29,7 +29,10 @@ enum ChatProblem: Equatable, Sendable {
     /// The problem a turn's end says, if any.
     static func of(_ stop: ChatTurn.Stop?) -> ChatProblem? {
         switch stop {
-        case .error(let words)?: words.map { signsIn($0) ? .signIn($0) : tooLarge($0) ? .tooLarge($0) : .failed($0) } ?? .failed(nil)
+        // The engine's memory guard may call a prompt too long as well, for this Mac and not for the model.
+        case .error(let words)?:
+            words.map { signsIn($0) ? .signIn($0) : tooLarge($0) && TurnError.cause(of: TurnError.describe($0) ?? "") != .memory ? .tooLarge($0) : .failed($0) }
+                ?? .failed(nil)
         case .maxTokens?: .cut
         case .refusal?: .refused
         default: nil
@@ -79,6 +82,15 @@ enum ChatProblem: Equatable, Sendable {
         case .signIn: "\(name) needs you to sign in"
         }
     }
+
+    /// What stopped the turn, in the app's own words with the chat's engine by its name. Nil where it has none.
+    func reason(engine: String?) -> String? {
+        guard case .failed(let words?) = self, let said = TurnError.describe(words) else { return nil }
+        let named = TurnError.named(said, engine: engine ?? "The engine")
+        return TurnError.cause(of: said) != .server || named != said ? named : nil
+    }
+    /// The card's title: what stopped the turn, where the app has words for it, else as `title(_:)`.
+    func title(_ name: String, engine: String?) -> String { reason(engine: engine) ?? title(name) }
 
     /// A program's end that the app said in a line of its own words, "Codex stopped (exit code 1).": the title says it,
     /// without the period, and the card shows no well that says it again.
@@ -246,6 +258,20 @@ struct ChatProblemCard: View {
         }
     }
 
+    private func ways(short: Bool) -> some View {
+        HStack(spacing: 8) {
+            if let words = problem.words, !words.isEmpty {
+                if short {
+                    Button("Copy Error", systemImage: "doc.on.doc") { ChatCopy.put(words) }.labelStyle(.iconOnly).help("Copy Error")
+                } else {
+                    Button("Copy Error") { ChatCopy.put(words) }.fixedSize()
+                }
+            }
+            Spacer(minLength: 8)
+            actions.fixedSize()
+        }
+    }
+
     private var card: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -253,7 +279,7 @@ struct ChatProblemCard: View {
                     .foregroundStyle(problem.serious ? AnyShapeStyle(.red) : AnyShapeStyle(ChatInk.secondary))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(problem.title(chat.harness.name)).fontWeight(.semibold)
+                    Text(title).fontWeight(.semibold)
                     if let advice { Text(advice).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
             }
@@ -266,12 +292,10 @@ struct ChatProblemCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous))
             }
-            HStack(spacing: 8) {
-                if let words = problem.words, !words.isEmpty {
-                    Button("Copy Error") { ChatCopy.put(words) }
-                }
-                Spacer(minLength: 8)
-                actions
+            // Beside an open pane there may be no room for every button: Copy Error then keeps its symbol alone.
+            ViewThatFits(in: .horizontal) {
+                ways(short: false)
+                ways(short: true)
             }
             .disabled(busy)
         }
@@ -281,14 +305,39 @@ struct ChatProblemCard: View {
         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(problem.title(chat.harness.name))
+        .accessibilityLabel(title)
+    }
+
+    /// What went wrong. Where the app knows what stopped the turn, its own words for that, the ones the chat's row and its
+    /// notification have: "oMLX did not answer". The program's stand under it.
+    private var title: String { problem.title(chat.harness.name, engine: chat.engine?.name) }
+    /// What stopped the turn: the engine's connection, its memory, or its server.
+    private var cause: TurnError.Cause { TurnError.cause(of: problem.reason(engine: nil) ?? "") }
+    /// How the chat's engine is now, by the status bar's own word. Nil for a chat on another engine than the window asks.
+    private var engine: ChatHeader.Facts? {
+        (chat.engine ?? state.engine).identity == state.engine.identity ? ChatHeader.Facts(state) : nil
+    }
+    /// Whether the app can start the engine that did not answer.
+    private var starts: Bool { silent && engine?.action == .start }
+    /// The engine did not answer and, as far as the window knows, does not yet.
+    private var silent: Bool { cause == .connection && engine.map { $0.engine != .running } ?? false }
+    /// Models whose memory can be freed for this chat's, after a turn that stopped for want of it.
+    private var others: [String] {
+        cause == .memory && state.catalog.state == .ready ? state.others(of: chat) : []
     }
 
     /// What can be done, in a sentence.
     private var advice: String? {
         let name = chat.harness.name, newest = turn == Self.program || conversation.newest(turn)
         switch problem {
-        case .failed: return newest ? "Try again, or choose another model in the composer." : nil
+        case .failed:
+            guard newest else { return nil }
+            switch cause {
+            case .connection: return engine?.engine == .running ? "It runs again now." : "Try again once it runs."
+            case .memory: return others.isEmpty ? "Choose a model that needs less memory in the composer, then try again."
+                : "Unload other models to free memory, or choose a smaller one in the composer, then try again."
+            case .server: return "Try again, or choose another model in the composer."
+            }
         case .cut: return newest ? "Continue asks the model to go on where it stopped." : nil
         case .tooLarge:
             guard newest else { return nil }
@@ -306,9 +355,22 @@ struct ChatProblemCard: View {
         let newest = turn == Self.program || conversation.newest(turn)
         switch problem {
         case .failed:
+            if newest, !others.isEmpty {
+                Button("Unload Other Models…") { state.requestUnloadOthers(chat) }
+                    .help("Unloads \(Phrase.list(others)) to free memory. This chat's model stays loaded.")
+            }
+            // One way on beside Try Again: freeing memory where that is what lacks, else what looks into the engine. While
+            // the engine is stopped, starting it is what helps, and Try Again waits for it.
+            if newest, others.isEmpty, !starts, !state.starting, ChatStopBar.offersCheck(cause) {
+                Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
+                    .help("Checks this project's engine, model and harness")
+            }
             if newest, let message = conversation.prompt(of: turn) {
-                Button("Try Again") { act { try await conversation.send(message.text, attachments: message.attachments) } }
-                    .buttonStyle(.borderedProminent)
+                let again = Button("Try Again") { act { try await conversation.send(message.text, attachments: message.attachments) } }
+                if silent { again } else { again.buttonStyle(.borderedProminent) }
+            }
+            if newest, starts, let engine {
+                Button("Start \(engine.name)") { state.startServer() }.buttonStyle(.borderedProminent)
             }
         case .cut:
             if newest {

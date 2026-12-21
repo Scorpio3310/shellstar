@@ -140,6 +140,11 @@ extension Tests {
               && TurnError.named("The model server had an error (502)", engine: "Ollama") == "Ollama had an error (502)"
               && TurnError.named(TurnError.memoryExceeded, engine: engine) == TurnError.memoryExceeded && TurnError.named(TurnError.connection, engine: nil) == TurnError.connection,
               "What stopped a turn names the engine, and keeps its cause")
+        for (stop, problem) in [(ChatTurn.Stop.maxTokens, ChatProblem.cut), (.refusal, .refused), (.error("Prompt is too long: 140000 tokens > 131072 maximum"), .tooLarge(""))] {
+            check(ChatRunState.ending(stop).1 == problem.title("Pi"), "The row and the card say it alike: \(ChatRunState.ending(stop).1 ?? "-")")
+        }
+        check(ChatProblem.of(.error("Prompt is too long for this Mac (prefill_memory_exceeded)"))?.title("Pi", engine: engine) == TurnError.memoryExceeded,
+              "A prompt the memory guard refused is not one the model has no room for")
 
         // The engine answers the window until the chat's request fails.
         let known = oneModel, answer = Shared(known), asked = Shared(0), held = Shared(false)
@@ -165,10 +170,21 @@ extension Tests {
         check(await until { asked.get() == before + 1 }, "It is asked at once")
         held.set(false)
         check(await until { dot().engine == .trouble } && dot().words == "oMLX stopped" && !state.doubted, "It gives no answer to the window either: \(dot().words)")
-        let title: String? = "oMLX did not answer"
+        let title = ChatProblem.of(talk.turns.last?.stop)?.title("Pi", engine: chat.engine?.name)
         check(talk.endsInFailure, "The conversation ends in the card of it")
-        check(SidebarWords.line(chat) == title && notices.last?.body == title && notices.last?.subtitle == "Pi stopped",
-              "The row and the notification say it in the same words: \(SidebarWords.line(chat)), \(notices.last?.body ?? "-")")
+        check(title == "oMLX did not answer" && SidebarWords.line(chat) == title && notices.last?.body == title && notices.last?.subtitle == "Pi stopped",
+              "The card, the row and the notification say it in the same words: \(title ?? "-"), \(SidebarWords.line(chat)), \(notices.last?.body ?? "-")")
+        guard let failed = talk.turns.last, let problem = ChatProblem.of(failed.stop) else { return check(false, "The turn has its card") }
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let size = CGSize(width: 640, height: 300)
+        let card = LauncherWindow.make(root: ChatProblemCard(state: state, chat: chat, conversation: talk, turn: failed.id, problem: problem), size: size, minimum: size)
+        defer { card.contentViewController = nil; card.close() }
+        func ways() -> [String] {
+            card.contentView?.layoutSubtreeIfNeeded()
+            return elements(card).filter { $0.role == "AXButton" }.map(\.text).filter { ["Copy Error", "Check Setup…", "Try Again", "Start oMLX"].contains($0) }
+        }
+        check(await until { ways() == ["Copy Error", "Try Again", "Start oMLX"] }, "Its card offers to start the engine while it is stopped: \(ways())")
         check(await until { notices.last?.action == .startOMLX } && Set(notices.map(\.id)) == [chat.id] && notices.filter(\.sound).count == 1,
               "One notification, which offers to start the engine once it is known to have stopped")
         state.watchChats()
@@ -184,6 +200,7 @@ extension Tests {
         answer.set(known)
         await state.refresh()
         check(dot().engine == .running, "It answers again, and is called running")
+        check(await until { ways() == ["Copy Error", "Check Setup…", "Try Again"] }, "The card has nothing to start then, and offers to look into it: \(ways())")
         answer.set(Catalog(state: .timeout, engine: engine))
         try await talk.send("Again")
         check(await until { talk.status == .working }, "Asked again")

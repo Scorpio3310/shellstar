@@ -1053,11 +1053,14 @@ extension Tests {
         var diff = chat.acpCalls.first?.diffs.first
         check(chat.pendingApproval != nil && diff?.path == file && diff?.added == 1 && diff?.removed == 1 && diff?.created == false,
               "acp: Qwen Code's edit shows its diff before it is allowed: \(chat.acpCalls.first?.diffs ?? [])")
+        func row(_ call: ChatToolCall?) -> String { call.map { ChatToolWords.verb($0) + " " + ChatToolWords.title($0, folder: temp.path) } ?? "-" }
+        check(row(chat.acpCalls.first) == "Edit edit-me.txt", "acp: Qwen Code's waiting edit names its file, not \"Edit Edit\": \(row(chat.acpCalls.first))")
         if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
         chat = await watch.wait { $0.pendingApproval?.approval.tool == "call_2" }
         diff = chat.acpCalls.last?.diffs.first
         check(chat.pendingApproval?.approval.tool == "call_2" && diff?.path == file && diff?.added == 1 && diff?.removed == 1,
               "acp: an edit whose request says only its input shows the change it asks to make: \(chat.acpCalls.last?.diffs ?? [])")
+        check(row(chat.acpCalls.last) == "Edit edit-me.txt", "acp: a waiting edit called \"edit\" names the file of its input: \(row(chat.acpCalls.last))")
         if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
         chat = await watch.wait { $0.turns.last?.stop != nil }
         check(chat.turns.last?.stop == .endTurn && script.mismatches.isEmpty, "acp: the edits are allowed and the turn ends: \(script.mismatches)")
@@ -1073,6 +1076,12 @@ extension Tests {
               && label("Deny", "reject_once", .rejectOnce) == nil && label("Reject", "reject", .rejectOnce) == nil
               && label("Allow", "proceed_once", .allowOnce) == nil,
               "acp: Copilot's, OpenCode's, Hermes's and Qwen's plain options take the app's words")
+        let vibe = [label(#"Always allow (commands starting with "touch")"#, "allow_always", .allowAlways),
+                    label(#"Allow for remainder of this session (commands starting with "git status")"#, "allow_session", .allowAlways),
+                    label("Always allow `make Build` here", "a", .allowAlways), label(#"Always allow “./run.sh”"#, "b", .allowAlways)]
+        check(vibe == [#"Always Allow (Commands Starting with "touch")"#, #"Allow for This Chat (Commands Starting with "git status")"#,
+                       "Always Allow `make Build` Here", #"Always Allow “./run.sh”"#],
+              "acp: Title Case is for the agent's words alone, and a command or path in quotes stays as written: \(vibe)")
         check(label("Allow for remainder of this session (this exact command)", "allow_session", .allowAlways) == "Allow This Command for This Chat"
               && label("Always allow (this exact command)", "allow_always", .allowAlways) == "Always Allow This Command",
               "acp: Mistral Vibe's options in the app's words")

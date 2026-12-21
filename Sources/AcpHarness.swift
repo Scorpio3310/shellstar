@@ -139,6 +139,18 @@ enum AcpHarness {
         return title(line)
     }
 
+    /// Whether a title says only what the row's verb says of a call about a file: its kind or its tool's name, as
+    /// Qwen Code's first "Edit" and Goose's "edit". Its file says more, once the agent names it.
+    static func bare(_ title: String, tool: String?, kind: ChatToolCall.Kind?) -> Bool {
+        let said = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let words: [String] = switch kind {
+        case .edit?: ["edit", "delete", "move", "write"]
+        case .read?: ["read"]
+        default: []
+        }
+        return !words.isEmpty && (words.contains(said) || said == tool?.lowercased())
+    }
+
     /// Whether the `size` an agent's usage says is the model's context window, which the line under the chat counts the
     /// conversation against. Mistral Vibe's is where it compacts the conversation, and Copilot CLI's what is left of
     /// the window after room for the reply: parts of the window, which the line would say beside the model's whole
@@ -178,9 +190,21 @@ enum AcpHarness {
         // A word the agent wrote with a capital inside it keeps it ("OpenCode").
         let kept = Dictionary(head.split(separator: " ").map { (String($0).lowercased(), String($0)) }) { first, _ in first }
         let minor: Set<String> = ["a", "an", "the", "and", "or", "for", "in", "on", "at", "to", "by", "of", "as", "with"]
+        // What is in quotes is the agent's command or path, as it wrote it (Mistral Vibe's `starting with "touch"`).
+        let quotes: [Character: Character] = ["\"": "\"", "“": "”", "‘": "’", "'": "'", "`": "`"]
+        var closing: Character?
         let titled = words.split(separator: " ").enumerated().map { index, word -> String in
             let word = String(word)
-            if let own = kept[word], own.dropFirst().contains(where: \.isUppercase) { return own }
+            let own = kept[word] ?? word
+            if let close = closing {
+                if own.last == close || own.dropLast().last == close { closing = nil }
+                return own
+            }
+            if let open = own.first, let close = quotes[open] {
+                if own.count == 1 || !(own.dropFirst().contains(close)) { closing = close }
+                return own
+            }
+            if own.dropFirst().contains(where: \.isUppercase) { return own }
             if index > 0, minor.contains(word) { return word }
             guard let first = word.firstIndex(where: \.isLetter) else { return word }
             return word.replacingCharacters(in: first...first, with: word[first].uppercased())

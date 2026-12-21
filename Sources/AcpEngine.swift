@@ -733,17 +733,20 @@ actor AcpEngine: ChatEngine {
         // An agent that calls every tool `other` says what it is in its name.
         if kind == nil || kind == .other, let guess = (name ?? title).map(Acp.kind(named:)), guess != .other { kind = guess }
         let fresh = tools[id] == nil
+        // A title that says only the row's verb ("Edit Edit") gives way to the file, once it is named.
+        let bare = title.map { AcpHarness.bare($0, tool: name ?? tools[id]?.name, kind: kind ?? tools[id]?.kind) } ?? false
         if var known = tools[id] {
             var change = ChatToolUpdate()
-            if let title, title != known.title { known.title = title; change.title = title }
+            if let title, !bare, title != known.title { known.title = title; change.title = title }
             if let kind, kind != known.kind, kind != .other { known.kind = kind; change.kind = kind }
             if let name, known.name != name { known.name = name }
             tools[id] = known
             if change.title != nil || change.kind != nil { emit(.toolUpdated(id: id, change)) }
         } else {
-            let shown = title ?? name ?? "Tool"
-            tools[id] = Tool(name: name ?? shown, kind: kind ?? .other, title: shown)
-            emit(.toolStarted(id: id, name: name ?? shown, kind: kind ?? .other, title: shown))
+            let given = title ?? name ?? "Tool"
+            let shown = bare ? (update["rawInput"].flatMap(AcpHarness.path) ?? "") : given
+            tools[id] = Tool(name: name ?? given, kind: kind ?? .other, title: shown)
+            emit(.toolStarted(id: id, name: name ?? given, kind: kind ?? .other, title: shown))
         }
         if let input = update["rawInput"], input != .null, input != .object([:]), tools[id]?.input != input {
             tools[id]?.input = input
@@ -816,6 +819,15 @@ actor AcpEngine: ChatEngine {
             tools[toolID]?.input = input
             emit(.toolInput(id: toolID, Acp.plain(input)))
         }
+        // A call that had only the row's verb for a title is about the file the request names (Qwen Code's "Edit").
+        if let known = tools[toolID], known.title.isEmpty {
+            let said = call["title"]?.string.flatMap { AcpHarness.title($0, harness: harness, tool: known.name, input: known.input) }
+            if let file = said.flatMap({ AcpHarness.bare($0, tool: known.name, kind: known.kind) ? nil : $0 })
+                ?? known.input.flatMap(AcpHarness.path) ?? Acp.locations(call["locations"])?.first?.path {
+                tools[toolID]?.title = file
+                emit(.toolUpdated(id: toolID, ChatToolUpdate(title: file)))
+            }
+        }
         // The call waits for the answer, whatever the agent said of it before.
         if let known = tools[toolID], !known.done, !known.asked { emit(.toolUpdated(id: toolID, ChatToolUpdate(status: .pending))) }
         look(toolID, call)
@@ -885,7 +897,10 @@ actor AcpEngine: ChatEngine {
         default:
             break
         }
-        return tool?.title ?? call["title"]?.string ?? "Use a tool"
+        // A call whose title said only its verb, and that names no file (Oh My Pi's "edit" with a patch alone).
+        if let title = tool?.title, !title.isEmpty { return title }
+        if let title = call["title"]?.string, !title.isEmpty { return title }
+        return tool?.kind == .edit ? "Edit a file" : tool?.kind == .read ? "Read a file" : "Use a tool"
     }
     private func detail(_ tool: Tool?) -> String? {
         guard tool?.kind == .execute else { return nil }
